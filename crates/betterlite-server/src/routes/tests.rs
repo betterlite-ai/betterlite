@@ -1,22 +1,32 @@
 #![cfg(test)]
 
+use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
-
-use super::router;
 
 #[must_use]
 pub(crate) fn empty_config() -> Config {
@@ -29,27 +39,129 @@ pub(crate) fn empty_config() -> Config {
 
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
+    state_over(config, None)
+}
+
+// routes::router over the RouterCalls application() builds from the same state once at startup
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+    let calls = router_calls(&state).unwrap();
+    super::router(state, chat, embeddings, &calls)
+}
+
+// a server whose startup handed over routed stores, as a lifespan with a read replica does
+#[must_use]
+pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
+    let (executor, mut memory) = executor_and_shared(config);
+    memory.routed_db = routed_db;
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(memory),
+    ))
+}
+
+// the executor and the in-memory Shared state_over builds, so a test can set a Shared field before the state exists
+#[must_use]
+pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = Arc::new(
-        shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            BTreeMap::new(),
-        )
-        .unwrap(),
-    );
-    Arc::new(ServerState::new(config, Arc::new(executor), shared))
+    let values = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    (executor, values)
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+// two fixture databases on the nextest server, the second standing in for the read replica
+pub(crate) struct ReplicaPair {
+    pub(crate) writer: PostgresFixture,
+    pub(crate) reader: PostgresFixture,
+    pub(crate) stores: RoutedStores,
+}
+
+async fn catalog_database() -> PostgresFixture {
+    let url = Environment::parse_from(["routes-replica-tests"])
+        .url
+        .map(SecretString::from);
+    let statements =
+        catalog_statements(&PACKAGED_CATALOGS).expect("the packaged catalogs provide statements");
+    PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .expect("a Postgres database fixture")
+}
+
+fn store_over(fixture: &PostgresFixture) -> Arc<PostgresStore> {
+    let url = fixture.options.url.expose_secret();
+    let manager = Manager::new(url.parse().expect("the fixture URL parses"), NoTls);
+    let pool = Pool::builder(manager)
+        .build()
+        .expect("the fixture pool builds");
+    Arc::new(PostgresStore { pool: Some(pool) })
+}
+
+impl ReplicaPair {
+    pub(crate) async fn open() -> Self {
+        let writer = catalog_database().await;
+        let reader = catalog_database().await;
+        let stores = RoutedStores {
+            writer: store_over(&writer),
+            reader: store_over(&reader),
+            availability: Arc::new(Availability::default()),
+        };
+        Self {
+            writer,
+            reader,
+            stores,
+        }
+    }
+
+    // the same rows on both sides, each carrying its side's name where the template says SIDE
+    pub(crate) async fn seed(&self, template: &str) {
+        let sides = [
+            (&self.stores.writer, "writer"),
+            (&self.stores.reader, "replica"),
+        ];
+        for (store, side) in sides {
+            let client = store.session().await.expect("a fixture session");
+            client
+                .batch_execute(&template.replace("SIDE", side))
+                .await
+                .expect("the seed rows insert");
+        }
+    }
+
+    // what the replica probe records when the reader stops answering
+    pub(crate) fn degrade(&self) {
+        self.stores
+            .availability
+            .reader_unavailable
+            .store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) async fn close(self) {
+        self.writer
+            .close_async()
+            .await
+            .expect("the writer fixture closes");
+        self.reader
+            .close_async()
+            .await
+            .expect("the replica fixture closes");
+    }
 }
 
 #[tokio::test]
 async fn stub_routes_answer_not_found() {
     let config = empty_config();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let health = application
         .clone()
         .oneshot(
@@ -74,17 +186,46 @@ async fn stub_routes_answer_not_found() {
 }
 
 #[rstest]
-#[case::liveliness("/health/liveliness")]
-#[case::readiness("/health/readiness")]
+#[case::liveliness("/health/liveliness", r#""I'm alive!""#)]
+#[case::liveness("/health/liveness", r#""I'm alive!""#)]
+#[case::readiness("/health/readiness", r#"{"status":"healthy"}"#)]
 #[tokio::test]
-async fn health_answers_shutting_down_once_sigterm_arrived(#[case] path: &str) {
+async fn health_area_answers_without_a_key(#[case] path: &str, #[case] expected: &str) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let health = application
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, expected.as_bytes());
+}
+
+#[rstest]
+#[case::liveliness("/health/liveliness", r#""I'm alive!""#)]
+#[case::liveness("/health/liveness", r#""I'm alive!""#)]
+#[case::readiness("/health/readiness", r#"{"status":"healthy"}"#)]
+#[tokio::test]
+async fn health_area_started_shutdown_answers_503(#[case] path: &str, #[case] healthy: &str) {
     let config = empty_config();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(true)),
-        Router::new(),
-        Router::new(),
-    );
+    let state = state_for(&config);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let healthy_response = application
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(healthy_response.status(), StatusCode::OK);
+    let healthy_body = to_bytes(healthy_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&*healthy_body, healthy.as_bytes());
+    state.shared.shutdown.start_shutdown();
     let health = application
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
@@ -92,4 +233,21 @@ async fn health_answers_shutting_down_once_sigterm_arrived(#[case] path: &str) {
     assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"status":"shutting_down"}"#);
+}
+
+#[tokio::test]
+async fn health_area_unknown_path_answers_not_found() {
+    let config = empty_config();
+    let application = router(state_for(&config), Router::new(), Router::new());
+    let health = application
+        .oneshot(
+            Request::get("/health/unlisted")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
 }

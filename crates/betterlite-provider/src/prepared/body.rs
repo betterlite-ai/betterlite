@@ -23,6 +23,7 @@ use serde_json::Error as JsonError;
 use crate::operation::{OperationError, success};
 use crate::prepared::deployment::Deployment;
 
+pub(crate) mod headers;
 // LiteLLM's DEFAULT_CHAT_COMPLETION_PARAM_VALUES: these go through the OpenAI parameter policy, the rest are forwarded
 const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream stream_options stop max_tokens max_completion_tokens modalities prediction audio presence_penalty frequency_penalty logit_bias user model custom_llm_provider response_format seed tools tool_choice max_retries logprobs top_logprobs extra_headers api_version parallel_tool_calls drop_params allowed_openai_params additional_drop_params messages reasoning_effort verbosity thinking web_search_options include_server_side_tool_invocations service_tier safety_identifier prompt_cache_key prompt_cache_retention store metadata context_management";
 // LiteLLM reads these call kwargs itself, so they never reach the provider body
@@ -34,7 +35,7 @@ const REMOVED_KEYS: [&str; 5] = [
     "stream_chunk_size",
 ];
 // get_non_default_completion_params drops LiteLLM's own kwargs before the check, and metadata is one of them
-const OWNED_PARAMETER_NAMES: [&str; 1] = ["metadata"];
+const OWNED_PARAMETER_NAMES: [&str; 2] = ["metadata", "headers"];
 // the same bounds the responses side gives its drop paths (crates/betterlite-core/src/api/responses_parameters/nested.rs)
 const DROP_PATH_LIMITS: PathLimits = PathLimits {
     max_path_bytes: 512,
@@ -82,6 +83,7 @@ pub(crate) fn chat_fields(
     let (known, mut forwarded): (IndexMap<String, JsonValue>, IndexMap<String, JsonValue>) = params
         .into_iter()
         .partition(|(name, _value)| KNOWN_PARAMS.split(' ').any(|known| known == name));
+    forwarded.retain(|name, _value| !OWNED_PARAMETER_NAMES.contains(&name.as_str()));
     let mut optional: IndexMap<String, JsonValue> = known
         .into_iter()
         .filter(|(name, _value)| mapping.standard.contains_key(name))
@@ -175,10 +177,7 @@ where
             }
         })?;
     }
-    *optional =
-        serde_json::from_value(document.json).map_err(|source| OperationError::Parameters {
-            source: ParameterError::Encode { source },
-        })?;
+    *optional = serde_json::from_value(document.json).map_err(headers::supplied_error)?;
     Ok(())
 }
 

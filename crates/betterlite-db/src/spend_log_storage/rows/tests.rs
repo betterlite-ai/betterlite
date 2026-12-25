@@ -126,6 +126,18 @@ async fn clearing_the_flush_signal_stops_retaining_requests() {
     assert!(timeout(WAIT, monitor.notified()).await.is_err());
 }
 
+#[test]
+fn flush_signal_returns_the_installed_signal() {
+    let queue = SpendLogQueue::new(usize::MAX);
+    assert!(queue.flush_signal().is_none());
+    let monitor = Arc::new(Notify::new());
+    queue.set_flush_signal(Some(Arc::clone(&monitor)));
+    let installed = queue.flush_signal().unwrap();
+    assert!(Arc::ptr_eq(&installed, &monitor));
+    queue.set_flush_signal(None);
+    assert!(queue.flush_signal().is_none());
+}
+
 #[derive(Default)]
 struct ScriptedLists {
     parked: Mutex<VecDeque<Vec<u8>>>,

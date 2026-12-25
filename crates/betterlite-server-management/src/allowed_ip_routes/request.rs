@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -29,11 +30,6 @@ pub struct BodyError {
     issue_type: &'static str,
     loc: Vec<&'static str>,
     msg: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [BodyError; 1],
 }
 
 impl BodyError {
@@ -80,7 +76,7 @@ impl BodyError {
 
 impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
-        let body = ValidationBody { detail: [self] };
+        let body = DetailBody { detail: [self] };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

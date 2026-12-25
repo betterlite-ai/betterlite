@@ -4,13 +4,11 @@
     reason = "the one test walks every alias to prove the auth gate covers all eight, and rebinds its request and response per alias"
 )]
 
-use std::sync::atomic::AtomicBool;
-
 use axum::Router;
 use rstest::rstest;
 
 use super::*;
-use crate::routes::router;
+use crate::routes::tests::router;
 
 fn master_key_application() -> Router {
     let config = ConfigLoader {
@@ -19,12 +17,7 @@ fn master_key_application() -> Router {
     .load("general_settings:\n  master_key: secret-master-key\n")
     .expect("the auth configuration loads");
     let server = state_for(&config);
-    router(
-        server,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(server, Router::new(), Router::new())
 }
 
 async fn call_router(application: Router, request: Request<Body>) -> (StatusCode, String) {

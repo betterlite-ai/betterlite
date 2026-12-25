@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -17,8 +17,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::database_faults::ErrorType;
-use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
@@ -45,7 +45,7 @@ use rstest::rstest;
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
-use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
+use crate::db_object_sync::settings_reloads::rows::availability_snapshot;
 use crate::db_object_sync::settings_reloads::secret_manager::{
     SelectingSecretManager, system_name,
 };
@@ -64,21 +64,6 @@ async fn retains_the_deployment_cipher_and_warning_memory() {
     drop(reloader);
     assert!(harness.warnings.first_stdio_flag());
     assert!(!warnings.first_stdio_flag());
-}
-
-#[tokio::test]
-async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
-    let harness = Harness::unconnected(None);
-    let dual = dual_cache();
-    let reloads = harness.reloads(&dual);
-    let mut reconnect = reloads.reloader.lock().await.reconnect.take().unwrap();
-    assert_eq!(reconnect.reconnect_timeout_seconds(), None);
-    assert_eq!(reconnect.reconnect_lock_timeout_seconds(), None);
-    let error = reconnect
-        .attempt_db_reconnect("settings", 2.0_f64, 0.1_f64)
-        .await
-        .unwrap_err();
-    assert_eq!(error.error_type, ErrorType::Connect);
 }
 
 #[tokio::test]
@@ -112,18 +97,6 @@ fn availability_snapshot_copies_both_flags() {
     assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
 }
 
-#[test]
-fn native_fault_maps_transport_errors_to_connect() {
-    let transport: NativeDbError = NativeDbError::NoDbConnected;
-    let fault = native_fault(&transport);
-    assert_eq!(fault.error_type, ErrorType::Connect);
-    assert!(fault.message.contains("No DB Connected"));
-    let other: NativeDbError = NativeDbError::CreateNull;
-    let other_fault = native_fault(&other);
-    assert_eq!(other_fault.error_type, ErrorType::Other);
-    assert_eq!(other_fault.message, "create returned no model");
-}
-
 #[rstest]
 #[case::aws_kms(KeyManagementSystem::AwsKms, "aws_kms")]
 #[case::aws_secret_manager(KeyManagementSystem::AwsSecretManager, "aws_secret_manager")]
@@ -143,8 +116,9 @@ fn system_name_maps_every_key_management_system(
 
 #[test]
 fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
+    let lookup = SecretLookup::environment_only();
     let mut selection = SelectingSecretManager {
-        lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
+        manager: Arc::clone(&lookup.manager),
         settings: Settings::default(),
         ssl_verify: None,
     };
@@ -161,6 +135,50 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
     );
     check_rejected_selection(&mut selection, &vault);
     selection.drop_active_manager();
+    assert_eq!(selection.active_manager(), None);
+}
+
+#[test]
+fn selection_installs_and_drops_through_the_lookup_cell() {
+    let lookup = SecretLookup::environment_only();
+    let mirror = lookup.clone();
+    let mut selection = SelectingSecretManager {
+        manager: Arc::clone(&lookup.manager),
+        settings: Settings::default(),
+        ssl_verify: None,
+    };
+    let vault = EnvironmentSnapshot {
+        values: BTreeMap::from([
+            (
+                "HCP_VAULT_ADDR".to_owned(),
+                "http://vault.test:8200".to_owned(),
+            ),
+            ("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned()),
+        ]),
+    };
+    selection
+        .initialize(KeyManagementSystem::HashicorpVault, &vault)
+        .expect("vault credentials select a manager");
+    let installed = mirror
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = installed
+        .as_ref()
+        .expect("the clone sees the installed manager");
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    selection.drop_active_manager();
+    let dropped = mirror
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(dropped.is_none());
     assert_eq!(selection.active_manager(), None);
 }
 
@@ -299,11 +317,50 @@ async fn semantic_filter_callback_passes_requests() {
     let mut request = RequestObject::new();
     assert_eq!(
         listed[0]
-            .pre_call(&principal, &mut request, CallType::Completion)
+            .pre_call(
+                &principal,
+                &mut request,
+                HookCallType::Known(CallType::Completion),
+            )
             .await
             .expect("requests without tools pass through"),
         PreCallReturn::Unchanged
     );
+}
+
+#[rstest]
+#[case::unlisted(HookCallType::Unlisted("alist_skills"), false)]
+#[case::listed(HookCallType::Known(CallType::Completion), true)]
+#[tokio::test]
+async fn semantic_filter_callback_filters_only_listed_call_types(
+    #[case] call_type: HookCallType,
+    #[case] filtered: bool,
+) {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let request_text = r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"messages":[{"role":"user","content":"weather"}]}"#;
+    let mut request: RequestObject = serde_json::from_str(request_text).unwrap();
+    let before = request.clone();
+    assert_eq!(
+        listed[0]
+            .pre_call(&principal, &mut request, call_type)
+            .await
+            .expect("the pre-call hook runs"),
+        PreCallReturn::Unchanged
+    );
+    assert_eq!(request != before, filtered);
 }
 
 #[tokio::test]
@@ -431,6 +488,46 @@ async fn websearch_callbacks_install_a_request_hook() {
     websearch.apply(None);
     assert!(!websearch.is_registered());
     assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+}
+
+#[rstest]
+#[case::anthropic_messages(HookCallType::Known(CallType::AnthropicMessages), false)]
+#[case::unlisted(HookCallType::Unlisted("alist_skills"), true)]
+#[tokio::test]
+async fn websearch_callback_rewrites_only_what_the_call_type_allows(
+    #[case] call_type: HookCallType,
+    #[case] rewritten: bool,
+) {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let logging = proxy.logging;
+    let websearch = WebsearchCallbacks::new(logging.as_ref());
+    let params = WebsearchParams {
+        enabled_providers: vec!["bedrock".to_owned()],
+        search_tool_name: None,
+        max_agentic_loops: None,
+    };
+    websearch.apply(Some(&params));
+    let listed = callbacks::callbacks(logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let mut request: RequestObject = serde_json::from_str(
+        r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
+    )
+    .unwrap();
+    let before = request.clone();
+    let outcome = listed[0]
+        .pre_call(&principal, &mut request, call_type)
+        .await
+        .expect("the pre-call hook runs");
+    assert_eq!(request, before);
+    assert_eq!(matches!(outcome, PreCallReturn::Data(_)), rewritten);
+    if let PreCallReturn::Data(changed) = outcome {
+        assert_eq!(changed.get("stream"), Some(&JsonValue::Bool(false)));
+        assert_eq!(
+            changed.get("_websearch_interception_emit_native_blocks"),
+            Some(&JsonValue::Bool(true))
+        );
+    }
 }
 
 #[tokio::test]

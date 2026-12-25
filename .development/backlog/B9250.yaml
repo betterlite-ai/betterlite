@@ -2,7 +2,7 @@ id: B9250
 milestone: M4 keys, spend and management
 title: Legacy dynamic and session limiter HTTP parity
 status: todo
-depends_on: [B055, B804, B8399, B8610, B8749, B8803, B10346]
+depends_on: [B055, B804, B8399, B8610, B8749, B8803, B10346, B10341]
 file: tasks/B9250-legacy-dynamic-limit-http.yaml
 covers:
   - "litellm/proxy/hooks/parallel_request_limiter.py"

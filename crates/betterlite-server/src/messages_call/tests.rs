@@ -145,7 +145,7 @@ impl MessagesRouting for FakeRouting {
         self.deployment_names.contains(model)
     }
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
@@ -259,6 +259,8 @@ fn input(model: Option<&str>, has_model: bool) -> MessagesRouteInput {
         has_api_key_or_base: RouteFlag(false),
         has_user_config: RouteFlag(false),
         has_override: RouteFlag(false),
+        direct_without_model: RouteFlag(false),
+        model_optional: RouteFlag(false),
         user_model: None,
     }
 }
@@ -910,6 +912,7 @@ fn a_call_failure_keeps_its_status_and_a_context_keeps_its_own() {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     };
     let error = MessagesCallError::Call(Box::new(failure));
     assert_eq!(error.status(), 429);
@@ -923,6 +926,7 @@ fn a_call_failure_keeps_its_status_and_a_context_keeps_its_own() {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     };
     assert_eq!(MessagesCallError::Call(Box::new(stateless)).status(), 500);
     let context = Context {
@@ -959,4 +963,5 @@ fn the_step_errors_answer_their_status_and_detail() {
 
 mod edges;
 mod overrides;
+mod route_lists;
 mod standalone;

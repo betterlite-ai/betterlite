@@ -12,6 +12,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rand::SeedableRng as _;
@@ -92,7 +93,7 @@ const fn context(
 ) -> CallContext<'_> {
     CallContext {
         user_api_key_dict,
-        call_type,
+        call_type: HookCallType::Known(call_type),
     }
 }
 
@@ -245,8 +246,11 @@ fn a_text_answer_rejects_the_request(
     #[case] expected: ProxyHookError,
 ) {
     let mut data = map(request);
-    let outcome =
-        process_pre_call_response(PreCallReturn::Text("no".to_owned()), &mut data, call_type);
+    let outcome = process_pre_call_response(
+        PreCallReturn::Text("no".to_owned()),
+        &mut data,
+        HookCallType::Known(call_type),
+    );
     assert_eq!(outcome, Err(expected));
 }
 
@@ -255,7 +259,12 @@ fn a_map_answer_replaces_the_data_and_unchanged_keeps_it() {
     let mut data = map(
         r#"{"model": "gpt", "metadata": {"standard_logging_guardrail_information": [{"id": "recorded"}]}}"#,
     );
-    process_pre_call_response(PreCallReturn::Unchanged, &mut data, CallType::Completion).unwrap();
+    process_pre_call_response(
+        PreCallReturn::Unchanged,
+        &mut data,
+        HookCallType::Known(CallType::Completion),
+    )
+    .unwrap();
     assert_eq!(
         data,
         map(
@@ -266,7 +275,7 @@ fn a_map_answer_replaces_the_data_and_unchanged_keeps_it() {
     process_pre_call_response(
         PreCallReturn::Data(replacement),
         &mut data,
-        CallType::Completion,
+        HookCallType::Known(CallType::Completion),
     )
     .unwrap();
     assert_eq!(

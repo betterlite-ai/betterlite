@@ -1,0 +1,13 @@
+id: B10464
+milestone: M8 platform
+title: An optional_pre_call_checks update builds or drops the running router's prompt caching, model rate limit and affinity checks
+status: todo
+depends_on: [B10438]
+file: tasks/B10464-runtime-optional-pre-call-checks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -6,7 +6,7 @@
 
 betterlite_oracle_helper_api::helper_group! {
     "anthropic_pricing" => anthropic_pricing, "available_models" => available_models,
-    "b3516" => b3516, "b3571" => b3571, "b4080" => b4080, "b5361" => b5361, "b5365" => b5365,
+    "b10435" => b10435, "b3516" => b3516, "b3571" => b3571, "b4080" => b4080, "b5361" => b5361, "b5365" => b5365,
     "b7320" => b7320, "baseline_history" => baseline_history, "billed_tokens" => billed_tokens,
     "call_helpers" => call_helpers, "catalog_fetch_policy" => catalog_fetch_policy,
     "catalog_generalizations" => catalog_generalizations, "catalog_refresh" => catalog_refresh,

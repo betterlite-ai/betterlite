@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_db::database_refresh::native::NativePool;
 use betterlite_db::worker_heartbeat::{
     HEARTBEAT_INTERVAL_SECONDS, HeartbeatDatabase, ProxyWorkerHeartbeat,
 };
@@ -8,6 +9,8 @@ use futures_util::future::{Either, select};
 use tokio::sync::Notify;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::sleep;
+
+pub type PooledHeartbeat = NativePool;
 
 // a stopped worker deregisters so a departed pod stops counting toward the live-worker census
 pub struct HeartbeatTask {

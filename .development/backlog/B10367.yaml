@@ -1,0 +1,13 @@
+id: B10367
+milestone: R2 bug fixes
+title: The loaded config document keeps the file's key order, so startup deployment ids match LiteLLM
+status: done
+depends_on: [B10296]
+file: tasks/B10367-config-key-order.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4152

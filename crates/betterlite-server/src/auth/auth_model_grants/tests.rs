@@ -260,9 +260,8 @@ fn application(
     rule: Arc<AgentModelGrantsRule>,
     source: Arc<dyn AgentAccessSource>,
 ) -> Router {
-    routes::router(
+    routes::tests::router(
         state_with_source(config, source),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -25,7 +26,7 @@ pub(super) fn to_run(callback: StepGuardrail<'_>) -> GuardrailToRun<StepGuardrai
 }
 
 // LiteLLM hands the hooks the request data, the caller and the logging object it found there
-pub(super) const fn hook_request<'call, 'setup, T>(
+pub(super) fn hook_request<'call, 'setup, T>(
     data: &'call mut RequestData,
     setup: &'setup StepSetup<'setup, T>,
     logging_obj: Option<&'call mut GuardrailLogTarget>,
@@ -38,6 +39,7 @@ where
         data,
         user_api_key_dict: setup.user_api_key_dict,
         principal: setup.principal,
+        tool_calls: Arc::clone(setup.tool_calls),
         logging_obj,
         logging_call_type,
     }
@@ -62,7 +64,7 @@ where
     let input = InputCall {
         guardrail: Some(&run),
         request,
-        call_type,
+        call_type: HookCallType::Known(call_type),
     };
     setup.unified.run_pre_call(input).await?;
     Ok(PreCallOutcome::Data(data.clone()))
@@ -78,7 +80,8 @@ fn call_type_named(name: &str) -> Option<CallType> {
 }
 
 // LiteLLM's litellm_logging_obj.call_type, which only the post-call fallback reads
-pub(super) fn logging_call_type(data: &RequestData) -> Option<CallType> {
+#[must_use]
+pub fn logging_call_type(data: &RequestData) -> Option<CallType> {
     let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
         return None;
     };

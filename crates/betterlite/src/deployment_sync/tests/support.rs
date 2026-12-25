@@ -37,12 +37,13 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -715,9 +716,10 @@ pub(crate) fn sealed(text: &str) -> String {
 
 fn overlay_state() -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
+    let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
     OverlayState {
-        config: ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        config: Arc::new(AsyncMutex::new(config)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),
@@ -886,21 +888,29 @@ impl Harness {
     }
 
     pub(crate) async fn set_general(&self, name: &str, value: JsonValue) {
-        let mut state = self.state.lock().await;
-        let _inserted = state.config.general_settings.insert(name, value);
+        let live = self.state.lock().await.live_config();
+        let mut config = live.lock().await;
+        let _inserted = config.general_settings.insert(name, value);
+        drop(config);
     }
 
     pub(crate) async fn general(&self, name: &str) -> Option<JsonValue> {
-        self.state
-            .lock()
-            .await
-            .config
-            .general_settings
-            .get(name)
-            .cloned()
+        let state = self.state.lock().await;
+        let live = state.live_config();
+        let config = live.lock().await;
+        let value = config.general_settings.get(name).cloned();
+        drop(config);
+        drop(state);
+        value
     }
 
     pub(crate) async fn store_model_in_db(&self) -> bool {
-        self.state.lock().await.config.store_model_in_db
+        let state = self.state.lock().await;
+        let live = state.live_config();
+        let config = live.lock().await;
+        let store_model_in_db = config.store_model_in_db;
+        drop(config);
+        drop(state);
+        store_model_in_db
     }
 }

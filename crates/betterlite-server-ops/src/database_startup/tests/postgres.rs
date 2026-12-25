@@ -2,9 +2,13 @@ use std::future::Future;
 use std::time::Duration;
 
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::request_log_index_catalog::definitions::REQUEST_LOG_INDEXES;
+use betterlite_db::worker_heartbeat::HeartbeatDatabase as _;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -14,6 +18,8 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config, NoTls};
+
+use crate::database_startup::heartbeat::PooledHeartbeat;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(240);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -205,4 +211,130 @@ pub(crate) async fn table_exists(database: &SchemaDatabase, name: &str) -> bool 
 pub(crate) async fn row_count(database: &SchemaDatabase, table: &str) -> i64 {
     let target = qualified(database, table);
     scalar(database, &format!("SELECT count(*) FROM {target}"), &[]).await
+}
+
+fn native_url(raw: &str) -> SecretString {
+    let separator = if raw.contains('?') { '&' } else { '?' };
+    SecretString::from(format!("{raw}{separator}sslmode=disable"))
+}
+
+async fn create_heartbeat_table(database: &SchemaDatabase) {
+    let setup = database.pool.get().await.expect("a fixture connection");
+    setup
+        .batch_execute(
+            r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
+        )
+        .await
+        .expect("the heartbeat table is created");
+    drop(setup);
+}
+
+async fn session_backend_pid(pool: &NativePool) -> i32 {
+    let session = pool.session().await.expect("the session opens");
+    let pid: i32 = session
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("the backend pid query runs")
+        .get(0);
+    drop(session);
+    pid
+}
+
+fn heartbeat_pool(database: &SchemaDatabase) -> PooledHeartbeat {
+    let url = native_url(database.url.expose_secret());
+    NativePoolProvider
+        .build(&url, Some(&PoolTransport { max_size: Some(1) }))
+        .expect("the native pool builds")
+}
+
+async fn heartbeat_pid(heartbeat: &PooledHeartbeat, worker_id: &str, hostname: &str) -> i32 {
+    heartbeat
+        .upsert(worker_id, hostname)
+        .await
+        .expect("the heartbeat lands");
+    session_backend_pid(heartbeat).await
+}
+
+async fn heartbeat_count(database: &SchemaDatabase, statement: &str) -> i64 {
+    scalar(database, statement, &[]).await
+}
+
+#[tokio::test]
+async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
+    with_schema(|database| async move {
+        create_heartbeat_table(&database).await;
+        let heartbeat = heartbeat_pool(&database);
+        let first_pid = heartbeat_pid(&heartbeat, "worker-a", "host-a").await;
+        assert!(heartbeat.recreate_locked(None).await.unwrap());
+        let second_pid = heartbeat_pid(&heartbeat, "worker-b", "host-b").await;
+        assert_ne!(first_pid, second_pid);
+        let present = heartbeat_count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id IN ('worker-a', 'worker-b')"#,
+        )
+        .await;
+        assert_eq!(present, 2);
+        heartbeat
+            .prune(3600.0)
+            .await
+            .expect("the stale heartbeat prune runs");
+        let live = heartbeat
+            .count_live_workers(180.0)
+            .await
+            .expect("the live worker count runs");
+        assert_eq!(live, vec![Some(2_i32)]);
+        heartbeat
+            .deregister("worker-a")
+            .await
+            .expect("the worker deregisters");
+        let remaining = heartbeat_count(
+            &database,
+            r#"SELECT count(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#,
+        )
+        .await;
+        assert_eq!(remaining, 1);
+        heartbeat.close();
+    })
+    .await;
+}
+
+async fn blocked_heartbeat_times_out(database: &SchemaDatabase, heartbeat: &PooledHeartbeat) {
+    let mut blocker = database.pool.get().await.expect("a blocking connection");
+    let tx = blocker
+        .transaction()
+        .await
+        .expect("the blocking transaction");
+    tx.batch_execute(r#"LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .expect("the heartbeat table locks");
+    let outcome = timeout(
+        Duration::from_secs(10),
+        heartbeat.upsert("worker-blocked", "host-blocked"),
+    )
+    .await
+    .expect("the heartbeat times out at its deadline");
+    assert!(matches!(outcome, Err(NativePoolError::Timeout)));
+    let fresh_pid = fresh_session_pid(heartbeat).await;
+    assert!(fresh_pid > 0_i32);
+    tx.rollback()
+        .await
+        .expect("the blocking transaction rolls back");
+    drop(blocker);
+}
+
+async fn fresh_session_pid(pool: &NativePool) -> i32 {
+    timeout(Duration::from_secs(2), session_backend_pid(pool))
+        .await
+        .expect("the one-session pool answers after the blocked heartbeat times out")
+}
+
+#[tokio::test]
+async fn pooled_heartbeat_discards_a_blocked_session_before_the_next_checkout() {
+    with_schema(|database| async move {
+        create_heartbeat_table(&database).await;
+        let heartbeat = heartbeat_pool(&database);
+        blocked_heartbeat_times_out(&database, &heartbeat).await;
+        heartbeat.close();
+    })
+    .await;
 }

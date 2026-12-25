@@ -8,8 +8,9 @@ use betterlite_server_management::{
 };
 use betterlite_server_spend::cost_settings_routes::port as cost;
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 
-mod error;
+pub(super) mod error;
 
 pub(super) struct ReloadOverlay(pub(super) Arc<dyn ConfigOverlayPort>);
 
@@ -60,11 +61,15 @@ pub(super) struct CostOverlay {
 
 #[async_trait]
 impl cost::ConfigOverlayPort for CostOverlay {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, cost::ConfigOverlayPortError> {
+        self.effects.acquire_writer().await
+    }
+
     fn database_connected(&self) -> bool {
         self.effects.database_connected()
     }
-    fn store_model_in_db(&self) -> bool {
-        self.effects.store_model_in_db()
+    async fn store_model_in_db(&self) -> bool {
+        self.effects.store_model_in_db().await
     }
     fn block_unpriced(&self) -> bool {
         self.effects.block_unpriced()

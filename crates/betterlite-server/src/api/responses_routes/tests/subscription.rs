@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -25,7 +24,7 @@ use tower::ServiceExt as _;
 use super::RESPONSE;
 use super::blocked_create_body_and_stream::services;
 use crate::api::responses_routes::handler::create;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::error::ChatCallsError;
 
@@ -70,12 +69,7 @@ fn token_environment(
 }
 
 fn boot(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }
 
 async fn ask(app: Router, body: &str) -> Response {

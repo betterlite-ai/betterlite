@@ -1,5 +1,6 @@
 use std::num::IntErrorKind;
 
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::team_list_query::conditions::TeamIdSearchMatch;
 use betterlite_server_management::team_lists::params::{
     DEFAULT_PAGE, LegacyParams, MAX_PAGE_SIZE, MIN_PAGE_SIZE, UI_DEFAULT_PAGE_SIZE, UiParams,
@@ -8,7 +9,7 @@ use betterlite_server_management::team_lists::params::{
 use form_urlencoded::parse;
 use indexmap::IndexMap;
 
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue};
+use crate::tracing_routes::router::ValidationIssue;
 
 const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
 const PAGE_MINIMUM: &str = "Input should be greater than or equal to 1";
@@ -23,7 +24,9 @@ pub(super) fn decode_legacy_query(raw: Option<&str>) -> LegacyParams {
     }
 }
 
-pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationBody> {
+pub(super) fn decode_v2_query(
+    raw: Option<&str>,
+) -> Result<V2Params, DetailBody<Vec<ValidationIssue>>> {
     let values = query_values(raw);
     let mut params = V2Params {
         user_id: values.get("user_id").cloned(),
@@ -52,7 +55,7 @@ pub(super) fn decode_v2_query(raw: Option<&str>) -> Result<V2Params, ValidationB
     }
     params.status = values.get("status").cloned();
     if !issues.is_empty() {
-        return Err(ValidationBody { detail: issues });
+        return Err(DetailBody { detail: issues });
     }
     Ok(params)
 }
@@ -76,7 +79,9 @@ fn bind_search_match(
     }
 }
 
-pub(super) fn decode_ui_query(raw: Option<&str>) -> Result<UiParams, ValidationBody> {
+pub(super) fn decode_ui_query(
+    raw: Option<&str>,
+) -> Result<UiParams, DetailBody<Vec<ValidationIssue>>> {
     let values = query_values(raw);
     let mut params = UiParams {
         team_id: values.get("team_id").cloned(),
@@ -92,7 +97,7 @@ pub(super) fn decode_ui_query(raw: Option<&str>) -> Result<UiParams, ValidationB
         &mut issues,
     );
     if !issues.is_empty() {
-        return Err(ValidationBody { detail: issues });
+        return Err(DetailBody { detail: issues });
     }
     Ok(params)
 }

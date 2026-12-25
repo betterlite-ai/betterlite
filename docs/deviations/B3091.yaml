@@ -56,15 +56,6 @@ deviations:
       value broke it and stays matchable by the caller.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L644
   - what: >-
-      The paginated adapter reports no entity id for any row, so every record keys under Unassigned on the
-      entities dimension, where LiteLLM reads getattr(record, entity_id_field, None) from a Prisma row that
-      carries the entity column of the table being read.
-    why: >-
-      betterlite's DailyActivityRow (B727) declares the paginated query's columns and none of them is the
-      per-table entity column, so the conversion has no value to report. B727 owns the row type and B729 the
-      query that would select the column.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L428-L436
-  - what: >-
       Every converted page row carries a flat cost of zero, so total_flat_cost is zero on this path, where
       LiteLLM reads ptu_flat_cost off each row through _reported_flat_cost and gates it on PTU cost attribution.
     why: >-

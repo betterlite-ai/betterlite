@@ -41,18 +41,20 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::super::key::ContentKey;
 use super::super::ports::{
     BufferedReply, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden,
     StreamedReply,
 };
 use super::super::state::FileContentState;
+use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::file_read_route::routes;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
-use crate::routes::router;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
@@ -207,9 +209,9 @@ pub(crate) struct SeenPreCall {
     pub(crate) data: JsonMap,
 }
 
-// the standalone step, wrapped so the test sees the route type and data the handler handed it
+// the standalone step over the caller's key, wrapped so the test sees the route type and data the handler handed it
 pub(crate) struct RecordingPreCall {
-    inner: PreCallStep<ContentKey>,
+    inner: Admission,
     seen: Mutex<Vec<SeenPreCall>>,
     extras: Vec<(String, JsonValue)>,
 }
@@ -217,7 +219,9 @@ pub(crate) struct RecordingPreCall {
 impl RecordingPreCall {
     pub(crate) fn new(extras: Vec<(&str, JsonValue)>) -> Self {
         Self {
-            inner: PreCallStep::standalone(PreCallSettings::default()),
+            inner: Admission(Arc::new(PreCallStep::<MessagesKey>::standalone(
+                PreCallSettings::default(),
+            ))),
             seen: Mutex::new(Vec::new()),
             extras: extras
                 .into_iter()
@@ -232,10 +236,10 @@ impl RecordingPreCall {
 }
 
 #[async_trait]
-impl PreCall<ContentKey> for RecordingPreCall {
+impl PreCall<UserAPIKeyAuth> for RecordingPreCall {
     async fn pre_call(
         &self,
-        input: PreCallInput<'_, ContentKey>,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
     ) -> Result<PreCallOutput, PreCallError> {
         locked(&self.seen).push(SeenPreCall {
             route_type: input.route_type,
@@ -631,10 +635,5 @@ pub(crate) fn encoded(text: &str) -> String {
 }
 
 pub(crate) fn production_app(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }

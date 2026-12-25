@@ -10,8 +10,7 @@ use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
@@ -23,20 +22,22 @@ use tokio::sync::RwLock;
 use tokio_util::task::TaskTracker;
 
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
+use crate::routes::key_update::events::{KeyEventDispatch, configured};
 use crate::spend::runtime::SpendRuntime;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::{SharedCacheEviction, Slot};
 
 pub(crate) type KeyCache = AuthCache<DualCache<LocalMemoryOps>>;
 
-// The writer pool, the shared gateway cache and the MCP registry one regeneration reads, shared by both route spellings and the job.
+// The routed stores, the shared gateway cache and the MCP registry one regeneration reads, shared by both route spellings and the job.
 pub(crate) struct Collaborators {
     pub(crate) server: Arc<ServerState>,
-    pub(crate) database: Option<Arc<PostgresStore>>,
+    pub(crate) database: Option<RoutedStores>,
     pub(crate) cache: Option<Arc<KeyCache>>,
     pub(crate) invalidation: Option<Arc<AuthInvalidation>>,
     pub(crate) eviction: SharedCacheEviction,
     pub(crate) registry: SharedRegistry,
+    pub(in crate::routes) events: Arc<KeyEventDispatch>,
 }
 
 // The spend runtime the server drains; the rotation job and its event deliveries join its tracker when it is installed.
@@ -50,11 +51,11 @@ pub(crate) fn spend_runtime(state: &ServerState) -> Option<Arc<SpendRuntime>> {
     slot.clone()
 }
 
-// The scheduled job keeps the writer pool it already holds, so the pool is an input here.
+// The scheduled job keeps the stores it already holds, so they are an input here.
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn collaborators(
     state: &Arc<ServerState>,
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
 ) -> Collaborators {
     let composition = Slot::composed(&state.auth_key_lookup);
     let invalidation = composition
@@ -69,6 +70,7 @@ pub(crate) fn collaborators(
         },
         invalidation,
         registry: empty_registry(),
+        events: Arc::new(configured(state)),
     }
 }
 
@@ -131,21 +133,20 @@ pub(super) fn rotation_time<'run>(
 #[cfg_attr(test, mutants::skip)]
 pub(in crate::routes) fn limit_reads(
     state: &ServerState,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     tasks: &TaskTracker,
     cache: Arc<dyn OrgCache>,
 ) -> PostgresKeyLimitReads {
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let availability = Arc::new(Availability::default());
     let tracker = Arc::new(DbLookupStallTracker {
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
     });
     let projects = OrgLookup {
         store: Some(Arc::new(DatabaseOrgStore {
-            reader: store.clone(),
-            writer: store.clone(),
-            availability: Arc::clone(&availability),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: deadline,
             tracker: Arc::clone(&tracker),
             tasks: tasks.clone(),
@@ -154,15 +155,15 @@ pub(in crate::routes) fn limit_reads(
         in_memory_ttl: 0.0,
     };
     let users = Arc::new(DatabaseUserStore {
-        reader: store.clone(),
-        writer: store.clone(),
-        availability,
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
         default_deadline_seconds: deadline,
         tracker,
         tasks: tasks.clone(),
     });
     PostgresKeyLimitReads {
-        store: store.clone(),
+        store: stores.writer.as_ref().clone(),
         projects,
         users,
         now: timestamp(),

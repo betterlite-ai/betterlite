@@ -19,6 +19,9 @@ rerun_when_done() {
     sleep 120
     run_status=$(gh run view "$1" --json status -q .status 2> /dev/null)
   done
+  # a merge queue run belongs to a group the queue already dropped, and landing again queues the PR in a new group (B10366 run 51256460780 reran 117 minutes for nothing, 12-23)
+  run_event=$(gh run view "$1" --json event -q .event 2> /dev/null)
+  [[ "${run_event}" = merge_group ]] && return 0
   gh run rerun "$@" > /dev/null 2>&1
 }
 # Dispatches one task and lands it. The gate keeps the task's progress in its journal until it merges, so this flow only pauses and reruns: a run that ends with every runner at its usage limit reruns once `gate availability <id>` finds a runner left on its own ladder, and says once that it waits, since a grant moves it to another vendor (uncapped, since a rerun against a marked vendor costs seconds), a run whose agent ended without an answer waits 20 minutes and reruns up to 4 times, a run whose reviewer hit its timeout reruns after a pause that doubles from 30 minutes, six times at most, and a worker ladder that ran out on a timeout gets one more start the same way, three times at most (a slow night API, not a wrong answer; the counts live in the journal), and a stale branch gets main merged and one rerun. Any other error is a cap the architect handles. An existing branch gets main merged first; a ready branch takes its early draft PR's commit (early-pr.sh) when that commit sits on its head, gets main merged only when the two conflict or both changed Cargo.lock, merges the draft branch back otherwise, then is pushed, gets its PR with auto-merge and its done mark (a push or PR that GitHub refuses lands again after 5 minutes, three times at most), and is watched until it merges; a red CI run on the PR goes back to the worker as a fix round with its FAIL lines, eight rounds at most (stage 3, since CI is the only place that builds), while a run that only lost a runner reruns its failed jobs, twice at most; once it merged, its checkout (target included) and temp folder are removed right away, since refs/betterlite/completed keeps its head, and the flow then waits for main's run on it to log the result. Usage: [GRANT=N] bash dispatch-flow.sh <id> <run> [note], where GRANT goes to the first dispatch only; LAND_ONLY=1 skips the dispatch for a branch that is already ready. Copied over dispatch-flow.sh once PR 388 is on main, so the feeder and the respawn scripts keep their names.
@@ -357,10 +360,10 @@ case "${result}" in
     [[ ${result} =~ run\ ([0-9]+)\ failed ]] && run_id=${BASH_REMATCH[1]}
     # in a GitHub Actions outage the check jobs never start, or all pass and the run still fails, so the flow runs CI again instead of spending a fix round
     lost=$(gh run view "${run_id}" --json jobs -q '[.jobs[] | select(.name != "gate" and (.conclusion == "failure" or .conclusion == "cancelled"))] | length' 2> /dev/null)
-    # a 5xx from GitHub's API in the job that picks the parts skips every check, so it is an outage too
+    # a 5xx from GitHub's API in the job that picks the parts skips every check, so it is an outage too; so is an image registry limit or a git fetch the runner's network dropped (B10402 run 50320944358, B10381 run 50376491745, 12-18)
     if [[ "${lost}" != 0 ]]; then
       picked=$(bash "${P}/failed-log.sh" "${run_id}")
-      grep -q -E 'curl: \(22\) The requested URL returned error: 5[0-9]{2}' <<< "${picked}" && ! grep -q -E 'FAIL ' <<< "${picked}" && lost=0
+      grep -q -E 'curl: \(22\) The requested URL returned error: 5[0-9]{2}|toomanyrequests: |Docker pull failed|unable to access .https://github\.com/|fatal: early EOF' <<< "${picked}" && ! grep -q -E 'FAIL ' <<< "${picked}" && lost=0
     fi
     if [[ "${lost}" = 0 ]] && [[ "${OUTAGES:-0}" -lt 6 ]]; then
       say "CI run ${run_id} on PR #${pr} failed with no failed check, a GitHub outage; running CI again in 15 minutes"
@@ -375,8 +378,8 @@ case "${result}" in
       rerun_when_done "${run_id}" --failed
       LOSSES=$((${LOSSES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     fi
-    # a build the runner killed for memory passes on the next try about half the time until betterlite-server is split, so its jobs run once more before a fix round; drop this once the lib test build is under 12 GB
-    if [[ "${OOMS:-0}" -lt 1 ]] && grep -q '^The CI runner killed the build of ' <<< "${report}"; then
+    # a build the runner killed for memory passes on the next try about half the time until betterlite-server is split, so its jobs run twice more before a fix round (one rerun left B9093 and B10544 blocked three times on 12-21); drop this once the lib test build is under 12 GB
+    if [[ "${OOMS:-0}" -lt 2 ]] && grep -q '^The CI runner killed the build of ' <<< "${report}"; then
       say "CI run ${run_id} on PR #${pr} lost a build to the runner's memory and no check failed; running its failed jobs again"
       rerun_when_done "${run_id}" --failed
       OOMS=$((${OOMS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""

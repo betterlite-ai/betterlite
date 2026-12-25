@@ -343,7 +343,8 @@ fn bedrock_provider_unsupported_operation() {
 }
 #[test]
 fn bedrock_provider_secret_safe_failure() {
-    let mut input = call("moonshot.foo");
+    let mut input = call("invoke/moonshot.foo");
+    input.plan.aws_region_name = Some("invalid region!".to_owned());
     input.api_key = Some(SecretString::from("private-secret"));
     let err = compose(input, &Globals::default(), &catalog()).unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-secret"));

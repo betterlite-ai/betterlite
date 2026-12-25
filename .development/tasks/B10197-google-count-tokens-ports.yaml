@@ -33,6 +33,7 @@ dod:
     proof: [count-tokens-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::google_count_tokens::/) | test(/^genai::session::/)'
   commands:
     - id: count-tokens-tests
       why: the translator or the counter answers another shape, drops the original response or rewrites B8598's error mapping

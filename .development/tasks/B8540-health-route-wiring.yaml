@@ -26,10 +26,10 @@ description: >-
   B4445's `HealthResultsSource` returns the cache that the background health loop fills. That loop is B4444's `health_shared::background_loop` (proxy_server.py L4265-L4678,
   _run_background_health_check and the db-save helpers around it): it calls B4443's perform_health_check, B4444's perform_shared_health_check and B7640's
   changed-result save, and the results cache it fills is B4444's `HealthResultsCache`, its implementation of `HealthResultsSource`. HealthSlot holds that cache and hands it to B4445's routes,
-  and `start` hands the same Arc to the loop. When `use_background_health_checks` is false the loop does not run and B4445 never reads the source, so its
+  and B10448's loop, started from `start`, fills the same Arc. When `use_background_health_checks` is false the loop does not run and B4445 never reads the source, so its
   empty cache changes nothing a user sees in that mode. `HealthSlot::new` takes health_check_details, health_check_concurrency and background_health_checks for B4445 and
   health_check_interval, health_check_concurrency, use_shared_health_check and health_check_details for B4444's loop from
-  config.sections.health_check_settings (B9580). `start` reads config.sections.health_check_settings.background_health_checks (B9580) once, logs LiteLLM's background_health_check_config info line from the B9580, B307 and B4441 sections (proxy_server.py L6861-L6871), and acts on it (LiteLLM's use_background_health_checks, proxy_server.py L1523-L1524): when it is true it spawns background_loop on the server's TaskTracker (the tracker behind shared.http, B8610) and returns; when it is false or absent nothing is spawned.
+  config.sections.health_check_settings (B9580). `start` reads config.sections.health_check_settings.background_health_checks (B9580) once and logs LiteLLM's background_health_check_config info line from the B9580, B307 and B4441 sections (proxy_server.py L6861-L6871); it spawns no loop, since B10448 makes `start` spawn the one production loop and removes the lifespan's. HealthSlot builds the HealthCycleState B4445's routes take (crates/betterlite-server/src/health_status_routes/state.rs L124) with `provider` a ProviderHealth over the HealthCheckEntry build_health_check_entry returns: check_health's Healthy answer becomes ProbeResponse (remaining requests, remaining tokens and region) and its Failed answer becomes ProbeFailure (message, status code and raw request), so GET /health and B10448's loop probe through one ahealth_check port and no production path builds UnwiredProvider.
 
   services.rs implements B4447's traits over the real crates. `MockRequests` calls B5656's completion entry with exactly the
   arguments B4447's text gives (model `openai/litellm-mock-response-model`, the one user message, user `litellm:/health/services`,
@@ -53,7 +53,7 @@ description: >-
 
   Tests in `app::health::tests` and `state::health::tests`: building the routers succeeds (a duplicate path would panic), every path and alias from the
   five parts answers something other than 404, liveliness and liveness answer without a key and flip to 503 after ShutdownState::start_shutdown, and each
-  adapter forwards to the owning crate, OcrProbe included. A readiness test with a Valkey semantic cache (a fake client) asserts cache_report carries the type and B8296's index_info, and the error string when the lookup fails. start spawns the loop only when background_health_checks is true, and the loop fills the cache the /health route reads. Use the real B189 registry and fakes only where a crate needs a network or a database.
+  adapter forwards to the owning crate, OcrProbe included. A readiness test with a Valkey semantic cache (a fake client) asserts cache_report carries the type and B8296's index_info, and the error string when the lookup fails. GET /health probes through the HealthCheckEntry-backed ProviderHealth, with a mock upstream. Use the real B189 registry and fakes only where a crate needs a network or a database.
 
   HTTP oracle cases through the booted proxy, in tools/oracle/cases/health/wiring/: readiness-local-cache (config
   `litellm_settings: {cache: true, cache_params: {type: local}}`, GET /health/readiness, ignore /litellm_version and /db as
@@ -141,11 +141,11 @@ oracle_cases:
   - tools/oracle/cases/health/active-callbacks.yaml
 deviations:
   - what: GET /health and the background loop report an embedding or text completion deployment as unhealthy with B4449's probe error.
-    why: B4449's EmbeddingProbeCall and TextCompletionProbeCall have no production owner yet; LiteLLM's health check calls litellm.aembedding and atext_completion directly, and B8631's RouterEmbedder goes through the router and proxy hooks instead. This task passes `UnavailableProbe`, which implements both traits and returns B4449's HealthProbeError naming the mode.
+    why: B4449's EmbeddingProbeCall and TextCompletionProbeCall have no production owner yet; LiteLLM's health check calls litellm.aembedding and atext_completion directly, and B8631's RouterEmbedder goes through the router and proxy hooks instead. This task passes `UnavailableProbe`, which implements both traits and returns B4449's HealthProbeError naming the mode, until B10448 replaces it with real embedding and text completion probes and drops this row.
 out_of_scope:
   - "Route behavior: B4444 (/health/shared-status), B4445 (/health, /health/history, /health/latest), B4446 (/health/test_connection), B4447 (/test, /health/services) and B4448 (readiness, drain, backlog and the rest)."
   - "The health cycle, probe modes and persistence: B4443, B4440 to B4442 and B7640."
-  - "The background health loop and its db-save gating (proxy_server.py L4265-L4678): B4444. Starting it at startup when background_health_checks is true is this task (see the description)."
+  - "The background health loop and its db-save gating (proxy_server.py L4265-L4678): B4444. Starting the one production loop from `start` with the database probe, the router health writer and real embedding and text completion probes, and removing the lifespan's loop: B10448."
   - "The lifespan order that calls start_shutdown and wait_for_drain: B8374. The ShutdownState in Shared, the move of B003's handlers out of routes.rs and the HealthSlot: B10313 (B8610 swaps in the lifespan's ShutdownState). The area aggregator calls: B10082."
 pitfalls:
   - B10313 moves B003's three health handlers into the app/health.rs stub; replace them there in the same change, or the merged router panics on a duplicate /health/readiness.

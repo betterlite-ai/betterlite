@@ -1,0 +1,25 @@
+# An internal user never reads the deployment-wide counts: the route check refuses a plain key, and the handler refuses a key whose allowed_routes let it through.
+name: gateway-activity-non-admin-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: gateway-activity-seeded}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: gateway-viewer}
+      - {user_id: gateway-member}
+      - {user_id: gateway-routed-member}
+    keys:
+      - {token: sk-gateway-viewer, user_id: gateway-viewer, role: proxy_admin_viewer}
+      - {token: sk-gateway-member, user_id: gateway-member, role: internal_user}
+      - {token: sk-gateway-routed, user_id: gateway-routed-member, role: internal_user, allowed_routes: [/gateway/daily/activity]}
+    # the dashboard seed applies the pinned migrations, the only schema with LiteLLM_DailyGatewayRequests
+    dashboard: {logs: []}
+steps:
+  - request: {method: GET, path: "/gateway/daily/activity", headers: {Authorization: Bearer sk-gateway-member}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}
+  # the handler's 403 carries LiteLLM's exact detail text
+  - request: {method: GET, path: "/gateway/daily/activity", headers: {Authorization: Bearer sk-gateway-routed}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

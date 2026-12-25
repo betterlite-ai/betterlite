@@ -1,0 +1,36 @@
+name: triton-generate
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: generator
+      litellm_params: {model: triton/test, api_base: "{{upstream}}/v2/models/test/generate"}
+      model_info: {id: native-triton-generate}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: generate-text}
+  body:
+    model: generator
+    messages: [{role: user, content: Add 1 + 1}]
+    max_tokens: 7
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {text_output: Two}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  expected_difference:
+    - pointer: /choices/0/finish_reason
+      reference: stop
+      rust: stop
+      why: Buffered generate returns the default finish reason of LiteLLM's Choices.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1669
+  ignore:
+    - {pointer: /id, why: Each proxy generates its own completion ID.}
+    - {pointer: /created, why: Each proxy timestamps its reply.}
+    - {pointer: /choices/0/provider_specific_fields, why: "betterlite always writes the empty map its shared choice type carries, and the Triton transform never sets one."}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite always writes the refusal holder its shared message type carries, and the Triton transform never sets one."}

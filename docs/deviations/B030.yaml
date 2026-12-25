@@ -1,0 +1,18 @@
+task: B030
+deviations:
+  - what: No enterprise managed-files hook or managed batch store is installed. Native configured Bedrock S3 files/batches remain available. A managed multi-model upload fails HTTP 500, type internal_server_error, param None, code 500 (source message Managed files hook not found); LiteLLM-executed batch creation without ManagedBatchStore fails HTTP 400, type invalid_request_error, param None, code 400, with the source database-required message even if DATABASE_URL is set.
+    why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31). The pinned enterprise hook is absent, and native S3 support does not supply it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L470-L483
+  - what: Request-supplied aws_sts_endpoint is rejected with invalid_request_error before S3 upload or batch-create signing input is built, while trusted deployment aws_sts_endpoint remains honored.
+    why: LiteLLM preserves request AWS auth selectors when a deployment has no static credential pair, so a role-based deployment lets a request redirect the outbound STS endpoint. This is a request-selected server credential-chain destination, a security flaw betterlite rejects.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/common_utils.py#L119-L128
+  - what: S3 file content, delete and list requests reject any request-supplied optional parameter other than s3_endpoint_url (which reports the endpoint override error), naming the first unsupported key instead of silently dropping it.
+    why: The pinned LiteLLM file handlers pass empty optional parameters and ignore request optional fields, so silently dropping them hides caller mistakes. betterlite rejects unsupported fields with a naming error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L4832-L4836
+  - what: Native uploads and batch creation use deployment credentials even when the deployment relies on the default AWS credential chain. Request profiles, signing roles and static keys cannot select another identity.
+    why: A request must not gain access to other credentials on the server. The batch execution role is a job parameter and remains available.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/common_utils.py#L119-L128
+  - what: Uploads reject request endpoint overrides and invalid S3 regions before signing. Unsupported upload options produce an error naming the field.
+    why: A caller must not redirect a signed PUT or silently lose an unsupported setting.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/files/transformation.py#L526-L544
+kept_bugs: []

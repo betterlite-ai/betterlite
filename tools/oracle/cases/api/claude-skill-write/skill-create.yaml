@@ -1,0 +1,21 @@
+name: claude-skill-write-skill-create
+config: "general_settings: {master_key: oracle-skills-db-master}"
+env: {}
+upstream: []
+database:
+  seed: {users: [{user_id: alice}, {user_id: bob}], keys: [{token: sk-alice-token, user_id: alice}, {token: sk-bob-token, user_id: bob}], discovery_skills: catalog}
+request:
+  method: POST
+  path: /v1/skills?custom_llm_provider=anthropic
+  headers: {authorization: Bearer sk-alice-token}
+  body_kind: multipart
+  body:
+    parts:
+      - {name: custom_llm_provider, text: litellm_proxy}
+      - {name: display_title, text: Daily report}
+      - {name: description, text: Summary}
+      - {name: instructions, text: Read logs}
+      - {name: 'files[]', filename: daily.zip, content_type: application/zip, text: archive}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [],
+  ignore: [{pointer: /id, why: independent UUIDs}, {pointer: /created_at, why: insert times differ},
+           {pointer: /updated_at, why: update times differ}]}

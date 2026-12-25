@@ -186,7 +186,6 @@ pub(super) const fn error_status(error: &OpenAiProviderError) -> Option<u16> {
         | OpenAiProviderError::Deployment(_)
         | OpenAiProviderError::Text(_)
         | OpenAiProviderError::Reply { .. }
-        | OpenAiProviderError::FieldType { .. }
-        | OpenAiProviderError::HeaderName { .. } => None,
+        | OpenAiProviderError::FieldType { .. } => None,
     }
 }

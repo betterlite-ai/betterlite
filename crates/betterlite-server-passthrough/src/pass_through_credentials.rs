@@ -2,15 +2,32 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
-use self::vertex::{resolved_vertex_deployments, vertex_config_from};
+use self::vertex::resolved_vertex_deployments;
 
 // get_llm_provider(model, custom_llm_provider): the provider a deployment's model resolves to, none when unknown.
 pub type ProviderResolver = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
+
+// _get_deployment_provider answers None when get_llm_provider raises its BadRequestError
+#[must_use]
+pub fn catalog_provider_resolver(tables: CatalogTables) -> ProviderResolver {
+    Arc::new(move |model: &str, custom_llm_provider: Option<&str>| {
+        let request = ResolutionRequest {
+            model,
+            custom_llm_provider,
+            api_base: None,
+            api_key: None,
+        };
+        let resolved = resolve(&request, &tables.context()).ok()?;
+        Some(resolved.provider.slug().to_owned())
+    })
+}
 
 // The two Router.get_model_list fields the pass-through resolver reads.
 #[derive(Clone, serde::Deserialize)]
@@ -46,18 +63,17 @@ pub struct PassthroughEndpointRouter {
     pub deployments: Vec<PassThroughDeployment>,
     pub resolve_provider: ProviderResolver,
     pub credentials: CredentialSnapshot,
-    pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    pub secrets: LiveSecrets,
     pub vertex_by_deployment_key: BTreeMap<String, VertexPassThroughCredentials>,
     pub default_vertex_config: Option<VertexPassThroughCredentials>,
 }
 
 impl PassthroughEndpointRouter {
-    #[must_use]
-    pub fn get_credentials(
+    pub async fn get_credentials(
         &self,
         custom_llm_provider: &str,
         region_name: Option<&str>,
-    ) -> Option<SecretString> {
+    ) -> Result<Option<SecretString>, SecretLookupError> {
         if let Some(api_key) = deployment_api_key(
             &self.deployments,
             &self.resolve_provider,
@@ -65,12 +81,10 @@ impl PassthroughEndpointRouter {
             custom_llm_provider,
             region_name,
         ) {
-            return Some(api_key);
+            return Ok(Some(api_key));
         }
-        self.environment
-            .lookup(&format!("{}_API_KEY", custom_llm_provider.to_uppercase()))
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from)
+        let name = format!("{}_API_KEY", custom_llm_provider.to_uppercase());
+        self.secrets.secret_str(&name).await
     }
 
     #[must_use]
@@ -112,29 +126,9 @@ impl PassthroughEndpointRouter {
             .cloned()
     }
 
-    pub fn set_default_vertex_config(
-        &mut self,
-        config: Option<JsonObject>,
-    ) -> Result<(), CredentialError> {
-        let environment = self.environment.as_ref();
-        let record = match config {
-            None => {
-                let [vertex_project, vertex_location, credentials] = [
-                    "DEFAULT_VERTEXAI_PROJECT",
-                    "DEFAULT_VERTEXAI_LOCATION",
-                    "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
-                ]
-                .map(|name| environment.lookup(name).filter(|value| !value.is_empty()));
-                VertexPassThroughCredentials {
-                    vertex_project,
-                    vertex_location,
-                    vertex_credentials: credentials.map(Json::Text),
-                }
-            }
-            Some(provided) => vertex_config_from(provided, environment)?,
-        };
+    // ast-grep-ignore: no-one-line-functions - the task names set_default_vertex_config as LiteLLM's startup default setter
+    pub fn set_default_vertex_config(&mut self, record: VertexPassThroughCredentials) {
         self.default_vertex_config = Some(record);
-        Ok(())
     }
 
     pub fn add_vertex_credentials(
@@ -158,6 +152,8 @@ impl PassthroughEndpointRouter {
 pub enum CredentialError {
     #[error("invalid pass-through Vertex config field {field}")]
     InvalidConfig { field: String },
+    #[error(transparent)]
+    SecretLookup(#[from] SecretLookupError),
 }
 
 // LiteLLM only derives a region for AssemblyAI, from "eu" anywhere in the api_base. Every other provider reads none.
@@ -233,4 +229,4 @@ const fn json_text(value: Option<&Json>) -> Option<&str> {
 }
 
 mod tests;
-mod vertex;
+pub mod vertex;

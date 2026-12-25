@@ -1,9 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::deployment_construction::{
-    LITELLM_ENVIRONMENT_ENV_VAR, Settings as ConstructionSettings,
-};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -11,6 +8,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 
 use super::split_deployment;
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -36,10 +34,7 @@ pub(super) fn build_router(
         })
         .collect();
     let tools = build.search_tools.unwrap_or_default();
-    let construction = ConstructionSettings {
-        environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-        ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
-    };
+    let construction = RouterConstruction::read(secrets, environment);
     let parts = RouterParts {
         entries,
         settings: RouterSettings::default(),
@@ -47,7 +42,9 @@ pub(super) fn build_router(
         routing_groups: None,
         search_tools: router_entries(merge_search_tools(&tools, &[])),
         cache_responses: false,
+        environment: environment.clone(),
         construction,
+        timezones: TimeZoneDatabase::from_env(),
     };
     match ProxyRouter::build(parts) {
         Ok(router) => {

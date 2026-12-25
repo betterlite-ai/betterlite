@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::PoisonError;
 
 use axum::Router;
 use axum::routing::get;
@@ -15,10 +15,10 @@ use tokio::task::JoinSet;
 use super::support::{Harness, dual_cache, sealed};
 
 #[test]
-fn vault_reload_changes_the_deployment_lookup() {
+fn vault_reload_reaches_a_lookup_cloned_before_it() {
     let runtime = Runtime::new().unwrap();
     let harness = runtime.block_on(Harness::start(None));
-    let lookup = Arc::clone(&harness.lookup);
+    let lookup = harness.lookup.clone();
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     let mut servers = JoinSet::new();
@@ -38,12 +38,13 @@ fn vault_reload_changes_the_deployment_lookup() {
         reloads.reload_vault_config().await;
     });
     let cleared = lookup
+        .manager
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    assert!(cleared.manager.is_none());
+    assert!(cleared.is_none());
     let env = BTreeMap::from([("REMOTE".to_owned(), "fallback".to_owned())]);
-    let local = cleared
+    let local = lookup
         .get_secret_str(&env, "REMOTE", None)
         .unwrap()
         .unwrap();
@@ -70,12 +71,13 @@ async fn install_vault(harness: &Harness, servers: &mut JoinSet<()>, secret: &'s
     servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
 }
 
-fn check_managed_lookup(shared: &RwLock<SecretLookup>, expected: &str) {
-    let lookup = shared
+fn check_managed_lookup(lookup: &SecretLookup, expected: &str) {
+    let current = lookup
+        .manager
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    let manager = lookup.manager.as_ref().unwrap();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.hosted_keys.as_ref().unwrap().as_slice(), ["REMOTE"]);
     assert_eq!(manager.access_mode, SecretAccessMode::ReadAndWrite);
     let env = BTreeMap::from([("LOCAL".to_owned(), "local".to_owned())]);

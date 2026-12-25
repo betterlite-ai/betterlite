@@ -1,0 +1,25 @@
+kind: helper
+name: stream-log-assembly-interaction-legacy-status-completed-with-usage
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: create_interaction
+    result:
+      id: int_3
+      outputs:
+      - text: ok
+      status: completed
+      usage:
+        total_input_tokens: 5
+        total_output_tokens: 2
+      event_type: interaction.complete
+      delta: {}
+      index: 1
+      step: {}
+      interaction_id: discard
+      interaction:
+        id: other
+env: {}
+compare:
+  ignore: []

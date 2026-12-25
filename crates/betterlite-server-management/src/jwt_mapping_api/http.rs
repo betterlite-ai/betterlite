@@ -8,6 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
 
@@ -29,21 +30,11 @@ pub const INFO_PATH: &str = "/jwt/key/mapping/info";
 pub const NOT_FOUND_DETAIL: &str = "Not Found";
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
     kind: &'static str,
     loc: Vec<String>,
     message: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
 }
 
 struct Pagination {
@@ -92,7 +83,7 @@ fn detail(failure: JwtMappingFailure) -> Response {
 }
 
 fn validation(issues: Vec<ValidationIssue>) -> Response {
-    let body = ValidationBody { detail: issues };
+    let body = DetailBody { detail: issues };
     let mut response = Json(body).into_response();
     *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
     response

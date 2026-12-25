@@ -135,9 +135,8 @@ async fn run_request(rule: TeamBudgetRule) -> (StatusCode, String, bool) {
     }
     .load("general_settings:\n  master_key: secret-master-key\n")
     .unwrap();
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(&config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

@@ -6,8 +6,6 @@ mod regressions;
 mod transport;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -42,7 +40,7 @@ use super::{routes, target_models};
 use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_store_routes::projection::wire_text;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 
 const SEARCH: &str = "/v1/vector_stores/vs_a/search";
 const INDEX: &str = "/v1/indexes";
@@ -58,12 +56,7 @@ fn gateway(extra: &str, lookup: BTreeMap<String, String>) -> Router {
             "general_settings:\n  master_key: sk-master\n{extra}"
         ))
         .unwrap();
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 fn provider(status: &str, body: &str) -> (Router, Serving) {

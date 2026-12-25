@@ -5,6 +5,7 @@ use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
@@ -61,8 +62,9 @@ impl Backend<'_> {
         let invalidation = Slot::composed(&self.state.auth_key_lookup)
             .map(|composed| Arc::clone(&composed.invalidation))
             .ok_or(ActionError::Unavailable)?;
+        // member_actions keeps its writer store until B10363 routes the management stores
         let jwt = DatabaseJwtMappings {
-            reader: self.store.as_ref().clone(),
+            stores: RoutedStores::writer_only(Arc::clone(self.store)),
             default_deadline_seconds: self
                 .state
                 .config

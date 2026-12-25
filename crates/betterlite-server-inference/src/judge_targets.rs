@@ -1,6 +1,7 @@
 pub mod call;
 pub mod dispatcher;
 pub mod error;
+pub mod resolution;
 pub mod router;
 pub mod sdk;
 
@@ -11,24 +12,24 @@ use betterlite_models::judge_primitives::target::{JudgeTarget, JudgeVia};
 use indexmap::IndexMap;
 
 use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::dispatcher::JudgeDispatcher;
+use crate::judge_targets::dispatcher::{JudgeDispatcher, JudgeResolver};
 use crate::judge_targets::error::JudgeCallError;
 
 pub fn judge_target(
-    dispatcher: &JudgeDispatcher<'_>,
+    resolver: &JudgeResolver<'_>,
     model: &str,
     team_id: Option<&str>,
 ) -> JudgeTarget {
-    let served = dispatcher.router.map_or_else(Vec::new, |router| {
+    let served = resolver.router.map_or_else(Vec::new, |router| {
         router.resolved_litellm_models(model, team_id)
     });
     if !served.is_empty() {
         let models = served
             .into_iter()
             .map(|served_model| {
-                dispatcher
+                resolver
                     .cache
-                    .qualified(&served_model, dispatcher.context)
+                    .qualified(&served_model, resolver.context)
                     .unwrap_or(served_model)
             })
             .collect::<BTreeSet<String>>();
@@ -37,9 +38,9 @@ pub fn judge_target(
             models,
         };
     }
-    dispatcher
+    resolver
         .cache
-        .qualified(model, dispatcher.context)
+        .qualified(model, resolver.context)
         .map_or_else(
             || JudgeTarget {
                 via: JudgeVia::Nothing,
@@ -59,7 +60,7 @@ pub async fn judge_acompletion(
     team_id: Option<&str>,
     params: IndexMap<String, Json>,
 ) -> Result<Json, JudgeCallError> {
-    let via = judge_target(dispatcher, judge_model, team_id).via;
+    let via = judge_target(&dispatcher.resolver, judge_model, team_id).via;
     let fallbacks = match via {
         JudgeVia::Router => Some(Vec::new()),
         JudgeVia::Sdk | JudgeVia::Nothing => None,
@@ -82,7 +83,7 @@ async fn dispatch_judge_call(
     judge_model: &str,
 ) -> Result<Json, JudgeCallError> {
     match via {
-        JudgeVia::Router => match dispatcher.router {
+        JudgeVia::Router => match dispatcher.resolver.router {
             Some(router) => {
                 router
                     .acompletion(call)

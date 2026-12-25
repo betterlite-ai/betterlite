@@ -1,0 +1,20 @@
+name: guardrails-admin-list-config-masked
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: tools
+      guardrail_id: tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call, api_key: os.environ/GUARDRAIL_API_KEY}
+      guardrail_info: {description: Check tool calls}
+env: {ORACLE_CASE_GROUP: guardrails-admin-masked, GUARDRAIL_API_KEY: abcdefgh}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/list
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

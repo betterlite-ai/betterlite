@@ -1,13 +1,13 @@
 id: B10317
 milestone: M8 platform
 title: The v3 limiter's proxy hook, success and failure loggers and disconnect release over one stash per request
-status: todo
+status: done
 depends_on: [B3031, B3046, B3055, B8399, B2400]
 file: tasks/B10317-limiter-callbacks.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4111

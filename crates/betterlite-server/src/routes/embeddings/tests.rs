@@ -439,6 +439,37 @@ async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
     assert!(!sent.contains("mock_tool_calls"), "{sent}");
 }
 
+#[tokio::test]
+async fn router_controls_never_reach_the_embedding_provider() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let source = format!(
+        "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .expect("config");
+    let executor =
+        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let request = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"embed","input":"hello","weights":{"g":{"d":1}},"_router_weights":{"g":{"d":1}},"router_settings_override":{"weights":{}},"keep_field":"kept"}"#,
+        ))
+        .expect("request");
+    let call =
+        embedding_router(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
+    let (sent, answered) = tokio::join!(provider(listener), call);
+    let response = answered.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(sent.contains("keep_field"), "{sent}");
+    assert!(!sent.contains(r#""weights""#), "{sent}");
+    assert!(!sent.contains("_router_weights"), "{sent}");
+    assert!(!sent.contains("router_settings_override"), "{sent}");
+}
+
 #[rstest]
 #[case::mismatched_operation(CallError::Mismatched, 500, "internal_server_error")]
 #[case::transform_retry(
@@ -506,23 +537,34 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     );
 }
 
-// the embeddings route hands the startup composition to the adapter, so the configured version and the startup key reach Azure
+// the embeddings route hands the server's composition to the adapter, so the configured version and the live key reach Azure
 #[tokio::test]
-async fn azure_embedding_uses_the_startup_composition() {
+async fn azure_embedding_reads_the_key_from_the_live_environment() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let source = format!(
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\nmodel_list:\n  - {{model_name: emb, litellm_params: {{model: azure/embed-up}}, model_info: {{id: dep-1}}}}\n"
     );
-    let environment = BTreeMap::from([("AZURE_API_KEY".to_owned(), "startup-key".to_owned())]);
     let config = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: BTreeMap::new(),
     }
     .load(&source)
     .expect("config");
     let executor =
-        chat_executor(&config, &environment, StdRng::seed_from_u64(1)).expect("executor");
-    let azure = azure_runtime::Slot::new(&config);
+        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let group = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .expect("shared");
+    group
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
+    let azure = azure_runtime::Slot::new(&config, &group);
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
@@ -536,7 +578,7 @@ async fn azure_embedding_uses_the_startup_composition() {
         lowered.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-06-01 "),
         "{sent}"
     );
-    assert!(lowered.contains("api-key: startup-key"), "{sent}");
+    assert!(lowered.contains("api-key: live-key"), "{sent}");
 }
 
 struct CountingVertex {
@@ -886,5 +928,6 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
 
+mod call_hooks;
 mod regional;
 mod subscription;

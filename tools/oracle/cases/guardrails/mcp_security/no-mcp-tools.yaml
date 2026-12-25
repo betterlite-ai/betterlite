@@ -1,0 +1,13 @@
+kind: helper
+name: mcp-security-no-mcp-tools
+call:
+  b3815:
+    function: security
+    on_violation: block
+    servers:
+      - {server_id: github, name: Source, transport: http, access_groups: []}
+    tools:
+      - {type: function, function: {name: github-create_issue}}
+      - {type: function, function: {name: slack-post}}
+env: {}
+compare: {ignore: []}

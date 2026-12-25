@@ -17,7 +17,7 @@ use crate::state::shared::Shared;
 
 mod compose;
 mod error;
-mod failure_hook;
+pub mod failure_hook;
 mod master_sink;
 pub(crate) mod tests;
 

@@ -296,10 +296,14 @@ async fn port_keeps_endpoints_served_while_a_reload_resolves() {
     tasks.join_next().await.unwrap().unwrap().unwrap();
     let expected = json!([{"path": "/served"}]);
     let state = served.state.lock().await;
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get(PASS_THROUGH_ENDPOINTS),
+        config.general_settings.get(PASS_THROUGH_ENDPOINTS),
         Some(&expected)
     );
+    drop(config);
+    drop(state);
 }
 
 // A database read is pending when another task rewrites the environment: the reload resolves against the new values, and only the database's own keys join the shared map.

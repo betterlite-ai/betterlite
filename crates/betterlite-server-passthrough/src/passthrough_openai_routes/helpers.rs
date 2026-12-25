@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
@@ -6,8 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
-
+pub(crate) const ALLOWLISTS_UNREAD: &str = "The model allowlists of the key could not be read";
 pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/";
 pub(crate) const INVALID_BASE_URL: &str = "the pass-through base URL is not a valid URL";
 pub(crate) const MISSING_AUTHENTICATION: &str = "the request was not authenticated";
@@ -36,11 +37,11 @@ pub(crate) fn internal_error(message: &str) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
-pub(crate) fn openai_base_target_url(credentials: &PassthroughEndpointRouter) -> String {
-    credentials
-        .environment
-        .lookup("OPENAI_API_BASE")
+pub(crate) fn openai_base_target_url(environment: &BTreeMap<String, String>) -> String {
+    environment
+        .get("OPENAI_API_BASE")
         .filter(|value| !value.is_empty())
+        .cloned()
         .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_owned())
 }
 
@@ -88,15 +89,25 @@ pub(crate) fn header_map(pairs: &IndexMap<String, String>) -> Result<HeaderMap, 
     Ok(headers)
 }
 
-pub(crate) fn is_websocket_upgrade(request: &Request) -> bool {
-    header_matches(request, "connection", "upgrade")
+pub fn is_websocket_upgrade(request: &Request) -> bool {
+    header_has_token(request, "connection", "upgrade")
         && header_matches(request, "upgrade", "websocket")
 }
 
-fn header_matches(request: &Request, name: &'static str, expected: &str) -> bool {
-    request
-        .headers()
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+fn header_has_token(request: &Request, name: &str, expected: &str) -> bool {
+    request.headers().get_all(name).iter().any(|value| {
+        value.to_str().is_ok_and(|tokens| {
+            tokens
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(expected))
+        })
+    })
+}
+
+fn header_matches(request: &Request, name: &str, expected: &str) -> bool {
+    request.headers().get(name).is_some_and(|value| {
+        value
+            .to_str()
+            .is_ok_and(|text| text.trim().eq_ignore_ascii_case(expected))
+    })
 }

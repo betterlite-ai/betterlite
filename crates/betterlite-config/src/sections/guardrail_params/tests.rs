@@ -573,6 +573,16 @@ fn default_on_is_false_on_litellm_params(#[case] fields: &str, #[case] expected:
     assert_eq!(parsed.base.fields.default_on, expected);
 }
 
+#[rstest]
+#[case::absent("", None)]
+#[case::null(r#", "default_on": null"#, None)]
+#[case::true_kept(r#", "default_on": true"#, Some(true))]
+#[case::false_kept(r#", "default_on": false"#, Some(false))]
+fn raw_default_on_keeps_what_the_entry_wrote(#[case] fields: &str, #[case] raw: Option<bool>) {
+    let parsed = params(&format!("{{{ENTRY}{fields}}}")).unwrap();
+    assert_eq!(parsed.raw_default_on, raw);
+}
+
 #[test]
 fn default_on_stays_unset_on_the_base_type() {
     let parsed = base("{}").unwrap();

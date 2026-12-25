@@ -1,0 +1,90 @@
+id: B10603
+title: Server start fills the guardrail decisions slot with the router's and the SDK's decisions calls
+description: >-
+  B10601 builds the decision model guardrail over a DecisionsSlot (betterlite-server-guardrails
+  guardrail_dispatch/decisions.rs) that ClassPorts creates empty, and the kind asks the slot on each call. Nothing fills
+  it, so every decisions call answers GuardDecisionsError::Unfilled and the guardrail falls to its
+  unreachable_fallback. LiteLLM's class asks the proxy's llm_router on each call: when judge_target finds the decision
+  model on the router it calls `router.adecisions(model, input, questions, num_retries=0, fallbacks=[], timeout)`,
+  otherwise `litellm.adecisions(model, input, questions, num_retries=0, timeout)` (decision_model.py L144-L161,
+  judge_target in llm_judge.py L93-L109). This task writes that GuardDecisions in betterlite-server and sets it into the
+  slot at server start, before the listener.
+
+
+  Where. Module app::guardrails::policy_tools::decisions (crates/betterlite-server/src/app/guardrails/policy_tools/decisions.rs
+  and decisions/), declared in policy_tools.rs. B8790's `policy_tools::start(state)` calls `decisions::start(state)`
+  once, after it fills the completion slot.
+
+
+  `RouterGuardDecisions` implements B10601's GuardDecisions. It holds the RouterCalls from B8631's
+  `router_calls(state)`, built once in start, and through them B10602's `RouterCalls.decisions` client.
+
+  - judge_target(model) answers betterlite-server-inference's `judge_target(&JudgeResolver { router, cache, context },
+    model, None).via`, the decision model passing no team id. Use the JudgeRouter over `state.shared.router`'s
+    current router and the ProviderCache and ResolutionContext that B8790's completion.rs builds for the judge's
+    judge_target; if B8790 kept them private, make them pub(crate) there and add no second resolver. With no router
+    loaded the resolver's router is None, so a provider-qualified model answers Sdk and anything else Nothing, as
+    LiteLLM's judge_target(None, model) does.
+
+  - decide(call) for Route::Router sends one `RouterCalls.generic.dispatch_generic_call_type("adecisions", request)`
+    with model, input, questions (the call's DecisionQuestion list as JSON), num_retries from the call (0), fallbacks
+    [] and timeout when set, and reads the JSON outcome with B10602's `openai_decision` into DecisionsOutput::OpenAi.
+    For Route::Sdk it calls `RouterCalls.decisions.adecisions(args, None)` with DecisionsArgs { model, input, questions,
+    timeout, kwargs holding num_retries 0 }. A GenericError, a DecisionsEntryError or an unreadable outcome becomes
+    GuardDecisionsError::Upstream with that error as its source.
+
+  When router_calls fails at start, log it at error and leave the slot empty: the guardrail then answers through its
+  unreachable_fallback, as a decision model whose calls fail does, and the server still starts. start sets the slot
+  once.
+
+
+  Tests in policy_tools/decisions/tests.rs, names starting with `decisions_`, over a ServerState whose config holds a
+  deployment `decider` on `openai/jev-oracle` with api_base a betterlite_http_fixture mock and api_key oracle-key:
+  start fills `state.shared.guardrails.classes.decisions()`; judge_target answers Router for decider, Sdk for
+  openai/jev-oracle and Nothing for an unknown name; a Router call reaches the mock once with the deployment's model and
+  key and its answer reads back as OpenAi; a 500 from the mock answers Upstream after exactly one upstream request; a
+  Sdk call with OPENAI_API_BASE and OPENAI_API_KEY in the server environment pointing at the mock reaches it without
+  the router; a decision_model guardrail the classes hold blocks a flagged request end to end through the filled slot.
+  B108's decision cases (decision-block, decision-pass, decision-fail-closed, decision-fail-open) are the booted-proxy
+  proof, so this task adds no oracle case.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/guardrails/policy_tools.rs
+    - crates/betterlite-server/src/app/guardrails/policy_tools/decisions.rs
+    - crates/betterlite-server/src/app/guardrails/policy_tools/decisions/**
+    - crates/betterlite-server/src/app/guardrails/policy_tools/completion.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/decision_model.py#L144-L161
+    why: The router branch with num_retries 0 and no fallbacks, and the SDK branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L93-L109
+    why: judge_target picks the branch, with no team id for this guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L21-L27
+    why: The router is read on each call, None when the proxy has none.
+dod:
+  - text: Server start fills the decisions slot once, and leaves it empty with an error log when the router calls cannot be built.
+    proof: [decisions-tests]
+  - text: A decisions call for a model the router serves goes through the router's adecisions once with no fallbacks, and any other goes through the SDK client.
+    proof: [decisions-tests]
+  - text: A held decision_model guardrail blocks a flagged request through the filled slot.
+    proof: [decisions-tests]
+checks:
+  optional: []
+  commands:
+    - id: decisions-tests
+      why: the slot stays empty, judge_target picks the wrong branch, or a router call retries or falls back
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_tools::decisions::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The slot, its trait and the held kind: B10601. The router's adecisions executor and the SDK client: B10602."
+  - "The completion and embedder slots, the judge resolver and policy_tools::start itself: B8790."
+  - "Booted-proxy cases for the decision model: B108."
+pitfalls:
+  - "LiteLLM passes no team_id to judge_target here, unlike the judge guardrail; a team-only model name answers Sdk or Nothing for this guardrail."
+  - "The router branch must keep num_retries 0 and an empty fallbacks list, or one 500 turns into several upstream calls and B108's fail-closed case sees more requests than LiteLLM sends."
+  - "The slot is a OnceCell; set it exactly once, after the completion slot, and never per request."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

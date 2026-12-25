@@ -1,3 +1,5 @@
+use std::future::{Future, ready};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::cooldown_state::filter::HealthInputs;
@@ -9,6 +11,8 @@ use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::routing_groups::group::RoutingGroup;
+use crate::routing_plugins::RoutingPlugin;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -16,7 +20,12 @@ use crate::routing_groups::group::RoutingGroup;
 pub struct Cancelled;
 
 // Router.default_cooldown_time, which get_min_cooldown reports when no deployment of the model is cooling down
-const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+
+pub type CoolingDeploymentsFuture<'read> =
+    Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
+
+pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -32,10 +41,19 @@ pub trait RouteServices: Send + Sync {
         vec![]
     }
 
+    // _async_get_cooldown_deployments: the cooling deployments among the candidates, awaited before the filter
+    #[must_use]
+    fn cooling_deployments<'read>(
+        &'read self,
+        _model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(Vec::<String>::new()))
+    }
+
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
     #[must_use]
-    fn health_inputs(&self) -> HealthInputs {
-        HealthInputs::NONE
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        Box::pin(ready(HealthInputs::NONE))
     }
 
     // async_callback_filter_deployments: each callback replaces the pool, and its failure stops the route
@@ -76,10 +94,25 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
+    // _pre_call_checks' RPM CHECK reads: the local counter and the group's usage window for a deployment id, or that the routing strategy skips the check
+    #[must_use]
+    fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 0,
+        })
+    }
+
     // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates
     #[must_use]
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         None
+    }
+
+    // Router.routing_plugins, which _filter_by_routing_plugin_candidates skips the pool for when empty
+    #[must_use]
+    fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
+        vec![]
     }
 
     // Router.scheduler, absent on a router that never queues a priority request

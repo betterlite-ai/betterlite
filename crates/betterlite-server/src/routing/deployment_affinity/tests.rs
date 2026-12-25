@@ -202,7 +202,7 @@ fn a_marker_stamping_router_registers_the_check() {
 // plugins replace the pin machinery, so a plugin-carrying router registers nothing
 #[test]
 fn a_plugin_carrying_router_registers_nothing() {
-    let source = "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        deployment_affinity: true\n        plugins:\n          - name: p\n";
+    let source = "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        deployment_affinity: true\n        plugins: [policy.plugins.budget]\n";
     assert!(from_config(&config(source)).is_none());
 }
 

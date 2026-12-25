@@ -41,7 +41,6 @@ pub(super) fn prepare(operation: &EmbeddingOperation) -> Result<PreparedRequest,
         stream: false,
         body: bytes,
         client_model: operation.request.model.clone(),
-        extra_headers: None,
     };
     Ok(PreparedRequest::Subscription(prepared))
 }

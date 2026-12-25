@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::io;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -51,7 +50,7 @@ use super::objects::{
 };
 use super::routes;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router as full_router;
+use crate::routes::tests::router as full_router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 

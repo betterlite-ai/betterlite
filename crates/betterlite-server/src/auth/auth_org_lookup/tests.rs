@@ -136,9 +136,8 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 }
 
 fn application(config: &Config, rule: Arc<OrgRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -10,7 +11,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::key_policy_fields::AliasRule;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::encryption_scan::DbCipher;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -33,7 +34,9 @@ use betterlite_server_management::key_regenerate::grants::{
 };
 use betterlite_server_management::key_regenerate::ports::{DatabaseDeps, EarlyDeps};
 use betterlite_server_management::key_regenerate::postgres::PostgresKeyRows;
-use betterlite_server_management::key_rotation_write::effects::SupervisedRotationEvents;
+use betterlite_server_management::key_rotation_write::effects::{
+    RotatedDelivery, SupervisedRotationEvents,
+};
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
 use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use jiff::tz::TimeZoneDatabase;
@@ -41,7 +44,6 @@ use secrecy::ExposeSecret;
 use tokio_util::task::TaskTracker;
 
 use super::errors::plain_exception;
-use super::events::RotatedSink;
 use super::master::RotatingMaster;
 use super::wiring::{
     Collaborators, KeyCache, limit_reads, rotation_settings, rotation_time, stored_cipher,
@@ -84,7 +86,6 @@ struct Runtime<'deps> {
     events: SupervisedRotationEvents<'deps>,
     reads: PostgresKeyLimitReads,
 }
-
 // One regeneration as regenerate_key_fn runs it, with every production collaborator behind the flow's ports.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn regenerate(
@@ -96,9 +97,10 @@ pub(super) async fn regenerate(
         CreateCaller::from_auth(call.auth).map_err(|error| plain_exception(&error.to_string()))?;
     let cipher = Arc::new(stored_cipher(state));
     let master = RotatingMaster {
-        store: collabs.database.as_deref(),
+        stores: collabs.database.as_ref(),
         cipher: &cipher,
         environment: &state.shared.environment,
+        secrets: &state.shared.secrets,
         tasks: call.tasks,
     };
     let master_key = state
@@ -114,16 +116,16 @@ pub(super) async fn regenerate(
         master_key,
         has_database: collabs.database.is_some(),
     };
-    let Some(store) = collabs.database.as_deref() else {
+    let Some(stores) = collabs.database.as_ref() else {
         return regenerate_key::<NoResourceGrants>(&early, None, call.key, call.data).await;
     };
-    with_database(collabs, store, &early, &cipher, call).await
+    with_database(collabs, stores, &early, &cipher, call).await
 }
 
 #[cfg_attr(test, mutants::skip)]
 async fn with_database(
     collabs: &Collaborators,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     early: &EarlyDeps<'_>,
     cipher: &Arc<DbCipher>,
     call: Call<'_>,
@@ -139,13 +141,13 @@ async fn with_database(
             "the shared gateway cache could not be built",
         ));
     };
-    let availability = Availability::default();
-    let prisma = prisma_client(store, &availability);
+    let prisma = stores.client();
+    let store = stores.writer.as_ref();
     let rows = PostgresKeyRows { store };
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let teams = team_lookup(store, deadline, call.tasks.clone());
+    let teams = team_lookup(&stores.writer, deadline, call.tasks.clone());
     let parts = row_parts(state, invalidation, store, call.auth, prisma);
-    let runtime = row_runtime(state, store, call.tasks, cache, prisma);
+    let runtime = row_runtime(collabs, stores, call.tasks, cache, prisma);
     let effects = row_effects(&parts, &runtime, cipher);
     let randomness = SystemRandom;
     let settings = rotation_settings(state, &randomness);
@@ -169,18 +171,6 @@ async fn with_database(
 }
 
 #[cfg_attr(test, mutants::skip)]
-const fn prisma_client<'deps>(
-    store: &'deps PostgresStore,
-    availability: &'deps Availability,
-) -> PrismaClient<'deps> {
-    PrismaClient {
-        writer: store,
-        reader: store,
-        availability,
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
 fn row_parts<'deps>(
     state: &'deps ServerState,
     invalidation: &'deps AuthInvalidation,
@@ -197,7 +187,7 @@ fn row_parts<'deps>(
         None,
         stored_cipher(state),
     );
-    let deployments = DeploymentSet::from_config(&state.config)
+    let deployments = router_weights::deployments(state)
         .inspect_err(|error| {
             tracing::warn!(%error, "the configured deployments could not be indexed for key regeneration");
         })
@@ -217,21 +207,24 @@ fn row_parts<'deps>(
 
 #[cfg_attr(test, mutants::skip)]
 fn row_runtime<'deps>(
-    state: &'deps ServerState,
-    store: &'deps PostgresStore,
+    collabs: &'deps Collaborators,
+    stores: &'deps RoutedStores,
     tasks: &'deps TaskTracker,
     cache: &'deps Arc<KeyCache>,
     prisma: PrismaClient<'deps>,
 ) -> Runtime<'deps> {
+    let state = collabs.server.as_ref();
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let tracker = Arc::new(DbLookupStallTracker {
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
     });
+    let dispatch = Arc::clone(&collabs.events);
+    let rotated_events: Arc<dyn RotatedDelivery> = dispatch;
     Runtime {
         hooks: KeyHooks::default(),
         jwt: DatabaseJwtMappings {
-            reader: store.clone(),
+            stores: stores.clone(),
             default_deadline_seconds: deadline,
             tracker,
             tasks: tasks.clone(),
@@ -243,11 +236,11 @@ fn row_runtime<'deps>(
         },
         events: SupervisedRotationEvents {
             tasks,
-            delivery: Arc::new(RotatedSink),
+            delivery: rotated_events,
         },
         reads: limit_reads(
             state,
-            store,
+            stores,
             tasks,
             Arc::new(GatewayOrgCache {
                 cache: Arc::clone(cache),

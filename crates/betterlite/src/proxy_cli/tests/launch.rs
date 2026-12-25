@@ -6,9 +6,12 @@ use std::sync::{Arc, Mutex};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use crate::proxy_cli::deps::CliParts;
+use crate::lifespan::ports::{ProxyServe, RealProxyServe};
+use crate::proxy_cli::deps::{CliParts, production_parts};
 
-use super::doubles::{Recorder, RecordingBackends, RecordingMetrics, RecordingProber};
+use super::doubles::{
+    Recorder, RecordingBackends, RecordingKms, RecordingMetrics, RecordingProber,
+};
 use super::support::{empty_parts, positions, run, serving_parts};
 
 const FALLBACK_LOW: u16 = 1_024;
@@ -194,6 +197,44 @@ fn a_configured_metrics_port_needs_the_metrics_part() {
     );
     assert_eq!(outcome.code, ExitCode::from(1));
     assert!(outcome.stderr.contains("the Prometheus metrics server"));
+}
+
+#[test]
+fn config_resolves_references_after_environment_decryption() {
+    let recorder = Recorder::default();
+    let mut parts = serving_parts(&recorder);
+    parts.kms = Some(Arc::new(RecordingKms {
+        decrypted: BTreeMap::from([("DECRYPTED_KEY".to_owned(), "test-master".to_owned())]),
+        recorder: recorder.clone(),
+    }));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    fs::write(
+        &path,
+        "general_settings:\n  master_key: os.environ/DECRYPTED_KEY\n",
+    )
+    .unwrap();
+    let outcome = run(
+        &["--config", path.to_str().unwrap(), "--skip_server_startup"],
+        &[("USE_AWS_KMS", "True")],
+        &parts,
+    );
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.stderr);
+    assert!(positions(&recorder.entries(), "kms ").is_some());
+}
+
+#[test]
+fn config_errors_already_logged_do_not_print_the_raw_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("broken.yaml");
+    fs::write(
+        &path,
+        "general_settings:\n  master_key: secret\n  broken: [\n",
+    )
+    .unwrap();
+    let outcome = run(&["--config", path.to_str().unwrap()], &[], &empty_parts());
+    assert_eq!(outcome.code, ExitCode::FAILURE);
+    assert!(outcome.stderr.is_empty());
 }
 
 #[test]
@@ -408,4 +449,17 @@ fn serving_needs_the_lifecycle_parts() {
             .stderr
             .contains("the proxy startup, shutdown or serve part")
     );
+}
+
+#[test]
+fn production_parts_hold_the_lifespan_steps_and_the_given_serve() {
+    let serve: Arc<dyn ProxyServe> = Arc::new(RealProxyServe);
+    let parts = production_parts(Arc::clone(&serve));
+    assert!(Arc::ptr_eq(parts.serve.as_ref().unwrap(), &serve));
+    assert!(parts.startup.is_some());
+    assert!(parts.shutdown.is_some());
+    assert!(parts.tokens.is_some());
+    assert!(parts.collector_handler.is_some());
+    assert!(parts.lifespan.is_none());
+    assert!(parts.database.is_none());
 }

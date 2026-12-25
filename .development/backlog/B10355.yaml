@@ -2,7 +2,7 @@ id: B10355
 milestone: M8 platform
 title: Failed /v1/messages calls log their failure on the request's state, and the failure hook gets that state
 status: todo
-depends_on: [B10352, B10353, B10344, B8804]
+depends_on: [B10352, B10353, B10344, B8804, B10348]
 file: tasks/B10355-messages-failure-logging.yaml
 covers: []
 parent: B8666

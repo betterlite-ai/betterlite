@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::agent_identity::error::AgentIdentityError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 // LiteLLM's HTTPException detail: a plain message, or the object a few checks answer with
@@ -10,11 +11,6 @@ use serde::Serialize;
 pub(crate) enum Detail {
     Text(String),
     Object { error: String },
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 #[derive(Debug)]

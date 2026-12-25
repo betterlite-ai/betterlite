@@ -1,13 +1,17 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::{Instant, timeout};
+use tokio_util::task::TaskTracker;
 
-use super::support::{FakeFailure, FakeSink, Reply, capture_logs, health_harness};
-use crate::db_lifecycle::health::{HEALTH_CHECK_BUDGET, HealthCheck as _};
+use super::support::{FakeFailure, FakeReporter, FakeSink, Reply, capture_logs, health_harness};
+use crate::db_lifecycle::health::{
+    HEALTH_CHECK_BUDGET, HealthCheck as _, HealthChecker, HealthTarget,
+};
+use crate::db_lifecycle::{DatabaseFailure, LifecycleDatabase, LifecycleFuture};
 
 fn warns_about_backoff(lines: &[String], attempt: &str) -> bool {
     let needle = format!("Backing off... this was attempt {attempt}");
@@ -48,6 +52,100 @@ async fn probe_failure_retries_three_times_and_reports_each_try() {
     assert_eq!(warnings, 3, "{lines:?}");
     assert!(warns_about_backoff(&lines, "#1"));
     assert!(warns_about_backoff(&lines, "#2"));
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the connection dropped")]
+struct SourcedFailure {
+    #[source]
+    cause: ProbeCause,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the pool timed out")]
+struct ProbeCause;
+
+impl DatabaseFailure for SourcedFailure {}
+
+#[derive(Default)]
+struct ProbeScript {
+    calls: AtomicU32,
+}
+
+struct SourcedTarget {
+    script: Arc<ProbeScript>,
+}
+
+impl HealthTarget for SourcedTarget {
+    type Error = SourcedFailure;
+
+    fn generation(&self) -> u64 {
+        0
+    }
+
+    fn probe(&self) -> LifecycleFuture<'_, Result<(), SourcedFailure>> {
+        let attempt = self.script.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if attempt == 0 {
+                Err(SourcedFailure { cause: ProbeCause })
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn wait_for_replacement(&self, _settle: Duration) -> LifecycleFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct SourcedDatabase {
+    script: Arc<ProbeScript>,
+}
+
+impl LifecycleDatabase for SourcedDatabase {
+    type Error = SourcedFailure;
+    type Target = SourcedTarget;
+
+    fn probe_target(&self) -> SourcedTarget {
+        SourcedTarget {
+            script: Arc::clone(&self.script),
+        }
+    }
+
+    fn writer_is_read_only(&self) -> LifecycleFuture<'_, Result<bool, SourcedFailure>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn writer_unavailable(&self) -> bool {
+        false
+    }
+
+    fn spend_logs_row_count(&self) -> LifecycleFuture<'_, Result<Option<i64>, SourcedFailure>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn health_check_failure_carries_the_litellm_traceback_heading() {
+    let reporter = Arc::new(FakeReporter::default());
+    let checker = HealthChecker {
+        database: SourcedDatabase {
+            script: Arc::new(ProbeScript::default()),
+        },
+        reporter: Arc::<FakeReporter>::clone(&reporter),
+        tasks: TaskTracker::new(),
+    };
+    checker.run_health_check().await.unwrap();
+    checker.tasks.close();
+    checker.tasks.wait().await;
+    let failures = reporter.failures();
+    assert_eq!(failures.len(), 1);
+    let expected = concat!(
+        "LiteLLM Prisma Client Exception health_check(): the connection dropped",
+        "\nCaused by: the pool timed out"
+    );
+    assert_eq!(failures[0].traceback.as_str(), expected);
 }
 
 #[tokio::test(start_paused = true)]

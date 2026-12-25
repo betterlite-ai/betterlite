@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::{
     ApplySurface, HookSurface, PostCallSurface, UserApiKey,
 };
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
@@ -103,6 +105,7 @@ pub(crate) struct FakeGuardrail {
     pub(crate) name: String,
     pub(crate) base: Arc<GuardrailBase>,
     pub(crate) flags: BTreeSet<FakeFlag>,
+    pub(crate) seen: Mutex<Vec<GuardrailApiInputs>>,
 }
 
 impl FakeGuardrail {
@@ -135,6 +138,7 @@ impl FakeGuardrail {
             name: name.to_owned(),
             base: Arc::new(GuardrailBase::new(settings, true).unwrap()),
             flags,
+            seen: Mutex::new(Vec::new()),
         }
     }
 
@@ -192,6 +196,10 @@ impl PipelineGuardrail for FakeGuardrail {
         _input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> HookFuture<'_, Result<GuardrailApiInputs, GuardrailFailure>> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(inputs.clone());
         Box::pin(ready(Ok(inputs)))
     }
 }
@@ -333,7 +341,7 @@ fn answer_post(
 pub(crate) struct RecordedUnifiedPre {
     pub(crate) guardrail: Option<String>,
     pub(crate) skip_flags: Option<GuardrailSkipFlags>,
-    pub(crate) call_type: CallType,
+    pub(crate) call_type: HookCallType,
     pub(crate) logging: bool,
     pub(crate) data: RequestData,
 }
@@ -517,6 +525,7 @@ pub(crate) struct Harness {
     pub(crate) unified: Arc<FakeUnifiedHooks>,
     pub(crate) own: Arc<FakeOwnHooks>,
     pub(crate) caller: Principal,
+    pub(crate) tool_calls: Arc<DualLocalCache>,
     pub(crate) api_key: UserApiKey,
     pub(crate) token: PreCallToken,
     pub(crate) call_type: String,
@@ -536,6 +545,7 @@ impl Harness {
                 r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
             )
             .unwrap(),
+            tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
             api_key: UserApiKey::from([("user_id".to_owned(), text("u"))]),
             token: PreCallToken("tok".to_owned()),
             call_type: "completion".to_owned(),
@@ -551,6 +561,7 @@ impl Harness {
         StepSetup {
             mode,
             principal: &self.caller,
+            tool_calls: &self.tool_calls,
             user_api_key_dict: &self.api_key,
             call_type: &self.call_type,
             raw_request_snapshot,
@@ -603,6 +614,7 @@ pub(crate) async fn execute(
             mode,
             data,
             user_api_key_dict: &harness.caller,
+            tool_calls: &harness.tool_calls,
             call_type: &harness.call_type,
             policy_name: "policy",
             raw_request_snapshot: snapshot,

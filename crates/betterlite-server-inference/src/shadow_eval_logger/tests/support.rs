@@ -80,6 +80,7 @@ pub(super) fn success_call(call_details: IndexMap<String, Json>, response: Json)
         call_details,
         response,
         message_logging_redacted: false,
+        upstream: None,
     }
 }
 

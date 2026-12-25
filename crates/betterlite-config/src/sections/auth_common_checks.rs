@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 mod tests;
 
@@ -63,6 +64,18 @@ impl Section for Raw {
             apply_user_budget_to_team_keys: team_user,
         })
     }
+}
+
+// a stored litellm_settings row holds the bool or os.environ/ reference the config file does
+pub fn parse_block_unpriced<L>(value: &JsonValue, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let parsed = RawFlag::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+        path: PRICING_PATH.to_owned(),
+        value: false,
+    })?;
+    resolve_flag(Some(parsed), PRICING_PATH, lookup)
 }
 
 // an absent key and an empty environment value both mean the field's pinned false default

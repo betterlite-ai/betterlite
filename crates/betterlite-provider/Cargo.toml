@@ -58,6 +58,7 @@ serde_path_to_error = "0.1.20"
 serde_repr = "0.1.21"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
@@ -68,6 +69,7 @@ zeroize = "1.9.1"
 
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 google-cloud-speech-v2 = "=1.15.0"
 mutants = "0.0.4"

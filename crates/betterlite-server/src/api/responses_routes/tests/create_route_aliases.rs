@@ -1,7 +1,8 @@
-use super::provider_exchange;
+use super::{master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::{router, state_for};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -19,12 +20,7 @@ use betterlite_http_fixture::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
-use std::{
-    collections::BTreeMap,
-    net::SocketAddr,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 #[rstest]
 #[case::versioned("/v1/responses")]
@@ -44,17 +40,46 @@ async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     assert_chat_exchange(app, streaming).await;
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(captured.body.contains("hello"));
     assert!(!captured.body.contains("_skip_responses_api_bridge"));
+}
+
+#[tokio::test]
+async fn bridge_shares_the_tool_calls_cache() {
+    let completion = r#"{"id":"chat_tool","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            completion,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let state = state_for(&config);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(master_view(&state).get("call_1").is_some());
+    upstream.finish().unwrap();
 }
 
 #[rstest]
@@ -68,12 +93,7 @@ async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n"
     ).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -132,12 +152,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: {allowed}\n"
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -213,6 +228,11 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
     )).unwrap();
     let server = state_for(&config);
+    let tool_calls = caller_tool_calls(
+        &server.shared.tool_calls,
+        server.config.general_settings.master_key.is_some(),
+        None,
+    );
     let deployment = server.executor.deployments.first().unwrap().clone();
     let chat = ChatCalls::new(&server.config, Arc::clone(&server.executor), &server)
         .map(Arc::new)
@@ -222,6 +242,8 @@ fn continuation_for(address: SocketAddr) -> Continuation {
             server,
             deployment,
             chat,
+            tool_calls,
+            bridged: Arc::default(),
         },
         call_id: String::from("recursive-a"),
     }

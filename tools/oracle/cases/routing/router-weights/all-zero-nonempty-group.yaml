@@ -1,0 +1,8 @@
+kind: probe
+name: router-weights-all-zero-nonempty-group
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      router_weights:
+        settings: '{"weights":{"g":{"a":0,"b":0}}}'

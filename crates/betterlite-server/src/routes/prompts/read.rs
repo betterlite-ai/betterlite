@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "B8672 mounts the prompt read routes")
-)]
-
 mod access;
 mod error;
 mod rows;

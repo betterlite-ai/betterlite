@@ -78,6 +78,14 @@ scope:
     - crates/betterlite-server/src/proxy_logging/startup.rs
     - crates/betterlite-server/src/proxy_logging/tests.rs
     - crates/betterlite-server/src/proxy_logging/tests/testing.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/lifecycle.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support_guardrails.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/router_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/scripts.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/budget_hook.rs
+    - crates/betterlite-server/src/proxy_logging/state/getters.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1371
@@ -104,7 +112,7 @@ checks:
   commands:
     - id: builtin-tests
       why: a PROXY_HOOKS name is missing or out of order, an entry builds a fresh object per call, or a hook rejects unlike LiteLLM
-      run: grep -q 'install_builtin_hooks' crates/betterlite-server/src/proxy_logging/state.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::builtin::/) | test(/^proxy_logging::tests::/)'
+      run: grep -rq 'install_builtin_hooks' crates/betterlite-server/src/proxy_logging/state.rs crates/betterlite-server/src/proxy_logging/state/ && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::builtin::/) | test(/^proxy_logging::tests::/)'
 oracle_cases: []
 deviations:
   - what: With a database, the callback list has no AutoRouterBaselineCache until B342 lands.

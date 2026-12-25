@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use super::estimate::{InputOutputTokens, input_and_output_tokens};
-use super::support::{FixedTranslation, chat_reply, estimate, no_translation, request};
+use super::support::{FixedTranslation, chat_reply, estimate, no_translation, request, test_auth};
 
 fn output_of(body: &str, call_type: Option<&str>, configured: Option<i64>) -> i64 {
+    let auth = test_auth();
     let data = request(body);
     input_and_output_tokens(
         &no_translation(),
-        &estimate(&data, call_type, Some(400), configured),
+        &estimate(&auth, &data, call_type, Some(400), configured),
     )
     .output_tokens
 }
@@ -62,12 +63,13 @@ fn candidates_multiply_the_output_floor() {
 
 #[test]
 fn candidates_do_not_multiply_the_input_tokens() {
+    let auth = test_auth();
     let data =
         request(r#"{"messages":[{"role":"user","content":"abcdefgh"}],"max_tokens":1,"n":3}"#);
     assert_eq!(
         input_and_output_tokens(
             &no_translation(),
-            &estimate(&data, Some("completion"), None, None)
+            &estimate(&auth, &data, Some("completion"), None, None)
         ),
         InputOutputTokens {
             input_tokens: 2,
@@ -78,6 +80,7 @@ fn candidates_do_not_multiply_the_input_tokens() {
 
 #[test]
 fn a_google_candidate_count_multiplies_the_output() {
+    let auth = test_auth();
     let data = request(r#"{"contents":[],"config":{"maxOutputTokens":10,"candidateCount":2}}"#);
     let translation = FixedTranslation {
         reply: Some(chat_reply(r#"[{"role":"user","content":"abcd"}]"#)),
@@ -85,7 +88,7 @@ fn a_google_candidate_count_multiplies_the_output() {
     assert_eq!(
         input_and_output_tokens(
             &translation,
-            &estimate(&data, Some("generate_content"), None, None)
+            &estimate(&auth, &data, Some("generate_content"), None, None)
         ),
         InputOutputTokens {
             input_tokens: 1,

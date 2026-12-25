@@ -7,6 +7,7 @@ use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_guardrail_policy::GuardrailPolicySettings;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::registry::PolicyRegistry;
 
@@ -51,7 +52,7 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
             self.logging.as_ref(),
             &record,
             Some(passed),
-            CallType::CallMcpTool,
+            HookCallType::Known(CallType::CallMcpTool),
             EndpointType::Generic,
         )
         .await?;
@@ -70,7 +71,7 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
             self.logging.as_ref(),
             data,
             &hook_key(key)?,
-            CallType::CallMcpTool,
+            HookCallType::Known(CallType::CallMcpTool),
         )
         .await
     }

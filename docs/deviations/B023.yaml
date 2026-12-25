@@ -1,0 +1,6 @@
+task: B023
+deviations:
+  - what: The router weights parser rejects bodies larger than 1048576 bytes before decoding.
+    why: The gateway bounds outside input before allocating the decoded settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_weights.py#L67-L129
+kept_bugs: []

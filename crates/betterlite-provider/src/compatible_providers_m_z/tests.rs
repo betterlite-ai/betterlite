@@ -14,10 +14,12 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
     let catalog = Arc::new(ModelCatalog::default());
@@ -34,10 +36,23 @@ fn deployment_with_catalog(
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
-    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(source)
+    .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime = RegionalRuntime::new(&config, &client, catalog).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        catalog,
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(lookup)),
+        },
+    )
+    .unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
@@ -158,36 +173,6 @@ fn object(value: &Json) -> &Object {
 fn registers_compatible_hosts(#[case] slug: &str) {
     let adapter = Compatible::from_slug(slug).unwrap();
     assert_eq!(adapter.provider.to_string(), slug);
-}
-
-#[tokio::test]
-async fn runtime_carries_loaded_settings() {
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
-        .load("litellm_settings:\n  maritalk_key: fixture-maritalk\n  ovhcloud_key: fixture-ovhcloud\n  drop_params: true\n")
-        .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
-    assert_eq!(
-        runtime
-            .compatible_m_z
-            .maritalk_key
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "fixture-maritalk"
-    );
-    assert_eq!(
-        runtime
-            .compatible_m_z
-            .ovhcloud_key
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "fixture-ovhcloud"
-    );
-    assert!(runtime.compatible_m_z.drop_params);
 }
 
 #[test]
@@ -950,8 +935,53 @@ fn a_global_api_key_is_the_last_fallback_for_a_known_host() {
     );
 }
 
+#[rstest]
+#[case::morph_buffered("morph", false, false, Some("application/json"))]
+#[case::morph_stream("morph", true, false, Some("application/json"))]
+#[case::morph_experimental("morph", false, true, None)]
+#[case::maritalk("maritalk", false, false, None)]
+#[case::novita_stream("novita", true, false, Some("application/json"))]
+fn sdk_members_accept_json(
+    #[case] slug: &str,
+    #[case] streamed: bool,
+    #[case] experimental: bool,
+    #[case] expected: Option<&str>,
+) {
+    let source = if slug == "maritalk" {
+        "litellm_settings:\n  maritalk_key: fixture-maritalk\n"
+    } else {
+        ""
+    };
+    let flag = if experimental { "true" } else { "false" };
+    let environment = [("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER", flag)];
+    let params = if slug == "maritalk" {
+        r#"{"model":"sabia","api_base":"https://maritalk.test/api"}"#
+    } else if slug == "novita" {
+        r#"{"model":"novita-model","api_base":"https://novita.test/v1","api_key":"novita-key"}"#
+    } else {
+        r#"{"model":"morph-model","api_base":"https://morph.test/v1","api_key":"morph-key"}"#
+    };
+    let selected = deployment(source, &environment, params);
+    let prepared = chat(
+        slug,
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        streamed,
+    );
+    assert_eq!(
+        prepared
+            .http
+            .headers
+            .get("accept")
+            .and_then(|value| value.to_str().ok()),
+        expected
+    );
+}
+
 mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;
 mod parameters;
+mod request_headers;
+mod runtime;

@@ -19,13 +19,14 @@ use tempfile::tempdir;
 use tower::ServiceExt as _;
 
 use super::super::classes::GuardrailClasses;
-use super::super::live::{ClassPorts, LiveGuardrail};
+use super::super::live::LiveGuardrail;
+use super::super::ports::ClassPorts;
 use super::{PERMISSION, SEMANTIC, TestSecrets, ports, row, runtime};
 use crate::guardrails::admin_mutations::review_rows::{ReviewRow, ReviewRows, ReviewRowsError};
 use crate::guardrails::admin_mutations::{MutationDatabase, MutationState, routes};
 
 #[derive(Default)]
-pub(super) struct TestRows(Mutex<Option<GuardrailRow>>);
+pub(in crate::guardrail_dispatch) struct TestRows(Mutex<Option<GuardrailRow>>);
 
 impl TestRows {
     fn find<F>(&self, predicate: F) -> Option<GuardrailRow>

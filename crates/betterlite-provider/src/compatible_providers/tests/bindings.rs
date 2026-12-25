@@ -20,20 +20,31 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
     let lookup = environment
         .iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect::<BTreeMap<_, _>>();
-    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(source)
+    .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(lookup)),
+    };
     let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).unwrap();
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
@@ -258,6 +269,29 @@ async fn host_authorization_override_policy(#[case] slug: &str) {
         prepared.http.headers.get("authorization").unwrap(),
         "Bearer caller"
     );
+}
+
+#[test]
+fn empower_redacts_each_caller_credential_header() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"fixture","api_base":"https://mock.test","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "empower",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-api-key":"empower-sentinel","aUtHoRiZaTiOn":"Bearer mixed-sentinel"}}"#,
+    );
+    assert_eq!(
+        prepared.http.headers.get("x-api-key").unwrap(),
+        "empower-sentinel"
+    );
+    let authorization = prepared.http.headers.get("authorization").unwrap();
+    assert!(authorization.is_sensitive());
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("empower-sentinel"), "{printed}");
+    assert!(!printed.contains("mixed-sentinel"), "{printed}");
 }
 
 #[rstest]
@@ -507,4 +541,28 @@ async fn gradient_missing_key_is_refused_before_transport() {
         },
     );
     assert!(matches!(result, Err(OperationError::MissingApiKey)));
+}
+
+#[test]
+fn compatible_chat_sends_the_supplied_headers() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://mock.test/v1","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "empower",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+    );
+    assert_eq!(prepared.http.headers.get("x-body").unwrap(), "one");
+    assert_eq!(prepared.http.headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(prepared.http.headers.get("x-extra").unwrap(), "two");
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer fixture-key"
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert!(!body.contains_key("headers"));
+    assert!(!body.contains_key("extra_headers"));
 }

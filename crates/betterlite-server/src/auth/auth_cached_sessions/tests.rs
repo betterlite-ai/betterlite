@@ -155,9 +155,8 @@ async fn failure_stops_downstream() {
         .virtual_key_auth
         .custom = Some(port);
     let reached = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     );

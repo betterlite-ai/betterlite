@@ -1,4 +1,6 @@
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -7,6 +9,7 @@ use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as 
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -31,7 +34,9 @@ impl Helper for Op {
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
-            construction: ConstructionSettings::default(),
+            environment: BTreeMap::new(),
+            construction: RouterConstruction::default(),
+            timezones: TimeZoneDatabase::from_env(),
         })
         .or_value_error()?;
         let answer = router.model_info(&input.model, input.custom_llm_provider.as_deref());

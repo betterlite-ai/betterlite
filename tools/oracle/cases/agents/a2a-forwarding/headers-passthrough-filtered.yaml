@@ -1,0 +1,19 @@
+kind: helper
+name: a2a-forwarding-headers-passthrough-filtered
+call:
+  b4788:
+    operation: forwarding_headers
+    caller_identity: []
+    trace_id: null
+    agent_extra_headers:
+      - [X-Custom, kept]
+      - [x-litellm-api-key, dropped]
+      - [X-LiteLLM-Team-Id, dropped]
+      - [Authorization, stale]
+      - [x-trace, lower]
+      - [X-Trace, upper]
+    backend_auth:
+      - [authorization, Bearer minted]
+env: {}
+compare:
+  ignore: []

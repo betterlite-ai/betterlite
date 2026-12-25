@@ -6,6 +6,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::prometheus_jobs::PrometheusJobs;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
@@ -65,6 +66,12 @@ impl PrometheusHooks {
             budget_lookups,
             provider: ProviderResolution::bundled(),
         }
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10341's guardrail metrics record through these shared collectors
+    pub fn collectors(&self) -> &PrometheusCollectors {
+        &self.collectors
     }
 
     pub(crate) fn metrics(&self) -> HookMetrics<'_> {
@@ -161,6 +168,11 @@ impl CallbackLogger for PrometheusHooks {
     // LiteLLM's _handle_callback_failure counts through the first live logger that has a counter
     fn failure_counter(&self) -> Option<&dyn CallbackFailureCounter> {
         Some(self.collectors.as_ref())
+    }
+
+    // the capture rate check publishes to every Prometheus logger and the budget job refreshes the first
+    fn prometheus_jobs(&self) -> Option<&dyn PrometheusJobs> {
+        Some(self)
     }
 }
 

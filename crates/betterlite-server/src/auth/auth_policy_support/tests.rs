@@ -170,9 +170,8 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 
 fn application(rule: AuthPolicySupportRule) -> Router {
     let state = state_for(&config_with_master_key());
-    routes::router(
+    routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

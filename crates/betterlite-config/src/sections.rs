@@ -125,8 +125,6 @@ pub mod cloud_storage;
 pub mod code_interpreter_interception;
 pub mod codestral_credentials;
 pub mod cohere_rerank_settings;
-pub mod cometapi_embedding_credentials;
-pub mod compatible_embedding_settings;
 pub mod compatible_image_credentials;
 pub mod compatible_provider_settings;
 pub mod compatible_providers_m_z;
@@ -209,8 +207,6 @@ pub mod gdc_settings;
 pub mod gemini_cache_create;
 pub mod gemini_cache_prefix;
 pub mod generic_guardrail_api;
-pub mod gigachat_auth;
-pub mod gigachat_route;
 pub mod grayswan;
 pub mod guardrail_identity;
 pub mod guardrail_judge;
@@ -226,6 +222,7 @@ pub mod health_probe_policy;
 pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
+pub mod hook_callback_args;
 pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
@@ -317,6 +314,7 @@ pub mod model_rate_limits;
 pub mod model_visibility;
 pub mod moderation_model;
 pub mod native_messages_hosts_settings;
+pub mod non_llm_config;
 pub mod oauth_tokens;
 pub mod ollama_model_metadata;
 pub mod openai_chat_content;
@@ -389,6 +387,7 @@ pub mod resource_sdk_settings;
 pub mod responses_id_security;
 pub mod responses_mcp_execute;
 pub mod responses_parameters;
+pub mod responses_session_lookup;
 pub mod responses_ws_auth;
 pub mod responses_ws_native;
 pub mod retry_policy;
@@ -485,7 +484,9 @@ use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
 use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::scim_role_settings::gateway as scim_role_settings;
 use crate::search_settings;
+use crate::spend_storage;
 use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
@@ -610,8 +611,8 @@ sections! {
     cato_lifecycle, cato_projections, central_auth_checks, chatgpt_headers, chatgpt_token_store,
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
     claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
-    cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings, cometapi_embedding_credentials,
-    compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
+    cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings,
+    compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
     complexity_placement_gates, complexity_scoring, complexity_sessions, complexity_turn_overrides,
     component_contracts, compresr_writeback, compression_interception_state, content_category,
@@ -628,10 +629,10 @@ sections! {
     error_body_call_id, executed_batch_runner, fallback_budget, fallback_plans,
     file_upload_options, file_upload_routing, file_upload_validation, fine_tuning_provider_config, focus_export_schedule,
     foundry_credentials, foundry_image_edits, foundry_vector_stores, full_model_metadata,
-    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
+    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
@@ -646,7 +647,7 @@ sections! {
     migration_recovery, mistral_credentials, mistral_options, mistral_resources, mock_response, mock_testing_params,
     model_create, model_effective_fields, model_generalizations, model_info_v1, model_management,
     model_patch, model_public_settings, model_rate_limits, model_visibility, moderation_model,
-    native_messages_hosts_settings, oauth_tokens, ollama_model_metadata, openai_chat_content,
+    native_messages_hosts_settings, non_llm_config, oauth_tokens, ollama_model_metadata, openai_chat_content,
     openai_credentials, openai_like_settings, openai_mock_transport, openai_provider,
     openai_realtime, openai_workload_identity, org_admin_keys, otel_settings, panw_prisma_airs,
     pass_through_registry, passthrough_request_policies, passthrough_runtime, passthrough_websocket, password_login, password_policy, payload_exclusions, pillar_runtime, pointfive_params, policy_engine,
@@ -658,12 +659,12 @@ sections! {
     request_body, request_body_safety, request_form, request_headers, request_intake,
     request_metadata_safety, request_model_overrides, request_records, request_root_paths,
     request_scheduler, request_setup, request_setup_options, request_size_limit, resource_sdk_settings,
-    response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_ws_auth,
+    response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_session_lookup, responses_ws_auth,
     responses_ws_native, retry_policy, router_compaction, router_core, router_weights,
     routing_budgets, routing_groups, routing_plugins, routing_state, routing_state_store,
-    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, secret_manager_bootstrap,
+    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, scim_role_settings, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
-    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
+    session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed, spend_storage,
     sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
     team_admin_fields, team_create, team_fields, team_limits, team_state, tier_artifact_predictor,
     tier_definitions, tinyfish_route, token_counting, tokenizer_engines, transcription_call, trusted_network,

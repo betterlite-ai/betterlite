@@ -56,11 +56,24 @@ description: >-
   add the WebSocket cases.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/request_body_safety.rs"
+    - "crates/betterlite-server/src/auth/auth_request_policy.rs"
+    - "crates/betterlite-server/src/auth/auth_common_checks.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/intake.rs"
+    - "crates/betterlite-server/src/auth/auth_context_sources/rewrite.rs"
     - crates/betterlite-server/src/routes.rs
     - crates/betterlite-server/src/routes/key_auth.rs
     - crates/betterlite-server/src/routes/key_auth/**
     - crates/betterlite-server/src/auth/auth_route_patterns.rs
     - crates/betterlite-server-passthrough/src/passthrough_openai_routes/helpers.rs
+    - crates/betterlite-auth/src/auth_errors/request_state.rs
+    - crates/betterlite-auth/src/auth_errors/tests/request_state.rs
+    - crates/betterlite-auth/src/auth_key_validation.rs
+    - crates/betterlite-auth/src/auth_key_validation/tests.rs
+    - crates/betterlite-auth/src/request_body_safety.rs
+    - crates/betterlite-auth/src/request_body_safety/tests.rs
+    - crates/betterlite-auth/src/master_database_auth.rs
+    - crates/betterlite-auth/src/master_database_auth/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L643-L700

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use secrecy::SecretString;
 
 pub mod options;
+pub mod stored_keys;
 mod tests;
 
 use options::{DeleteOptions, SecretOptions, SecretRotation, SecretWrite};

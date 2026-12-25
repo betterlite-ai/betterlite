@@ -76,7 +76,7 @@ pub fn choice_finish_reason(raw: Option<&str>) -> (String, BTreeMap<String, Valu
     (mapped.to_owned(), native.unwrap_or_default())
 }
 #[skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ChatRequest {
     pub model: Option<String>,
     pub messages: Vec<ChatMessage>,
@@ -113,7 +113,7 @@ pub struct ChatRequest {
     #[serde(default, skip_serializing)]
     pub disable_fallbacks: Option<bool>,
     // parameters betterlite does not model: LiteLLM forwards unknown ones and filters the OpenAI ones it knows
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "crate::request::serialize_passthrough")]
     pub passthrough: IndexMap<String, Value>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

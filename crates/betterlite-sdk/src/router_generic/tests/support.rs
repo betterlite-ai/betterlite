@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
@@ -32,13 +33,14 @@ use crate::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -214,7 +216,11 @@ impl PromptManagement for Unused {
         false
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         Err(RouterError::from("prompt management is unused"))
     }
 }
@@ -395,14 +401,14 @@ impl DeploymentClients for FakeClients {
         &self,
         deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         if !self.give_slot.load(Ordering::SeqCst) {
-            return None;
+            return Ok(None);
         }
         lock(&self.slot_requests).push(deployment.model_name.clone());
-        Some(Box::new(FakeSlot {
+        Ok(Some(Box::new(FakeSlot {
             released: Arc::clone(&self.released),
-        }))
+        })))
     }
 }
 
@@ -417,19 +423,48 @@ impl DeploymentSlot for FakeSlot {
 }
 
 pub(super) struct FakeCompaction {
-    pub(super) calls: Mutex<Vec<(String, RequestMap)>>,
-    pub(super) fail_with: Mutex<Option<RouterError>>,
+    pub(super) calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
+    pub(super) fail_with: Arc<Mutex<Option<RouterError>>>,
+}
+
+struct FakeCall {
+    calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
+    fail_with: Arc<Mutex<Option<RouterError>>>,
+    surface: String,
+}
+
+impl Compaction for FakeCompaction {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(FakeCall {
+            calls: Arc::clone(&self.calls),
+            fail_with: Arc::clone(&self.fail_with),
+            surface: surface.to_owned(),
+        })
+    }
 }
 
 #[async_trait]
-impl Compaction for FakeCompaction {
+impl CallCompaction for FakeCall {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         mut request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError> {
-        lock(&self.calls).push((surface.to_owned(), request.clone()));
+        lock(&self.calls).push((self.surface.clone(), request.clone()));
         let failure = lock(&self.fail_with).clone();
         if let Some(error) = failure {
             return Err(error);

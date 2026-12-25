@@ -1,0 +1,91 @@
+# The table's pause switch patches exactly {blocked}, and the edit form patches {model_name, litellm_params, model_info} with per-million prices divided by 1e6, the cache read price following the input price when only that was touched, and an explicit null for every cleared price; each write reads back through /v2/model/info.
+name: ui-model-deployments-pause-edit-and-price-clear
+config: |
+  general_settings:
+    master_key: oracle-master
+# The stored deployment stays inactive for this pod's environment, as in model-create-success, and the form's Model Info JSON keeps that marker on every edit.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: deploy-edit
+        litellm_params: {model: deploy-edit-backend, custom_llm_provider: openai, api_key: sk-deploy-edit-1234}
+        model_info: {mode: chat, supported_environments: [staging]}
+    captures: [{name: edit, source: {body: {pointer: /model_id}}}]
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: each database stamps the row itself}
+        - {pointer: /updated_at, why: each database stamps the write itself}
+  - request: {method: PATCH, path: &update "/model/{{capture:edit:query}}/update", headers: *session, body: {blocked: true}}
+    compare: *row
+  - request: {method: GET, path: &readback "/v2/model/info?modelId={{capture:edit:query}}", headers: *session, body: null}
+    compare: &read
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  - request: {method: PATCH, path: *update, headers: *session, body: {blocked: false}}
+    compare: *row
+  # input 2 and output 8 per million, cache read left untouched so it copies the divided input price, cache write 1 per million, an access group from the form
+  - request:
+      method: PATCH
+      path: *update
+      headers: *session
+      body:
+        model_name: deploy-edit
+        litellm_params:
+          model: deploy-edit-backend
+          custom_llm_provider: openai
+          input_cost_per_token: 0.000002
+          output_cost_per_token: 0.000008
+          cache_read_input_token_cost: 0.000002
+          cache_creation_input_token_cost: 0.000001
+        model_info:
+          id: "{{capture:edit:raw}}"
+          db_model: true
+          mode: chat
+          supported_environments: [staging]
+          access_groups: [edit-group]
+    compare: *row
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: *read
+  # every price field touched and cleared is sent as null, and cleared vector stores as []
+  - request:
+      method: PATCH
+      path: *update
+      headers: *session
+      body:
+        model_name: deploy-edit
+        litellm_params:
+          model: deploy-edit-backend
+          custom_llm_provider: openai
+          input_cost_per_token: null
+          output_cost_per_token: null
+          cache_read_input_token_cost: null
+          cache_creation_input_token_cost: null
+          vector_store_ids: []
+        model_info:
+          id: "{{capture:edit:raw}}"
+          db_model: true
+          mode: chat
+          supported_environments: [staging]
+          access_groups: [edit-group]
+    compare: *row
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: *read

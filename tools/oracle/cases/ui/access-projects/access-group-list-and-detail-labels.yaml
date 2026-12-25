@@ -1,0 +1,61 @@
+name: ui-access-group-list-and-detail-labels
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-access-group-read}
+upstream: []
+database:
+  seed:
+    users: [{user_id: creator}, {user_id: viewer}]
+    keys:
+      - {token: sk-admin, user_id: creator, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/access_group
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        access_group_name: Readers
+        description: Reports
+        access_model_names: [gpt-4o]
+        access_mcp_server_ids: [srv-1]
+        access_agent_ids: [agent-1]
+    compare: &record
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /access_group_id, why: &id Each database generates a group ID}
+        - {pointer: /created_at, why: &clock The two databases timestamp writes independently}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /access_mcp_servers
+          reference: [{id: srv-1, name: null}]
+          rust: [{id: srv-1, name: null}]
+          why: The catalog has no label for this server
+          link: &labels https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L195-L198
+        - pointer: /access_agents
+          reference: [{id: agent-1, name: null}]
+          rust: [{id: agent-1, name: null}]
+          why: The catalog has no label for this agent
+          link: *labels
+  - request: {method: GET, path: /v1/access_group, headers: *admin, body: null}
+    captures: [{name: group, source: {body: {pointer: /0/access_group_id}}}]
+    compare: &list
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/access_group_id, why: *id}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+  - request: {method: GET, path: &detail "/v1/access_group/{{capture:group:query}}", headers: *admin, body: null}
+    compare: *record
+  - request:
+      method: GET
+      path: /v1/access_group
+      headers: &viewer {authorization: Bearer sk-viewer, content-type: application/json}
+      body: null
+    compare: *list
+  - request: {method: GET, path: *detail, headers: *viewer, body: null}
+    compare: *record

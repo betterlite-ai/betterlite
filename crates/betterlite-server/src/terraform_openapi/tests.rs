@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -15,7 +13,7 @@ use betterlite_config::types::Config;
 use serde_json::value::RawValue;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 // every docs setting starts unset so the host running the tests cannot move the route
@@ -54,12 +52,7 @@ fn document_path() -> PathBuf {
 async fn writes_gateway_document() {
     let config = master_key_config();
     let application = temp_env::with_vars(FIXED_ENVIRONMENT, || {
-        router(
-            state_for(&config),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
+        router(state_for(&config), Router::new(), Router::new())
     });
     let request = Request::get("/openapi.json")
         .header(AUTHORIZATION, "Bearer sk-master")

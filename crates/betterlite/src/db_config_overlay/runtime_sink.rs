@@ -5,15 +5,16 @@ use async_trait::async_trait;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_db::table_ops::{FailureFuture, FailureSink, TableFailureEvent, TableOpsError};
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server_ops::config_fields::rows::{TableConfigFieldRows, TableRowPorts};
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 
@@ -36,7 +37,7 @@ pub struct LiveRuntimeSink {
 }
 
 pub struct DatabaseConfigRows {
-    pub store: Arc<PostgresStore>,
+    pub stores: RoutedStores,
     pub clock: Arc<dyn WriteClock>,
     pub pause: Arc<dyn RetryPause>,
     pub failures: Arc<dyn FailureSink<Infallible>>,
@@ -48,14 +49,15 @@ impl DatabaseConfigRows {
         &self,
         name: &str,
     ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
-        rows::read_config_param(
-            self.store.as_ref(),
-            name,
-            self.clock.as_ref(),
-            self.pause.as_ref(),
-            self.failures.as_ref(),
-        )
-        .await
+        let rows = TableConfigFieldRows {
+            stores: self.stores.clone(),
+        };
+        let ports = TableRowPorts {
+            clock: self.clock.as_ref(),
+            pause: self.pause.as_ref(),
+            failures: self.failures.as_ref(),
+        };
+        rows.config_param_typed(name, &ports).await
     }
 }
 

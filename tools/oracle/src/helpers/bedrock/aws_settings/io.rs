@@ -33,6 +33,7 @@ pub(super) async fn cache(input: &Cache) -> HelperResult {
     let storage = CredentialCache::new(DualLocalCache {
         memory: Arc::clone(&memory),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).map_err(failure)?),
             emit: Arc::new(|_| {}),

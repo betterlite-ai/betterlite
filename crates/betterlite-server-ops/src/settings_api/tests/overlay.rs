@@ -120,7 +120,10 @@ async fn shared_reload_preserves_values_and_effects(#[case] enabled: bool) {
         effects: Arc::<Ports>::clone(&effects),
     };
     assert_eq!(cost::ConfigOverlayPort::database_connected(&costs), enabled);
-    assert_eq!(cost::ConfigOverlayPort::store_model_in_db(&costs), enabled);
+    assert_eq!(
+        cost::ConfigOverlayPort::store_model_in_db(&costs).await,
+        enabled
+    );
     assert_eq!(cost::ConfigOverlayPort::block_unpriced(&costs), enabled);
     let mut snapshot = cost::ConfigOverlayPort::reload_config(&costs)
         .await

@@ -5,6 +5,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::NamedGuardrail as _;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
@@ -135,7 +136,10 @@ async fn step_pre_call_uses_the_unified_hook_for_a_unified_guardrail() {
             scan_only_tool_results: None,
         })
     );
-    assert_eq!(calls[0].call_type, CallType::Completion);
+    assert_eq!(
+        calls[0].call_type,
+        HookCallType::Known(CallType::Completion)
+    );
     assert!(!calls[0].logging);
     assert_eq!(calls[0].data.get("messages"), Some(&text("live")));
     drop(calls);

@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::evals::types::{ListRunsResponse, Run};
@@ -10,7 +11,8 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use indexmap::IndexMap;
 
 use super::error::EvalRunCallError;
-use crate::api::eval_http::exchange::EvalConfig;
+use crate::api::eval_http::exchange::{EvalConfig, EvalConnection};
+use crate::api::eval_run_http::{create_run_handler, list_runs_handler};
 
 // the kwargs key LiteLLM's acreate_run writes and its create_run pops
 pub(crate) const CREATE_FLAG: &str = "acreate_run";
@@ -82,4 +84,41 @@ pub trait RunTransport: Send + Sync {
         log: LogContext<'call, '_>,
         call: ListRunsCall<'call>,
     ) -> PendingListRuns<'call>;
+}
+
+// The SDK requires separate future types for POST and GET. Only POST sends a timeout.
+macro_rules! run_method {
+    ($method:ident($input:ident) -> $pending:ident, $handler:ident, $payload:ident $(, with $timeout:ident)?) => {
+        fn $method<'call>(
+            &'call self,
+            mut log: LogContext<'call, '_>,
+            call: $input<'call>,
+        ) -> $pending<'call> {
+            Box::pin(async move {
+                let connection = EvalConnection {
+                    config: call.config,
+                    client: self,
+                    url: &call.url,
+                    headers: &call.headers,
+                };
+                $handler(&connection, &mut log, $(Some(call.$timeout),)? &call.$payload)
+                    .await
+                    .map_err(EvalRunCallError::Transport)
+            })
+        }
+    };
+}
+
+impl RunTransport for ProxiedClient {
+    run_method!(
+        create_run(CreateRunCall) -> PendingCreateRun,
+        create_run_handler,
+        body,
+        with timeout
+    );
+    run_method!(
+        list_runs(ListRunsCall) -> PendingListRuns,
+        list_runs_handler,
+        query
+    );
 }

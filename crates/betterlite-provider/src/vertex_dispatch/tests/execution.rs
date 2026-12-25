@@ -41,6 +41,7 @@ use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use betterlite_vertex::token_refresh::CredentialRefresh;
 use futures_util::{StreamExt as _, stream};
 use http::header::AUTHORIZATION;
+use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Number;
@@ -106,6 +107,7 @@ struct CompletedChoice {
 #[derive(Clone)]
 struct Sent {
     authorization: Option<String>,
+    headers: HeaderMap,
     url: String,
     deadline: Duration,
 }
@@ -155,6 +157,7 @@ impl StreamTransport for FakeTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent {
                 authorization,
+                headers: request.headers,
                 url: request.url.to_string(),
                 deadline: request.deadline,
             });
@@ -278,7 +281,7 @@ impl PredictionClient for FakePredictions {
 }
 
 // the runtime the server installs, over the same fake credential executor the cache test uses
-fn composed() -> VertexChatRuntime<RefuseDownloads> {
+pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
     let catalog = model_catalog(CATALOG);
     let transport_client: Arc<ProxiedClient> = Arc::new(client());
     let pooled_client: Arc<ProxiedClient> = Arc::clone(&transport_client);
@@ -318,7 +321,7 @@ fn composed() -> VertexChatRuntime<RefuseDownloads> {
     }
 }
 
-fn request(model: &str, stream: bool) -> VertexChatRequest {
+pub(super) fn request(model: &str, stream: bool) -> VertexChatRequest {
     let source: &[u8] = if stream {
         br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#
     } else {
@@ -348,7 +351,25 @@ fn request(model: &str, stream: bool) -> VertexChatRequest {
 }
 
 // the resolution core hands the leaf: the legacy wrap is a literal true stream on a synchronous call
-fn resolution(route: Route, legacy_stream: bool) -> Resolution {
+fn supplied_request(model: &str, stream: bool) -> VertexChatRequest {
+    let mut call = request(model, stream);
+    let source: &[u8] = if stream {
+        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#
+    } else {
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","X-Trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#
+    };
+    call.request = ChatRequest::parse(source).expect("the supplied request parses");
+    call
+}
+
+fn reversed_supplied_request(model: &str) -> VertexChatRequest {
+    let mut call = request(model, false);
+    let source = br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","x-trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","X-Trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#;
+    call.request = ChatRequest::parse(source).expect("the reversed request parses");
+    call
+}
+
+pub(super) fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     let mut optional_params = Extra::new();
     if legacy_stream {
         optional_params.insert(String::from("stream"), Json::Bool(true));
@@ -381,7 +402,7 @@ fn resolution_with_options(route: Route, optional_params: Extra) -> Resolution {
 }
 
 // the startup snapshot the server passes beside each call
-fn dispatch_settings() -> VertexDispatchSettings {
+pub(super) fn dispatch_settings() -> VertexDispatchSettings {
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader {
         lookup: lookup.clone(),
@@ -666,6 +687,92 @@ async fn an_agent_stream_carries_the_resolved_credentials() {
         "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/oracle-project/locations/us-central1/reasoningEngines/1234567890:streamQuery"
     );
     assert_eq!(seen[0].deadline, Duration::from_secs(30));
+}
+
+fn assert_agent_headers(sent: &Sent) {
+    let headers = &sent.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-extra").unwrap(), "two");
+    let values = |name: &str| {
+        headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        values("authorization"),
+        ["Bearer caller", "Bearer oracle-access-token"]
+    );
+    assert_eq!(values("content-type"), ["text/plain", "application/json"]);
+    assert_eq!(values("x-trace"), ["body", "extra"]);
+    let authorization = headers.get_all(AUTHORIZATION);
+    assert!(
+        authorization.iter().all(HeaderValue::is_sensitive),
+        "the resolved token stays sensitive"
+    );
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("oracle-access-token"), "{printed}");
+    assert!(!printed.contains("Bearer caller"), "{printed}");
+}
+
+#[tokio::test]
+async fn an_agent_call_sends_the_supplied_headers_buffered() {
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    agent_with(
+        &composed(),
+        &supplied_request("agent_engine/1234567890", false),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent call answers");
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
+}
+
+#[tokio::test]
+async fn an_agent_stream_sends_the_supplied_headers() {
+    let chunk = b"data: {\"content\":{\"parts\":[{\"text\":\"hello\"}]}}\n\n".to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(chunk)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    let answer = agent_with(
+        &composed(),
+        &supplied_request("agent_engine/1234567890", true),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent stream opens");
+    assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
+}
+
+#[tokio::test]
+async fn an_agent_call_keeps_lowercase_body_trace_before_uppercase_extra() {
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    agent_with(
+        &composed(),
+        &reversed_supplied_request("agent_engine/1234567890"),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent call answers");
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
 }
 
 // the deadline wrapper reports the kind of the client it wraps, which the adapter compares with the call's own

@@ -8,7 +8,7 @@ mod mirror;
 mod stream_fallback;
 mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,25 +24,26 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
 
-use self::acompletion::{
-    QueuedCompletion, attempt_error, begin_attempt, complete_attempt, run_fallback_chain,
-};
+use self::acompletion::{QueuedCompletion, attempt_error, begin_attempt, complete_attempt};
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    ApiBaseLookup, CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
 use self::types::{
-    AsyncAnswer, CallCounts, FallbackRun, RouterError, RouterService, SyncAnswer, SyncBridge,
-    SyncChunkStream,
+    AsyncAnswer, CallCounts, FallbackRun, PromptCalls, RouterError, RouterService, SyncAnswer,
+    SyncBridge, SyncChunkStream,
 };
 
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
 pub(crate) const SILENT_MODEL: &str = "silent_model";
 pub(crate) const INCLUDE_FALLBACK_ERRORS: &str = "include_fallback_errors";
+// LiteLLM's attempted_targets kwarg: the fallback walk stamps it on each hop, and no provider call receives it
+pub const ATTEMPTED_TARGETS: &str = "__b8630_attempted_targets";
 pub(crate) const ASYNC_ATTEMPT: &str = "_acompletion";
 pub(crate) const SYNC_ATTEMPT: &str = "_completion";
 pub(crate) const CHAT_SURFACE: &str = "chat";
@@ -50,6 +51,7 @@ pub(crate) const CONTENT_BLOCKED: &str = "Response output was blocked.";
 
 // The services a router call reaches, each one a port because betterlite-sdk cannot depend on betterlite-router.
 pub struct RouterCompletionParts {
+    pub api_base: Arc<dyn ApiBaseLookup>,
     pub routing: Arc<dyn Routing>,
     pub stamps: Arc<dyn ErrorStamps>,
     pub fallbacks: Arc<dyn FallbackRuns>,
@@ -121,10 +123,16 @@ impl RouterCompletion {
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
     pub(crate) fn fallback_run(&self, request: RequestMap) -> FallbackRun {
         let settings = self.settings.as_ref();
-        let window = &settings.context_window_fallbacks;
+        // self.fallbacks is what update_settings last set, the startup value until then
+        let router = self.parts.fallbacks.router_chains();
+        let ordinary = router.fallbacks.as_ref().unwrap_or(&settings.fallbacks);
+        let window = router
+            .context_window_fallbacks
+            .as_ref()
+            .unwrap_or(&settings.context_window_fallbacks);
         let policy = &settings.content_policy_fallbacks;
         FallbackRun {
-            fallbacks: chain(&request, "fallbacks", &settings.fallbacks),
+            fallbacks: chain(&request, "fallbacks", ordinary),
             context_window_fallbacks: chain(&request, "context_window_fallbacks", window),
             content_policy_fallbacks: chain(&request, "content_policy_fallbacks", policy),
             include_fallback_errors: matches!(
@@ -165,7 +173,7 @@ impl RouterCompletion {
         parts.fallbacks.update(&model, &mut request)?;
         let started = parts.clock.now();
         if parts.prompts.is_prompt_management_model(&model) {
-            return parts.prompts.factory(request).await;
+            return parts.prompts.factory(PromptCalls(self), request).await;
         }
         // Only an integer priority schedules the call; any other given value takes the fallback walk.
         let priority = match request.get("priority") {
@@ -180,7 +188,7 @@ impl RouterCompletion {
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, value, call).await?
             }
-            None => run_fallback_chain(self, request).await?,
+            None => PromptCalls(self).with_fallbacks(request).await?,
         };
         parts
             .metrics
@@ -192,9 +200,10 @@ impl RouterCompletion {
     pub async fn acompletion_attempt(
         &self,
         request: RequestMap,
+        compaction: &Arc<dyn CallCompaction>,
     ) -> Result<AsyncAnswer, RouterError> {
-        let mut context = begin_attempt(self, request).await?;
-        match complete_attempt(self, &mut context).await {
+        let mut context = begin_attempt(self, compaction, request).await?;
+        match complete_attempt(self, compaction, &mut context).await {
             Ok(answer) => Ok(answer),
             Err(error) => {
                 let deployment = Some(&context.deployment);

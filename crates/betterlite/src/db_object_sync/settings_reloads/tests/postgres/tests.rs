@@ -13,12 +13,14 @@ use betterlite_db::reload_schedule::RELOAD_CONFIG_PARAM_NAME;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
-use betterlite_server::proxy_logging::state::callbacks;
+use betterlite_server::proxy_logging::state::{callbacks, install_semantic_filter};
 use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload as _;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_server_ops::periodic_reloads::config_rows::{
     DatabaseReloadConfigRows, ReloadConfigRows as _,
 };
@@ -154,6 +156,7 @@ async fn stored_vault_row_reaches_the_secret_manager() {
 #[tokio::test]
 async fn stored_cyberark_row_reaches_the_secret_manager() {
     let harness = Harness::start(None).await;
+    let lookup = harness.lookup.clone();
     let cipher = cipher();
     let config = format!(
         r#"{{"cyberark_api_base":"https://cyberark.test","cyberark_api_key":"{}"}}"#,
@@ -178,14 +181,28 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
         Some(KeyManagementSystem::Cyberark)
     );
     assert!(guard.state.cyberark_last_config.is_some());
+    assert_eq!(
+        installed_system(&lookup),
+        Some(KeyManagementSystem::Cyberark)
+    );
     drop(guard);
     harness.database().seed_override("cyberark", "null").await;
     reloads.reload_cyberark_config().await;
     let cleared = reloads.reloader.lock().await;
     assert_eq!(cleared.control.active_manager(), None);
     assert!(cleared.state.cyberark_last_config.is_none());
+    assert_eq!(installed_system(&lookup), None);
     drop(cleared);
     harness.close().await;
+}
+
+fn installed_system(lookup: &SecretLookup) -> Option<KeyManagementSystem> {
+    lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        .and_then(|manager| manager.system)
 }
 
 #[tokio::test]
@@ -345,7 +362,7 @@ async fn disabled_websearch_row_unregisters_the_callback() {
         .database()
         .seed_litellm(r#"{"websearch_interception_params":{"enabled":false}}"#)
         .await;
-    let cache = &reloads.config_cache;
+    let cache = reloads.config_view();
     cache.evict("litellm_settings").await.unwrap();
     reloads.reload_websearch_interception().await;
     assert!(
@@ -390,12 +407,46 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
         .database()
         .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
         .await;
-    let cache = &reloads.config_cache;
+    let cache = reloads.config_view();
     cache.evict("litellm_settings").await.unwrap();
     reloads.reload_semantic_filter().await;
     assert!(!reloads.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 1);
     assert!(logs.contents().contains("MCP Semantic Filter disabled"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_stored_row_rebuilds_the_hook_in_the_slot_the_lifespan_installed() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    let slot = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(&harness.logging, Arc::clone(&slot)).unwrap();
+    harness
+        .database()
+        .seed_litellm(
+            r#"{"mcp_semantic_tool_filter":{"enabled":true,"embedding_model":"embed-db"}}"#,
+        )
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_semantic_filter().await;
+    let hook = slot.current().unwrap();
+    assert_eq!(hook.settings.embedding_model, "embed-db");
+    assert!(!reloads.semantic_filter.is_ready().await);
+    harness
+        .database()
+        .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
+        .await;
+    reloads
+        .config_view()
+        .evict("litellm_settings")
+        .await
+        .unwrap();
+    reloads.reload_semantic_filter().await;
+    assert!(slot.current().is_none());
+    assert_eq!(runtime.builds(), 1);
     harness.close().await;
 }
 
@@ -510,7 +561,7 @@ async fn both_search_loaders_respect_a_prefetched_miss() {
     harness.close().await;
 }
 
-async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>) {
+async fn prefetch_settings(reloads: &DatabaseSettingsReloads<LocalMemoryOps>) {
     let client = config_client(&reloads.handle);
     let operations = reloads
         .ports
@@ -519,7 +570,7 @@ async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>
         operations: &operations,
     };
     reloads
-        .config_cache
+        .config_view()
         .prefetch(&store, &["litellm_settings".to_owned()])
         .await;
 }
@@ -824,7 +875,7 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     let operations = reloads
         .ports
         .operations(&client, reloads.ports.failures.as_ref());
-    let cache = reloads.config_cache.as_ref();
+    let cache = &reloads.config_view();
     let rows = BoundedBetaRows {
         rows: DatabaseReloadConfigRows {
             client: Some(reloads.handle.client()),

@@ -1,0 +1,15 @@
+kind: helper
+name: decision-model-closed
+call:
+  b8210:
+    input_type: request
+    texts: ["offline"]
+    max_input_chars: 100
+    unreachable_fallback: fail_closed
+    checks:
+      - {name: risk, instructions: Check policy, action: block}
+      - {name: note, instructions: Check tone, action: log}
+    replies:
+      offline: null
+env: {}
+compare: {ignore: []}

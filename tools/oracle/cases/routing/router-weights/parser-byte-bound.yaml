@@ -1,0 +1,16 @@
+kind: probe
+name: router-weights-parser-byte-bound
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      router_weights:
+        settings: '{}'
+        padding: 1048575
+compare:
+  expected_difference:
+    - pointer: /output/router_weights/status
+      reference: 200
+      rust: 400
+      why: The bounded parser refuses a valid settings document one byte over one MiB.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_weights.py#L67-L129

@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -30,7 +28,7 @@ use super::flow::{client_call_id, typed_body};
 use super::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, MessagesTokenRouteState,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: &str = "Bearer oracle-master";
@@ -85,12 +83,7 @@ fn openai_config(address: SocketAddr, disabled: bool) -> Config {
 }
 
 fn application(configuration: &Config) -> Router {
-    router(
-        state_for(configuration),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(configuration), Router::new(), Router::new())
 }
 
 // a request the auth stage never saw, so the handler reads the stream itself

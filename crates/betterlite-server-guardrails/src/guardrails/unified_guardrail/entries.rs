@@ -1,9 +1,7 @@
-use std::sync::Arc;
-
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 use betterlite_guardrails::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 use betterlite_models::decisions::Json;
 
@@ -43,7 +41,6 @@ pub struct RegistryConfig<S, A, H> {
     pub stamps: S,
     pub assembler: A,
     pub limits: ApiLimits,
-    pub cache: Arc<DualLocalCache>,
     pub hook: H,
     pub bedrock_skip: SkipFlags,
     pub guardrail_name: Option<String>,
@@ -92,6 +89,9 @@ where
     push_table(&mut entries, &MCP_CALL_TYPES, || {
         UnifiedTranslation::Mcp(McpTranslation)
     });
+    push_table(&mut entries, &[CallType::Ocr, CallType::Aocr], || {
+        UnifiedTranslation::Ocr(OcrHandler)
+    });
     TranslationRegistry { entries }
 }
 
@@ -135,7 +135,6 @@ where
         UnifiedTranslation::Responses(ResponsesTranslation {
             stamps: config.stamps.clone(),
             limits: config.limits,
-            cache: Arc::clone(&config.cache),
         })
     });
     push_table(entries, &ANTHROPIC_CALL_TYPES, || {

@@ -7,8 +7,10 @@ use crate::state::shared::Shared;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::types::Config;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -22,26 +24,39 @@ pub enum SlotError {
     Service(#[from] CostServiceError),
 }
 
-// The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments.
+// What the cost recipe reads besides the config: Shared's fields on the server, the chat executor's catalog and client at startup.
+#[derive(Clone, Copy)]
+pub struct CostInputs<'run> {
+    pub environment: &'run BTreeMap<String, String>,
+    pub bundled_catalog: &'run Arc<ModelCatalog>,
+    pub http: &'run ProxiedClient,
+}
+
+// The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments; the router attempt's metadata step holds the same service.
 pub struct Slot {
-    pub service: Result<CostService<ProviderFormulas>, SlotError>,
+    pub service: Result<Arc<CostService<ProviderFormulas>>, SlotError>,
 }
 
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
-            service: build(
+            service: build_cost_service(
                 config,
-                Arc::clone(&shared.bundled_catalog),
+                CostInputs {
+                    environment: &shared.environment,
+                    bundled_catalog: &shared.bundled_catalog,
+                    http: &shared.http,
+                },
                 TimeZoneDatabase::from_env(),
-            ),
+            )
+            .map(Arc::new),
         }
     }
 
     // No router is bound to this resource, so savings prices by the public lookup alone.
     #[must_use]
-    pub const fn savings(&self) -> Option<Context<'_>> {
+    pub fn savings(&self) -> Option<Context<'_>> {
         let Ok(service) = &self.service else {
             return None;
         };
@@ -52,9 +67,9 @@ impl Slot {
     }
 }
 
-fn build(
+pub fn build_cost_service(
     config: &Config,
-    catalog: Arc<ModelCatalog>,
+    inputs: CostInputs<'_>,
     database: TimeZoneDatabase,
 ) -> Result<CostService<ProviderFormulas>, SlotError> {
     let bytes = (BundledCatalog::default().asset)()?;
@@ -66,17 +81,24 @@ fn build(
     let settings = LookupSettings {
         known_model_names,
         custom_providers: BTreeSet::new(),
-        environment: BTreeMap::new(),
-        registry: JSONProviderRegistry::default(),
+        environment: inputs.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    let lookup = CatalogLookup::new(&bytes, catalog, settings).map_err(CostServiceError::Lookup)?;
+    let metadata = &config.sections.full_model_metadata;
+    let cache = ModelInfoCache::new(metadata.default_max_lru_cache_size);
+    let lookup = CatalogLookup::new(&bytes, Arc::clone(inputs.bundled_catalog), settings)
+        .map_err(CostServiceError::Lookup)?;
+    let hf = HfConfigClient {
+        client: inputs.http.clone(),
+        base_url: HF_CONFIG_BASE_URL.to_owned(),
+    };
     Ok(CostService::new(
         lookup,
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
-    )?)
+    )?
+    .with_model_info(hf, cache, metadata.together))
 }

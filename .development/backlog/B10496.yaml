@@ -1,0 +1,13 @@
+id: B10496
+milestone: M8 platform
+title: "The xAI and Codestral chat fallbacks, Codestral FIM and the xAI batch list read their provider variables per call through LiveSecrets"
+status: todo
+depends_on: [B10493, B10282, B10470]
+file: tasks/B10496-xai-codestral-live-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

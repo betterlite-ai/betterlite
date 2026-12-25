@@ -33,7 +33,7 @@ use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 
-use super::super::finops::FinopsExports;
+use super::super::finops::{CallbackNames, FinopsExports};
 use super::super::trigger::{interval_trigger, schedule_trigger};
 use super::support::{
     Case, FakeError, FakeTransport, FixedClock, RecordingLease, cipher, fixed_now,
@@ -41,6 +41,7 @@ use super::support::{
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::BoxFuture;
 type ObservedDestination = (Option<String>, Option<String>, Option<String>);
 
 #[derive(Clone)]
@@ -241,14 +242,23 @@ fn cloudzero_logger(
 
 type TestExports = FinopsExports<FakeFocusFactory, FakeMavvrikFactory, FakeTransport, FixedClock>;
 
+fn callback_names(names: &[&str]) -> CallbackNames {
+    let current: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let read = move || -> BoxFuture<'static, Vec<String>> {
+        let snapshot = current.clone();
+        Box::pin(async move { snapshot })
+    };
+    Arc::new(read)
+}
+
 fn base_exports(database: DatabaseHandle) -> TestExports {
     FinopsExports {
         database,
         cipher: Arc::new(cipher()),
         vantage_loggers: Arc::new(VantageLoggers::new()),
-        callbacks: Vec::new(),
-        cloudzero_loggers: Vec::new(),
-        focus_loggers: Vec::new(),
+        names: callback_names(&[]),
+        cloudzero_loggers: Mutex::new(Vec::new()),
+        focus_loggers: Mutex::new(Vec::new()),
         mavvrik_loggers: Vec::new(),
         focus_factory: FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0))),
         mavvrik_factory: FakeMavvrikFactory(Arc::new(AtomicUsize::new(0))),
@@ -256,6 +266,10 @@ fn base_exports(database: DatabaseHandle) -> TestExports {
         clock: Arc::new(FixedClock::at_fixed_now()),
         pod_lock: None,
         tasks: TaskTracker::new(),
+        cloudzero_transport: FakeTransport,
+        cloudzero_clock: FixedClock::at_fixed_now(),
+        timezone_database: TimeZoneDatabase::none(),
+        lease: None,
     }
 }
 
@@ -277,7 +291,7 @@ async fn seed_vantage(handle: &DatabaseHandle) {
 #[tokio::test]
 async fn export_setup_vantage_in_config_needs_no_database() {
     let mut exports = base_exports(handle_without_database());
-    exports.callbacks = vec![String::from("vantage")];
+    exports.names = callback_names(&["vantage"]);
     let setup = exports.setup().await;
     assert_eq!(setup.vantage, VantageSetup::InConfig);
     assert!(!setup.cloudzero);
@@ -295,7 +309,7 @@ async fn export_setup_vantage_states_from_database() {
     let in_database = base_exports(case.handle()).setup().await;
     assert_eq!(in_database.vantage, VantageSetup::InDatabase);
     let mut both = base_exports(case.handle());
-    both.callbacks = vec![String::from("vantage")];
+    both.names = callback_names(&["vantage"]);
     let in_both = both.setup().await;
     assert_eq!(in_both.vantage, VantageSetup::InConfigAndDatabase);
     case.close().await;
@@ -304,10 +318,10 @@ async fn export_setup_vantage_states_from_database() {
 #[tokio::test]
 async fn export_setup_reports_cloudzero_from_config_callbacks() {
     let mut exports = base_exports(handle_without_database());
-    exports.callbacks = vec![String::from("cloudzero")];
+    exports.names = callback_names(&["cloudzero"]);
     let setup = exports.setup().await;
     assert!(setup.cloudzero);
-    exports.callbacks = Vec::new();
+    exports.names = callback_names(&[]);
     let absent = exports.setup().await;
     assert!(!absent.cloudzero);
 }
@@ -318,8 +332,8 @@ async fn export_cloudzero_job_runs_when_configured_and_is_absent_otherwise() {
     assert!(absent.job(SpendExportKind::CloudZero).await.is_none());
     let lease = Arc::new(RecordingLease::granting());
     let mut configured = base_exports(handle_without_database());
-    configured.callbacks = vec![String::from("cloudzero")];
-    configured.cloudzero_loggers = vec![cloudzero_logger(Arc::clone(&lease), 15)];
+    configured.names = callback_names(&["cloudzero"]);
+    configured.cloudzero_loggers = Mutex::new(vec![cloudzero_logger(Arc::clone(&lease), 15)]);
     let job = configured.job(SpendExportKind::CloudZero).await.unwrap();
     assert_eq!(job.id, EXPORT_JOB_NAME);
     assert!(!job.replace_existing);
@@ -344,10 +358,10 @@ async fn export_focus_job_needs_logger_and_runs_engine_once() {
     let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let mut exports = base_exports(handle_without_database());
     exports.focus_factory = FakeFocusFactory::counting(Arc::clone(&counter));
-    exports.focus_loggers = vec![RegisteredFocusLogger {
+    exports.focus_loggers = Mutex::new(vec![RegisteredFocusLogger {
         logger: focus_logger(factory, "interval", Some(120)),
         logger_type: FocusLoggerType::Focus,
-    }];
+    }]);
     let job = exports.job(SpendExportKind::Focus).await.unwrap();
     assert_eq!(job.id, FOCUS_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
@@ -360,10 +374,10 @@ async fn export_focus_job_needs_logger_and_runs_engine_once() {
 async fn export_focus_job_is_absent_for_unsupported_frequency() {
     let factory = FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0)));
     let mut exports = base_exports(handle_without_database());
-    exports.focus_loggers = vec![RegisteredFocusLogger {
+    exports.focus_loggers = Mutex::new(vec![RegisteredFocusLogger {
         logger: focus_logger(factory, "weekly", None),
         logger_type: FocusLoggerType::Focus,
-    }];
+    }]);
     assert!(exports.job(SpendExportKind::Focus).await.is_none());
 }
 
@@ -375,7 +389,7 @@ async fn export_vantage_job_runs_registered_logger_once() {
     vantage_logger(factory, &loggers);
     let mut exports = base_exports(handle_without_database());
     exports.vantage_loggers = loggers;
-    exports.callbacks = vec![String::from("vantage")];
+    exports.names = callback_names(&["vantage"]);
     let job = exports.job(SpendExportKind::Vantage).await.unwrap();
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
@@ -396,7 +410,7 @@ async fn export_mavvrik_job_runs_lazy_logger_once() {
     assert!(absent.job(SpendExportKind::Mavvrik).await.is_none());
     let counter = Arc::new(AtomicUsize::new(0));
     let mut exports = base_exports(handle_without_database());
-    exports.callbacks = vec![String::from("mavvrik")];
+    exports.names = callback_names(&["mavvrik"]);
     exports.mavvrik_factory = FakeMavvrikFactory(Arc::clone(&counter));
     let job = exports.job(SpendExportKind::Mavvrik).await.unwrap();
     assert_eq!(job.id, "mavvrik_focus_export_usage_data");

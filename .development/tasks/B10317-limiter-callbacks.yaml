@@ -26,8 +26,8 @@ description: >-
 
 
   Factory, in proxy_logging/adapters/limiter.rs: `V3LimiterCallbacks` implements `LimiterCallbackFactory<RateLimitPreCallHook>`
-  over `PostCallSettlement` (gauges and adjustments from the hook's assembly, the batch store and window size given to
-  `V3LimiterCallbacks::new`). One hook object (class_name `_PROXY_MaxParallelRequestsHandler_v3`) implements both
+  over `PostCallSettlement` (gauges and adjustments from the hook's assembly, the batch store and window size in
+  `V3LimiterCallbacks`'s fields, public since B10298, which writes the struct literal). One hook object (class_name `_PROXY_MaxParallelRequestsHandler_v3`) implements both
   ProxyCallback and betterlite-server-guardrails' EndpointPreCallHook (pre_call_hook/walk/ports.rs), since LiteLLM
   hands the endpoint type only to this hook (utils.py L2505-L2522) and the walk finds it by pointer
   (walk/callbacks.rs L84-L93); LimiterCallbacks carries both Arcs of that one object. Its pre_call_with_endpoint

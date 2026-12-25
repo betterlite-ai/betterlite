@@ -9,7 +9,6 @@ use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
@@ -21,7 +20,12 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::anthropic_beta_config::matrix::{BetaMatrix, BetaNode};
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -41,7 +45,6 @@ use betterlite_server_ops::cache_settings_read::stored::CACHE_CONFIG_ROW_ID;
 use betterlite_server_ops::cache_settings_update::manager::{
     CacheParams, CacheReinit, CacheReinitError, CacheSettingsManager,
 };
-use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };
@@ -109,10 +112,33 @@ impl Database {
             .resolve()
             .await
             .expect("the fixture provisions");
-        let pool = fixture_pool(&fixture, 4);
+        let raw = fixture.options.url.expose_secret();
+        let separator = if raw.contains('?') { '&' } else { '?' };
+        let native_url = SecretString::from(format!("{raw}{separator}sslmode=disable"));
+        let transport = PoolTransport { max_size: Some(4) };
+        let pool = Arc::new(
+            NativePoolProvider
+                .build(&native_url, Some(&transport))
+                .expect("the native pool builds"),
+        );
+        let availability = Arc::new(Availability::default());
+        // the retry tests reach the pool the reconnect probes, and the fixture URL lets the attempt run
+        let engine = ServingEngine {
+            pool: Arc::clone(&pool),
+            availability: Arc::clone(&availability),
+            reader: None,
+        };
+        let reconnect = ServingReconnect::new(
+            engine,
+            ReconnectSettings::default(),
+            Arc::new(SystemClock),
+            Some(native_url),
+        );
         let handle = DatabaseHandle {
-            store: Arc::new(PostgresStore { pool: Some(pool) }),
-            availability: Arc::new(Availability::default()),
+            store: Arc::new(pool.store()),
+            reader: Arc::new(pool.store()),
+            availability,
+            reconnect: Some(Arc::new(reconnect)),
         };
         Self { fixture, handle }
     }
@@ -184,7 +210,7 @@ pub(crate) struct Harness {
     pub(crate) websearch: Arc<WebsearchCallbacks>,
     pub(crate) semantic_filter: Arc<SemanticFilterSlotReload>,
     pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-    pub(crate) lookup: Arc<RwLock<SecretLookup>>,
+    pub(crate) lookup: SecretLookup,
     router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
@@ -226,7 +252,7 @@ impl Harness {
             semantic_filter: Arc::new(SemanticFilterSlotReload::new(logging.as_ref())),
             logging,
             environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-            lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
+            lookup: SecretLookup::environment_only(),
             router,
         }
     }
@@ -243,14 +269,16 @@ impl Harness {
         }
     }
 
-    pub(crate) fn reloads<'cache>(
+    pub(crate) fn reloads(
         &self,
-        dual: &'cache DualCache<LocalMemoryOps>,
-    ) -> DatabaseSettingsReloads<'cache, LocalMemoryOps> {
+        dual: &Arc<DualCache<LocalMemoryOps>>,
+    ) -> DatabaseSettingsReloads<LocalMemoryOps> {
         let handle = self.database.as_deref().map_or_else(
             || DatabaseHandle {
                 store: Arc::new(PostgresStore { pool: None }),
+                reader: Arc::new(PostgresStore { pool: None }),
                 availability: Arc::new(Availability::default()),
+                reconnect: None,
             },
             |database| database.handle.clone(),
         );
@@ -260,7 +288,7 @@ impl Harness {
         DatabaseSettingsReloads::new(DatabaseSettingsReloadsParts {
             environment: Arc::clone(&self.environment),
             selection: SelectingSecretManager {
-                lookup: Arc::clone(&self.lookup),
+                manager: Arc::clone(&self.lookup.manager),
                 settings: raw.convert(&BTreeMap::new()).unwrap(),
                 ssl_verify: Some(VerifySetting::Bool(false)),
             },
@@ -271,10 +299,8 @@ impl Harness {
             cache_reinit: Arc::<RecordingReinit>::clone(&self.cache_reinit),
             cipher: Arc::clone(&self.cipher),
             warnings: Arc::clone(&self.warnings),
-            config_cache: Arc::new(ConfigParamCache {
-                cache: dual,
-                ttl_seconds: 60.0_f64,
-            }),
+            config_cache: Arc::clone(dual),
+            config_ttl_seconds: 60.0_f64,
             clock: Arc::new(SystemWriteClock),
             pause: Arc::new(TokioPause),
             failures: Arc::new(ProxyLoggingFailureSink {
@@ -297,10 +323,10 @@ pub(crate) async fn beta_config(database: &Database) -> Option<JsonData> {
         .map(|param| param.param_value)
 }
 
-pub(crate) fn dual_cache() -> DualCache<LocalMemoryOps> {
+pub(crate) fn dual_cache() -> Arc<DualCache<LocalMemoryOps>> {
     let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0_f64);
     let memory = Arc::new(LocalMemoryOps::new(1024, clock).expect("the memory tier builds"));
-    DualCache::new(
+    Arc::new(DualCache::new(
         memory,
         None,
         DualCacheSettings {
@@ -310,7 +336,7 @@ pub(crate) fn dual_cache() -> DualCache<LocalMemoryOps> {
             max_redis_batch_cache_size: 1000,
             redis_delete_chunk_size: 1000,
         },
-    )
+    ))
 }
 
 pub(crate) fn cipher() -> Arc<DbCipher> {

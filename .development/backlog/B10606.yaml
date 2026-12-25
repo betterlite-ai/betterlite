@@ -1,0 +1,13 @@
+id: B10606
+milestone: M8 platform
+title: /utils/model_info reads the live router's registered cost map and model info cache, and that map follows runtime deployment upserts
+status: todo
+depends_on: [B10574, B10575]
+file: tasks/B10606-utils-model-info-registered-map.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

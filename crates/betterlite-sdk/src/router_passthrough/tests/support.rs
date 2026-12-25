@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -41,13 +42,14 @@ use crate::call_wrapper::target::CallTarget;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_generic::ports::{
@@ -448,6 +450,7 @@ pub(crate) fn router_with(
 fn completion_parts() -> RouterCompletionParts {
     RouterCompletionParts {
         routing: Arc::new(NoDeployment),
+        api_base: Arc::new(TestLookup),
         stamps: Arc::new(Unused),
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),
@@ -625,14 +628,8 @@ impl ReasoningSteps for Unused {
     }
 }
 
-#[async_trait]
 impl Compaction for Unused {
-    async fn compact(
-        &self,
-        _deployment: &Deployment,
-        _request: RequestMap,
-        _surface: &str,
-    ) -> Result<RequestMap, RouterError> {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
         panic!("the passthrough route selects no deployment")
     }
 }
@@ -683,8 +680,10 @@ impl DeploymentClients for Unused {
         &self,
         _deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
-        panic!("the passthrough route selects no deployment")
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 }
 
@@ -694,7 +693,11 @@ impl PromptManagement for Unused {
         panic!("the passthrough route never reaches prompt management")
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         panic!("the passthrough route never reaches prompt management")
     }
 }

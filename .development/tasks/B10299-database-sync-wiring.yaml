@@ -46,7 +46,7 @@ description: >-
   one, as LiteLLM answers false with prisma_client None.
 
   - `job_inputs(...) -> BackgroundJobInputs` over B10290's adapters and B10291's bodies, the same DeploymentSync,
-  DbObjectSync, router handle, gateway accumulator and heartbeat Arcs.
+  DbObjectSync, router handle, gateway accumulator and heartbeat Arcs. SpendReportsParts.target is B8656's SpendReportTarget over the ProxyLogging and the database handle job_inputs receives (nothing on main implements SpendJobTarget for production).
 
 
   Tests in sync_wiring/tests.rs: the overlay, object sync and deployment sync hold one OverlayState Arc and one
@@ -57,6 +57,11 @@ scope:
   paths:
     - crates/betterlite/src/lifespan/sync_wiring.rs
     - crates/betterlite/src/lifespan/sync_wiring/**
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/beta_headers.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/rows.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/evictor.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8000-L8242

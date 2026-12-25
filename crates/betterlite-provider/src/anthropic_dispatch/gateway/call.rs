@@ -18,6 +18,7 @@ use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -40,7 +41,7 @@ use crate::anthropic_dispatch::native::legacy::Legacy;
 use crate::anthropic_dispatch::native::preparation::Preparation;
 use crate::anthropic_dispatch::native::{ClientHandle, Counter, Native, Reply, Runtime};
 use crate::operation::OperationError;
-use crate::prepared::body::chat_request_fields;
+use crate::prepared::body::{chat_request_fields, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 
@@ -62,6 +63,7 @@ pub(crate) struct Request {
     pub(crate) messages: Vec<Json>,
     pub(crate) params: IndexMap<String, JsonValue>,
     pub(crate) stream: bool,
+    pub(crate) supplied_headers: Option<Headers>,
 }
 
 pub(crate) async fn execute(
@@ -80,10 +82,13 @@ pub(crate) async fn execute(
     let messages = serde_json::to_value(fields.messages)
         .and_then(serde_json::from_value)
         .map_err(|source| OperationError::Encode { source })?;
+    let chat_request = &inner.chat.request;
+    let supplied_headers = chat_request.supplied_headers().map_err(supplied_error)?;
     let request = Request {
         messages,
         params: fields.params,
         stream: inner.stream,
+        supplied_headers,
     };
     let outcome = run(runtime, client, deployment, request).await?;
     let headers = provider_headers(&outcome);
@@ -150,6 +155,7 @@ async fn mapped_request<'call>(
         messages,
         params,
         stream,
+        supplied_headers,
     } = request;
     let catalogs = context::catalogs(runtime);
     let mut capabilities = context::capability_environment(runtime, resolution, keys);
@@ -160,6 +166,7 @@ async fn mapped_request<'call>(
             environment: &mut capabilities,
             catalogs: &catalogs,
             model: &deployment.model,
+            supplied_headers: supplied_headers.as_ref(),
         };
         map(&mut sources, params, stream).await?
     };

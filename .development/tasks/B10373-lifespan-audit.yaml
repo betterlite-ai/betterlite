@@ -1,0 +1,173 @@
+id: B10373
+title: The lifespan starts the audit service and drains it at stop
+description: >-
+  B10298 splits run_proxy into start and stop, and its 12-17 cut leaves the audit service out. B10295's `start_audit`
+  (crates/betterlite/src/lifespan/config_load/audit.rs) builds the one `AuditService` (betterlite-server-management
+  audit/service.rs) with its write worker and its callback delivery worker, but nothing calls it in production. Nothing
+  calls `AuditService::shutdown` (service.rs:127) either, so records still queued when the process exits never reach
+  the database or the audit callbacks. This task starts the service at LiteLLM's position and drains it at stop.
+
+
+  Start. Add `start_audit` to StartupSteps in lifespan/ports.rs as a default method that runs
+  `crate::lifespan::config_load::audit::start_audit(inputs)` and maps its error with
+  `StepError::new("start_audit", error)`, so ProductionStartup and the proxy CLI doubles share that one body
+  (startup_event's default already runs real code the same way). Its signature is
+  `fn start_audit<'run>(&'run self, inputs: AuditInputs<'run>) -> StepFuture<'run, Arc<AuditService>>`. In
+  startup/loading.rs, `load` calls it once through `runner.inputs.startup`, right after `caches(...)` and before
+  `apply_alerting(...)`. That is the audit_log_callbacks branch of load_config (L6518-L6547): after the cache branch
+  (L6304-L6377), before _load_alerting_settings (L6687) and the router, and so before the database opens (load_config
+  at L1298, _setup_prisma_client at L1341). When B10376 adds start_legacy (L6380-L6388), it goes just before this call.
+
+
+  Build the `AuditInputs` in a function of its own beside `caches()`, since `load` is already 32 lines:
+  `config: &runner.inputs.config`, `environment: &runner.inputs.environment` (the map after resolve_environment),
+  `secrets: Arc::clone(&shared.secrets)`, `client`: the chat executor's ProxiedClient, `tasks: first.tasks.clone()`,
+  `shutdown: first.health_cancel.child_token()`, `store_slot: Arc::clone(&first.store_slot)` and
+  `python_hooks: shared.python_hooks.as_ref()`. Neither First nor Shared carries the client, so boot() passes
+  `&resolved.chat.client` to `load` as its fifth argument. The token must be a child of First.health_cancel
+  (startup/first.rs:56): the audit loggers CatalogInputs builds run their flush loops on the tracker and end only on
+  that token (catalog/argilla.rs:126-128), and stop cancels nothing but health_cancel before `tasks.wait()`
+  (shutdown.rs:92-94), so any other token hangs that wait. start's failure path cancels health_cancel too
+  (`database::stop_tracked`), and a service dropped there has nothing queued yet, so dropping it closes both queues.
+
+
+  Where the service lives. No todo task reads it from Started or Shared, so Started gets no public field (B8610's "Not
+  in Shared" paragraph already leaves audit out). `Loaded` gains `audit: Arc<AuditService>`, `serving()` puts
+  `Arc::clone(&loaded.audit)` into `Ending` (update Ending's comment, it now carries more than the steps after the
+  database), and `stop_parts` moves it into a new `StopParts.audit: Arc<AuditService>` in started.rs. The first later
+  reader adds one grouped Started field over the same Arc.
+
+
+  Stop. Add `ShutdownStep::StopAudit` right after WaitForDrain in ports/shutdown_step.rs, with no tolerated message,
+  and `ShutdownSteps::stop_audit`, `fn stop_audit<'run>(&'run self, audit: &'run AuditService) -> StepUnit<'run>`, as a
+  default method that awaits `audit.shutdown()` and answers `Ok(())`, so ProductionShutdown and the proxy CLI double
+  share it. In shutdown.rs, `Runner::sequence` runs it once through `guarded(ShutdownStep::StopAudit, ...)` between
+  `start_steps()` and `stop_worker_tasks()`: after StartShutdown and WaitForDrain, before the health_cancel cancel, the
+  tracker wait and every database step. Like stop_worker_tasks it runs even when a start step failed, and the start
+  step's error still wins over its own. AuditService::shutdown stops the write worker, then the callback delivery
+  worker. Each waits up to its WorkerSettings.shutdown_drain (DEFAULT_SHUTDOWN_DRAIN, 30 s) and then cancels what is
+  left, so a stuck write or callback holds stop for at most two drains. Stop adds no timeout of its own.
+
+
+  Why this order. LiteLLM has no audit worker. create_audit_log_for_update awaits the database write inside the request
+  (management_helpers/audit_logs.py L237), and only the audit callbacks run as create_task (L156). So once
+  wait_for_drain returns (proxy_server.py L1590-L1591), every audit row LiteLLM accepted is already in the database,
+  before the scheduler stop (L1628-L1632), the spend flushes (L1634-L1636) and proxy_shutdown_event. That event flushes
+  the gateway requests (L1132), disconnects Prisma (L1134) and then the cache (L1138). betterlite's
+  AuditService::try_submit queues the record instead, so a record a request handed over can still sit in the queue
+  when the request drain ends. Draining right after WaitForDrain keeps LiteLLM's guarantee: the queued rows reach the
+  database through the store slot before DisconnectDatabase closes the pool, and the queued callback deliveries reach
+  their loggers while the loggers' flush loops still run, since those end on the health_cancel cancel that comes next.
+  Beside the database steps it would be too late, because stop_worker_tasks has cancelled the flush loops by then.
+  docs/deviations/B065.yaml already lists the bounded audit queue and its shutdown drain, so this task adds no
+  deviation row.
+
+
+  Recording fakes (lifespan/tests/fakes.rs). RecordingStartup overrides start_audit: it logs `start_audit`, records
+  the pointers `start_audit store_slot`, `start_audit secrets` (address of the Arc), `start_audit hooks` (address_of
+  the PythonHooks) and `start_audit service` (the Arc the real start_audit returns), keeps a clone of `inputs.shutdown`
+  in a new `audit_token: Mutex<Option<CancellationToken>>` field, spawns on `inputs.tasks` a task that waits on
+  `inputs.shutdown.cancelled()` and then logs `audit_token_cancelled`, and calls the real start_audit.
+  RecordingShutdown overrides stop_audit with `trace_step(ShutdownStep::StopAudit, ...)` around the real
+  `audit.shutdown()`. The proxy CLI doubles keep both defaults.
+
+
+  Tests in lifespan/tests/lifecycle_cases.rs. DATABASE_SEQUENCE gets `start_audit` between `apply_verbose_levels None`
+  and `database_setup`, NO_DATABASE_SEQUENCE gets it between `apply_verbose_levels None` and `select_usage_redis`, and
+  both get `step StopAudit` and then `audit_token_cancelled` right after `step WaitForDrain`. Those two exact lists
+  prove that each runs once, that start_audit runs inside load_config before the database, and that StopAudit runs
+  after WaitForDrain and before the token cancel and DisconnectDatabase. The log can't order the call against
+  boot_cache and apply_alerting, since both are direct calls, so the review checks that placement in `load`. New tests
+  there, names starting with `audit_`: `audit_takes_the_started_values` (start_handoff with PLAIN: the four pointers
+  equal Started.store_slot, Started.secrets, the input hooks and `started.stop.audit`, then stop);
+  `audit_token_ends_with_health_cancel` (a base harness run inside a 60 s tokio::time::timeout finishes and logs
+  `audit_token_cancelled` once, after `step StopAudit`; a token health_cancel doesn't cancel hangs the tracker wait and
+  fails it); `audit_token_is_a_child_of_health_cancel` (drive `base_harness().prepare()` and `startup::start` directly,
+  since Handoff keeps its Prepared private: cancelling the token the fake kept leaves `started.stop.health_cancel` live,
+  where a clone of health_cancel would cancel it, then finish the run); `audit_drains_after_a_failed_start_step` (the shutdown fake fails StartShutdown, as
+  a_fatal_start_step_failure_still_stops_tracked_tasks does: `step StopAudit` still runs once, before
+  `audit_token_cancelled`, and the run ends with the StartShutdown step error).
+
+
+  Bound test in lifespan/production/tests/shutdown_cases.rs: `stop_audit_ends_within_the_drain_bound`, under
+  `#[tokio::test(start_paused = true)]`. Build the service with AuditService::start over AuditServiceDeps (all fields
+  are pub): a repository whose available() is true and whose insert_audit_log never completes
+  (`std::future::pending`), WorkerSettings with all five fields written, shutdown_drain 1 s and event_timeout 1 hour,
+  and an AuditDelivery whose NamedAuditCallbacks resolve nothing (a resolver that answers Ok(None) and a dedicated
+  builder no test reaches). `try_submit` of one record answers Accepted; yield so the write starts; then
+  `test_shutdown().stop_audit(&service)` inside a 10 s timeout returns Ok(()) after at least 1 s of paused time. A
+  default that only flushes hangs past the timeout, and one that skips the shutdown returns before the drain.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/ports.rs
+    - "crates/betterlite/src/lifespan/ports/**"
+    - crates/betterlite/src/lifespan/startup/loading.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite/src/lifespan/tests/lifecycle_cases.rs
+    - crates/betterlite/src/lifespan/production/tests/shutdown_cases.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6518-L6547
+    why: The audit_log_callbacks branch of load_config, the position start_audit takes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1588-L1591
+    why: start_shutdown and wait_for_drain, the request drain StopAudit follows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1625-L1642
+    why: What runs after the drain, the spend producer drain, the scheduler stop, the spend flushes and proxy_shutdown_event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1138
+    why: proxy_shutdown_event flushes the gateway requests, disconnects Prisma and then the cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L207-L244
+    why: create_audit_log_for_update awaits the audit row inside the request, so no audit write outlives the drain.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L137-L159
+    why: The audit callbacks run as create_task, the only audit work LiteLLM leaves running after the request.
+dod:
+  - text: >-
+      start runs start_audit once, through the StartupSteps default, inside load_config before the database opens, over
+      Started's tracker, store slot, secrets and Python hooks and a child token of First.health_cancel; the service
+      lands in StopParts and Started gets no public audit field.
+    proof: [audit-lifecycle]
+  - text: >-
+      stop runs StopAudit once, after WaitForDrain and before the health_cancel cancel and DisconnectDatabase, also
+      when an earlier start step failed, and the audit token ends with health_cancel so the tracker wait returns.
+    proof: [audit-lifecycle]
+  - text: >-
+      The stop_audit default awaits AuditService::shutdown, so a write that never finishes ends the step after the
+      worker's shutdown_drain and not later.
+    proof: [audit-drain-bound]
+  - text: The lifespan, collector and proxy CLI tests pass with the two new steps.
+    proof: [lifespan-regression]
+checks:
+  optional: []
+  commands:
+    - id: audit-lifecycle
+      why: start_audit is missing, runs at the wrong place or with another token, or StopAudit runs late, twice or not after a failed start step
+      run: grep -q 'fn audit_token_ends_with_health_cancel' crates/betterlite/src/lifespan/tests/lifecycle_cases.rs && grep -q 'fn audit_token_is_a_child_of_health_cancel' crates/betterlite/src/lifespan/tests/lifecycle_cases.rs && grep -q 'fn audit_takes_the_started_values' crates/betterlite/src/lifespan/tests/lifecycle_cases.rs && grep -q 'fn audit_drains_after_a_failed_start_step' crates/betterlite/src/lifespan/tests/lifecycle_cases.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::lifecycle_cases::/)'
+    - id: audit-drain-bound
+      why: the stop_audit default skips the shutdown or waits on something with no bound
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::shutdown_cases::stop_audit_ends_within_the_drain_bound$/)'
+    - id: lifespan-regression
+      why: the new steps broke the handoff, production, collector or proxy CLI tests
+      run: grep -q 'StopAudit' crates/betterlite/src/lifespan/ports/shutdown_step.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^collector::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Handing the AuditService to the routes that take Arc<AuditService> (ui_settings_routes, coordination_redis_routes and the team audit helpers in betterlite-server-management): no todo task reads it from Started or Shared yet; the first reader adds one grouped Started field over the same Arc."
+  - "The server's own audit pipeline in betterlite-server state/audit_sink.rs (B10314 moves it into Shared); its callback registry is NoCallbacks, so joining it with this service and its configured audit_log_callbacks is unowned."
+  - "start_legacy at L6380-L6388: B10376 places it just before start_audit."
+  - "AuditService::shutdown and the audit WorkerSettings themselves: B065 and B10295, unchanged here."
+  - "LiteLLM's premium_user gate in create_audit_log_for_update (audit_logs.py L216-L217): B065's deviation."
+pitfalls:
+  - "started() already sits at the 40-line limit and stop_parts at 5 arguments, so the Arc travels through Loaded and Ending (serving() has room for the one line), never as a sixth stop_parts argument or another line in started()."
+  - "ports.rs is about 273 of its 300 lines; when the two default methods push it past 300, move the ShutdownSteps trait into its own file under lifespan/ports/ beside shutdown_step.rs, never pack lines."
+  - "handoff_tests.rs counts as a source file (300 lines) and is at 273, so the new tests go in tests/lifecycle_cases.rs."
+  - "A fresh CancellationToken or Default in AuditInputs.shutdown compiles and passes every test that never builds an audit logger, then hangs a real stop once argilla, gcs_pubsub or opik spawns its flush loop on the tracker."
+  - "Don't wrap audit.shutdown() in a timeout in stop: dropping it midway loses the worker's runner handle before the worker cancels it."
+  - "With the default WorkerSettings the 20 s event_timeout ends a stuck write before the 30 s drain, so the bound test passes for the wrong reason unless event_timeout is above shutdown_drain."
+  - "The fake's audit_token_cancelled entry comes from a tracked task, so it lands during the tracker wait, right after step StopAudit, and also in start's failure path, where database::stop_tracked cancels health_cancel."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

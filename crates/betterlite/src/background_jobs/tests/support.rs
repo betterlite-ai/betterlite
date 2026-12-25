@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -830,15 +831,17 @@ impl Harness {
     pub(super) fn database() -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
+            reader: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 
     fn live_general_settings(&self) -> CurrentGeneralSettings {
         let live = Arc::clone(&self.live_settings);
-        Arc::new(move || {
-            let settings = live.lock().unwrap_or_else(PoisonError::into_inner);
-            settings.clone()
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+            let settings = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Box::pin(ready(settings))
         })
     }
 

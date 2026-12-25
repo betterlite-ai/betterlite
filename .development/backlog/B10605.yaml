@@ -1,0 +1,13 @@
+id: B10605
+milestone: M8 platform
+title: Unified guardrails on a Responses request read the caller's view of the one tool-call store
+status: todo
+depends_on: [B10604, B10341, B10343, B10306, B10332, B10356]
+file: tasks/B10605-unified-guardrails-read-caller-tool-calls.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

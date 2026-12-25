@@ -40,7 +40,7 @@ use crate::api::audio_routes::calls::{
 };
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router as server_router;
+use crate::routes::tests::router as server_router;
 use crate::routes::tests::state_for;
 
 pub(super) const SPEECH_BODY: &str = r#"{"model":"tts","input":"hello","voice":"alloy"}"#;
@@ -613,12 +613,7 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 
 pub(super) fn full_router(config: &Config) -> Router {
     let server_state = state_for(config);
-    server_router(
-        server_state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    server_router(server_state, Router::new(), Router::new())
 }
 
 // a real request the auth middleware sees before any audio route runs

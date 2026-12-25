@@ -16,9 +16,9 @@ use axum::Json;
 use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 
-use crate::tool_policy_routes::error::DetailBody;
 use crate::tool_policy_routes::handlers::delete_override;
 use crate::tool_policy_routes::state::ToolPolicyState;
 use crate::tool_reports::handlers::{

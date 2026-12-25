@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::complexity_config as section;
 use betterlite_config::sections::tier_definitions as tier_section;
 use betterlite_config::sections::tier_definitions::TierPool;
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::complexity_config::checks::{Checks, Feature, StallWindow};
@@ -339,7 +338,7 @@ fn every_pool_empty_is_the_no_pool_error() {
         ComplexityConfigError::AdaptiveWithoutPools
     ));
     let empty_map = tier_section::Config {
-        tier_models: Some(BTreeMap::new()),
+        tier_models: Some(IndexMap::new()),
         ..tiers()
     };
     let features = [Feature::Adaptive];

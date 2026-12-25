@@ -69,6 +69,7 @@ scope:
     - tools/oracle/helpers/b3345/**
     - tools/oracle/src/helpers/server/b3345.rs
     - tools/oracle/src/helpers/server/b3345/**
+    - crates/betterlite-server/src/auth/route_match/inference.rs
   lint_tables: false
 
 references:

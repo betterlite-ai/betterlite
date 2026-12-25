@@ -1,0 +1,13 @@
+id: B10554
+milestone: M8 platform
+title: A model rate limit refusal raises the rate limit and cools the deployment, through the router's pre-call checks
+status: todo
+depends_on: [B10548, B10549, B10424, B10552]
+file: tasks/B10554-model-rate-limit-pre-call.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

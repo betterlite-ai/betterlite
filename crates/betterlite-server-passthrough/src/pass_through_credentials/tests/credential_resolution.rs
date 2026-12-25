@@ -16,41 +16,63 @@ fn openai(flag: bool, api_key: &str) -> PassThroughDeployment {
     )
 }
 
-#[test]
-fn a_matching_deployment_key_wins_over_the_environment() {
+#[tokio::test]
+async fn a_matching_deployment_key_wins_over_the_environment() {
     let resolver = router(
         vec![openai(true, "deployment-key")],
         &[("OPENAI_API_KEY", "environment-key")],
     );
     let api_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("deployment key");
     assert_eq!(api_key.expose_secret(), "deployment-key");
 }
 
-#[test]
-fn an_unflagged_deployment_leaves_the_environment_to_answer() {
+#[tokio::test]
+async fn an_unflagged_deployment_leaves_the_environment_to_answer() {
     let resolver = router(
         vec![openai(false, "deployment-key")],
         &[("OPENAI_API_KEY", "environment-key")],
     );
     let api_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("environment key");
     assert_eq!(api_key.expose_secret(), "environment-key");
 }
 
-#[test]
-fn nothing_configured_resolves_to_none() {
+#[tokio::test]
+async fn nothing_configured_resolves_to_none() {
     let unflagged = router(vec![openai(false, "deployment-key")], &[]);
-    assert!(unflagged.get_credentials("openai", None).is_none());
+    assert!(
+        unflagged
+            .get_credentials("openai", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let empty = router(vec![], &[]);
-    assert!(empty.get_credentials("openai", None).is_none());
+    assert!(
+        empty
+            .get_credentials("openai", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let blank = router(vec![], &[("OPENAI_API_KEY", "")]);
-    assert!(blank.get_credentials("openai", None).is_none());
+    assert!(
+        blank
+            .get_credentials("openai", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
-#[test]
-fn missing_keys_skip_only_matching_deployments() {
+#[tokio::test]
+async fn missing_keys_skip_only_matching_deployments() {
     let mut resolver = router(
         vec![
             available("missing", "openai/gpt", &[]),
@@ -65,6 +87,8 @@ fn missing_keys_skip_only_matching_deployments() {
     assert_eq!(
         resolver
             .get_credentials("openai", None)
+            .await
+            .unwrap()
             .unwrap()
             .expose_secret(),
         "fallback"
@@ -73,6 +97,8 @@ fn missing_keys_skip_only_matching_deployments() {
     assert_eq!(
         resolver
             .get_credentials("openai", None)
+            .await
+            .unwrap()
             .unwrap()
             .expose_secret(),
         ""

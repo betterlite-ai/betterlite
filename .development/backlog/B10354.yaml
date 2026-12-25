@@ -2,7 +2,7 @@ id: B10354
 milestone: M8 platform
 title: Failed /v1/responses calls log their failure on the request's state and run the proxy failure hook
 status: todo
-depends_on: [B10351, B10353, B10344]
+depends_on: [B10353, B10349]
 file: tasks/B10354-responses-failure-logging.yaml
 covers: []
 parent: B8666

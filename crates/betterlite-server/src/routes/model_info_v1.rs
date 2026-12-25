@@ -16,10 +16,10 @@ use betterlite_server_management::model_info_v1::pipeline::{
 };
 
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_query::read_query;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 
 mod effects;
 mod ports;

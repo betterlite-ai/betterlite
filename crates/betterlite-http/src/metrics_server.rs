@@ -9,6 +9,7 @@ use axum::middleware::map_response_with_state;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
 use axum::{Json, Router};
+use betterlite_error::envelope::DetailBody;
 use betterlite_prometheus::multiprocess::MultiprocessError;
 use betterlite_prometheus::multiprocess::collector::MultiProcessCollector;
 use betterlite_prometheus::scrape_endpoint::ScrapeSource;
@@ -102,11 +103,6 @@ struct Health<'folder> {
     multiproc_dir: &'folder Path,
 }
 
-#[derive(Serialize)]
-struct Detail {
-    detail: &'static str,
-}
-
 // build_metrics_app: the scrape app under /metrics with the pid on every answer, and FastAPI's /health and 404 beside it
 pub fn build_metrics_app(multiproc_dir: &Path, pid: u32) -> Result<Router, MetricsServerError> {
     let collector =
@@ -120,7 +116,7 @@ pub fn build_metrics_app(multiproc_dir: &Path, pid: u32) -> Result<Router, Metri
         .route(HEALTH_PATH, any(health))
         .nest_service(METRICS_PATH, scrapes)
         .fallback(|| async {
-            let body = Json(Detail {
+            let body = Json(DetailBody {
                 detail: "Not Found",
             });
             (StatusCode::NOT_FOUND, body).into_response()
@@ -140,7 +136,7 @@ async fn add_pid(State(pid): State<HeaderValue>, mut response: Response) -> Resp
 // FastAPI's @app.get answers only GET: HEAD and the rest are a 405 that names GET
 async fn health(State(multiproc_dir): State<Arc<Path>>, method: Method) -> Response {
     if method != Method::GET {
-        let body = Json(Detail {
+        let body = Json(DetailBody {
             detail: "Method Not Allowed",
         });
         return (

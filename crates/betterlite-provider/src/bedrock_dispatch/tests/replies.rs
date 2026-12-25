@@ -24,6 +24,7 @@ use uuid::Uuid;
 #[rstest]
 #[case::converse("converse/test",r#"{"output":{"message":{"role":"assistant","content":[{"text":"answer"}]}},"stopReason":"end_turn","serviceTier":{"type":"priority"},"usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#,"priority")]
 #[case::runtime("chat_completions/test",r#"{"choices":[{"index":0,"message":{"role":"assistant","content":"<reasoning>why</reasoning>answer"}}]}"#,"why")]
+#[case::moonshot("invoke/moonshot.foo",r#"{"id":"id","created":3,"choices":[{"index":0,"message":{"role":"assistant","content":"<reasoning>why</reasoning>answer","reasoning_content":"old"}}]}"#,r#""reasoning_content":"why""#)]
 #[case::llama("invoke/meta.llama",r#"{"generation":"answer","stop_reason":"stop","prompt_token_count":1,"generation_token_count":2}"#,"stop")]
 #[case::qwen("invoke/qwen2.foo", r#"{"text":"answer"}"#, "stop")]
 #[case::agentcore(

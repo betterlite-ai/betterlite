@@ -1,13 +1,13 @@
 id: B078
 milestone: M4 keys, spend and management
 title: Discovery endpoints for the UI and agent skills
-status: todo
+status: done
 depends_on: [B001, B860, B900, B9942, B10027, B8670, B8680]
 file: tasks/B078-discovery-http-parity.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4291

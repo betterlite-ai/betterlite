@@ -1,0 +1,8 @@
+kind: helper
+name: bedrock-services-content
+call:
+  bedrock_services_services:
+    action: {kind: content, value: s3://store/base/litellm-bedrock-files-test.jsonl}
+    replies: [{status: 200, body: content}]
+env: {}
+compare: {ignore: []}

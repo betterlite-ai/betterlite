@@ -11,7 +11,6 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::gigachat_route::Settings as GigachatRouteSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::request_principal_metadata::Metadata;
@@ -24,11 +23,14 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_router::model_catalog_lookup::error::LookupError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use super::super::{CatalogSource, VgwRouteDeps, router};
@@ -408,7 +410,6 @@ pub(super) struct Fixture {
     environment: Vec<(&'static str, &'static str)>,
     models: Vec<&'static str>,
     with_router: bool,
-    gigachat_api_base: Option<&'static str>,
 }
 
 pub(super) struct Handles {
@@ -429,7 +430,6 @@ impl Fixture {
             ],
             models: Vec::new(),
             with_router: true,
-            gigachat_api_base: None,
         }
     }
 
@@ -444,7 +444,7 @@ impl Fixture {
     }
 
     pub(super) fn gigachat_api_base(mut self, base: &'static str) -> Self {
-        self.gigachat_api_base = Some(base);
+        self.environment.push(("GIGACHAT_API_BASE", base));
         self
     }
 
@@ -454,7 +454,7 @@ impl Fixture {
     }
 
     pub(super) fn build(self) -> (VgwRouteDeps<RecordingProcessor>, Handles) {
-        let environment = self.environment_lookup();
+        let environment = self.environment_map();
         let (credentials, watsonx) = Self::dependencies(&environment);
         let routes = Arc::new(RecordingRoutes::default());
         let processor = Arc::new(RecordingProcessor::default());
@@ -478,9 +478,6 @@ impl Fixture {
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
             tokens: Arc::<FakeTokens>::clone(&tokens),
-            gigachat_route: GigachatRouteSettings {
-                api_base: self.gigachat_api_base.map(str::to_owned),
-            },
             watsonx,
         };
         (
@@ -494,23 +491,22 @@ impl Fixture {
         )
     }
 
-    fn environment_lookup(&self) -> Arc<dyn EnvironmentLookup + Send + Sync> {
-        let pairs: BTreeMap<String, String> = self
-            .environment
+    fn environment_map(&self) -> BTreeMap<String, String> {
+        self.environment
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect();
-        Arc::new(pairs)
+            .collect()
     }
 
     fn dependencies(
-        environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
+        environment: &BTreeMap<String, String>,
     ) -> (PassthroughEndpointRouter, Arc<WatsonxAuth<ProxiedClient>>) {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
         let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+        let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment.clone());
         let watsonx = Arc::new(
             WatsonxAuth::new(
-                WatsonxEnvironment::from_lookup(environment.as_ref()),
+                WatsonxEnvironment::from_lookup(lookup.as_ref()),
                 client,
                 Arc::new(|| 0.0_f64),
             )
@@ -520,7 +516,10 @@ impl Fixture {
             deployments: Vec::new(),
             resolve_provider: Arc::new(|_model, _provider| None),
             credentials: CredentialSnapshot::new(Vec::new()),
-            environment: Arc::clone(environment),
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
             vertex_by_deployment_key: BTreeMap::new(),
             default_vertex_config: None,
         };

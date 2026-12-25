@@ -13,7 +13,7 @@ pub struct HttpJevTransport {
 
 #[async_trait]
 impl JevTransport for HttpJevTransport {
-    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
+    async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
         let JevCall::Http(request) = call else {
             return Err(JevTransportError::Unsupported { kind: "http" });
         };

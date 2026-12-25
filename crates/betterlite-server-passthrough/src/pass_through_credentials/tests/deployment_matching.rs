@@ -17,18 +17,26 @@ fn assemblyai(api_base: &str, api_key: &str) -> PassThroughDeployment {
     )
 }
 
-#[test]
-fn another_providers_deployment_lends_no_key() {
+#[tokio::test]
+async fn another_providers_deployment_lends_no_key() {
     let resolver = router(vec![openai("openai-key")], &[]);
-    assert!(resolver.get_credentials("anthropic", None).is_none());
+    assert!(
+        resolver
+            .get_credentials("anthropic", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let openai_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("openai key");
     assert_eq!(openai_key.expose_secret(), "openai-key");
 }
 
-#[test]
-fn the_region_must_match_the_deployments_api_base() {
+#[tokio::test]
+async fn the_region_must_match_the_deployments_api_base() {
     let resolver = router(
         vec![
             assemblyai("https://api.eu.assemblyai.com", "eu-key"),
@@ -38,15 +46,21 @@ fn the_region_must_match_the_deployments_api_base() {
     );
     let eu = resolver
         .get_credentials("assemblyai", Some("eu"))
+        .await
+        .unwrap()
         .expect("eu key");
     assert_eq!(eu.expose_secret(), "eu-key");
     let unset = resolver
         .get_credentials("assemblyai", None)
+        .await
+        .unwrap()
         .expect("us key");
     assert_eq!(unset.expose_secret(), "us-key");
     assert!(
         resolver
             .get_credentials("assemblyai", Some("us-west"))
+            .await
+            .unwrap()
             .is_none()
     );
 }
@@ -74,10 +88,14 @@ fn only_assemblyai_reads_a_region_from_the_api_base() {
     );
 }
 
-#[test]
-fn the_first_matching_deployment_wins() {
+#[tokio::test]
+async fn the_first_matching_deployment_wins() {
     let resolver = router(vec![openai("first-key"), openai("second-key")], &[]);
-    let api_key = resolver.get_credentials("openai", None).expect("first key");
+    let api_key = resolver
+        .get_credentials("openai", None)
+        .await
+        .unwrap()
+        .expect("first key");
     assert_eq!(api_key.expose_secret(), "first-key");
 }
 
@@ -106,8 +124,8 @@ fn model_names_match_the_name_and_the_suffix_after_the_first_slash(
     assert_eq!(project.as_deref(), expected);
 }
 
-#[test]
-fn provider_errors_missing_models_and_explicit_providers() {
+#[tokio::test]
+async fn provider_errors_missing_models_and_explicit_providers() {
     let mut resolver = router(
         vec![
             available("unknown", "unknown", &[("api_key", text("wrong"))]),
@@ -118,7 +136,13 @@ fn provider_errors_missing_models_and_explicit_providers() {
         ],
         &[],
     );
-    assert!(resolver.get_credentials("openai", None).is_none());
+    assert!(
+        resolver
+            .get_credentials("openai", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     resolver.deployments.push(available(
         "explicit",
         "other/model",
@@ -130,6 +154,8 @@ fn provider_errors_missing_models_and_explicit_providers() {
     assert_eq!(
         resolver
             .get_credentials("openai", None)
+            .await
+            .unwrap()
             .unwrap()
             .expose_secret(),
         "declared"

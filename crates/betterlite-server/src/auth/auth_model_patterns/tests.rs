@@ -119,9 +119,8 @@ fn application(configured_depth: Option<&str>, models: &[&str]) -> Router {
     let config = ConfigLoader { lookup }
         .load("general_settings:\n  master_key: secret-master-key\n")
         .expect("the test config loads");
-    routes::router(
+    routes::tests::router(
         state_for(&config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

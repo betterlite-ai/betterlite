@@ -7,6 +7,7 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::mcp_stored_contracts::MCPAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::gateway_dcr::ports::{MintProxyCredential, ReloadUser};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
@@ -16,7 +17,6 @@ use serde::Serialize;
 use super::{
     JwtSigner, OauthRoot, RootState, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
 };
-use crate::mcp::oauth_routes::Detail;
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth};
 
 pub(crate) const OPENID_CONFIGURATION_PATH: &str = "/.well-known/openid-configuration";
@@ -59,7 +59,7 @@ impl IntoResponse for DiscoveryError {
     fn into_response(self) -> Response {
         (
             self.status,
-            Json(Detail {
+            Json(DetailBody {
                 detail: self.detail,
             }),
         )

@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 mod blocked_create_body_and_stream;
+mod call_hooks;
 mod create_route_aliases;
 mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
 mod subscription;
+mod success_log;
+mod tool_call_scopes;
 
 use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
 
@@ -20,6 +23,11 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ToolCallRecord,
+};
+use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
@@ -33,11 +41,13 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
+use crate::auth_context::testing::master_caller;
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::spend::estimates::counter::TokenizerCounter;
+use crate::state::ServerState;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","phase":null,"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":null}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 
@@ -102,12 +112,7 @@ async fn create_auth_and_required_input(
     let (status, kind, param, message) = expected_fields;
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let request = Request::post("/v1/responses")
         .header("content-type", "application/json")
         .header("authorization", auth);
@@ -145,12 +150,7 @@ async fn native_background_without_managed_hook(
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -190,12 +190,7 @@ fn response_fixture(model: &str, key: Option<&str>, response: &str) -> (Router, 
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: '{model}'\n    litellm_params: {{model: '{model}', api_base: 'http://{}/v1/'{credentials}}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let router = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = router(state_for(&config), Router::new(), Router::new());
     (router, upstream)
 }
 
@@ -290,12 +285,7 @@ async fn aliased_model_answers_with_the_client_model() {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1/', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  model_alias_map:\n    client-model: gpt-4o\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = answer_for(app, "client-model").await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
@@ -441,14 +431,11 @@ async fn estimate_exchange(
         )
         .unwrap(),
     );
-    let app = router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(Arc::clone(&counter)));
-    let events = estimate_request(app, instructions).await;
+    let app = router(state, Router::new(), Router::new()).layer(Extension(Arc::clone(&counter)));
+    let instructions_field =
+        instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
+    let body = format!(r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions_field}}}"#);
+    let events = post_events(app, &body).await;
     upstream.finish().unwrap();
     (events, counter)
 }
@@ -461,26 +448,6 @@ fn estimate_stream(terminal_type: &str, delta: Option<&str>, terminal_response: 
         r#"{{"type":"{terminal_type}","sequence_number":2,"response":{terminal_response}}}"#
     );
     format!("data: {created}\n\n{delta_frame}data: {terminal}\n\ndata: [DONE]\n\n")
-}
-
-async fn estimate_request(app: Router, instructions: Option<&str>) -> Vec<Json> {
-    let instructions_field =
-        instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions_field}}}"#
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    parse_events(from_utf8(&bytes).unwrap())
 }
 
 fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {
@@ -557,4 +524,114 @@ fn assert_no_terminal_usage(events: &[Json]) {
         panic!("expected a response body")
     };
     assert!(!response.contains_key("usage"));
+}
+
+fn cached_call_write() -> CacheWrite {
+    CacheWrite {
+        key: String::from("call_1"),
+        value: ToolCallRecord {
+            id: String::from("call_1"),
+            kind: String::from("function"),
+            function: FunctionRecord {
+                name: String::from("lookup"),
+                arguments: Json::Text(String::from("{}")),
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    }
+}
+
+fn master_view(state: &ServerState) -> Arc<DualLocalCache> {
+    let caller = master_caller();
+    let auth = caller
+        .principal
+        .source_key
+        .0
+        .as_ref()
+        .expect("the master record");
+    caller_tool_calls(
+        &state.shared.tool_calls,
+        state.config.general_settings.master_key.is_some(),
+        Some(auth),
+    )
+}
+
+async fn post_events(app: Router, body: &str) -> Vec<Json> {
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    parse_events(from_utf8(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn input_tokens_route_reads_the_shared_tool_calls_cache() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let state = state_for(&config);
+    store_tool_calls(master_view(&state).as_ref(), vec![cached_call_write()]);
+    let app = router(state, Router::new(), Router::new());
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses/input_tokens")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let actual: Json = serde_json::from_slice(&bytes).unwrap();
+    let expected: Json =
+        serde_json::from_str(r#"{"object":"response.input_tokens","input_tokens":16}"#).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn stream_estimate_reads_the_shared_tool_calls_cache() {
+    let stream = estimate_stream("response.completed", Some(TEXT_DELTA), BARE_RESPONSE);
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let state = state_for(&config);
+    store_tool_calls(master_view(&state).as_ref(), vec![cached_call_write()]);
+    let counter = Arc::new(
+        runtime_counter(
+            &config,
+            &Arc::new(state.executor.client.clone()),
+            &BundledCatalog::default().get(),
+        )
+        .unwrap(),
+    );
+    let app = router(Arc::clone(&state), Router::new(), Router::new())
+        .layer(Extension(Arc::clone(&counter)));
+    let events = post_events(
+        app,
+        r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}],"stream":true}"#,
+    )
+    .await;
+    upstream.finish().unwrap();
+    assert_terminal_usage(&events, 16, 1, "0.00005");
 }

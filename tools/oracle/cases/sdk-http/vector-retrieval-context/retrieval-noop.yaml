@@ -1,0 +1,25 @@
+kind: sdk_http
+name: vector-retrieval-context-retrieval-noop
+call:
+  vector_retrieval_context:
+    runs:
+      - prompt: {model: gpt-4o, messages: [{role: user, content: q}], non_default_params: {vector_store_ids: [vs_a], keep: true}}
+        options:
+          prompt_id: unused
+          prompt_spec: {prompt_id: unused, litellm_params: {prompt_integration: custom}}
+          prompt_variables: {foo: bar}
+          prompt_label: dev
+          prompt_version: 2
+          ignore_prompt_manager_model: true
+          ignore_prompt_manager_optional_params: true
+      - prompt: {model: gpt-4o, messages: [{role: user, content: q}], non_default_params: {vector_store_ids: [vs_a], keep: true}}
+        stores: []
+      - prompt: {model: gpt-4o, messages: [{role: user, content: []}], non_default_params: {vector_store_ids: [vs_a], keep: true}}
+        stores: [{vector_store_id: vs_a, custom_llm_provider: openai}]
+        options: {tools: [{type: file_search, vector_store_ids: [vs_a]}]}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

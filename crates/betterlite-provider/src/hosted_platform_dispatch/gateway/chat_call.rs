@@ -2,6 +2,7 @@ use std::io::Error as IoError;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use chrono::Utc;
@@ -9,6 +10,7 @@ use futures_executor::block_on;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
+use crate::agent_platform_dispatch::context::headers_or_global;
 use crate::anthropic_dispatch::gateway::logging as call_logging;
 use crate::anthropic_dispatch::gateway::logging::TracingSink;
 use crate::hosted_platform_dispatch::call::CompletionCall;
@@ -40,6 +42,7 @@ impl ChatCompletionHandler for Capture {
 pub(super) struct Input<'call> {
     pub(super) optional: &'call Object,
     pub(super) messages: &'call [Message],
+    pub(super) headers: Option<&'call Headers>,
     pub(super) stream: bool,
 }
 
@@ -56,7 +59,7 @@ pub(super) fn completion_call(
         api_key: deployment.api_key.as_ref(),
         custom_llm_provider: platform.endpoint().slug,
         groq_config: &empty,
-        headers: None,
+        headers: input.headers,
         litellm_params: &empty,
         messages: input.messages,
         model: &deployment.model,
@@ -92,7 +95,7 @@ fn direct(
         .unwrap_or_else(|| String::from(platform.endpoint().base.unwrap_or_default())),
     );
     call.api_key = first_secret([deployment.api_key.as_ref(), context.settings.api_key]);
-    call.headers = context.settings.headers.cloned();
+    call.headers = headers_or_global(call.headers.take(), context.settings.headers);
     call.provider_config = None;
     call
 }

@@ -23,7 +23,7 @@ mod deepseek;
 pub mod error;
 pub mod fake;
 pub mod framing;
-mod ids;
+pub mod ids;
 mod openai_compatible;
 
 mod tests;

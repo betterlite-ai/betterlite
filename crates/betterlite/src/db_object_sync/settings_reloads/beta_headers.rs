@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
-use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
 use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -16,7 +15,6 @@ use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::reload_schedule::ReloadSchedule;
-use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{
@@ -24,10 +22,7 @@ use betterlite_db::table_ops::{
     TableOps, TableOpsError, TablePorts, TableSettings,
 };
 use betterlite_db::tool_spend::RetryPause;
-use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
-use betterlite_server_ops::periodic_reloads::config_rows::{
-    ConfigRowsError, DatabaseReloadConfigRows, ReloadConfigRows,
-};
+use betterlite_server_ops::periodic_reloads::config_rows::{ConfigRowsError, ReloadConfigRows};
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Client as PooledClient;
 use deadpool_postgres::Transaction as PooledTransaction;
@@ -35,8 +30,7 @@ use deadpool_postgres::tokio_postgres::Error as PgError;
 use deadpool_postgres::tokio_postgres::error::SqlState;
 use tokio::time::timeout;
 
-use super::DatabaseSettingsReloads;
-use super::evictor::CacheEvictor;
+use super::config_rows::BetaRowError;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
@@ -52,11 +46,11 @@ impl JitterSource for ZeroJitter {
     }
 }
 
-pub(super) struct ReloadPorts {
-    pub(super) clock: Arc<dyn WriteClock>,
-    pub(super) pause: Arc<dyn RetryPause>,
-    pub(super) settings: TableSettings,
-    pub(super) failures: Arc<ProxyLoggingFailureSink>,
+pub(crate) struct ReloadPorts {
+    pub(crate) clock: Arc<dyn WriteClock>,
+    pub(crate) pause: Arc<dyn RetryPause>,
+    pub(crate) settings: TableSettings,
+    pub(crate) failures: Arc<ProxyLoggingFailureSink>,
 }
 
 #[derive(Default)]
@@ -112,49 +106,11 @@ impl ReloadPorts {
     }
 }
 
-impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
-    pub async fn reload_beta_headers(&self) {
-        let _guard = self.reloader.lock().await;
-        let table_client = config_client(&self.handle);
-        let operations = self
-            .ports
-            .operations(&table_client, self.ports.failures.as_ref());
-        let cache = self.config_cache.as_ref();
-        let evictor = CacheEvictor { cache };
-        let store = TableConfigParamStore {
-            operations: &operations,
-        };
-        let rows = DatabaseReloadConfigRows {
-            client: Some(self.handle.client()),
-            evictor: &evictor,
-            deadlines: ScheduleDeadlines::default(),
-            cache,
-            store: &store,
-        };
-        let bounded = BoundedBetaRows {
-            rows,
-            store: Arc::clone(&self.handle.store),
-            settings: self.ports.settings,
-        };
-        self.periodic_checks
-            .check_beta_headers_reload(&bounded)
-            .await;
-    }
-}
-
 // LiteLLM clears force_reload with one direct upsert, without retries or generic-data failure alerts.
 pub(super) struct BoundedBetaRows<Rows> {
     pub(super) rows: Rows,
     pub(super) store: Arc<PostgresStore>,
     pub(super) settings: TableSettings,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum BetaRowError {
-    #[error(transparent)]
-    Read(#[from] ConfigRowsError<Infallible>),
-    #[error("the beta-header reload request could not be cleared: {0}")]
-    Write(#[from] TableOpsError<Infallible>),
 }
 
 impl<Rows> ReloadConfigRows for BoundedBetaRows<Rows>

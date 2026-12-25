@@ -1,13 +1,14 @@
 #![cfg(test)]
 
 use betterlite_config::sections::llm_classifier as section;
+use betterlite_models::decisions::Json;
 
 use crate::classifier_context::images::ClassifierGate;
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::prompt::{built_in_tier_prompt, custom_tier_prompt};
 use crate::classifier_verdict::rubric::ClassificationRubric;
 
-use super::{Fixture, build_tiers, fixture};
+use super::{Fixture, Reply, build_tiers, fixture, harness, object, request};
 
 #[test]
 fn llm_classifier_settings() {
@@ -101,4 +102,21 @@ fn assert_system_prompt(spec: &Fixture, expected: &str) {
             .map(|config| config.system_prompt.as_str()),
         Some(expected)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn tier_call_has_no_token_limit() {
+    let (service, completion, _clock) = harness(
+        &Fixture::new(section::ClassifierType::Llm),
+        vec![Reply::Failed],
+    );
+    let _result = service.classify(&request("api", &[], None)).await.unwrap();
+    let call = completion.last_call();
+    let proxy = object(&call.proxy_server_request);
+    let body = object(proxy.get("body").unwrap());
+    assert!(!body.contains_key("max_tokens"));
+    assert!(!body.contains_key("max_output_tokens"));
+    let format: Json =
+        serde_json::from_value(serde_json::to_value(&call.response_format).unwrap()).unwrap();
+    assert_eq!(body.get("response_format"), Some(&format));
 }

@@ -4,7 +4,6 @@ mod flow;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -37,7 +36,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::cache_settings_read::route::stored_cipher;
-use crate::routes::router as application_router;
+use crate::routes::tests::router as application_router;
 use crate::routes::tests::{empty_config, state_for};
 
 use super::client_secret;
@@ -561,12 +560,7 @@ async fn http_settings_keep_only_non_empty_values() {
 #[tokio::test]
 async fn secret_paths_are_mounted_in_the_application(#[case] path: &str) {
     let server = state_for(&empty_config());
-    let application = application_router(
-        Arc::clone(&server),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = application_router(Arc::clone(&server), Router::new(), Router::new());
     let response = application
         .oneshot(Request::post(path).body(Body::empty()).unwrap())
         .await

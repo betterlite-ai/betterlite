@@ -1,0 +1,112 @@
+# The attachment form previews its first selected policy with the same body it then posts once per selected policy: team and key aliases, a model, a tag and priority 0; a team id instead of an alias is refused and the list shows both rows.
+name: ui-policy-workflows-scoped-attachments-and-form-impact
+config: |
+  general_settings:
+    master_key: oracle-b9752-scoped
+  model_list:
+    - model_name: care-chat
+      litellm_params: {model: openai/care-chat-upstream}
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+    - guardrail_name: secret-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: classified, action: MASK}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+      - {user_id: policy-peer, user_email: peer@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    # one key matches each scope dimension, so every sample list has a single entry per source
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user}
+      - {token: sk-pw-peer, user_id: policy-peer, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin, metadata: {tags: [triage]}}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-peer, key_alias: care-shared}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin_json {authorization: Bearer sk-pw-admin, content-type: application/json}
+      body: {policy_name: care-review, guardrails_add: [secret-words], guardrails_remove: []}
+    compare: &policy
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies
+      headers: *admin_json
+      body: {policy_name: care-audit, guardrails_add: [blocked-words], guardrails_remove: []}
+    compare: *policy
+  - request:
+      method: POST
+      path: /policies/attachments/estimate-impact
+      headers: *admin_json
+      body: &scoped {policy_name: care-review, teams: [care-team], keys: [care-agent], models: [care-chat], tags: [triage], priority: 0}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: *scoped
+    compare: &attachment
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /attachment_id, why: &uuid each gateway mints its own attachment id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: {policy_name: care-audit, teams: [care-team], keys: [care-agent], models: [care-chat], tags: [triage], priority: 0}
+    compare: *attachment
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: {policy_name: care-audit, teams: [team-care]}
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/attachments/list
+      headers: {authorization: Bearer sk-pw-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /attachments/0/attachment_id, why: *uuid}
+        - {pointer: /attachments/0/created_at, why: *clock}
+        - {pointer: /attachments/0/updated_at, why: *clock}
+        - {pointer: /attachments/1/attachment_id, why: *uuid}
+        - {pointer: /attachments/1/created_at, why: *clock}
+        - {pointer: /attachments/1/updated_at, why: *clock}

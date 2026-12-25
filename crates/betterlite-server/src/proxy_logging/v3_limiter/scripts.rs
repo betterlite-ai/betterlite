@@ -137,7 +137,7 @@ struct RegisteredCounterScript {
     script: RegisteredScript,
 }
 
-pub(super) fn script_registrar(
+pub(crate) fn script_registrar(
     cache: &DualCache<LocalMemoryOps>,
 ) -> impl Fn(&str) -> Option<Arc<dyn CounterScript>> {
     let redis = cache

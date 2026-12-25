@@ -1,20 +1,35 @@
-use rust_decimal::Decimal;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::thread::Builder;
+use std::time::Duration;
 
+use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
+use tokio::time::timeout;
+
+use super::fakes::StartupStep;
+use super::handoff_support::{Extra, HandoffSetup, PLAIN, address, count, start_handoff};
 use crate::lifespan::LifespanError;
-use crate::lifespan::ports::{ServeError, ShutdownStep, StartupStep};
+use crate::lifespan::ports::ServeError;
+use crate::lifespan::ports::shutdown_step::ShutdownStep;
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::startup;
 
 use super::{
     Answer, Harness, Langfuse, TRACING_CONFIG, assert_entries, base_harness, called, capture_logs,
-    database_harness, no_database_harness, position,
+    database_harness, finish_run, no_database_harness, position,
 };
 
 const DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
+    "start_audit",
     "database_setup",
     "step Migrations",
     "password_migration",
     "agent_grant_migration",
     "select_usage_redis",
+    "startup_event",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
     "step BackgroundJobs",
@@ -29,6 +44,8 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "step PauseScheduledJobs",
     "step StartShutdown",
     "step WaitForDrain",
+    "step StopAudit",
+    "audit_token_cancelled",
     "step StopTokenRefresh",
     "step StopHealthWatchdog",
     "step StopViewSetup",
@@ -38,6 +55,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "step DrainSpendLogs",
     "step StopConfigSync",
     "step StopAuthInvalidation",
+    "step JoinConfigWorkers",
     "step DeregisterHeartbeat",
     "step FlushGatewayRequests",
     "step DisconnectDatabase",
@@ -49,10 +67,15 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "flush_langfuse",
 ];
 
+const PLUGINS_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  plugins:\n    - name: docs\n      url: \"http://plugin.test\"\n      plugin_key: os.environ/PLUGIN_KEY\n";
+const BROKEN_PLUGIN_CONFIG: &str =
+    "general_settings:\n  master_key: sk-test\n  plugins:\n    - name: broken\n";
+
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
-    "step Migrations",
+    "start_audit",
     "select_usage_redis",
+    "startup_event",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
     "step BackgroundHealthChecks",
@@ -62,9 +85,12 @@ const NO_DATABASE_SEQUENCE: &[&str] = &[
     "step PauseScheduledJobs",
     "step StartShutdown",
     "step WaitForDrain",
+    "step StopAudit",
+    "audit_token_cancelled",
     "step DrainSpendProducer",
     "step StopConfigSync",
     "step StopAuthInvalidation",
+    "step JoinConfigWorkers",
     "step DrainPostCallRedisBatches",
     "step DisconnectResponseCache",
     "step CloseJwtHandler",
@@ -143,6 +169,99 @@ async fn a_failed_tracing_close_fails_shutdown() {
 }
 
 #[tokio::test]
+async fn plugins_load_from_the_config_file() {
+    let environment = [("PLUGIN_KEY", "resolved-plugin-key")];
+    let handoff = start_handoff(HandoffSetup {
+        config: PLUGINS_CONFIG,
+        environment: &environment,
+        ..PLAIN
+    })
+    .await;
+    let started = handoff.started();
+    {
+        let plugins = started.plugins.plugins.read().unwrap();
+        let docs = plugins.get("docs").expect("the docs plugin is registered");
+        assert_eq!(docs.name, "docs");
+        assert_eq!(docs.url, "http://plugin.test");
+        let plugin_key = docs.plugin_key.as_ref().expect("the plugin key is set");
+        assert_eq!(plugin_key.expose_secret(), "resolved-plugin-key");
+    };
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn plugins_refuse_an_invalid_entry() {
+    let handoff = start_handoff(HandoffSetup {
+        config: BROKEN_PLUGIN_CONFIG,
+        extras: &[Extra::Tracked],
+        ..PLAIN
+    })
+    .await;
+    let error = handoff
+        .startup
+        .as_ref()
+        .err()
+        .expect("the invalid plugin refuses start");
+    assert!(
+        matches!(error, LifespanError::Step(step) if step.step == "register_plugins"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("plugin settings entry 0 is invalid"),
+        "{error}"
+    );
+    let entries = handoff.entries();
+    assert_eq!(count(&entries, "tracked_task_stopped"), 1);
+    assert_eq!(count(&entries, "audit_token_cancelled"), 1);
+    handoff.close().await;
+}
+
+#[tokio::test]
+async fn stop_joins_a_tracked_config_thread() {
+    let handoff = start_handoff(PLAIN).await;
+    let workers = Arc::clone(&handoff.started().stop.config_workers);
+    assert!(
+        !workers.live.lock().unwrap().is_empty(),
+        "startup config workers were tracked"
+    );
+    let finished = Arc::new(AtomicBool::new(false));
+    let thread_finished = Arc::clone(&finished);
+    let (release, released) = sync_channel(1);
+    let handle = Builder::new()
+        .name("tracked-config-thread".to_owned())
+        .spawn(move || {
+            let _released = released.recv();
+            thread_finished.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    workers.live.lock().unwrap().push(handle);
+    release.send(()).unwrap();
+    let entries = handoff.stop().await;
+    assert!(finished.load(Ordering::SeqCst));
+    assert!(workers.live.lock().unwrap().is_empty());
+    assert_eq!(count(&entries, "step JoinConfigWorkers"), 1);
+}
+
+#[tokio::test]
+async fn a_failed_config_worker_join_is_logged_and_shutdown_continues() {
+    let (logs, _guard) = capture_logs();
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::JoinConfigWorkers);
+    let outcome = harness.run().await;
+    let entries = &outcome.entries;
+    assert!(
+        position(entries, "step JoinConfigWorkers")
+            < position(entries, "step DrainPostCallRedisBatches")
+    );
+    assert!(logs.contents().contains(
+        "Error joining the config overlay worker threads: shutdown step failed: step failed"
+    ));
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
 async fn a_tolerated_shutdown_failure_is_logged_and_shutdown_continues() {
     let (logs, _guard) = capture_logs();
     let harness = database_harness();
@@ -170,6 +289,26 @@ async fn a_fatal_shutdown_step_stops_the_sequence_but_closes_tracing() {
     let outcome = harness.run().await;
     assert!(!called(&outcome, "step StopAuthInvalidation"));
     assert!(!called(&outcome, "flush_langfuse"));
+    assert!(called(&outcome, "tracing_close"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn a_fatal_start_step_failure_still_stops_tracked_tasks() {
+    let mut harness = Harness::new(TRACING_CONFIG);
+    harness.startup.track_worker_task = true;
+    harness.startup.tracing = Answer::Yes;
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert!(called(&outcome, "tracked_task_stopped"));
+    assert!(
+        position(&outcome.entries, "tracked_task_stopped")
+            < position(&outcome.entries, "tracing_close")
+    );
+    assert!(!called(&outcome, "step WaitForDrain"));
+    assert!(!called(&outcome, "step DrainPostCallRedisBatches"));
     assert!(called(&outcome, "tracing_close"));
     let error = outcome.result.unwrap_err();
     assert!(matches!(&error, LifespanError::Step(_)));
@@ -231,4 +370,103 @@ async fn langfuse_flush_outcomes_are_logged() {
     assert!(contents.contains(
         "Error flushing Langfuse export channels on shutdown: langfuse failed: export channel closed"
     ));
+}
+
+#[tokio::test]
+async fn audit_takes_the_started_values() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    assert_eq!(
+        handoff.pointer("start_audit store_slot"),
+        address(&started.store_slot)
+    );
+    assert_eq!(
+        handoff.pointer("start_audit secrets"),
+        address(&started.secrets)
+    );
+    assert_eq!(handoff.pointer("start_audit hooks"), handoff.input_hooks());
+    assert_eq!(
+        handoff.pointer("start_audit service"),
+        address(&started.stop.audit)
+    );
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn audit_token_ends_with_health_cancel() {
+    let outcome = timeout(Duration::from_secs(60), base_harness().run())
+        .await
+        .expect("the audit token ends with health_cancel");
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    assert!(
+        position(&outcome.entries, "audit_token_cancelled")
+            > position(&outcome.entries, "step StopAudit")
+    );
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn audit_token_is_a_child_of_health_cancel() {
+    let mut prepared = base_harness().prepare();
+    let started = startup::start(&mut prepared.inputs).await.unwrap().started;
+    let token = prepared
+        .recording
+        .audit_token
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    token.cancel();
+    assert!(!started.stop.health_cancel.is_cancelled());
+    let inputs = ShutdownInputs {
+        steps: prepared.inputs.shutdown.as_ref(),
+        python_hooks: prepared.inputs.python_hooks.as_ref(),
+    };
+    let result = shutdown::stop(inputs, started).await;
+    finish_run(&prepared.recording, result).await.unwrap();
+}
+
+#[tokio::test]
+async fn audit_drains_after_a_failed_start_step() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step StopAudit"), 1);
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    assert!(
+        position(&outcome.entries, "step StopAudit")
+            < position(&outcome.entries, "audit_token_cancelled")
+    );
+    assert!(!called(&outcome, "step WaitForDrain"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn a_failed_start_step_still_joins_config_workers() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step JoinConfigWorkers"), 1);
+    assert!(
+        position(&outcome.entries, "step StopAudit")
+            < position(&outcome.entries, "step JoinConfigWorkers")
+    );
+    assert!(!called(&outcome, "step DrainPostCallRedisBatches"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn audit_failure_still_stops_worker_tasks() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StopAudit);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step StopAudit"), 1);
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
 }

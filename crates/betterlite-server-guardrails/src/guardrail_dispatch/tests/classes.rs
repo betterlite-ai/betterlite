@@ -26,7 +26,7 @@ use tokio_util::task::TaskTracker;
 
 use super::super::classes::{ClassStore, GuardrailClasses};
 use super::super::live::LiveGuardrail;
-use super::{PERMISSION, POLICY, install, install_named, ports, row, row_named, runtime};
+use super::{PERMISSION, POLICY, caller, install, install_named, ports, row, row_named, runtime};
 
 #[tokio::test]
 async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure() {
@@ -372,7 +372,9 @@ async fn analyze(State(calls): State<Arc<Mutex<Vec<String>>>>, body: Bytes) -> J
 async fn scan(live: &LiveGuardrail) {
     let mut data =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"check me"}]}"#).unwrap();
-    live.pre_call(&mut data, "completion").await.unwrap();
+    live.pre_call(&caller(), &mut data, "completion")
+        .await
+        .unwrap();
 }
 
 struct PresidioServer {

@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
@@ -33,11 +33,11 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{InstalledKeys, Slot};
-use crate::app::spend::cli_writer_store;
 use crate::auth::master_database_auth::DatabaseTeams;
 use crate::routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{ReplicaPair, state_for, state_over};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 const MASTER_KEY: &str = "secret-master-key";
 const MEMBER_ROUTE: &str = "/v1/models";
@@ -86,13 +86,8 @@ pub(crate) fn config(database: Option<&SecretString>) -> Config {
 
 // the generate handler takes the background tracker production layers onto the router (server.rs L215-L217)
 fn application(state: &Arc<ServerState>) -> Router {
-    routes::router(
-        Arc::clone(state),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(TaskTracker::new()))
+    routes::tests::router(Arc::clone(state), Router::new(), Router::new())
+        .layer(Extension(TaskTracker::new()))
 }
 
 async fn send(application: &Router, request: Request<Body>) -> (StatusCode, String) {
@@ -303,6 +298,66 @@ async fn member_key_generates_a_key() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"key\":\"sk-"), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+// The admin key, two teams and the config-only deployment the key generation weights tests validate against.
+async fn weights_fixture() -> (PostgresFixture, Router) {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-admin-token",
+            user_id: "admin-owner",
+            role: "proxy_admin",
+            blocked: false,
+            expired: false,
+            team_id: None,
+        }],
+    )
+    .await;
+    seed_team(&fixture, "team-a", "{}").await;
+    seed_team(&fixture, "team-b", "{}").await;
+    let database_line = format!("  database_url: {}\n", fixture.options.url.expose_secret());
+    let text = format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: public\n    litellm_params: {{model: openai/public-upstream, api_key: k}}\n    model_info: {{id: dep-team-a, team_id: team-a, team_public_model_name: public}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&text)
+    .expect("the test config loads");
+    let state = state_for(&config);
+    (fixture, application(&state))
+}
+
+// Key generation reads the configured team deployment by its public name for its own team and hides it from another.
+#[tokio::test]
+async fn key_generation_reads_configured_team_deployments_for_weights() {
+    let (fixture, app) = weights_fixture().await;
+    let own = post(
+        &app,
+        "/key/generate",
+        "sk-admin-token",
+        r#"{"user_id":"admin-owner","team_id":"team-a","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#,
+    )
+    .await;
+    assert_eq!(own.0, StatusCode::OK, "{}", own.1);
+    let foreign = post(
+        &app,
+        "/key/generate",
+        "sk-admin-token",
+        r#"{"user_id":"admin-owner","team_id":"team-b","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#,
+    )
+    .await;
+    assert_eq!(foreign.0, StatusCode::BAD_REQUEST, "{}", foreign.1);
+    let oversized = format!(
+        r#"{{"router_settings":{{"weights":{{"public":{{"dep-team-a":1}}}},"pad":"{}"}}}}"#,
+        "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
+    );
+    let (status, body) = post(&app, "/key/generate", "sk-admin-token", &oversized).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("router settings exceed one MiB"), "{body}");
     fixture.close_async().await.expect("the fixture closes");
 }
 
@@ -557,7 +612,7 @@ async fn a_member_budget_reset_evicts_the_membership_reader_cache() {
         .central_ports
         .install(
             &state,
-            || cli_writer_store(&state),
+            || routed_stores(&state),
             &state.auth_key_lookup.tasks,
         )
         .expect("the central ports build");
@@ -678,4 +733,44 @@ async fn team_source_reports_a_plain_failure_without_a_database() {
         .err()
         .expect("a missing database is a plain exception, not a team response");
     assert!(error.to_string().contains("No DB Connected"), "{error}");
+}
+
+// LiteLLM's get_key_object reads prisma_client.db, so a key only the replica holds authenticates as its owner there until a probe marks the replica down
+#[tokio::test]
+async fn key_lookup_reads_the_replica() {
+    let pair = ReplicaPair::open().await;
+    let replica_key = SeedKey {
+        token: "sk-replica-token",
+        user_id: "replica-owner",
+        ..member_key()
+    };
+    seed(&pair.reader, &[replica_key]).await;
+    let writer_key = SeedKey {
+        token: "sk-writer-token",
+        user_id: "writer-owner",
+        ..member_key()
+    };
+    seed(&pair.writer, &[writer_key]).await;
+    let settings = config(Some(&pair.writer.options.url));
+    let keys = InstalledKeys {
+        state: state_over(&settings, Some(pair.stores.clone())),
+    };
+    let replica = keys
+        .authenticate("sk-replica-token")
+        .await
+        .expect("the replica key authenticates");
+    assert_eq!(
+        key_identity(&replica.auth).user_id.as_deref(),
+        Some("replica-owner")
+    );
+    pair.degrade();
+    let writer = keys
+        .authenticate("sk-writer-token")
+        .await
+        .expect("the writer key authenticates once the replica is down");
+    assert_eq!(
+        key_identity(&writer.auth).user_id.as_deref(),
+        Some("writer-owner")
+    );
+    pair.close().await;
 }

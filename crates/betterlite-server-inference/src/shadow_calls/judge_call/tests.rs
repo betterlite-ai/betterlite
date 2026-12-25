@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::shadow_evidence::cost::PriceMap;
+use betterlite_core::shadow_evidence::failure::Location;
 use betterlite_core::shadow_evidence::records::{CallFailure, JudgeVerdict};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
@@ -26,7 +27,8 @@ use crate::judge_targets::sdk::JudgeSdk;
 use crate::shadow_calls::judge_prompt::{PAIRWISE_JUDGE_SYSTEM_PROMPT, judge_user_prompt};
 use crate::shadow_calls::response_format::pairwise_judge_response_format;
 use crate::shadow_calls::{
-    JudgeDeps, JudgeRequest, PositionCoin, ShadowRouter, ShadowRouterProvider,
+    JudgeDeps, JudgeRequest, PositionCoin, ShadowCall, ShadowRouter, ShadowRouterError,
+    ShadowRouterProvider,
 };
 
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai"}}"#;
@@ -56,12 +58,19 @@ impl Harness {
     }
 }
 
-struct Recorder {
+pub(crate) struct Recorder {
     reply: Option<Json>,
     calls: Mutex<Vec<JudgeCall>>,
 }
 
 impl Recorder {
+    pub(crate) fn new(reply: Option<Json>) -> Self {
+        Self {
+            reply,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
     fn answer(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
         self.calls
             .lock()
@@ -72,7 +81,7 @@ impl Recorder {
         })
     }
 
-    fn calls(&self) -> Vec<JudgeCall> {
+    pub(crate) fn calls(&self) -> Vec<JudgeCall> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -80,14 +89,22 @@ impl Recorder {
     }
 }
 
-struct RouterFake {
+pub(crate) struct RouterFake {
     served: Vec<String>,
     teams: Mutex<Vec<Option<String>>>,
     recorder: Arc<Recorder>,
 }
 
 impl RouterFake {
-    fn teams(&self) -> Vec<Option<String>> {
+    pub(crate) fn new(served: Vec<String>, recorder: Arc<Recorder>) -> Self {
+        Self {
+            served,
+            teams: Mutex::new(Vec::new()),
+            recorder,
+        }
+    }
+
+    pub(crate) fn teams(&self) -> Vec<Option<String>> {
         self.teams
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -110,8 +127,8 @@ impl JudgeRouter for RouterFake {
     }
 }
 
-struct SdkFake {
-    recorder: Arc<Recorder>,
+pub(crate) struct SdkFake {
+    pub(crate) recorder: Arc<Recorder>,
 }
 
 #[async_trait]
@@ -121,13 +138,14 @@ impl JudgeSdk for SdkFake {
     }
 }
 
-struct Provider {
-    judge: Option<Arc<dyn JudgeRouter>>,
+pub(crate) struct Provider {
+    pub(crate) shadow: Option<Arc<dyn ShadowRouter>>,
+    pub(crate) judge: Option<Arc<dyn JudgeRouter>>,
 }
 
 impl ShadowRouterProvider for Provider {
     fn shadow_router(&self) -> Option<Arc<dyn ShadowRouter>> {
-        None
+        self.shadow.clone()
     }
 
     fn judge_router(&self) -> Option<Arc<dyn JudgeRouter>> {
@@ -135,7 +153,7 @@ impl ShadowRouterProvider for Provider {
     }
 }
 
-struct Coin(bool);
+pub(crate) struct Coin(pub(crate) bool);
 
 impl PositionCoin for Coin {
     fn real_is_a(&self) -> bool {
@@ -143,11 +161,88 @@ impl PositionCoin for Coin {
     }
 }
 
-struct Prices(Decimal);
+pub(crate) struct Prices(pub(crate) Decimal);
 
 impl PriceMap for Prices {
     fn completion_cost(&self, _response: &Json) -> Option<Decimal> {
         Some(self.0)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RecordedCall {
+    pub(crate) model: String,
+    pub(crate) messages: Vec<Json>,
+    pub(crate) metadata: IndexMap<String, Json>,
+    pub(crate) num_retries: u32,
+    pub(crate) fallbacks: Vec<Json>,
+    pub(crate) params: IndexMap<String, Json>,
+}
+
+pub(crate) struct ShadowRouterFake {
+    response: Option<Json>,
+    decision: Option<Json>,
+    calls: Mutex<Vec<RecordedCall>>,
+}
+
+impl ShadowRouterFake {
+    pub(crate) fn reply(response: Json) -> Self {
+        Self {
+            response: Some(response),
+            decision: None,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn failing() -> Self {
+        Self {
+            response: None,
+            decision: None,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn writing(self, decision: Json) -> Self {
+        Self {
+            decision: Some(decision),
+            ..self
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<RecordedCall> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl ShadowRouter for ShadowRouterFake {
+    async fn acompletion(&self, call: ShadowCall<'_>) -> Result<Json, ShadowRouterError> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedCall {
+                model: call.model.to_owned(),
+                messages: call.messages.clone(),
+                metadata: call.metadata.clone(),
+                num_retries: call.num_retries,
+                fallbacks: call.fallbacks.clone(),
+                params: call.params.clone(),
+            });
+        if let Some(decision) = &self.decision {
+            call.metadata
+                .insert("routing_decision".to_owned(), decision.clone());
+        }
+        self.response.clone().ok_or_else(|| ShadowRouterError {
+            class: "RouterError".to_owned(),
+            location: Some(Location {
+                file: "/srv/app/router.py",
+                line: 42,
+            }),
+            message: "provider exploded".to_owned(),
+        })
     }
 }
 
@@ -208,8 +303,12 @@ impl Case {
     }
 }
 
-fn erased(router: &Arc<RouterFake>) -> Arc<dyn JudgeRouter> {
+pub(crate) fn erased(router: &Arc<RouterFake>) -> Arc<dyn JudgeRouter> {
     Arc::<RouterFake>::clone(router)
+}
+
+pub(crate) fn erased_shadow(router: &Arc<ShadowRouterFake>) -> Arc<dyn ShadowRouter> {
+    Arc::<ShadowRouterFake>::clone(router)
 }
 
 struct Parts {
@@ -223,15 +322,11 @@ struct Parts {
 }
 
 fn parts(case: &Case) -> Parts {
-    let recorder = Arc::new(Recorder {
-        reply: case.reply.clone(),
-        calls: Mutex::new(Vec::new()),
-    });
-    let router = Arc::new(RouterFake {
-        served: vec![case.model.to_owned()],
-        teams: Mutex::new(Vec::new()),
-        recorder: Arc::clone(&recorder),
-    });
+    let recorder = Arc::new(Recorder::new(case.reply.clone()));
+    let router = Arc::new(RouterFake::new(
+        vec![case.model.to_owned()],
+        Arc::clone(&recorder),
+    ));
     let sdk = SdkFake {
         recorder: Arc::clone(&recorder),
     };
@@ -245,6 +340,7 @@ fn parts(case: &Case) -> Parts {
         },
         recorder,
         provider: Provider {
+            shadow: None,
             judge: case.router.then(|| erased(&router)),
         },
         coin: Coin(case.coin),
@@ -307,7 +403,7 @@ fn judge_response(content: Json) -> Json {
     ]))
 }
 
-fn verdict(preference: &str, confidence: &str) -> Json {
+pub(crate) fn verdict(preference: &str, confidence: &str) -> Json {
     judge_response(Json::Text(format!(
         "{{\"preference\": \"{preference}\", \"confidence\": {confidence}}}"
     )))

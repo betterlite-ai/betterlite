@@ -1,0 +1,9 @@
+kind: helper
+name: semantic-filter-startup-enabled-custom-values
+# the block's own values reach the registered hook's filter
+call:
+  b138:
+    litellm_settings: {mcp_semantic_tool_filter: {enabled: true, embedding_model: embed-small, top_k: 5, similarity_threshold: 0.55}}
+    router: true
+env: {}
+compare: {ignore: []}

@@ -1,38 +1,39 @@
 use betterlite_interactions::types::response::InteractionsStreamChunk;
+use futures_util::Stream;
+use futures_util::stream;
 
-use super::base::InteractionsStreamBase;
+use super::base::{ChunkTransform, InteractionsStreamBase};
 use super::error::{AsyncStreamError, InteractionStreamError};
 use super::logging::InteractionsStreamLogging;
 use super::records::{
     HiddenParamsInput, InteractionsStreamSetup, InteractionsSuccessCall, hidden_params,
 };
 use super::response::{InteractionsAsyncResponse, InteractionsLineStream as _};
-use crate::api::interactions::contract::config::BaseInteractionsAPIConfig;
 
-pub struct InteractionsStreamIterator<'base, Response, Config, Logging>
+pub struct InteractionsStreamIterator<Response, Config, Logging>
 where
     Response: InteractionsAsyncResponse,
-    Config: BaseInteractionsAPIConfig,
+    Config: ChunkTransform,
     Logging: InteractionsStreamLogging,
 {
     pub lines: Response::Lines,
-    pub base: InteractionsStreamBase<'base, Config, Logging>,
+    pub base: InteractionsStreamBase<Config, Logging>,
 }
 
-impl<'base, Response, Config, Logging> InteractionsStreamIterator<'base, Response, Config, Logging>
+impl<Response, Config, Logging> InteractionsStreamIterator<Response, Config, Logging>
 where
     Response: InteractionsAsyncResponse,
-    Config: BaseInteractionsAPIConfig,
+    Config: ChunkTransform,
     Logging: InteractionsStreamLogging,
 {
     pub fn new(
         response: Response,
-        setup: InteractionsStreamSetup<'base, Config, Logging>,
+        setup: InteractionsStreamSetup<'_, Config, Logging>,
     ) -> Result<Self, AsyncStreamError<Response, Config>> {
         let InteractionsStreamSetup {
             model,
             config,
-            logging,
+            mut logging,
             litellm_metadata,
             custom_llm_provider,
             api_base,
@@ -41,7 +42,7 @@ where
         let hidden_params = hidden_params(HiddenParamsInput {
             headers: &headers,
             model,
-            logging: &mut *logging,
+            logging: &mut logging,
             metadata: litellm_metadata,
             api_base,
         })?;
@@ -91,6 +92,16 @@ where
                 return Some(Ok(event));
             }
         }
+    }
+
+    pub fn into_stream(
+        self,
+    ) -> impl Stream<Item = Result<InteractionsStreamChunk, AsyncStreamError<Response, Config>>>
+    {
+        stream::unfold(self, |mut iterator| async move {
+            let next = iterator.next_chunk().await;
+            next.map(|item| (item, iterator))
+        })
     }
 
     fn dispatch_completed(&self) {

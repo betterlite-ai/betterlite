@@ -9,8 +9,9 @@ use http::header::HeaderMap;
 
 use super::AxumClientSocket;
 use crate::pass_through_lifecycle::websocket::{
-    ClientFrame as RelayFrame, SocketError as RelayError,
+    ClientFrame as RelayFrame, ClientSocket as RelaySocket,
 };
+use crate::passthrough::websocket::WebSocketState;
 
 // B3628's routes see the same socket through their own traits; a ping or pong carries no route frame
 #[async_trait]
@@ -52,6 +53,10 @@ impl RouteClientSocket for AxumClientSocket {
     fn headers(&self) -> HeaderMap {
         self.headers.clone()
     }
+
+    fn client_state(&self) -> WebSocketState {
+        RelaySocket::client_state(self)
+    }
 }
 
 #[async_trait]
@@ -68,13 +73,5 @@ impl RouteSocket for AxumClientSocket {
 
     fn query(&self) -> &str {
         &self.query
-    }
-}
-
-impl From<RelayError> for RouteError {
-    fn from(error: RelayError) -> Self {
-        Self {
-            message: error.message,
-        }
     }
 }

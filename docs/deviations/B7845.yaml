@@ -1,0 +1,21 @@
+task: B7845
+deviations:
+  - what: A non-null client or shared_session raises UnsupportedCallArgument.
+    why: A Rust request cannot use a Python HTTP client. Silently dropping it could bypass caller proxy or TLS settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L272
+  - what: Complete responses, stream events, delete results and cancel results use ResponseObject.
+    why: The wheel has no generated Interactions models. ResponseObject exposes the same dumped fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/interactions/generated.py#L1057-L1138
+  - what: The SDK ignores litellm_logging_obj and drops logger_fn with a warning. Python callbacks do not run.
+    why: The Rust pipeline owns the logging state, stream callbacks and background settlement. Python logging objects cannot cross the JSON boundary.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L319-L335
+  - what: Proxy authentication headers override matching extra_headers on the request.
+    why: The shared endpoint helper applies the configured proxy authentication to every endpoint family.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L331-L340
+  - what: Both synchronous and asynchronous calls use the async Rust pipeline. A session retains the process environment and background polls while the current module settings stay unchanged.
+    why: Create and delete need the same poll registry and streaming calls need the same logging state. A single cached session bounds retention of credentials. Changing module settings replaces the cached session.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L171-L185
+  - what: Stream errors replace exact echoes of the call's nonempty API key with REDACTED before building the Python exception and its native cause.
+    why: A provider can echo a key whose prefix the pattern redactor does not recognize. Removing that key also prevents its text from affecting exception classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L258-L278
+kept_bugs: []

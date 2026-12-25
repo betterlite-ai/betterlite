@@ -1,0 +1,13 @@
+id: B10607
+milestone: M8 platform
+title: /model_group/info and /model/deprecations read the live router, so database deployments and self-hosted metadata reach them
+status: todo
+depends_on: [B10574]
+file: tasks/B10607-model-management-live-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

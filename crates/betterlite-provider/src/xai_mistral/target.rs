@@ -95,7 +95,8 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
     )))
 }
 
-use super::{ChatOperation, ProxiedClient, convert};
+use super::{ChatOperation, ProxiedClient};
+use crate::prepared::body::headers as body_headers;
 use betterlite_core::xai_mistral::oauth::Account;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
@@ -103,13 +104,9 @@ use std::borrow::Cow;
 
 // LiteLLM merges the supplied headers into the call's, before its own credential takes the authorization slot
 pub(super) fn supplied_headers(chat: &ChatOperation) -> Result<Headers, OperationError> {
-    let Some(value) = chat.request.passthrough.get("headers") else {
-        return Ok(Headers::new());
-    };
-    if value.is_null() {
-        return Ok(Headers::new());
-    }
-    convert(value)
+    let response = chat.request.supplied_headers();
+    let headers = response.map_err(body_headers::supplied_error)?;
+    Ok(headers.unwrap_or_default())
 }
 
 pub(super) fn headers(

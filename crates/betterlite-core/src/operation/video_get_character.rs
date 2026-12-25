@@ -1,5 +1,5 @@
-#[derive(Debug, Clone, Copy)]
-pub struct VideoGetCharacterRequest;
+use crate::api::video_router_calls::types::VideoReply;
+use crate::operation::video_create_character::VideoCreateCharacterRequest;
 
-#[derive(Debug, Clone, Copy)]
-pub struct VideoGetCharacterResult;
+pub type VideoGetCharacterRequest = VideoCreateCharacterRequest;
+pub type VideoGetCharacterResult = VideoReply;

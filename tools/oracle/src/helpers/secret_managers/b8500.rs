@@ -107,7 +107,7 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         let lookup = SecretLookup {
-            manager: None,
+            manager: Arc::default(),
             oidc_http: Arc::new(NoOidcHttp),
             azure_tokens: Arc::new(NoAzureTokens),
             clock: Arc::new(FixedClock(Instant::now())),

@@ -18,11 +18,11 @@ pub fn update_values(
         alert_type_config,
         redis_cache,
     } = update;
-    let updated_slack_alerting = alerting.is_some()
-        || alerting_threshold.is_some()
-        || alert_types.is_some()
-        || alert_to_webhook_url.is_some()
-        || alert_type_config.is_some();
+    // failure_handler reads these three, so a change to any of them builds the db failure alerts again
+    let updated_failure_alerts =
+        alerting.is_some() || alerting_threshold.is_some() || alert_types.is_some();
+    let updated_slack_alerting =
+        updated_failure_alerts || alert_to_webhook_url.is_some() || alert_type_config.is_some();
     if updated_slack_alerting {
         let alerting_configured = alerting.is_some() || logging.alerting().is_some();
         // LiteLLM schedules before the SlackAlerting update can raise, so a bad args value keeps the task
@@ -37,6 +37,9 @@ pub fn update_values(
             router: None,
         })?;
         alerts::register_alert_loggers(logging);
+        if updated_failure_alerts {
+            alerts::refill_failure_alerts(logging);
+        }
     }
     if let Some(redis) = redis_cache {
         let usage_cache = logging.internal_usage_cache();

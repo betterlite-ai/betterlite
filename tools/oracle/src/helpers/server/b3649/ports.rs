@@ -3,6 +3,7 @@ use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_success::ports::SuccessClock;
@@ -104,8 +105,9 @@ pub(super) struct FixedCredentials {
     pub(super) key: Option<SecretString>,
 }
 
+#[async_trait]
 impl RunCredentials for FixedCredentials {
-    fn api_key(&self) -> Option<SecretString> {
+    async fn api_key(&self) -> Option<SecretString> {
         self.key.clone()
     }
 }

@@ -4,6 +4,7 @@ use std::str;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as JsonValue;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -35,16 +36,6 @@ pub enum BodyRefusal {
     Unreadable,
 }
 
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
-}
-
-#[derive(Serialize)]
-struct TextBody {
-    detail: &'static str,
-}
-
 impl BodyRefusal {
     pub(crate) const fn class_name(&self) -> &'static str {
         match self {
@@ -66,12 +57,12 @@ impl IntoResponse for BodyRefusal {
         match self {
             Self::Validation(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(IssuesBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response(),
             Self::Unreadable => (
                 StatusCode::BAD_REQUEST,
-                Json(TextBody {
+                Json(DetailBody {
                     detail: UNREADABLE_BODY,
                 }),
             )

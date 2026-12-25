@@ -1,22 +1,26 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::callback::LiveCallback;
+use super::decisions::DecisionsSlot;
+use super::live::LiveGuardrail;
+use super::ports::{ClassPorts, CustomCodeHosts};
+use super::router_kinds::completion::CompletionSlot;
+use super::semantic::EmbedderSlot;
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder};
 use betterlite_guardrails::guardrail_registry::integrations::PRESIDIO;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
+use betterlite_guardrails::hook_registry::wire::{
+    CUSTOM_CODE, LITELLM_CONTENT_FILTER, SEMANTIC_GUARD,
+};
 use futures_util::future::BoxFuture;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::block_in_place;
-
-use super::callback::LiveCallback;
-use super::live::{ClassPorts, LiveGuardrail};
-use super::semantic::EmbedderSlot;
-use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
-use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 
 type Group = Vec<Arc<LiveCallback>>;
 
@@ -43,6 +47,8 @@ impl ClassStore {
                 base: Arc::new(callback.base.clone()),
                 token: self.ports.token.clone(),
                 scoping: callback.scoping,
+                stream_parts: Arc::clone(&self.ports.stream_parts),
+                clock: Arc::clone(&self.ports.clock),
             }));
         }
         Ok(group)
@@ -60,9 +66,11 @@ impl ClassBuilder for ClassStore {
             .as_ref()
             .ok_or(ClassBuildError::MissingId)?;
         let provider = guardrail.litellm_params.guardrail.as_str();
-        let group = if matches!(provider, PRESIDIO | SEMANTIC_GUARD)
-            && Handle::try_current()
-                .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
+        let group = if matches!(
+            provider,
+            PRESIDIO | SEMANTIC_GUARD | LITELLM_CONTENT_FILTER | CUSTOM_CODE
+        ) && Handle::try_current()
+            .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
         {
             // Tokio hands off the server worker before the synchronous registry transaction reads files.
             let _tracked = self.ports.client.tracker.token();
@@ -113,6 +121,24 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::embedder so the lifespan can set the slot
     pub fn embedder(&self) -> &EmbedderSlot {
         &self.store.ports.embedder
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::completion so B8790's start can set the slot
+    pub fn completion(&self) -> &CompletionSlot {
+        &self.store.ports.completion
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::decisions so B10603's start can set the slot
+    pub fn decisions(&self) -> &DecisionsSlot {
+        &self.store.ports.decisions
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::custom_code so B8668 mounts the test route over the held guardrails' host
+    pub fn custom_code(&self) -> &CustomCodeHosts {
+        &self.store.ports.custom_code
     }
 
     #[must_use]

@@ -48,6 +48,11 @@ pub async fn callbacks(logging: &ProxyLogging) -> Vec<Arc<dyn ProxyCallback>> {
     for source in proxies {
         listed.extend(source.callbacks().await);
     }
+    *logging
+        .core
+        .listed
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::from(listed.as_slice());
     listed
 }
 

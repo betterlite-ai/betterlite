@@ -1,0 +1,9 @@
+kind: helper
+name: bedrock-services-installed-service-families
+call:
+  bedrock_services_services: {"action": {"kind": "images", "value": {"url": "https://images.example/file.png", "data": "data:image/png;base64,QQ==", "batch": false}}, "replies": [{"status": 200, "body": "{}"}]}
+calls:
+  - bedrock_services_services: {"action": {"kind": "images", "value": {"url": "https://images.example/file.png", "data": "data:image/png;base64,QQ==", "batch": true}}, "replies": [{"status": 200, "body": "{}"}]}
+  - bedrock_services_services: {"action": {"kind": "images", "value": {"url": "https://images.example/file.png", "data": null, "batch": true}}, "replies": []}
+env: {LITELLM_RUST: "false", LITELLM_LOCAL_MODEL_COST_MAP: "True"}
+compare: {ignore: []}

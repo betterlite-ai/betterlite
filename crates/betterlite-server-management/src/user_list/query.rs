@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::key_list::query::ValidationBody;
+use betterlite_error::envelope::DetailBody;
+
+use crate::key_list::query::QueryIssue;
 use crate::key_list::query::values::{IntegerBounds, integer_param};
 use crate::list_api::plan::query::decode_list_query;
 use crate::team_lists::params::pydantic_integer;
@@ -33,7 +35,7 @@ const SIZE: IntegerBounds = IntegerBounds {
     maximum: 100,
 };
 
-pub fn decode_user_list_query(raw: &[u8]) -> Result<UserListQuery, ValidationBody> {
+pub fn decode_user_list_query(raw: &[u8]) -> Result<UserListQuery, DetailBody<Vec<QueryIssue>>> {
     let values = query_values(raw);
     let mut detail = Vec::new();
     let page = integer_param(values.get("page").map(String::as_str), PAGE, &mut detail);
@@ -43,7 +45,7 @@ pub fn decode_user_list_query(raw: &[u8]) -> Result<UserListQuery, ValidationBod
         &mut detail,
     );
     if !detail.is_empty() {
-        return Err(ValidationBody { detail });
+        return Err(DetailBody { detail });
     }
     Ok(UserListQuery {
         role: values.get("role").cloned(),

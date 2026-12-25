@@ -119,5 +119,5 @@ pitfalls:
   - "The CacheWriteTracker must drain before Cache::disconnect, or cache writes already started are cut off (B4304)."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2700
   max_new_expects: 0

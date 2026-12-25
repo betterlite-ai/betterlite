@@ -27,8 +27,8 @@ pub enum BillingPostError {
 }
 
 #[derive(Clone)]
-pub(crate) struct ProxiedBillingTransport {
-    pub(crate) client: Arc<ProxiedClient>,
+pub struct ProxiedBillingTransport {
+    pub client: Arc<ProxiedClient>,
 }
 
 impl BillingTransport for ProxiedBillingTransport {
@@ -66,7 +66,7 @@ impl BillingTransport for ProxiedBillingTransport {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SystemClock;
+pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> DateTime<Utc> {

@@ -1,7 +1,12 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::types::Config;
+use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
+use betterlite_guardrails::guardrail_startup::legacy::start_legacy_guardrails;
+use betterlite_guardrails::guardrail_startup::starter::RegistryStarter;
+use betterlite_logging::callback_config::FeatureFlags;
+use betterlite_logging::cold_storage_locator::CatalogColdStorage;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_service_events::sink::{ServiceEventSink, TracingSink};
@@ -10,16 +15,28 @@ use betterlite_logging::logging_service_events::wiring::{
 };
 use betterlite_logging::logging_success::ports::{StreamAssembler, SuccessClock};
 use betterlite_logging::payload::builder::PayloadBuilderConfig;
-use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConfig};
+use betterlite_logging::payload::deps::{
+    AbsentAutorouterAudit, AbsentModelCostInformation, AbsentRequestAccessGroups,
+    AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
+};
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::startup::set_resolver;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
+use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::routing_budgets::logger::{BudgetLogger, CALLBACK_NAME};
+use crate::state::ServerState;
+use crate::state::sdk_callbacks::names::InterceptionName;
 
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Debug, Error)]
 pub enum SuccessInputsError {
@@ -40,27 +57,67 @@ pub enum SuccessInputsError {
     },
 }
 
-pub(super) fn start_logging(
-    config: &Config,
-    registry: CallbackRegistry,
+pub(crate) fn start_logging(
+    state: &ServerState,
+    registry: Arc<RwLock<CallbackRegistry>>,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
     let clock: Arc<dyn SuccessClock> = Arc::new(SystemClock);
     let sink: Arc<dyn ServiceEventSink> = Arc::new(TracingSink);
     Ok(LoggingWiring::start(LoggingInputs {
-        settings: &config.sections.service_callback,
+        settings: &state.config.sections.service_callback,
         clock,
         sink,
         registry,
         stream_assembler,
-        success: success_inputs(config)?,
+        success: success_inputs(state)?,
     })?)
 }
 
-fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> {
+// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's budget limiter, then the proxy hooks
+pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
+    let mut registry = state
+        .shared
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    set_resolver(&mut registry, state.callback_loggers.resolver());
+    let registration = state.shared.budget.register(&mut registry);
+    tracing::debug!(?registration, "model max budget limiter registration");
+    register_callback_loggers(&mut registry, &config.sections.callback_settings)?;
+    let legacy = &config.sections.legacy_guardrails;
+    let hook = legacy
+        .items
+        .iter()
+        .filter(|item| item.default_on)
+        .flat_map(|item| &item.callbacks)
+        .find(|callback| InterceptionName::from_name(callback).is_some());
+    if let Some(callback) = hook {
+        return Err(ServerError::LegacyHookCallback {
+            callback: callback.clone(),
+        });
+    }
+    let mut starter = RegistryStarter {
+        registry: &mut registry,
+        flags: FeatureFlags {
+            otel_v2_enabled: false,
+        },
+    };
+    start_legacy_guardrails(legacy, &mut starter)?;
+    register_budget_logger(state, &mut registry);
+    // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
+    let logging = &state.shared.proxy_logging;
+    logging.register_limiter_loggers(&mut registry);
+    logging.register_builtin_loggers(&mut registry);
+    drop(registry);
+    Ok(())
+}
+
+pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, SuccessInputsError> {
+    let config = &state.config;
     Ok(SuccessInputs {
         payload: PayloadBuilderConfig {
-            sources: Arc::new(PayloadSources::default()),
+            sources: Arc::new(payload_sources(state)),
             settings: PayloadSettings {
                 tag_config: TagConfig::default(),
                 request_correlation_in_logs: false,
@@ -84,5 +141,45 @@ fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> 
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
+        cost: None,
     })
+}
+
+// the locator reads the slot catalog per payload, so it sees the loggers register_callback_loggers builds into it later
+fn payload_sources(state: &ServerState) -> PayloadSources {
+    PayloadSources {
+        model_cost: Arc::new(AbsentModelCostInformation),
+        saved_cache_cost: Arc::new(AbsentSavedCacheCost),
+        access_groups: Arc::new(AbsentRequestAccessGroups),
+        autorouter: Arc::new(AbsentAutorouterAudit),
+        cold_storage: Some(Arc::new(CatalogColdStorage::new(
+            state
+                .config
+                .sections
+                .spend_storage
+                .cold_storage_custom_logger
+                .clone(),
+            Arc::clone(&state.callback_loggers.catalog),
+        ))),
+        clock: Arc::new(SystemPayloadClock),
+        // without B906's conversion a usage with input_tokens and output_tokens fails the payload, so a native Responses reply never logs
+        responses_converter: Arc::new(logging_usage),
+    }
+}
+
+// Router.__init__ builds RouterBudgetLimiting after load_config's callbacks and before the proxy hooks, and it adds itself to litellm.callbacks
+fn register_budget_logger(state: &ServerState, registry: &mut CallbackRegistry) {
+    let Some(installed) = state.routing_budgets.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let identity = CallbackIdentity {
+        class_name: CALLBACK_NAME.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = BudgetLogger {
+        runtime: Arc::clone(&installed.runtime),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry.register(identity, sink, CallbackList::Callbacks);
+    tracing::debug!(?registration, "router budget limiter registration");
 }

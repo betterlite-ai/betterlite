@@ -26,11 +26,11 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
-use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::credentials::registry::CredentialRegistry;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex as AsyncMutex;

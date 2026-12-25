@@ -43,12 +43,10 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::{
-    CallFailure, Context, MessagesCallError, MessagesCallParts, MessagesCallSteps,
-};
+use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCallParts};
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::shared_stream::call::SharedSource;
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
@@ -308,6 +306,7 @@ impl DispatchReply {
                 headers: BTreeMap::new(),
                 timeout: *timeout,
                 cooldown: None,
+                provider_headers: None,
             }))),
         }
     }
@@ -456,7 +455,7 @@ impl MessagesRouting for FakeRouting {
         false
     }
 
-    async fn anthropic_messages(
+    async fn route_call(
         &self,
         _data: JsonMap,
         _specific_deployment: bool,
@@ -577,7 +576,7 @@ impl MessagesHooks for FakeHooks {
     async fn post_call_response_headers_hook(
         &self,
         _key: &MessagesKey,
-        _route_type: &str,
+        _data: &JsonMap,
         body: Option<&JsonMap>,
         _request_headers: &HeaderMap,
     ) -> Result<Option<HeaderMap>, HookError> {
@@ -633,21 +632,18 @@ pub(crate) fn harness_with(
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
-    let calls = MessagesCallSteps::new(
-        ROUTE_TYPE,
-        MessagesCallParts {
-            dispatch: dispatch_port,
-            routing: routing.clone(),
-            read_through: None,
-            mock: MockTestingParams::default(),
-            user_model,
-        },
-    );
+    let calls = MessagesCallParts {
+        dispatch: dispatch_port,
+        routing,
+        read_through: None,
+        mock: MockTestingParams::default(),
+        user_model,
+    };
     let parts = MessagesRouteParts {
         pre_call: pre_call_port,
         generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
         calls,
-        routing,
+        router_slot: None,
         hooks: hooks_port,
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));

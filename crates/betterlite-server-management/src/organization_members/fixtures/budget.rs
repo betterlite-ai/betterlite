@@ -3,6 +3,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use betterlite_db::budget_permission_rows::LiteLLMBudgetTable;
+use betterlite_error::envelope::DetailBody;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -10,11 +11,6 @@ use crate::organization_members::error::{MemberError, MemberStoreError};
 use crate::organization_members::service::{BudgetWriteMode, MemberBudgetWrite};
 
 use super::memory::{MemoryMemberStore, lock};
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
-}
 
 #[derive(Serialize)]
 struct Detail {

@@ -250,7 +250,7 @@ async fn aws_credential_resolver_adapter_returns_resolved_credentials() {
     let native = native_sources();
     let cache = credential_cache();
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),
@@ -303,6 +303,7 @@ fn credential_cache() -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(local)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).expect("redactor")),
             emit: Arc::new(|_event| {}),

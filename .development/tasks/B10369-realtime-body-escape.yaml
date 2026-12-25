@@ -1,0 +1,70 @@
+id: B10369
+title: The realtime request body cache writes the model as an escaped JSON string
+description: >-
+  Fix a bug B1004 ports from LiteLLM. RealtimeRequestBodyCache::body in
+  crates/betterlite-core/src/api/realtime_contracts/cache.rs builds the body with
+  `format!("{{\"model\": \"{}\"}}", model.unwrap_or_default())`, the way LiteLLM's _realtime_request_body pastes
+  the model into an f-string. A model name with a quote, a backslash or a newline then gives a body that is not valid
+  JSON, or one with keys the caller never sent. Nothing calls the cache on main yet, and B10310's WebSocket path
+  builds its own body with serde_json, so this fixes it before a caller arrives.
+
+
+  The body writes the model as a JSON string: `let quoted = serde_json::Value::String(model.unwrap_or_default().to_owned());`
+  and then `format!("{{\"model\": {quoted}}}")`. A plain name gives the same bytes as today, so the cache keys, the
+  capacity and the repeat body stay as B1004 built them. In realtime_contracts/tests.rs the rstest
+  cached_body_interpolates_the_model_without_escaping becomes cached_body_escapes_the_model, and its quote and
+  newline cases expect the escaped bodies, `{"model": "a\"b"}` and `{"model": "a\nb"}` with a backslash before the
+  quote and an n after the backslash. The helper case realtime-cached-body-and-frame-values keeps its five models and
+  ignores /value/bodies/3 and /value/bodies/4 with a why that starts with "deviation:", the way the request-setup
+  cases mark theirs.
+scope:
+  paths:
+  - crates/betterlite-core/src/api/realtime_contracts/cache.rs
+  - crates/betterlite-core/src/api/realtime_contracts/tests.rs
+  - tools/oracle/cases/helpers/realtime-contracts/realtime-cached-body-and-frame-values.yaml
+  - docs/deviations/B10369.yaml
+  lint_tables: false
+references:
+- why: LiteLLM pastes the model into an f-string, so a quote or a newline in the name ends up raw in the body.
+  url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L6-L12
+dod:
+- text: >-
+    RealtimeRequestBodyCache::body writes the model as an escaped JSON string, and cached_body_escapes_the_model
+    asserts the absent, empty, plain, quote and newline cases.
+  proof: [body-cache]
+- text: >-
+    The helper case realtime-cached-body-and-frame-values matches LiteLLM on everything but the quote and newline
+    bodies, which it ignores as a deviation.
+  proof: [oracle-case]
+- text: >-
+    docs/deviations/B10369.yaml has one row: the cache writes the model as an escaped JSON string where LiteLLM pastes
+    it between quotes, linking the reference above.
+  proof: [body-cache]
+checks:
+  optional: []
+  commands:
+  - id: body-cache
+    why: The body cache tests are missing or fail.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_contracts::tests::cached_body_escapes_the_model/)'
+  - id: oracle-case
+    why: The cached body helper case no longer matches LiteLLM outside the ignored deviation.
+    run: cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/realtime-contracts/realtime-cached-body-and-frame-values.yaml
+oracle_cases:
+- tools/oracle/cases/helpers/realtime-contracts/realtime-cached-body-and-frame-values.yaml
+deviations:
+- what: >-
+    The realtime request body cache writes the model as an escaped JSON string. LiteLLM pastes the model text between
+    quotes, so a quote or a newline in the name breaks the JSON.
+  why: >-
+    A model name could otherwise change the JSON that later checks read, and no working setup relies on a broken body.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L12
+out_of_scope:
+  - "Wiring the cache into a caller. B10310 builds the WebSocket body itself."
+  - "The frame decoding half of the helper case, which stays as B1004 built it."
+pitfalls:
+  - "Let serde_json do the escaping. A hand-written replace of quotes misses backslashes and control characters."
+  - "The cache keys on Option<String>, so None and Some(\"\") stay two entries with the same body, as in LiteLLM's lru_cache."
+review_level: standard
+budget:
+  max_changed_lines: 60
+  max_new_expects: 0

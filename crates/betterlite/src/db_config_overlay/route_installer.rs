@@ -6,13 +6,13 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::endpoints::passthrough_config_reads::caller::CallerAccess;
-use betterlite_server::endpoints::passthrough_config_reads::ports::{
+use betterlite_server_ops::endpoints::passthrough_config_reads::caller::CallerAccess;
+use betterlite_server_ops::endpoints::passthrough_config_reads::ports::{
     ConfigEndpointsSource, GeneralSettingsReader, SettingsReadError,
 };
+use betterlite_server_ops::server_registries::PassThroughState;
 // ast-grep-ignore: no-long-names
-use betterlite_server::endpoints::passthrough_config_writes::initialize::initialize_pass_through_endpoints_in_db;
-use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::initialize_pass_through_endpoints_in_db;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughEndpoint,
     RouteRegistrationError,
@@ -86,11 +86,15 @@ impl PassThroughLoad {
     pub async fn initialize_pass_through(&self) -> Result<(), DbObjectStoreError> {
         let (settings, startup, secrets) = {
             let held = self.overlay.lock().await;
-            let settings = StoreGeneralSettings {
-                store: held.config.general_settings.clone(),
-            };
+            let live = held.live_config();
+            let config = live.lock().await;
+            let store = config.general_settings.clone();
+            drop(config);
+            let settings = StoreGeneralSettings { store };
             let startup = held.startup_pass_through.clone();
-            (settings, startup, held.secrets.lookup.clone())
+            let secrets = held.secrets.lookup.clone();
+            drop(held);
+            (settings, startup, secrets)
         };
         let mapped = |error: serde_json::Error| DbObjectStoreError {
             source: Box::new(error),
@@ -155,7 +159,7 @@ impl ConfigEndpointsSource for StartupEndpoints {
     }
 }
 
-fn decode_endpoints(
+pub(crate) fn decode_endpoints(
     endpoints: &[JsonValue],
 ) -> Result<Vec<PassThroughEndpoint>, EndpointInstallError> {
     let mut decoded = Vec::with_capacity(endpoints.len());

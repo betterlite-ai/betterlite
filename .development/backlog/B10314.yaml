@@ -2,7 +2,7 @@ id: B10314
 milestone: M8 platform
 title: Shared carries the one ProxySettingsStore over the overlay's live config, the audit sink and the live field runtime
 status: todo
-depends_on: [B8610, B10315, B10312, B8612, B10329]
+depends_on: [B8610, B10315, B10312, B8612, B10329, B10372, B10377]
 file: tasks/B10314-shared-general-settings.yaml
 covers: []
 parent: B8610

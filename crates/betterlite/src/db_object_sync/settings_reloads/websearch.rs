@@ -8,6 +8,7 @@ use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError,
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook;
 use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as RequestObject;
 use betterlite_prompts::arguments::json::Object as HookObject;
@@ -139,11 +140,11 @@ impl ProxyCallback for WebSearchCallback {
         &self,
         _principal: &UserAPIKeyAuth,
         data: &mut RequestObject,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         if matches!(
             call_type,
-            CallType::AnthropicMessages | CallType::AanthropicMessages
+            HookCallType::Known(CallType::AnthropicMessages | CallType::AanthropicMessages)
         ) {
             return Ok(PreCallReturn::Unchanged);
         }
@@ -152,9 +153,13 @@ impl ProxyCallback for WebSearchCallback {
         }
         let input: HookObject = serde_json::from_value(JsonValue::Object(data.clone()))
             .map_err(|source| ProxyHookError::Other(source.to_string()))?;
+        let typed_call_type = match call_type {
+            HookCallType::Known(known) => Some(known),
+            HookCallType::Unlisted(_) => None,
+        };
         let rewritten = self
             .logger
-            .async_pre_call_deployment_hook(&input, Some(call_type))
+            .async_pre_call_deployment_hook(&input, typed_call_type)
             .map_err(|source| ProxyHookError::Http {
                 status: 400,
                 detail: source.to_string(),

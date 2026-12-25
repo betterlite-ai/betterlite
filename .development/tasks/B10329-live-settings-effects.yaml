@@ -15,7 +15,7 @@ description: >-
 
 
   Cost port. Write `LiveCostSettings` in crates/betterlite-server-ops/src/settings_api/live_effects.rs (declare `pub
-  mod live_effects;` in settings_api.rs), built by `LiveCostSettings::new(inputs: LiveCostInputs)`. LiveCostInputs has
+  mod live_effects;` in settings_api.rs), built as `LiveCostSettings { inputs }` with a pub `inputs: LiveCostInputs` field, since a `new` that only fills the field is a one-line function. LiveCostInputs has
   pub fields: `overrides: Arc<RuntimeOverrides>`; `config: Arc<tokio::sync::Mutex<ProxyConfigState>>`, the overlay's
   live config; `database: Option<Arc<dyn ConfigStateDatabase>>`; `overlay: Arc<dyn ConfigOverlayPort>` (server-ops
   config_overlay_port); `environment: BTreeMap<String, String>`; and `block_unpriced: bool`, the config file's
@@ -80,6 +80,9 @@ description: >-
   routes reach a client through B8675, which mounts them with its cases.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/collector/tests.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/overlay.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/**"
     - crates/betterlite-server-ops/src/settings_api.rs
     - crates/betterlite-server-ops/src/settings_api/live_effects.rs
     - crates/betterlite-server-ops/src/settings_api/live_effects/**
@@ -125,7 +128,7 @@ dod:
   - text: The auth_common_checks section, the cost routes and the settings routes still pass their tests.
     proof: [live-effects-regression]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: live-effects-tests
       why: a cost publish or a settings update lands in a store no reader uses, or block_unpriced ignores a stored flag

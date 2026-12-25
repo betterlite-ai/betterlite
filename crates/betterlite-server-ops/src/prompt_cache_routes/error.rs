@@ -9,6 +9,7 @@ use betterlite_auth::{
 };
 use betterlite_core::api::claude_plugin_policy::DB_NOT_CONNECTED;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::savings_evidence::error::SavingsEvidenceError;
 use betterlite_rate_limit::pre_call_hook::{PreCallHookError, PreCallHookRejection};
 use betterlite_server_base::{
@@ -50,11 +51,6 @@ pub enum RouteError {
     Evidence(#[from] SavingsEvidenceError),
 }
 
-#[derive(serde::Serialize)]
-struct Detail<T> {
-    detail: T,
-}
-
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let detail = self.to_string();
@@ -79,7 +75,7 @@ impl IntoResponse for RouteError {
             | Self::Json(_)
             | Self::Evidence(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (status, Json(Detail { detail })).into_response()
+        (status, Json(DetailBody { detail })).into_response()
     }
 }
 
@@ -88,14 +84,14 @@ fn capacity_error(error: &PreCallHookError) -> Response {
         Some(PreCallHookRejection::RateLimited(limited)) => limited.clone().into_response(),
         Some(PreCallHookRejection::Unverifiable(unverifiable)) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(Detail {
+            Json(DetailBody {
                 detail: unverifiable.detail.clone(),
             }),
         )
             .into_response(),
         None => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Detail {
+            Json(DetailBody {
                 detail: error.to_string(),
             }),
         )

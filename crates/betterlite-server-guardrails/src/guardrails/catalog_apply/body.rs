@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
@@ -84,7 +85,7 @@ fn invalid_json_response() -> Response {
 fn validation_response(issue: ValidationIssue) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: [issue] }),
+        Json(DetailBody { detail: [issue] }),
     )
         .into_response()
 }
@@ -103,11 +104,6 @@ fn body_location(path: Option<&Path>) -> Vec<LocPart> {
         }
     }
     loc
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
 }
 
 #[derive(Debug, Serialize)]

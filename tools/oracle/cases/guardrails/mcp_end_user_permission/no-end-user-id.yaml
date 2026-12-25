@@ -1,0 +1,20 @@
+kind: helper
+name: mcp-permission-no-end-user-id
+call:
+  b3815:
+    function: permission
+    request_data: {}
+    lookup_failure: false
+    row:
+      user_id: sam
+      blocked: false
+      object_permission:
+        object_permission_id: perm
+        mcp_servers: [github]
+        mcp_access_groups: []
+    servers: []
+    tools:
+      - {type: function, function: {name: github-create_issue}}
+      - {type: function, function: {name: slack-post}}
+env: {}
+compare: {ignore: []}

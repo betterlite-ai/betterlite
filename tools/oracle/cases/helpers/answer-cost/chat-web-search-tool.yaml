@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-chat-web-search-tool
+call:
+  b10468:
+    model_cost:
+      gpt-4o-search-preview: {cache_read_input_token_cost: 0.00000125, input_cost_per_token: 0.0000025, litellm_provider: openai, mode: chat, output_cost_per_token: 0.00001, search_context_cost_per_query: {search_context_size_high: 0.025, search_context_size_low: 0.025, search_context_size_medium: 0.025}}
+    model: gpt-4o-search-preview
+    call_type: completion
+    answer: {id: chatcmpl-search, created: 1700000000, model: gpt-4o-search-preview, choices: [{index: 0, finish_reason: stop, message: {role: assistant, content: answer, annotations: [{type: url_citation, url_citation: {url: "https://example.invalid", title: Example, start_index: 0, end_index: 6}}]}}], usage: {prompt_tokens: 100, completion_tokens: 20, total_tokens: 120}, _hidden_params: {}}
+    cache_hit: null
+    custom_llm_provider: openai
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: ""
+    standard_built_in_tools_params: {web_search_options: {search_context_size: high}}
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

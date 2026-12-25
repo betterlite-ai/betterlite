@@ -99,6 +99,7 @@ pub(super) async fn reserve_project_io(
             scopes: &tpm.scopes,
             amount: tpm.amount,
         },
+        auth: context.auth,
     };
     admission
         .reserve_project_io_tokens(&request, &mut *context.data, context.stash_slot)
@@ -135,6 +136,7 @@ fn estimate_tokens(
 ) -> i64 {
     let request = TokenEstimateRequest {
         data: &*context.data,
+        auth: context.auth,
         call_type: context.call_type_name,
         model: context.requested_model,
         min_configured_tpm_limit: Some(smallest),

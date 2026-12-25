@@ -15,7 +15,7 @@ use betterlite_server_management::user_management::error::CreateError;
 use std::panic::Location;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RouteError {
+pub(crate) enum RouteError {
     #[error(transparent)]
     Decode(#[from] DecodeError),
     #[error(transparent)]

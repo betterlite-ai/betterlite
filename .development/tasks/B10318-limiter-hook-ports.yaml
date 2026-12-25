@@ -36,6 +36,8 @@ description: >-
   and an agent id registered in the registry answers its policy.
 scope:
   paths:
+    - "tools/oracle/src/helpers/auth/b3017.rs"
+    - "tools/oracle/src/helpers/auth/rejection_provider.rs"
     - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/**

@@ -176,7 +176,7 @@ pub(crate) fn auth_cache() -> AuthCache<DualCache<LocalMemoryOps>> {
 // A secret lookup with no manager and no OIDC provider reads the environment alone.
 pub(crate) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoopOidc),
         azure_tokens: Arc::new(NoopOidc),
         clock: Arc::new(NoopOidc),

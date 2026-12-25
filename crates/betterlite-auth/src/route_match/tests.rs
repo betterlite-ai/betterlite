@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::canonical::{
     RequestRouteSource, ScopeFields, get_request_route, is_assistants_api_request,
@@ -340,6 +340,35 @@ fn route_getter_debug_fallback() {
         url_path: "/raw/fallback/path",
     };
     assert_eq!(get_request_route(&source), "/raw/fallback/path");
+}
+
+#[rstest::rstest]
+#[case::slash("/a%2Fb", Some("/a/b"))]
+#[case::newline("/a%0Ab", Some("/a\nb"))]
+#[case::unicode("/%C3%A9", Some("/\u{e9}"))]
+#[case::invalid_utf8("/%FF", None)]
+#[case::malformed_escape("/%GG%", Some("/%GG%"))]
+#[case::single_decode("/%252F", Some("/%2F"))]
+fn path_decoder(#[case] encoded: &str, #[case] expected: Option<&str>) {
+    assert_eq!(
+        super::canonical::decoded_route_path(encoded).as_deref(),
+        expected
+    );
+}
+
+#[test]
+fn path_decoder_size_limit() {
+    assert!(super::canonical::decoded_route_path(&"/".repeat(8_192)).is_some());
+    assert!(super::canonical::decoded_route_path(&"/".repeat(8_193)).is_none());
+}
+
+#[rstest::rstest]
+fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: PathBuf) {
+    let encoded = fs::read_to_string(path).unwrap();
+    if let Some(decoded) = super::canonical::decoded_route_path(&encoded) {
+        assert!(encoded.len() <= 8_192);
+        assert!(decoded.len() <= encoded.len());
+    }
 }
 
 #[rstest::rstest]

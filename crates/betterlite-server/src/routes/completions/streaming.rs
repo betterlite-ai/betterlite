@@ -25,6 +25,7 @@ use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_stream::{DONE_FRAME, decode_chat_events, without_nulls};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -37,6 +38,7 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
+use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::provider_call::{CallError, chat_error, vertex_operation};
@@ -91,7 +93,8 @@ pub(crate) async fn provider_stream(
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
     let mut prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
+        .await
         .map_err(chat_error)?;
     // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
     let keeps_usage = route
@@ -133,25 +136,21 @@ fn strip_stream_usage(prepared: &mut PreparedRequest) -> Result<(), CallError<Ch
 pub(super) async fn render(
     answer: TextStreamResult,
     deployment: &ChatDeployment,
-    call_id: &str,
-    started: Instant,
-    include_call_id: bool,
+    call: &RouteCall<'_>,
 ) -> Response {
     let empty = HeaderMap::new();
     let upstream = match Origin::from(deployment) {
         Origin::Bedrock => &answer.upstream_headers,
         Origin::Provider(_) => &empty,
     };
-    let headers = success_headers(
-        upstream,
-        deployment,
-        call_id,
-        answer.upstream_time,
-        started.elapsed(),
-    );
+    let elapsed = call.started.elapsed();
+    let mut headers = success_headers(upstream, deployment, call.id, answer.upstream_time, elapsed);
+    if let Some(step) = &call.stepped {
+        step.hooks.stream_headers(&step.data, &mut headers).await;
+    }
     let chunks = ChunkFrames { body: answer.body };
     let pump = stream::unfold(Pump::new(chunks), next_frame::<_, io::Error>);
-    first_answer(pump.boxed(), &headers, include_call_id).await
+    first_answer(pump.boxed(), &headers, call.include_call_id).await
 }
 
 struct ChunkFrames {

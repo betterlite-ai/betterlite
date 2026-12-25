@@ -122,6 +122,7 @@ dod:
   - text: The config load accepts a free name whose callback_settings entry has callback_type generic_api, and still rejects an unknown name.
     proof: [config-tests]
 checks:
+  mutants_tests: 'test(/^app::callbacks::catalog::/) | test(/^sections::callback_settings::/)'
   optional: [mutants]
   commands:
     - id: catalog-tests

@@ -1,0 +1,30 @@
+kind: probe
+name: routing-plugins-parser-byte-bound
+compare:
+  expected_difference:
+    - pointer: /output/routing_plugins/error
+      reference: null
+      rust: reply_too_large
+      why: betterlite refuses a plugin reply over 1048576 bytes before decoding it, while LiteLLM keeps any context the plugin returns
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/router_plugins.json#L1-L28
+    - pointer: /output/routing_plugins/signals
+      reference: {budget: 2}
+      rust: null
+      why: the refused reply stamps no signals, so the request carries none
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13611
+    - pointer: /output/routing_plugins/kept
+      reference: [openai/a, openai/b]
+      rust: null
+      why: the refused reply stops routing before any deployment is kept
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13615-L13643
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: router
+        models: [openai/a, openai/b]
+        plugins:
+          - {signal: budget, pad: 1048576}
+        messages:
+          - {role: user, content: hello}

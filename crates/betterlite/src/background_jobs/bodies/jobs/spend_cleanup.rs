@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -8,16 +7,11 @@ use betterlite_db::spend_retention::batches::SpendLogCleanup;
 use betterlite_db::spend_retention::batches::deadline::MonotonicClock;
 use betterlite_db::spend_retention::runner::clock::CleanupClock;
 use betterlite_db::spend_retention::runner::job::SpendLogCleanupJob;
-use betterlite_prometheus::collector_registry::CollectorRegistry;
-use jiff::tz::TimeZoneDatabase;
 use tokio::time::Instant;
 
-use super::super::super::inputs::CurrentGeneralSettings;
-use super::super::super::ports::SpendLockManager;
 use super::super::adapters::{DurationAdapter, PartitionsAdapter};
-use super::super::inputs::JobBodyInputs;
+use super::super::inputs::CleanupJobInputs;
 use super::super::locks::SharedJobLock;
-use super::super::ports::PartitionPort;
 use super::deps_job;
 use crate::job_scheduler::JobFn;
 
@@ -37,37 +31,16 @@ impl CleanupClock for SharedCleanupClock {
     }
 }
 
-struct CleanupJobDeps {
-    store: Arc<PostgresStore>,
-    lock: Arc<dyn SpendLockManager>,
-    current_settings: CurrentGeneralSettings,
-    environment: BTreeMap<String, String>,
-    partitions: Arc<dyn PartitionPort>,
-    clock: Arc<dyn CleanupClock>,
-    registry: Arc<CollectorRegistry>,
-    timezone: Option<String>,
-    timezones: TimeZoneDatabase,
-}
-
-pub(in crate::background_jobs::bodies) fn cleanup_job(inputs: &JobBodyInputs) -> JobFn {
-    let cleanup_deps = Arc::new(CleanupJobDeps {
-        store: Arc::clone(&inputs.database.store),
-        lock: Arc::clone(&inputs.spend_lock),
-        current_settings: Arc::clone(&inputs.current_general_settings),
-        environment: inputs.environment.clone(),
-        partitions: Arc::clone(&inputs.cleanup_partitions),
-        clock: Arc::clone(&inputs.cleanup_clock),
-        registry: Arc::clone(&inputs.prometheus_registry),
-        timezone: inputs.cleanup_timezone.clone(),
-        timezones: inputs.timezones.clone(),
-    });
-    deps_job(cleanup_deps, |deps| async move {
+#[must_use]
+pub fn cleanup_job(inputs: CleanupJobInputs) -> JobFn {
+    deps_job(Arc::new(inputs), |deps| async move {
         run_cleanup_job(deps.as_ref()).await;
     })
 }
 
-async fn run_cleanup_job(deps: &CleanupJobDeps) {
-    let resolved = JsonValue::Object((deps.current_settings)().resolved().into_iter().collect());
+async fn run_cleanup_job(deps: &CleanupJobInputs) {
+    let current = (deps.current_settings)().await;
+    let resolved = JsonValue::Object(current.resolved().into_iter().collect());
     let general = match serde_json::from_value(resolved) {
         Ok(settings) => settings,
         Err(error) => {

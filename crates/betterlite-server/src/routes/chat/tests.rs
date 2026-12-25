@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::server::application;
+use crate::server::shared_state::shared_from_process;
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -23,7 +24,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -136,7 +137,7 @@ fn booted(source: &str, environment: &BTreeMap<String, String>) -> Router {
     };
     let config = loader.load(source).unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, environment);
     chat_routes_with_call_id(Arc::new(calls), false).unwrap()
 }
 
@@ -214,7 +215,7 @@ async fn mock_calls_behavior_tests_behavior() {
     .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, &BTreeMap::new());
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", "mock-call")
@@ -255,7 +256,7 @@ async fn mock_reply(source: &str, path: &str, body: &str) -> (StatusCode, Vec<u8
         .load(source)
         .unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-        anthropic::calls(&config, executor)
+        anthropic::calls(&config, executor, &BTreeMap::new())
     };
     let request = Request::post(path)
         .header("content-type", "application/json")
@@ -664,11 +665,16 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod call_hooks;
+mod controls;
+mod pre_call;
 mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod stream_state;
 mod subscription;
+mod success_log;
 mod unknown_model_cases;
 
 #[tokio::test]
@@ -896,15 +902,11 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let application = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+        .0;
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });

@@ -1,0 +1,16 @@
+kind: probe
+name: plugin-policy-survives-classifier-fallback
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0, 0, 0]
+    operation:
+      complexity_pipeline:
+        mode: "filtered"
+        messages: [{"role": "user", "content": "hello"}]
+        resolved: null
+        vision: []
+        unhealthy: null
+        windows: {}
+        default_model: "blocked"
+compare:
+  ignore: []

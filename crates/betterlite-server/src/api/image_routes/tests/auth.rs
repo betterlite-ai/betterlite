@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Extension;
@@ -10,7 +7,7 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 
-use crate::routes::router as application;
+use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
 use super::*;
@@ -80,13 +77,8 @@ async fn image_auth_failures(#[case] path: &str, #[case] kind: CallKind) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let base = format!("http://{}", listener.local_addr().expect("the address"));
     let config = load(&config_source(&base));
-    let router = application(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(TaskTracker::new()));
+    let router = application(state_for(&config), Router::new(), Router::new())
+        .layer(Extension(TaskTracker::new()));
 
     let missing_key = Denial {
         status: 401,

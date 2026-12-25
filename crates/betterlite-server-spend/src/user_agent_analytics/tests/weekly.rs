@@ -23,16 +23,6 @@ fn row(tag: &str, active_users: i64, week_offset: i64) -> ActiveUsersRow {
     }
 }
 
-fn point(active_users: i64, date: &str, start: &str, end: &str) -> ActiveUserBody {
-    ActiveUserBody {
-        tag: "User-Agent:alpha".to_owned(),
-        active_users,
-        date: date.to_owned(),
-        period_start: Some(start.to_owned()),
-        period_end: Some(end.to_owned()),
-    }
-}
-
 #[tokio::test]
 async fn the_weekly_report_asks_for_the_forty_eight_days_before_utc_tomorrow() {
     let store = Arc::new(FakeStore::empty());
@@ -57,11 +47,11 @@ async fn the_weekly_report_answers_the_exact_wire_body() {
         reply.text(),
         concat!(
             r#"{"results":[{"tag":"User-Agent:alpha","active_users":3,"#,
-            r#""date":"Week 7 (Jan 05)","period_start":"2026-01-05","#,
-            r#""period_end":"2026-01-11"},"#,
+            r#""date":"Week 7 (Jan 05)","period_start":"2026-01-05 00:00:00","#,
+            r#""period_end":"2026-01-11 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":2,"#,
-            r#""date":"Week 1 (Nov 24)","period_start":"2025-11-24","#,
-            r#""period_end":"2025-11-30"}]}"#
+            r#""date":"Week 1 (Nov 24)","period_start":"2025-11-24 00:00:00","#,
+            r#""period_end":"2025-11-30 00:00:00"}]}"#
         )
     );
 }
@@ -76,18 +66,23 @@ async fn the_weekly_report_labels_every_week_of_the_window() {
     });
     let reply = get(app(Some(store)), Some(&caller()), WAU).await;
     let body: ActiveUsersBody = reply.json();
-    assert_eq!(
-        body.results,
-        vec![
-            point(1, "Week 7 (Jan 05)", "2026-01-05", "2026-01-11"),
-            point(1, "Week 6 (Dec 29)", "2025-12-29", "2026-01-04"),
-            point(1, "Week 5 (Dec 22)", "2025-12-22", "2025-12-28"),
-            point(1, "Week 4 (Dec 15)", "2025-12-15", "2025-12-21"),
-            point(1, "Week 3 (Dec 08)", "2025-12-08", "2025-12-14"),
-            point(1, "Week 2 (Dec 01)", "2025-12-01", "2025-12-07"),
-            point(1, "Week 1 (Nov 24)", "2025-11-24", "2025-11-30"),
-        ]
-    );
+    let expected = [
+        ("Week 7 (Jan 05)", "2026-01-05", "2026-01-11"),
+        ("Week 6 (Dec 29)", "2025-12-29", "2026-01-04"),
+        ("Week 5 (Dec 22)", "2025-12-22", "2025-12-28"),
+        ("Week 4 (Dec 15)", "2025-12-15", "2025-12-21"),
+        ("Week 3 (Dec 08)", "2025-12-08", "2025-12-14"),
+        ("Week 2 (Dec 01)", "2025-12-01", "2025-12-07"),
+        ("Week 1 (Nov 24)", "2025-11-24", "2025-11-30"),
+    ]
+    .map(|(date, start, end)| ActiveUserBody {
+        tag: "User-Agent:alpha".to_owned(),
+        active_users: 1,
+        date: date.to_owned(),
+        period_start: Some(format!("{start} 00:00:00")),
+        period_end: Some(format!("{end} 00:00:00")),
+    });
+    assert_eq!(body.results, expected);
 }
 
 #[rstest]

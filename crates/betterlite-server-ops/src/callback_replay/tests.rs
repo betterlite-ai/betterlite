@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
@@ -742,7 +742,6 @@ fn replayer() -> (
     Arc<RecordingFailureLogger>,
 ) {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    let payload = payload_builder(&redactor);
     let mut callbacks = CallbackRegistry::new(16);
     let logger = Arc::new(RecordingFailureLogger::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<RecordingFailureLogger>::clone(&logger);
@@ -757,11 +756,11 @@ fn replayer() -> (
         ),
         Registration::Registered
     );
-    let registry = Arc::new(callbacks);
+    let registry = Arc::new(RwLock::new(callbacks));
     let emitter = Arc::new(RecordingEmitter::default());
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
-        payload,
+        payload: payload_builder(&redactor),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success_clock: Arc::new(SystemClock),
         failure_clock: Arc::new(SystemClock),
@@ -771,16 +770,15 @@ fn replayer() -> (
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         emitter: Arc::<RecordingEmitter>::clone(&emitter),
+        cost: None,
     }));
-    (
-        CallbackReplayer::new(lifecycle, registry, redactor),
-        emitter,
-        logger,
-    )
+    let target = CallbackReplayer::new(lifecycle, registry, redactor);
+    (target, emitter, logger)
 }
 
 #[tokio::test]

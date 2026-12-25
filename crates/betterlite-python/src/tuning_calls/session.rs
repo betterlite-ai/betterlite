@@ -12,6 +12,8 @@ use betterlite_core::api::fine_tuning_read::FineTuningReadOutcome;
 use betterlite_core::api::fine_tuning_read::service::FineTuningRead;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -20,7 +22,8 @@ use serde::de::DeserializeOwned;
 use super::convert::failures::{TuningFailure, wire_failure};
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
 use super::error::{Raised, WireError};
-use super::http::{CreateDispatch, WireDispatch};
+
+mod tests;
 
 // Everything one Python session owns: the environment snapshot and the HTTP client every call goes through.
 pub(crate) struct TuningCore {
@@ -65,7 +68,11 @@ impl TuningCore {
             .create(&request)
             .await
             .map_err(TuningFailure::Create)?;
-        serde_json::to_string(&job).map_err(|source| wire_failure(WireError::Encode { source }))
+        serde_json::to_string(&job).map_err(|source| {
+            wire_failure(WireError::Dispatch(FineTuningDispatchError::Encode {
+                source,
+            }))
+        })
     }
 
     // Every native call crosses here: one dispatch, then the operation the call names.
@@ -91,8 +98,11 @@ impl TuningCore {
                     settings: self.settings_of(settings)?,
                 };
                 let job = service.run(&request).await.map_err(TuningFailure::Cancel)?;
-                serde_json::to_string(&job)
-                    .map_err(|source| wire_failure(WireError::Encode { source }))
+                serde_json::to_string(&job).map_err(|source| {
+                    wire_failure(WireError::Dispatch(FineTuningDispatchError::Encode {
+                        source,
+                    }))
+                })
             }
         }
     }
@@ -104,7 +114,11 @@ fn read_text(outcome: FineTuningReadOutcome) -> Result<String, Raised> {
         FineTuningReadOutcome::Page(page) => serde_json::to_string(&page),
         FineTuningReadOutcome::Job(job) => serde_json::to_string(&job),
     }
-    .map_err(|source| wire_failure(WireError::Encode { source }))
+    .map_err(|source| {
+        wire_failure(WireError::Dispatch(FineTuningDispatchError::Encode {
+            source,
+        }))
+    })
 }
 
 // The request text of one call, decoded into the call type its method owns.

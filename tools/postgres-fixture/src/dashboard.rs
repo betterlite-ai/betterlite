@@ -21,6 +21,8 @@ const MAX_LOGS: usize = 256;
 pub struct DashboardSeed {
     #[serde(default)]
     pub logs: Vec<SpendLogSeed>,
+    #[serde(default)]
+    pub error_logs: Vec<ErrorLogSeed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -47,6 +49,8 @@ pub struct SpendLogSeed {
     pub user: Option<String>,
     #[serde(default)]
     pub team_id: Option<String>,
+    #[serde(default)]
+    pub organization_id: Option<String>,
     #[serde(default)]
     pub end_user: Option<String>,
     #[serde(default)]
@@ -75,6 +79,21 @@ pub struct SpendLogSeed {
     pub response: Option<JsonPayload>,
     #[serde(default)]
     pub proxy_server_request: Option<JsonPayload>,
+}
+
+// LiteLLM_ErrorLogs: the pinned schema defaults every text column to an empty string
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorLogSeed {
+    pub request_id: String,
+    pub start_time: String,
+    pub end_time: String,
+    #[serde(default)]
+    pub api_base: String,
+    #[serde(default)]
+    pub model_group: String,
+    #[serde(default)]
+    pub status_code: String,
 }
 
 #[derive(Debug, Error)]
@@ -131,6 +150,25 @@ pub enum DashboardFixtureError {
         #[source]
         source: tokio_postgres::Error,
     },
+    #[error("dashboard fixture has {count} error logs, more than the limit of {limit}")]
+    TooManyErrorLogs { count: usize, limit: usize },
+    #[error("dashboard error log row {row} repeats an earlier request_id")]
+    DuplicateErrorLogId { row: usize },
+    #[error(
+        "dashboard error log row {row} field {field} is {bytes} bytes, over the limit of {limit}"
+    )]
+    ErrorLogTextTooLong {
+        row: usize,
+        field: &'static str,
+        bytes: usize,
+        limit: usize,
+    },
+    #[error("dashboard error log row {row} failed to insert")]
+    ErrorLogInsert {
+        row: usize,
+        #[source]
+        source: tokio_postgres::Error,
+    },
     #[error("dashboard fixture database operation failed: {0}")]
     Database(#[source] tokio_postgres::Error),
 }
@@ -152,7 +190,7 @@ pub fn validate(
             return Err(DashboardFixtureError::DuplicateRequestId { row });
         }
     }
-    Ok(())
+    validate::validate_error_logs(&dashboard.error_logs)
 }
 
 pub async fn seed(
@@ -163,6 +201,9 @@ pub async fn seed(
     validate(dashboard, seed)?;
     for (row, log) in dashboard.logs.iter().enumerate() {
         insert::insert_log(client, row, log, seed).await?;
+    }
+    for (row, log) in dashboard.error_logs.iter().enumerate() {
+        insert::insert_error_log(client, row, log).await?;
     }
     Ok(())
 }

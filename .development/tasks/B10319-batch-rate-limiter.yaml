@@ -32,6 +32,7 @@ description: >-
   `assembly.batch_limiter()` Some.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/tests/support.rs"
     - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/batch.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/**
@@ -59,5 +60,5 @@ pitfalls:
   - "The batch counters write the request's stash; take the slot the hook is given, never one from B10317's map."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0

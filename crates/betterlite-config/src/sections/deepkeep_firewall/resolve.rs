@@ -51,7 +51,7 @@ impl Entry {
     }
 }
 
-fn required_value<L>(
+pub fn required_value<L>(
     configured: Option<String>,
     variable: &str,
     prefix: &str,

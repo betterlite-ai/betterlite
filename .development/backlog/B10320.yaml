@@ -2,7 +2,7 @@ id: B10320
 milestone: M8 platform
 title: The --model quick start serves chat through the CLI model and its per-request overrides
 status: todo
-depends_on: [B10294, B10298, B8610, B8802, B8803, B9946, B8540]
+depends_on: [B10294, B10298, B8610, B8802, B8803, B9946, B8540, B10418, B10419]
 file: tasks/B10320-cli-model-quick-start.yaml
 covers: []
 parent: null

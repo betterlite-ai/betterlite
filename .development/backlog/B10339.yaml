@@ -1,13 +1,13 @@
 id: B10339
 milestone: M8 platform
 title: The legacy parallel request limiter is built and installed when LEGACY_MULTI_INSTANCE_RATE_LIMITING picks it
-status: todo
+status: done
 depends_on: [B3047, B3048, B3049, B3054, B302, B8399, B10316, B10317, B10318]
 file: tasks/B10339-legacy-limiter.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4125

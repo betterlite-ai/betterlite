@@ -92,6 +92,19 @@ case "${reason}" in
     echo "The deny failure comes from an older main. The flow merges main before this run, and main has changed Cargo.lock or deny.toml since your base. Keep your work and finish the task."
     exit 0
     ;;
+  *"ladder ran out of attempts"*"FAIL clippy"*)
+    # a dispatched worker builds nothing, so the last few lints park a task until the architect copies them into a note (12-16: B10339, B9966, B10283, B10319, B10338)
+    rounds=$(cat "${journal}/lint-reruns" 2> /dev/null)
+    [[ "${rounds:-0}" -lt 2 ]] || exit 1
+    [[ ${reason%%FAIL clippy*} != *"FAIL "* && ${reason#*FAIL clippy} != *"FAIL "* ]] || exit 1
+    [[ ${reason} =~ logs\ in\ ([^\;]+) ]] || exit 1
+    errors=$(grep -E '^crates/[^ ]+: error' "${BASH_REMATCH[1]}/clippy.log") || exit 1
+    mapfile -t lines <<< "${errors}"
+    [[ ${#lines[@]} -le 10 ]] || exit 1
+    echo "$((${rounds:-0} + 1))" > "${journal}/lint-reruns"
+    echo "The attempts ran out with only clippy failing, and this is the extra run the rules give for a short lint list. Fix exactly these errors, keep everything else, and finish: ${errors//$'\n'/ | }"
+    exit 0
+    ;;
   # any other reason goes on to the budget and scope rules below
   *) ;;
 esac

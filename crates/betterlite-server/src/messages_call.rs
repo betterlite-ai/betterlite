@@ -5,18 +5,21 @@ use betterlite_config::sections::mock_testing_params::Settings as MockTestingPar
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
 use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
+pub mod cached;
 pub mod outcome;
 pub mod plan;
 pub mod standalone;
 pub mod steps;
+mod stream_cache;
 
 mod tests;
 
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use plan::{MessagesRoute, MessagesRouteInput, RouteFlag, plan_messages_route, team_id_from_data};
+use plan::{MessagesRoute, MessagesRouteInput, plan_messages_route, route_input};
 use steps::{CallStepError, mock_params_disallowed, required_param_missing};
 
 const OVERRIDE_KEYS: [&str; 8] = [
@@ -97,7 +100,12 @@ impl MessagesCallSteps {
         required_param_missing(self.route_type, &data)?;
         mock_params_disallowed(&data, self.mock.allowed)?;
         data.remove("enable_tag_filtering");
-        let input = route_input(&data, is_proxy_admin, self.user_model.as_deref());
+        let input = route_input(
+            self.route_type,
+            &data,
+            is_proxy_admin,
+            self.user_model.as_deref(),
+        );
         let plan = plan_messages_route(&input, self.routing.as_deref());
         if input.has_override.0 && !input.has_api_key_or_base.0 && !input.has_user_config.0 {
             merge_overrides(&mut data);
@@ -165,29 +173,7 @@ async fn call_router(
     {
         data.insert("model".to_owned(), JsonValue::String(mapped));
     }
-    routing.anthropic_messages(data, specific_deployment).await
-}
-
-fn route_input(
-    data: &JsonMap,
-    is_proxy_admin: bool,
-    user_model: Option<&str>,
-) -> MessagesRouteInput {
-    MessagesRouteInput {
-        model: data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        has_model: data.contains_key("model"),
-        team_id: team_id_from_data(data),
-        is_proxy_admin,
-        has_api_key_or_base: RouteFlag(
-            data.contains_key("api_key") || data.contains_key("api_base"),
-        ),
-        has_user_config: RouteFlag(data.contains_key("user_config")),
-        has_override: RouteFlag(data.contains_key("router_settings_override")),
-        user_model: user_model.map(str::to_owned),
-    }
+    routing.route_call(data, specific_deployment).await
 }
 
 pub fn merge_overrides(data: &mut JsonMap) {
@@ -212,6 +198,7 @@ fn routing_missing() -> MessagesCallError {
         headers: BTreeMap::new(),
         timeout: None,
         cooldown: None,
+        provider_headers: None,
     }))
 }
 
@@ -224,6 +211,8 @@ pub struct CallFailure {
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<f64>,
     pub cooldown: Option<f64>,
+    // the provider's response headers, which the answer falls back to when the failure has no headers of its own
+    pub provider_headers: Option<Box<ResponseHeaders>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

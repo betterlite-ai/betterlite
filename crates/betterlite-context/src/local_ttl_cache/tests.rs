@@ -524,3 +524,119 @@ fn clear_drops_values_expiries_and_heap() {
     shared.set("b", CacheValue::Null, None).unwrap();
     assert_eq!(shared.ttl_entries(), vec![("b".to_owned(), 600.0_f64)]);
 }
+
+#[test]
+fn with_clock_expires_after_the_default_ttl() {
+    let now = Arc::new(Mutex::new(0.0_f64));
+    let clock = Arc::clone(&now);
+    let cache = DualLocalCache::with_clock(Arc::new(move || *clock.lock().unwrap())).unwrap();
+    cache.set("call_1", CacheValue::Integer(7), Ttl::Absent);
+    *now.lock().unwrap() = 599.0_f64;
+    assert_eq!(cache.get("call_1"), Some(CacheValue::Integer(7)));
+    *now.lock().unwrap() = 600.0_f64;
+    assert_eq!(cache.get("call_1"), Some(CacheValue::Integer(7)));
+    *now.lock().unwrap() = 601.0_f64;
+    assert_eq!(cache.get("call_1"), None);
+}
+
+fn fill_two_hundred_calls(cache: &DualLocalCache) {
+    for index in 0_i64..200_i64 {
+        cache.set(
+            &format!("call_{index}"),
+            CacheValue::Integer(index),
+            Ttl::Absent,
+        );
+    }
+}
+
+#[test]
+fn with_clock_holds_two_hundred_items() {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    fill_two_hundred_calls(&cache);
+    assert_eq!(cache.memory.lock().unwrap().ttl_entries().len(), 200);
+    cache.set("call_200", CacheValue::Integer(200), Ttl::Absent);
+    assert_eq!(cache.get("call_0"), None);
+    assert_eq!(cache.get("call_199"), Some(CacheValue::Integer(199)));
+    assert_eq!(cache.get("call_200"), Some(CacheValue::Integer(200)));
+    assert_eq!(cache.memory.lock().unwrap().ttl_entries().len(), 200);
+}
+
+#[test]
+fn with_clock_debug_shows_the_cache_and_its_entries() {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let rendered = format!("{cache:?}");
+    assert!(rendered.contains("DualLocalCache"), "{rendered}");
+    assert!(rendered.contains("entries"), "{rendered}");
+}
+
+fn identity(authority: &str, principal: &str) -> CredentialIdentity {
+    CredentialIdentity {
+        authority: authority.to_owned(),
+        principal: principal.to_owned(),
+    }
+}
+
+#[test]
+fn scoped_views_keep_their_entries_apart() {
+    let root = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let alpha = root.scoped(identity("key", "alpha"));
+    let beta = root.scoped(identity("key", "beta"));
+    let alpha_again = root.scoped(identity("key", "alpha"));
+    alpha.set("call_1", CacheValue::Integer(1), Ttl::Absent);
+    assert_eq!(alpha.get("call_1"), Some(CacheValue::Integer(1)));
+    assert_eq!(alpha_again.get("call_1"), Some(CacheValue::Integer(1)));
+    assert_eq!(beta.get("call_1"), None);
+    beta.set("call_1", CacheValue::Integer(2), Ttl::Absent);
+    assert_eq!(alpha.get("call_1"), Some(CacheValue::Integer(1)));
+    assert_eq!(beta.get("call_1"), Some(CacheValue::Integer(2)));
+    let entries = root.memory.lock().unwrap().ttl_entries();
+    assert_eq!(entries.len(), 2);
+    let alpha_key = identity("key", "alpha").cache_key("call_1");
+    let beta_key = identity("key", "beta").cache_key("call_1");
+    assert!(entries.iter().any(|(key, _)| key == &alpha_key));
+    assert!(entries.iter().any(|(key, _)| key == &beta_key));
+}
+
+#[test]
+fn scoped_root_never_reads_scoped_entries() {
+    let root = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let alice = root.scoped(identity("user", "alice"));
+    alice.set("call_1", CacheValue::Integer(1), Ttl::Absent);
+    assert_eq!(root.get("call_1"), None);
+    root.set("call_1", CacheValue::Integer(2), Ttl::Absent);
+    assert_eq!(alice.get("call_1"), Some(CacheValue::Integer(1)));
+    assert_eq!(root.get("call_1"), Some(CacheValue::Integer(2)));
+    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 2);
+}
+
+fn fill_scoped_calls(alpha: &DualLocalCache, beta: &DualLocalCache) {
+    for index in 0_i64..100_i64 {
+        let key = format!("call_{index}");
+        alpha.set(&key, CacheValue::Integer(index), Ttl::Absent);
+        beta.set(&key, CacheValue::Integer(index), Ttl::Absent);
+    }
+}
+
+fn count_visible_scoped_calls(alpha: &DualLocalCache, beta: &DualLocalCache) -> usize {
+    let mut visible = 0_usize;
+    for index in 0_i64..100_i64 {
+        let key = format!("call_{index}");
+        visible = visible.saturating_add(usize::from(alpha.get(&key).is_some()));
+        visible = visible.saturating_add(usize::from(beta.get(&key).is_some()));
+    }
+    visible.saturating_add(usize::from(alpha.get("call_over").is_some()))
+}
+
+#[test]
+fn scoped_views_share_one_capacity() {
+    let root = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let alpha = root.scoped(identity("key", "alpha"));
+    let beta = root.scoped(identity("key", "beta"));
+    fill_scoped_calls(&alpha, &beta);
+    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
+    assert_eq!(alpha.get("call_0"), Some(CacheValue::Integer(0)));
+    assert_eq!(beta.get("call_0"), Some(CacheValue::Integer(0)));
+    alpha.set("call_over", CacheValue::Integer(100), Ttl::Absent);
+    assert_eq!(root.memory.lock().unwrap().ttl_entries().len(), 200);
+    assert_eq!(count_visible_scoped_calls(&alpha, &beta), 200);
+}

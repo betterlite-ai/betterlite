@@ -1,5 +1,8 @@
+pub mod attempt_metadata;
 pub mod chat_stream;
+pub mod completion_target;
 pub mod containers;
+pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
@@ -8,6 +11,7 @@ pub mod google;
 pub mod google_agents;
 pub mod google_count_tokens;
 pub mod google_generation;
+pub mod google_interactions;
 pub mod google_sdk_call;
 pub mod limit_parity;
 pub mod native_compaction;
@@ -25,21 +29,28 @@ pub mod router_completion;
 pub mod router_routing;
 pub mod sdk_hooks;
 pub mod search_routes;
+pub mod shadow_eval;
 pub mod shared_stream_ports;
+pub mod skill_calls;
 pub mod stream_generator;
+pub mod success_logging;
+pub mod user_router;
 pub mod utility;
+pub mod vector_files;
 pub mod video_runtime;
 
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::app::inference::router_calls::RouterCalls;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
-pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let options = ProcessorSettings {
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         user_model: None,
@@ -48,13 +59,17 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         user_max_tokens: None,
         user_api_base: None,
     };
-    router.merge(vector_search_routes::routes(state, options))
+    let with_search = router.merge(vector_search_routes::routes(state, options));
+    let with_evals = evals::mount(with_search, state);
+    let with_google = google::mount(with_evals, state, calls);
+    rag::mount(with_google, state)
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let utilities = utility::mount(state)
+        .with_state(Arc::clone(state))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(with_request_timeout(utilities))
 }
 
 #[cfg_attr(test, mutants::skip)]

@@ -1,7 +1,7 @@
 id: B3426
 milestone: M5 api families
 title: Eval create list and retrieval routes
-status: todo
+status: done
 depends_on: [B3420, B3421, B3422, B8801, B9372]
 file: tasks/B3426-eval-read-create-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/openai_evals_endpoints/__init__.py"
 parent: B096
 split_from: B096
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4284

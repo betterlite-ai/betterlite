@@ -23,7 +23,6 @@ use betterlite_logging::latency_alerts::sink::AlertSink;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::api_base::RuntimeApiBase;
 use super::clock::EpochDigestClock;
 use super::delivery::{LiveAlertSettings, LiveCompletionStatus, RuntimeAlertSink};
 use super::email::LegacyEmailPort;
@@ -33,6 +32,7 @@ use super::hanging::RuntimeHangingCacheFactory;
 use super::options::RuntimeOptions;
 use super::settings::RuntimeSettings;
 use super::update::environment_frequency;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const SETTINGS_VARIABLES: [&str; 3] = [

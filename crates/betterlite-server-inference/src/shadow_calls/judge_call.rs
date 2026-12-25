@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
-use crate::judge_targets::dispatcher::JudgeDispatcher;
+use crate::judge_targets::dispatcher::{JudgeDispatcher, JudgeResolver};
 use crate::judge_targets::error::JudgeCallError;
 use crate::judge_targets::judge_acompletion;
 
@@ -24,7 +24,7 @@ use super::response_format::pairwise_judge_response_format;
 use super::unmask::unmask_preference;
 use super::{JudgeDeps, JudgeRequest, metadata_failure};
 
-mod tests;
+pub(crate) mod tests;
 
 // split so the workspace typos dictionary keeps LiteLLM's spelling
 const VERDICT_FAILURE_PREFIX: &str = concat!("un", "parseable judge verdict: ");
@@ -80,11 +80,14 @@ async fn judge_response(
     let messages = judge_messages(request, real_is_a);
     let team_id = forwarded_team_id(request.parent_metadata);
     let router = deps.provider.judge_router();
-    let dispatcher = JudgeDispatcher {
+    let resolver = JudgeResolver {
         router: router.as_deref(),
-        sdk: deps.sdk,
         cache: deps.cache,
         context: deps.context,
+    };
+    let dispatcher = JudgeDispatcher {
+        resolver,
+        sdk: deps.sdk,
     };
     judge_acompletion(
         &dispatcher,

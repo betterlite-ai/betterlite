@@ -29,7 +29,10 @@ where
     let client = clients
         .sync_client(request.litellm_params, supplied)
         .map_err(CreateInteractionError::Client)?;
-    let prepared = prepare(config, logging, request)?;
+    let access = config
+        .access_blocking(request.litellm_params)
+        .map_err(CreateInteractionError::Provider)?;
+    let prepared = prepare(config, logging, request, access.as_ref())?;
     let proxy = own_client.then_some(&*clients.proxy);
     let deadline = request.timeout.unwrap_or(request.request_timeout);
     let sent = send_blocking(&client, proxy, &prepared, deadline)

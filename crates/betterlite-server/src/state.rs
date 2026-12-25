@@ -73,6 +73,7 @@ pub mod virtual_key_routes;
 use crate::api::responses_routes::polling;
 use crate::routing::routing_state::RoutingState;
 use crate::routing::{io_token_limits, routing_budgets};
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
@@ -128,6 +129,7 @@ pub struct ServerState {
     pub custom_auth: custom_auth::Slot,
     pub end_user_identity: end_user_identity::Slot,
     pub entity_model_access: entity_model_access::Slot,
+    pub health: health::HealthSlot,
     pub identity_store: identity_store::Slot,
     pub jwt_auth: jwt_auth::Slot,
     pub jwt_db_teams: jwt_db_teams::Slot,
@@ -140,6 +142,7 @@ pub struct ServerState {
     pub jwt_verification: jwt_verification::Slot,
     pub key_context: key_context::Slot,
     pub key_rotation: key_rotation::Slot,
+    pub logging: logging_wiring::Slot,
     pub master_database_auth: master_database_auth::Slot,
     pub model_grant_intersection: model_grant_intersection::Slot,
     pub model_read_through: model_read_through::Slot,
@@ -151,6 +154,7 @@ pub struct ServerState {
     pub request_body_safety: request_body_safety::Slot,
     pub request_intake: request_intake::Slot,
     pub request_setup: request_setup::Slot,
+    pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
@@ -177,7 +181,7 @@ impl ServerState {
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             routing_budgets: routing_budgets::Slot::new(),
-            token_limits: io_token_limits::Runtime::new(config)
+            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");
                 })
@@ -209,7 +213,7 @@ impl ServerState {
             auth_route_policy: auth_route_policy::Slot::new(config, &shared),
             auth_tag_budgets: auth_tag_budgets::Slot::new(config, &shared),
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
-            azure_runtime: azure_runtime::Slot::new(config),
+            azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
@@ -219,6 +223,7 @@ impl ServerState {
             custom_auth: custom_auth::Slot::new(config, &shared),
             end_user_identity: end_user_identity::Slot::new(config, &shared),
             entity_model_access: entity_model_access::Slot::new(config, &shared),
+            health: health::HealthSlot::new(config, &shared),
             identity_store: identity_store::Slot::new(config, &shared),
             jwt_auth: jwt_auth::Slot::new(config, &shared),
             jwt_db_teams: jwt_db_teams::Slot::new(config, &shared),
@@ -231,6 +236,7 @@ impl ServerState {
             jwt_verification: jwt_verification::Slot::new(config, &shared),
             key_context: key_context::Slot::new(config, &shared),
             key_rotation: key_rotation::Slot::new(config, &shared),
+            logging: logging_wiring::Slot::new(config, &shared),
             master_database_auth: master_database_auth::Slot::new(config, &shared),
             model_grant_intersection: model_grant_intersection::Slot::new(config, &shared),
             model_read_through: model_read_through::Slot::new(config, &shared),
@@ -242,6 +248,7 @@ impl ServerState {
             request_body_safety: request_body_safety::Slot::new(config, &shared),
             request_intake: request_intake::Slot::new(config, &shared),
             request_setup: request_setup::Slot::new(config, &shared),
+            sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
@@ -250,6 +257,17 @@ impl ServerState {
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: None,
+            regional: self.regional_runtime.runtime.as_ref().ok(),
+            self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
+            subscription: Some(&self.subscription_runtime),
+            azure: &self.azure_runtime.composition,
         }
     }
 }

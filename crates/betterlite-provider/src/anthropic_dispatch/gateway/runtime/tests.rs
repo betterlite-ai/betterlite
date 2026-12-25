@@ -13,8 +13,8 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use secrecy::ExposeSecret;
 
 use super::{
-    AnthropicBases, AnthropicRuntime, environment, legacy_defaults, option_defaults, request_flags,
-    settings,
+    AnthropicBases, AnthropicRuntime, beta_config, environment, legacy_defaults, option_defaults,
+    request_flags, settings,
 };
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
@@ -138,8 +138,13 @@ fn the_runtime_debug_view_names_only_the_type() {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let runtime = AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default()))
-        .expect("the runtime");
+    let runtime = AnthropicRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(beta_config(&config, &client)),
+    )
+    .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");
 }
 

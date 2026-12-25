@@ -1,0 +1,44 @@
+# A signed assertion for another audience and a response addressed to another ACS URL both answer 401, since the SP entity ID and the ACS URL come from PROXY_BASE_URL.
+name: sso-saml-callback-wrong-audience-and-destination
+config: |
+  general_settings:
+    master_key: sk-b1626-wrong-audience
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_wrong_audience
+      mutation: wrong_audience
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: &reason "betterlite keeps LiteLLM's 'SAML authentication failed: ' prefix and words the audience and destination reasons after it itself (docs/deviations/B1626.yaml), and the saml_callback handler tests pin the prefix"
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_wrong_destination
+      mutation: wrong_destination
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: *reason}]}

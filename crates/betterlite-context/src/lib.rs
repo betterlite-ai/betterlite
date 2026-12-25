@@ -7,6 +7,7 @@ pub mod bedrock_config_selection;
 pub mod bedrock_model;
 pub mod call_context;
 pub mod chat_config_selection;
+pub mod claude_code_client;
 pub mod cloud_storage;
 pub mod core_settings;
 pub mod dynamic_logging_cache;

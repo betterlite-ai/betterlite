@@ -1,0 +1,13 @@
+id: B10513
+milestone: M8 platform
+title: The realtime HTTP calls and the realtime websocket read their Azure and OpenAI names per call through LiveSecrets
+status: todo
+depends_on: [B10470]
+file: tasks/B10513-realtime-provider-names-read-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,9 @@
+task: B125
+deviations:
+  - what: A /v1/messages answer served from the response cache logs no success and records no cache_hit, where LiteLLM's caching handler stamps the hit on the request's logging object and logs it with cache_hit true.
+    why: No /v1/messages call logs success in betterlite yet, hit or miss; api/anthropic_messages_routes/pipeline.rs keeps only the pre-call's call id. B10347 logs full replies on the request's logging state, and the cache hit has to be recorded on that same state once it reaches the cache step.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L288-L327
+  - what: A replayed /v1/messages stream bills nothing when it ends and stamps no cache_hit, where LiteLLM's CachedAnthropicMessagesStreamIterator stamps cache_hit on the logging object and hands the replayed chunks to the stream logging when the replay ends.
+    why: The gateway has no StreamSeams for the Messages stream logging yet; B10348 builds it, and B980's ReplayLogging over it then takes the place of the replay's empty logging side.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/response_cache.py#L140-L155
+kept_bugs: []

@@ -1,0 +1,56 @@
+name: lemonade-metadata
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: citrus
+      litellm_params: {model: lemonade/team/test-runtime, api_base: "{{upstream}}", api_key: lemonade}
+      model_info: {id: runtime-lemonade}
+env: {LEMONADE_API_BASE: "{{upstream}}/api/v1"}
+upstream:
+  # Distinct registration limits expose reuse of a stale /models/team%2Ftest-runtime reply.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options: {ctx_size: 2048}
+      max_input_tokens: 1024
+      max_output_tokens: 256
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options: {ctx_size: 8192}
+      max_input_tokens: 4096
+      max_output_tokens: 512
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization]
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/model_info/max_input_tokens
+          reference: 8192
+          rust: 8192
+          why: The route's recipe context takes precedence over the reported input limit.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/lemonade/chat/transformation.py#L146
+        - pointer: /data/0/model_info/max_output_tokens
+          reference: 512
+          rust: 512
+          why: The route's output limit supersedes the registration value.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/lemonade/chat/transformation.py#L201
+        - pointer: /data/0/model_info/max_tokens
+          reference: 512
+          rust: 512
+          why: An absent max_tokens defaults to the output limit.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/lemonade/chat/transformation.py#L199
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-info-v1}
+      body: null
+    compare: *info

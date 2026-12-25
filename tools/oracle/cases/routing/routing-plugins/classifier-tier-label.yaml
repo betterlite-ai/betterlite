@@ -1,0 +1,29 @@
+kind: probe
+name: routing-plugins-classifier-tier-label
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: classify
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: COMPLEX}
+        messages:
+          - {role: user, content: hello}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: classify
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        classifier: {label: reasoning}
+        messages:
+          - {role: user, content: hello}

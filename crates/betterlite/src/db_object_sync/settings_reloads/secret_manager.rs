@@ -1,31 +1,29 @@
+use std::sync::{Arc, PoisonError};
+
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::SharedManager;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_management::config_override_support::state::SecretManagerInitError;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
-use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::config_boot::secret_manager::select_secret_manager;
 
 pub struct SelectingSecretManager {
-    pub lookup: Arc<RwLock<SecretLookup>>,
+    pub manager: SharedManager,
     pub settings: Settings,
     pub ssl_verify: Option<VerifySetting>,
 }
 
 impl SecretManagerSelection for SelectingSecretManager {
     fn active_manager(&self) -> Option<KeyManagementSystem> {
-        let lookup = self.lookup.read().unwrap_or_else(PoisonError::into_inner);
-        lookup.manager.as_ref()?.system
+        let current = self.manager.read().unwrap_or_else(PoisonError::into_inner);
+        current.as_ref()?.system
     }
 
     fn drop_active_manager(&mut self) {
-        self.lookup
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .manager = None;
+        *self.manager.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn initialize(
@@ -42,10 +40,8 @@ impl SecretManagerSelection for SelectingSecretManager {
         );
         match selected {
             Ok(manager) => {
-                self.lookup
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .manager = Some(manager);
+                *self.manager.write().unwrap_or_else(PoisonError::into_inner) =
+                    Some(Arc::new(manager));
                 Ok(())
             }
             Err(error) => Err(SecretManagerInitError {

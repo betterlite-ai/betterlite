@@ -19,6 +19,9 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/app/inference/stream_generator.rs
   - crates/betterlite-server/src/app/inference/stream_generator/**
+  - crates/betterlite-server/src/proxy_logging/ports.rs
+  - crates/betterlite-server/src/proxy_logging/adapters.rs
+  - crates/betterlite-server/src/proxy_logging/state/route_hooks.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9582-L9600

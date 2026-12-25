@@ -8,6 +8,8 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::candidates::{
     BedrockCatalog as _, budget_model_candidates,
 };
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
@@ -29,7 +31,8 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
 use super::super::error::BudgetServicesError;
-use super::{CatalogBedrock, ProductionBudget, build};
+use super::{CatalogBedrock, ProductionBudget, build, counter_cache};
+use crate::routing::routing_value_store::wall_clock;
 
 #[derive(Parser)]
 struct Environment {
@@ -72,6 +75,7 @@ fn production_budget(
         catalog,
         tasks: TaskTracker::new(),
         reservations_enabled,
+        spend_counter_cache: counter_cache(wall_clock()).unwrap(),
     }
 }
 
@@ -92,6 +96,15 @@ INSERT INTO "LiteLLM_VerificationToken" (token, spend) VALUES ('token-1', 8.0);"
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     (fixture, pool)
+}
+
+#[test]
+fn production_budget_keeps_the_given_counter_cache() {
+    let given = counter_cache(wall_clock()).unwrap();
+    let mut inputs = production_budget(None, bundled_catalog(), false);
+    inputs.spend_counter_cache = Arc::clone(&given);
+    let budget = build(inputs).unwrap();
+    assert!(Arc::ptr_eq(&budget.spend_counter_cache, &given));
 }
 
 #[test]
@@ -133,16 +146,45 @@ async fn production_budget_without_database_and_reservations_disabled_builds() {
     assert_eq!(spend, Decimal::from(2_i32));
 }
 
-#[test]
-fn production_budget_without_database_and_reservations_enabled_fails() {
-    let error = match build(production_budget(None, bundled_catalog(), true)) {
-        Ok(_budget) => panic!("the build needs a settlement backend"),
-        Err(error) => error,
-    };
+#[tokio::test]
+async fn production_budget_without_database_and_reservations_enabled_builds() {
+    let budget = build(production_budget(None, bundled_catalog(), true)).unwrap();
+    let counters = budget
+        .services
+        .spend_counters()
+        .expect("the spend counters");
+    let key = "spend:key:token-1";
+    let refused = counters
+        .writer
+        .add_spend(key, Decimal::ONE)
+        .await
+        .unwrap_err();
     assert!(matches!(
-        error,
-        BudgetServicesError::MissingSettlementBackend
+        refused,
+        SpendWriteError::Layers(LayersError::Unavailable)
     ));
+    let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+    let settled = budget
+        .services
+        .settlement()
+        .release(&handle)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        settled,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    let _counted = budget
+        .spend_counter_cache
+        .in_memory_cache
+        .increment_cache(key, 2.0_f64, None)
+        .unwrap();
+    let spend = counters
+        .reader
+        .read_spend(key, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::from(2_i32));
 }
 
 #[test]

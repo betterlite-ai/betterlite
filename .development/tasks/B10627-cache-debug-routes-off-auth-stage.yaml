@@ -1,0 +1,138 @@
+id: B10627
+title: cache_routes and debug_routes test without the server's auth stage, so both can leave betterlite-server
+description: >-
+  This prepares the next server split move (.development/decisions/2026-11-29-server-split.md). betterlite-server's
+  lib test build keeps dying on the 16 GB CI runners: on 12-22 the mutants baselines of B941, B342, B3344 and B3345 were
+  killed with oom_kill 1 at peaks of 14.9 to 15.9 GB, so more modules have to leave the crate. server-move.pl's stay
+  check blocks cache_routes (crates/betterlite-server/src/cache_routes.rs and its folder, 2,942 lines) and debug_routes
+  (debug_routes.rs and its folder, 1,234 lines) on one reference each, both to the server's auth stage: line 10 of
+  cache_routes/tests/auth.rs and line 15 of debug_routes/tests/test_support.rs import
+  `crate::auth::auth_route_patterns::{AuthSettings, stage}`. stage can't leave the server, since it reads ServerState,
+  virtual_key_auth::authenticate, tracing_routes::router::unauthenticated and route path constants. No production
+  behavior changes.
+
+
+  cache_routes. tests/auth.rs holds the module's only stage tests: every_route_refuses_a_request_without_a_key,
+  every_route_refuses_an_invalid_key and every_route_runs_with_the_master_key, each with the cases ping (GET
+  /cache/ping), delete (POST /cache/delete with `{"keys": ["k1"]}`), redis_info (GET /cache/redis/info) and flushall
+  (POST /cache/flushall). They move to the server as
+  crates/betterlite-server/src/auth/auth_route_patterns/tests/cache_route_auth.rs, declared by `mod cache_route_auth;`
+  in auth_route_patterns/tests.rs, with the same names and cases. The new file may name only non-test items of
+  cache_routes: tests/support.rs and tests/redis_support.rs are cfg(test), so the server can't reach them once
+  cache_routes sits in betterlite-server-ops. Build the router as `router(CacheRoutesState { cache })` over the
+  production `live::SlotCache { get: || None::<LiveCache>, clock: Arc::new(|| 1_700_000_000.0_f64) }`, layer
+  `middleware::from_fn_with_state(auth, stage)` on it with AuthSettings { master_key "sk-master", routes Settings {
+  public_routes: Vec::new() } } as the old file did, and send each request through one helper in the new file that
+  sets Content-Type application/json and, when given a key, `Authorization: Bearer <key>`. The stage answers a request
+  without a key and one with "sk-wrong" before any route runs, so those two tests keep their assertions: 500 with the
+  text "Internal Server Error", and 400 with a body that contains "the API key is not valid". With no live cache the
+  master key no longer gets 200. Each route answers its own uninitialized error instead (ping 503, delete 500,
+  redis_info 503, flushall 503), and every body contains "Cache not initialized. litellm.cache is None", so the test
+  still shows the stage let the master key through to the route. The routes' answers with a working cache stay covered
+  by ping/tests.rs, delete/tests.rs, redis_info/tests.rs and flushall/tests.rs. Delete tests/auth.rs and its two
+  `#[path = "cache_routes/tests/auth.rs"] mod auth;` lines in cache_routes.rs. working_cache in tests/support.rs had no
+  other caller, so it goes too, with its `use super::redis_support::{FakeRedis, fake_redis};` line.
+
+
+  debug_routes. No debug_routes test checks the stage. The handlers refuse a request without an AuthContext extension
+  themselves (the refuses_a_request_without_a_key tests call the router without the stage), and test_support::protected
+  layers stage only so a request that sends MASTER_KEY reaches the handler as the master caller. protected now layers
+  `Extension(master_caller())` instead, with master_caller imported as
+  `betterlite_server_base::auth_context::testing::master_caller` (the server and betterlite-server-ops both have base's
+  testing feature in their dev-dependencies). Give protected a one-line comment that it attaches the caller the key
+  stage would, and drop the AuthSettings, stage, middleware, Settings and SecretString imports. The eight test files
+  that call protected stay as they are and keep sending MASTER_KEY as a plain header. The stage in front of the mounted
+  debug routes stays tested in the server by app::admin::debugging's requires_key, cache_refuses_nonmaster and
+  master_reaches_runtime_routes, which go through with_key_auth.
+
+
+  One more thing keeps debug_routes in the server, and the stay check can't see it.
+  crates/betterlite-server/src/app/admin/debugging.rs implements debug_routes' CacheSource trait for betterlite-cache's
+  LocalMemoryOps. Once the trait sits in betterlite-server-ops, the server owns neither the trait nor the type, and the
+  impl breaks the orphan rule (E0117). Move the impl unchanged into crates/betterlite-server/src/debug_routes/cache_memory.rs
+  next to the trait, with the imports it needs (betterlite_cache::backend::memory::MemoryCacheOps as _, LocalMemoryOps,
+  betterlite_core::caching::lookup::json::cache_value_json). debugging.rs keeps the LiveRouterPorts impl, since
+  LiveRouterPorts is a server type. Its test expired_entries_leave_no_ttl stays in app/admin/debugging/tests.rs, because
+  B10366 (started) holds that file; it reaches the impl through the trait, so it compiles before and after the move.
+
+
+  The stay check, run on a copy of main with these changes, printed "passes: cache_routes debug_routes"; the change
+  measured 263 lines with rustfmt. What the server names after the move is already pub (cache_routes::router,
+  CacheRoutesState, live::SlotCache, live::LiveCache, debug_routes::router, DebugRoutesState, cache_memory::CacheSnapshot
+  and CacheSource), so the new test and debugging.rs reach them through the column-0
+  `pub(crate) use betterlite_server_ops::{...};` line server-move.pl writes in the server's lib.rs.
+scope:
+  paths:
+  - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
+  - crates/betterlite-server/src/auth/auth_route_patterns/tests/cache_route_auth.rs
+  - crates/betterlite-server/src/cache_routes.rs
+  - crates/betterlite-server/src/cache_routes/tests/auth.rs
+  - crates/betterlite-server/src/cache_routes/tests/support.rs
+  - crates/betterlite-server/src/debug_routes/tests/test_support.rs
+  - crates/betterlite-server/src/debug_routes/cache_memory.rs
+  - crates/betterlite-server/src/app/admin/debugging.rs
+  lint_tables: false
+references:
+- why: The split plan; this prep frees cache_routes and debug_routes for the next move.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-11-29-server-split.md
+- why: The prep steps that came before, with the re-export rule server-move.pl follows.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-12-07-server-split-reexports.md
+dod:
+- text: >-
+    cache_routes and debug_routes name nothing that stays in betterlite-server, so server-move.pl's stay check passes
+    both: cache_routes/tests/auth.rs is gone, and no file of either module names auth_route_patterns.
+  proof: [stay-references]
+- text: >-
+    The twelve stage cases run in the server as auth::auth_route_patterns::tests::cache_route_auth over cache_routes'
+    router with an empty SlotCache: no key answers 500 "Internal Server Error", "sk-wrong" answers 400 with "the API key
+    is not valid", and the master key reaches each route, which answers its own "Cache not initialized" error.
+  proof: [cache-stage-tests]
+- text: >-
+    working_cache and its FakeRedis, fake_redis import leave cache_routes/tests/support.rs, and every cache_routes test
+    still passes.
+  proof: [cache-routes-tests]
+- text: >-
+    debug_routes' test_support::protected layers base's master_caller() as an Extension instead of the server's stage,
+    and every debug_routes test passes with its calls unchanged.
+  proof: [debug-routes-tests]
+- text: >-
+    The CacheSource impl for LocalMemoryOps lives in debug_routes::cache_memory next to the trait, debugging.rs keeps only
+    the LiveRouterPorts impl, and app::admin::debugging's tests, expired_entries_leave_no_ttl among them, still pass.
+  proof: [local-cache-source]
+checks:
+  optional: []
+  commands:
+  - id: stay-references
+    why: cache_routes or debug_routes still name the server's auth stage, so the stay check keeps them in the server.
+    run: test ! -e crates/betterlite-server/src/cache_routes/tests/auth.rs && test -z "$(grep -rn 'auth_route_patterns' crates/betterlite-server/src/cache_routes.rs crates/betterlite-server/src/cache_routes crates/betterlite-server/src/debug_routes.rs crates/betterlite-server/src/debug_routes)"
+  - id: cache-stage-tests
+    why: The cache routes' stage tests did not move to the server, or they fail there.
+    run: grep -qE '^mod cache_route_auth;' crates/betterlite-server/src/auth/auth_route_patterns/tests.rs && test "$(grep -cE '^async fn every_route_(refuses_a_request_without_a_key|refuses_an_invalid_key|runs_with_the_master_key)\(' crates/betterlite-server/src/auth/auth_route_patterns/tests/cache_route_auth.rs)" -eq 3 && grep -q 'SlotCache' crates/betterlite-server/src/auth/auth_route_patterns/tests/cache_route_auth.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_route_patterns::/)'
+  - id: cache-routes-tests
+    why: support.rs keeps the dead working_cache fixture, or a cache_routes test fails.
+    run: test -z "$(grep -n 'working_cache\|fake_redis' crates/betterlite-server/src/cache_routes/tests/support.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cache_routes::/)'
+  - id: debug-routes-tests
+    why: The debug routes' tests still authenticate through the server's stage, or one of them fails.
+    run: grep -q '^use betterlite_server_base::auth_context::testing::master_caller;' crates/betterlite-server/src/debug_routes/tests/test_support.rs && grep -q 'Extension(master_caller())' crates/betterlite-server/src/debug_routes/tests/test_support.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^debug_routes::/)'
+  - id: local-cache-source
+    why: The LocalMemoryOps impl of CacheSource is still in debugging.rs, where it breaks the orphan rule once debug_routes moves, or the debugging mount's tests fail.
+    run: grep -qE '^impl CacheSource for LocalMemoryOps' crates/betterlite-server/src/debug_routes/cache_memory.rs && test -z "$(grep -n 'impl CacheSource for LocalMemoryOps' crates/betterlite-server/src/app/admin/debugging.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::debugging::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Moving cache_routes or debug_routes out of betterlite-server; the architect runs server-move.pl after this lands."
+  - "The eight debug_routes test files that call test_support::protected; they keep sending MASTER_KEY. Dropping that header would touch nine files for about 140 more lines and change no assertion."
+  - "app/admin/debugging/tests.rs, held by B10366: expired_entries_leave_no_ttl stays there and keeps testing the moved impl through the trait."
+  - "cache_routes' call_text in tests/support.rs; call_json still uses it, and the server can't import it once cache_routes moves, so the new file sends its requests through its own helper."
+  - "B8650's full-router tests for the mounted cache routes in app::cache_secrets."
+pitfalls:
+  - "Write `get: || None::<LiveCache>`, as cache_routes/live/tests.rs does; a bare `|| None` leaves the closure's return type for the compiler to guess, and it can't."
+  - "POST /cache/delete answers 500 both to a missing key and to the master key with no cache, so the master-key case has to check the body for \"Cache not initialized. litellm.cache is None\" as well as the status."
+  - "Don't import FakeLive, admin_router, call_text or working_cache into the new file: they are cfg(test) in cache_routes and stop compiling from the server after the move."
+  - "Name the new module cache_route_auth, not cache_routes, so no later filter or rewrite that looks for the cache_routes module picks it up."
+  - "Deleting working_cache leaves the FakeRedis, fake_redis import unused, and -D warnings fails the test build on it."
+  - "debugging.rs drops only the MemoryCacheOps and cache_value_json imports: mount still names LocalMemoryOps, and the LiveRouterPorts impl still builds a CacheSnapshot."
+review_level: standard
+budget:
+  max_changed_lines: 330
+  max_new_expects: 0

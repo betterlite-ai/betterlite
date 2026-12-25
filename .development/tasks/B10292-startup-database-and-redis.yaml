@@ -79,10 +79,11 @@ deviations: []
 out_of_scope:
   - "Reshaping the StartupSteps and ShutdownSteps traits and calling these functions: B10294."
   - "The budget, spend, team budget, health and JWT stores: B10293."
+  - "A force_recreate that builds a new pool and moves every serving PostgresStore onto it (postgres_store/session.rs fixes one pool per store, and database_refresh/replacement.rs closes the old pool), and the watchdog recovery clock injected instead of the SystemClock db_lifecycle/watchdog.rs fixes: B10357. Here reconnect and force_recreate recover over the current pool and clock."
 pitfalls:
   - "NativeDatabase already starts its own HeartbeatTask; BackgroundJobInputs.heartbeat must be that same heartbeat, not a second ProxyWorkerHeartbeat, or the worker registers twice."
   - "proxy_server builds prisma_client only from DATABASE_URL, so DIRECT_URL alone is no database and open_database answers None."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0

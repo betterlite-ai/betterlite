@@ -1,14 +1,12 @@
-use crate::admission_control::in_flight::InFlightRequests;
 use crate::admission_control::{AdmissionControl, AdmissionStack};
 use crate::app::inference::native_compaction;
 use crate::middleware::request_root_paths::RootPaths;
 use betterlite_config::types::Config;
-use betterlite_prometheus::collector_registry::CollectorRegistry;
 mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
 mod agent_discovery;
-mod anthropic_messages;
+pub(crate) mod anthropic_messages;
 mod assistant_object;
 mod assistant_runs;
 mod assistant_thread;
@@ -47,6 +45,7 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
+#[path = "routes/key_auth/mod.rs"]
 pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
@@ -84,7 +83,7 @@ pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;
-mod prompt_tools;
+pub(crate) mod prompt_tools;
 mod prompts;
 mod realtime;
 mod realtime_secret;
@@ -125,7 +124,7 @@ mod user_delete;
 mod user_fields;
 mod user_info;
 mod user_list;
-mod user_management;
+pub(crate) mod user_management;
 mod user_search_scope;
 mod user_update;
 mod video_character;
@@ -134,25 +133,23 @@ mod video_create;
 mod video_edit;
 
 use crate::app;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
-use crate::auth::route_match::stage;
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
 use crate::error_body::json_error;
 use crate::model_list::model_routes;
 use crate::scim::scim_router;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Json;
 use axum::Router;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::{Extension, State};
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tower::ServiceBuilder;
 use tower::timeout::TimeoutLayer;
@@ -178,6 +175,7 @@ macro_rules! stub_router {
             .merge(model_management::routes($state))
             .merge(model_write::routes($state))
             .merge(organization_create::routes($state))
+            .merge(prompt_tools::routes($state))
             .merge(organization_update::routes($state))
             .merge(rerank::routes($state))
             .merge(responses_ws_auth::routes($state))
@@ -278,110 +276,70 @@ macro_rules! stub_router {
 
 pub(crate) fn router(
     state: Arc<ServerState>,
-    shutting_down: Arc<AtomicBool>,
     chat: Router,
     embeddings: Router,
+    calls: &RouterCalls,
 ) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
     };
     // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
-    let outside_state = Arc::clone(&state);
+    let router_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
         .merge(fallback_management::routes(&state))
         .route_layer(middleware::from_fn_with_state(
-            auth.clone(),
-            auth_route_patterns::stage,
-        ))
-        .layer(Extension(outside_state));
-    let application = base_application(shutting_down)
-        .merge(model_routes(&state.config.model_list))
-        .merge(chat)
-        .merge(embeddings)
-        .merge(stub_router!(&state))
-        .merge(scim_router(&state));
-    // the extension layer takes the owned handle, so the calls after it reuse a clone
-    let public_state = Arc::clone(&state);
-    let mut router = app::mount(application, &state)
-        .layer(middleware::from_fn_with_state(
             auth,
             auth_route_patterns::stage,
         ))
-        .layer(middleware::from_fn(stage))
-        .layer(Extension(state))
-        .merge(outside_gate);
-    router = router.merge(app::mount_public(Router::new(), &public_state));
-    router = router.merge(login::routes(&public_state));
-    app::wrap(router, &public_state)
+        .layer(Extension(state));
+    let application = base_application()
+        .merge(model_routes(&router_state.config.model_list))
+        .merge(chat)
+        .merge(embeddings)
+        .merge(stub_router!(&router_state))
+        .merge(scim_router(&router_state));
+    let mut router =
+        key_auth::with_key_auth(app::mount(application, &router_state, calls), &router_state)
+            .merge(outside_gate);
+    router = router.merge(app::mount_public(Router::new(), &router_state));
+    router = router.merge(login::routes(&router_state));
+    app::wrap(router, &router_state)
 }
 
-fn base_application(shutting_down: Arc<AtomicBool>) -> Router {
-    let timeout_layers = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
-            json_error(
-                StatusCode::REQUEST_TIMEOUT,
-                "request timed out",
-                "invalid_request_error",
-                "408",
-            )
-        }))
-        .layer(TimeoutLayer::new(Duration::from_secs(30)));
-    Router::new()
-        .route("/health/liveliness", get(health_liveliness))
-        .route("/health/liveness", get(health_liveliness))
-        .route("/health/readiness", get(health_readiness))
-        .with_state(shutting_down)
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(NotFoundBody {
-                    detail: "Not Found",
-                }),
-            )
-        })
-        .layer(timeout_layers)
+fn base_application() -> Router {
+    with_request_timeout(Router::new().fallback(|| async {
+        (
+            StatusCode::NOT_FOUND,
+            Json(DetailBody {
+                detail: "Not Found",
+            }),
+        )
+    }))
 }
 
-async fn health_liveliness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json("I'm alive!").into_response()
-}
-async fn health_readiness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json(ReadinessBody { status: "healthy" }).into_response()
-}
-fn shutdown_health_response() -> Response {
-    let body = ShutdownBody {
-        status: "shutting_down",
-    };
-    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
-}
-#[derive(Serialize)]
-struct ShutdownBody {
-    status: &'static str,
-}
-#[derive(Serialize)]
-struct ReadinessBody {
-    status: &'static str,
-}
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
+pub(crate) fn with_request_timeout(router: Router) -> Router {
+    router.layer(
+        ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
+                json_error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request timed out",
+                    "invalid_request_error",
+                    "408",
+                )
+            }))
+            .layer(TimeoutLayer::new(Duration::from_secs(30))),
+    )
 }
 
-pub(crate) fn guarded(stacked: Router, config: &Config) -> Router {
-    let registry = Arc::new(CollectorRegistry::default());
-    let admission =
-        AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
+pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {
+    let registry = Arc::clone(&shared.prometheus_registry);
+    let admission = AdmissionControl::from_settings(&config.sections.admission_control, registry);
     let stack = AdmissionStack {
         admission: Arc::new(admission),
-        in_flight: Arc::new(InFlightRequests::new(registry)),
+        in_flight: Arc::clone(&shared.in_flight),
     };
     let admitted = stack.wrap(stacked);
     let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {

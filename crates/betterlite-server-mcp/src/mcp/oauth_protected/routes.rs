@@ -6,10 +6,10 @@ use axum::Json;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
-use serde::Serialize;
 
 use super::documents::{
     aggregate_auth_server, aggregate_protected_resource, named_resource, root_resource,
@@ -26,11 +26,6 @@ pub(crate) enum DocumentShape {
     AggregateAuthorizationServer,
     Standard,
     Legacy,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 pub(crate) async fn discovery_document<U, R, G>(

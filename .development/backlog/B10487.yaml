@@ -1,0 +1,13 @@
+id: B10487
+milestone: M8 platform
+title: Mount the vector store file routes with their production state
+status: todo
+depends_on: [B10486, B10485, B8631, B1061]
+file: tasks/B10487-vector-file-routes-mount.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,13 @@
+id: B10535
+milestone: M8 platform
+title: Volcengine Responses calls go to Volcengine's native Responses API instead of the chat bridge
+status: todo
+depends_on: [B080, B8176, B8312, B10470]
+file: tasks/B10535-volcengine-responses-native.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

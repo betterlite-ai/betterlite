@@ -84,11 +84,13 @@ fn prepared_body(slug: &str, options: &str) -> IndexMap<String, JsonValue> {
     serde_json::from_slice(&chat.http.body).unwrap()
 }
 
+mod accept;
 mod bindings;
 mod bytez;
 mod dispatch;
 mod fim;
 mod fim_transport;
+pub(crate) mod live_credentials;
 mod replies;
 
 #[rstest]

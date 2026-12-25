@@ -23,6 +23,7 @@ use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
 use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::body;
+use crate::prepared::body::headers::insert_headers;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::chat;
@@ -95,11 +96,16 @@ pub(super) fn prepare(
     }
 }
 
+pub(crate) struct DispatchedInput<'call> {
+    pub(crate) messages: &'call [Message],
+    pub(crate) optional: &'call Object,
+    pub(crate) headers: Option<&'call Headers>,
+}
+
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
 pub(crate) fn dispatched(
     regional: Regional,
-    messages: &[Message],
-    optional: &Object,
+    input: &DispatchedInput<'_>,
     deployment: &Deployment,
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
@@ -111,11 +117,11 @@ pub(crate) fn dispatched(
         api_base,
         api_key: deployment.api_key.as_ref(),
         custom_llm_provider: regional.slug(),
-        headers: None,
+        headers: input.headers,
         litellm_params: &litellm_params,
-        messages,
+        messages: input.messages,
         model: &deployment.model,
-        optional_params: optional,
+        optional_params: input.optional,
         provider_config: Some(regional.tag()),
         stream: Some(stream),
         timeout: Some(deployment.timeout),
@@ -165,34 +171,38 @@ fn options(
     stream: Option<bool>,
 ) -> Result<Object, OperationError> {
     let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
-    let supported = supported_names(regional, deployment, catalog);
+    // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
+    let reasons = matches!(regional, Regional::Minimax)
+        && deployment.regional.as_deref().is_some_and(|runtime| {
+            runtime
+                .reasoning_flags(&deployment.model, minimax_chat::PROVIDER)
+                .supports_reasoning
+        });
+    let supported = supported_names(regional, &deployment.model, catalog, reasons);
     let mapping = body::listed_parameters(params, &supported, &deployment.model, deployment)?;
     let mut optional = options_body(regional, mapping, stream)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     regional_logging::convert(&optional).map_err(dispatch_error)
 }
 
-// _check_valid_arg runs against GigaChat's own list, or MiniMax's config list, before any name is mapped.
-fn supported_names(
+// _check_valid_arg runs against GigaChat's own list, or MiniMax's config list, before any name is mapped; ChatParams asks it for these two members.
+pub(crate) fn supported_names(
     regional: Regional,
-    deployment: &Deployment,
+    model: &str,
     catalog: &CatalogCapabilities,
+    supports_reasoning: bool,
 ) -> Vec<&'static str> {
     if matches!(regional, Regional::Gigachat) {
         return SUPPORTED_OPENAI_PARAMS.to_vec();
     }
-    // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
+    // MinimaxChatConfig extends the plain OpenAIGPTConfig, so an unknown model gets no reasoning_effort from the base list
     let config = OpenAiConfig {
-        family: ConfigFamily::OpenAi,
+        family: ConfigFamily::Other,
         api_key: None,
         headers: Headers::new(),
         settings: OpenAiSettings::default(),
     };
-    // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
-    let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
-        runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
-    });
-    minimax_chat::supported_params(&deployment.model, &config, catalog, reasons)
+    minimax_chat::supported_params(model, &config, catalog, supports_reasoning)
 }
 
 // GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
@@ -251,12 +261,7 @@ fn minimax_call(
         call.optional_params.clone(),
     )?);
     let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(key) = &call.api_key {
-        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
-        headers.insert(AUTHORIZATION, value);
-    }
+    let headers = minimax_headers(call)?;
     Ok(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
@@ -269,4 +274,17 @@ fn minimax_call(
         retry: TransformRetry::DISABLED,
         client_model: request_model.map(str::to_owned),
     })
+}
+
+fn minimax_headers(call: &CompletionCall) -> Result<HeaderMap, OperationError> {
+    let mut headers = HeaderMap::new();
+    insert_headers(&mut headers, call.headers.as_ref())?;
+    if !headers.contains_key(CONTENT_TYPE) {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    if let Some(key) = &call.api_key {
+        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
+        headers.insert(AUTHORIZATION, value);
+    }
+    Ok(headers)
 }

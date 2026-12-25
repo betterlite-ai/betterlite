@@ -1,0 +1,13 @@
+id: B10458
+milestone: M8 platform
+title: Pass-through and vector store calls carrying user_config run on a router built from that config
+status: todo
+depends_on: [B10467, B8694, B8636, B10026]
+file: tasks/B10458-user-config-passthrough-vector.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

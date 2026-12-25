@@ -322,9 +322,8 @@ async fn failure_stops_downstream() {
     *state.jwt_key_resolution.services.lock().unwrap() = Some(Arc::new(services()));
     let reached = Arc::new(AtomicBool::new(false));
     let request = failing_request(&reached);
-    let application = routes::router(
+    let application = routes::tests::router(
         Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )

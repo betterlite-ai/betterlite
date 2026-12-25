@@ -1,9 +1,5 @@
 #[cfg(test)]
-#[path = "logging_integration/mod.rs"]
-mod logging_integration;
-
-// the other suites under tests/ compile here too, so the server test build runs fewer rustc processes at once (B10180)
-#[cfg(test)]
+// the suites under tests/ compile in this one binary, so the server test build runs fewer rustc processes at once (B10180)
 #[path = "ptu_job.rs"]
 mod ptu_job;
 

@@ -144,9 +144,8 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 }
 
 fn application(config: &Config, rule: Arc<ModelBudgetRule>) -> Router {
-    routes::router(
+    routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -330,9 +329,8 @@ async fn fallback_reaches_downstream_with_all_snapshots(#[case] value: i32) {
         "model".to_owned(),
         Json::Text("gpt-4".to_owned()),
     )]));
-    let app = routes::router(
+    let app = routes::tests::router(
         state_for(&config_with_master_key()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(echo_fallback)),
         Router::new(),
     )
@@ -355,9 +353,8 @@ async fn booted_chat_fallback_and_denial(#[case] models: &str, #[case] status: &
         "model".to_owned(),
         Json::Text("gpt-4".to_owned()),
     )]));
-    let app = routes::router(
+    let app = routes::tests::router(
         state_for(&config_with_master_key()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(echo_fallback)),
         Router::new(),
     )
@@ -426,9 +423,8 @@ async fn slot_limiter_is_used_when_request_has_no_override() {
         .user_limiter = Some(Arc::new(DenyingUserLimiter::default()));
     let mut rule = (*failing_rule()).clone();
     rule.user_limiter = None;
-    let app = routes::router(
+    let app = routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -538,7 +534,9 @@ fn fallback_rule(models: &str) -> ModelBudgetRule {
 }
 
 async fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Router {
-    use crate::server::{application as server_application, chat_setup::chat_executor};
+    use crate::server::{
+        application as server_application, chat_setup::chat_executor, shared_state,
+    };
     use betterlite_server_management::python_hooks::PythonHooks;
     use rand::{SeedableRng as _, rngs::StdRng};
     let source = format!(
@@ -546,16 +544,13 @@ async fn chat_app(address: SocketAddr, tasks: &TaskTracker, models: &str) -> Rou
     );
     let loaded = config(&source);
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    server_application(
-        &loaded,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        tasks,
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap()
-    .layer(Extension(Arc::new(fallback_rule(models))))
+    let shared =
+        shared_state::shared_from_process(&loaded, &executor, Arc::new(PythonHooks::new(None)))
+            .unwrap();
+    let (app, _state) = server_application(&loaded, executor, shared, tasks)
+        .await
+        .unwrap();
+    app.layer(Extension(Arc::new(fallback_rule(models))))
 }
 
 async fn call_chat(app: Router) -> Response {

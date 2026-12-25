@@ -5,6 +5,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_azure::passthrough::endpoint::foreign_azure_deployment;
 use betterlite_core::api::request_body::JsonObject;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use super::{
@@ -251,11 +252,6 @@ async fn relay_azure_router_model(relay: AzureRelay<'_>) -> Response {
 }
 
 #[derive(Serialize)]
-struct ForeignBody {
-    detail: ForeignDetail,
-}
-
-#[derive(Serialize)]
 struct ForeignDetail {
     error: String,
 }
@@ -264,7 +260,7 @@ fn foreign_deployment(deployment: &str, model: &str) -> Response {
     let error = format!(
         "deployment '{deployment}' in the path is not served by model group '{model}'; put the model group name in the deployments segment"
     );
-    let body = ForeignBody {
+    let body = DetailBody {
         detail: ForeignDetail { error },
     };
     (StatusCode::BAD_REQUEST, Json(body)).into_response()

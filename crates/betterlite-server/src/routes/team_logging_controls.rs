@@ -19,6 +19,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
@@ -44,12 +45,12 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::error_body::denial_response;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use self::path::{CallbackPath, callback_path};
@@ -292,11 +293,6 @@ impl TeamObjectCache for NoTeamCache {
     ) -> Result<(), InvalidationError> {
         Ok(())
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
 }
 
 mod tests;

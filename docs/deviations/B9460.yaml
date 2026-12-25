@@ -1,0 +1,6 @@
+task: B9460
+deviations:
+  - what: A negative, non-finite or out-of-range timeout fails Pillar construction. LiteLLM passes these numbers through to its HTTP client.
+    why: Pillar's Rust client takes a Duration. Checked conversion at construction reports an unusable timeout before the first scan.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/pillar/pillar.py#L295-L306
+kept_bugs: []

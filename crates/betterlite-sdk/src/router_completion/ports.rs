@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
+    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
+    SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -47,6 +49,10 @@ pub trait FallbackRuns: Send + Sync {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError>;
+    // a walk with no live router behind it has no runtime chains, so the settings chains stand
+    fn router_chains(&self) -> RouterChains {
+        RouterChains::default()
+    }
 }
 
 // B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.
@@ -74,14 +80,26 @@ pub trait ReasoningSteps: Send + Sync {
     fn params(&self, deployment: &Deployment, request: &RequestMap) -> JsonObject;
 }
 
-// B336's compact_to_fit for the chat surface.
-#[async_trait]
+// B336's compact_to_fit: one handle per routed call, which keeps the call's compaction state across its attempts.
 pub trait Compaction: Send + Sync {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction>;
+}
+
+// The pre-routing hook's arm_compaction, the pre-call checks' compaction_pending and each attempt's compact_to_fit.
+#[async_trait]
+pub trait CallCompaction: Send + Sync {
+    async fn arm(
+        &self,
+        group: &str,
+        request: &RequestMap,
+        messages: &Json,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError>;
+    fn pending(&self, request: &RequestMap) -> bool;
     async fn compact(
         &self,
         deployment: &Deployment,
         request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError>;
 }
 
@@ -116,12 +134,20 @@ pub trait DeploymentClients: Send + Sync {
         &self,
         deployment: &Deployment,
         request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>>;
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError>;
 }
 
 // B8466's Router._is_prompt_management_model and Router._prompt_management_factory.
 #[async_trait]
 pub trait PromptManagement: Send + Sync {
     fn is_prompt_management_model(&self, model: &str) -> bool;
-    async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+    async fn factory(
+        &self,
+        calls: PromptCalls<'_>,
+        request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError>;
+}
+
+pub trait ApiBaseLookup: Send + Sync {
+    fn api_base(&self, model: &str, litellm_params: &JsonObject) -> Option<String>;
 }

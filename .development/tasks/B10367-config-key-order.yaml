@@ -1,0 +1,89 @@
+id: B10367
+title: The loaded config document keeps the file's key order, so startup deployment ids match LiteLLM
+description: >-
+  B10296's boot_router gives every config deployment without model_info.id the id generate_model_id
+  (crates/betterlite-router/src/deployment_identity/stable_id.rs) hashes over its litellm_params, walked in the order
+  its resolver reads them from LoadedDocument.values (crates/betterlite-config/src/types.rs). That map is a ConfigObject,
+  and ConfigObject is `BTreeMap<String, ConfigValue>` (crates/betterlite-reporting/src/safe_proxy_config.rs), so the keys
+  come out sorted. LiteLLM's Router.generate_model_id (router.py L8768-L8792) joins `litellm_params.items()` in the
+  order the config file lists them. A deployment that lists model before api_key therefore gets one id from LiteLLM and
+  another from betterlite's startup, and the id shows in /model/info and keys the router's per-deployment state.
+  betterlite-models' JsonObject is already an IndexMap, so the order is lost only in ConfigObject. B10296's reviewer
+  found this (finding 5 of its attempt 9 review).
+
+
+  Change. Make ConfigObject `IndexMap<String, ConfigValue>` with indexmap 2.14.2 and its serde feature, the version
+  betterlite-analytics already uses, so serde_saphyr fills every object, nested ones too, in the file's order. Fix the
+  users in the ten files that name ConfigObject where they relied on BTreeMap-only calls; lookups by key stay as they
+  are. The safe proxy config report then lists keys in the file's order, as LiteLLM's dicts do; update its tests where
+  they assumed sorted output.
+
+
+  Tests. In crates/betterlite/src/lifespan/router_boot/tests/startup.rs, the test that built its expected params with
+  api_key before model builds them in the file's order. Add `deployment_ids_follow_the_file_key_order` beside it: two
+  deployments in one group whose litellm_params differ only in key order get different ids, each equal to
+  generate_model_id over the params in the order the YAML lists them. Add a loader test that a nested object in
+  LoadedDocument.values keeps its keys in file order.
+scope:
+  paths:
+    - "crates/betterlite/src/lifespan/production/tests/startup_cases.rs"
+    - crates/betterlite-reporting/Cargo.toml
+    - Cargo.lock
+    - crates/betterlite-reporting/src/safe_proxy_config.rs
+    - crates/betterlite-reporting/src/safe_proxy_config/**
+    - crates/betterlite-config/src/types.rs
+    - crates/betterlite-config/src/sso_browser_session.rs
+    - crates/betterlite-config/src/loader/tests.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/**
+    - crates/betterlite/src/startup_checks/database_steps/settings.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/redis_tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/settings_tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8792
+    why: generate_model_id joins the params in dict order, which is the config file's order.
+  - url: https://github.com/betterlite-ai/betterlite/blob/52f4d75eac7d86accdb761cf6d30525eef5d79e8/crates/betterlite-reporting/src/safe_proxy_config.rs#L25
+    why: ConfigObject is a BTreeMap today.
+  - url: https://github.com/betterlite-ai/betterlite/blob/52f4d75eac7d86accdb761cf6d30525eef5d79e8/crates/betterlite-router/src/deployment_identity/stable_id.rs#L9-L12
+    why: betterlite's generate_model_id hashes in the order it is handed.
+dod:
+  - text: ConfigObject is an IndexMap, so LoadedDocument.values and every nested object keep the file's key order.
+    proof: [ordered-type, config-loader]
+  - text: Startup deployment ids hash litellm_params in the file's order, and two deployments that differ only in key order get different ids, as in LiteLLM.
+    proof: [boot-ids]
+  - text: The safe proxy config report and the startup database steps pass with the ordered map.
+    proof: [reporting-tests, startup-steps]
+checks:
+  optional: [mutants]
+  commands:
+    - id: ordered-type
+      why: ConfigObject still sorts its keys
+      run: grep -q 'pub type ConfigObject = IndexMap<String, ConfigValue>;' crates/betterlite-reporting/src/safe_proxy_config.rs
+    - id: config-loader
+      why: the loader drops the file's key order
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^loader::/)'
+    - id: boot-ids
+      why: startup still hashes sorted params, or the key order test is missing
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::.*deployment_ids_follow_the_file_key_order$/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^lifespan::tests::/)'
+    - id: reporting-tests
+      why: the safe proxy config report breaks on the ordered map
+      run: cargo nextest run --locked -p betterlite-reporting --no-tests=fail -E 'test(/^safe_proxy_config::/)'
+    - id: startup-steps
+      why: the database steps break on the ordered map
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Ids the management routes and the database give deployments: they hash their request JSON, already in order."
+  - "Router construction's access window check against the host zone database: B10368."
+pitfalls:
+  - "Keep the map an IndexMap end to end: a BTreeMap or HashMap built anywhere between the loader and generate_model_id sorts or shuffles the keys again."
+  - "IndexMap's remove shifts or swaps; use shift_remove where a caller removes a key and the order of the rest matters."
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

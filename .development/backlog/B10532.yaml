@@ -1,0 +1,13 @@
+id: B10532
+milestone: M8 platform
+title: The image generation route runs LiteLLM's image_generation, so Azure, Foundry, Bedrock, Stability, Runway, DashScope and ModelScope images reach their providers
+status: todo
+depends_on: [B998, B2450, B536, B549, B634, B8172, B8174, B8312, B10470]
+file: tasks/B10532-image-generation-route-on-sdk.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,7 +1,10 @@
 pub mod access;
 pub mod available;
+pub mod caller_aliases;
+pub mod display_names;
 pub mod info;
 pub mod response;
+pub mod team_names;
 
 mod tests;
 

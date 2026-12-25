@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -6,8 +6,13 @@ use rstest::rstest;
 use super::support::{
     Check, Cooldown, InfoLimits, Support, facts as empty_facts, ids, message, spec, with_param,
 };
+use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, Seconds};
 use crate::deployment_catalog::types::Candidates;
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::model_catalog_lookup::alias::AliasMap;
+use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::routing_groups::index::RoutingGroupIndex;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::filter::{
     Cause, EligibilityInput, EligibilityResult, EligibilityServices, eligible,
@@ -89,6 +94,11 @@ enum Behavior {
     ParamsSkipsWithoutResponseFormat,
     ParamsSkipsWithDropParams,
     ParamsKeepsAnUnresolvedProvider,
+    RegionKeepsMatching,
+    RegionDropsWithoutRegionName,
+    RegionSkipsWithChecksOff,
+    RegionSkipsWithoutMessagesOrInput,
+    RegionSkipsWithoutAllowedRegion,
     ContextErrorWhenParamsRemoveTheRest,
     OrderKeepsTheSmallestGroup,
     OrderTakesTheTargetGroup,
@@ -115,6 +125,11 @@ enum Behavior {
 #[case::params_skip_without_response_format(Behavior::ParamsSkipsWithoutResponseFormat)]
 #[case::params_skip_with_drop_params(Behavior::ParamsSkipsWithDropParams)]
 #[case::params_keep_unresolved(Behavior::ParamsKeepsAnUnresolvedProvider)]
+#[case::region_keeps_matching(Behavior::RegionKeepsMatching)]
+#[case::region_drops_without_region_name(Behavior::RegionDropsWithoutRegionName)]
+#[case::region_skips_with_checks_off(Behavior::RegionSkipsWithChecksOff)]
+#[case::region_skips_without_messages_or_input(Behavior::RegionSkipsWithoutMessagesOrInput)]
+#[case::region_skips_without_allowed_region(Behavior::RegionSkipsWithoutAllowedRegion)]
 #[case::context_error_after_params(Behavior::ContextErrorWhenParamsRemoveTheRest)]
 #[case::order_smallest_group(Behavior::OrderKeepsTheSmallestGroup)]
 #[case::order_target_group(Behavior::OrderTakesTheTargetGroup)]
@@ -146,6 +161,11 @@ fn static_eligibility_behaviors(#[case] behavior: Behavior) {
         Behavior::ParamsSkipsWithoutResponseFormat => params_skips_without_response_format(),
         Behavior::ParamsSkipsWithDropParams => params_skips_with_drop_params(),
         Behavior::ParamsKeepsAnUnresolvedProvider => params_keeps_an_unresolved_provider(),
+        Behavior::RegionKeepsMatching => region_keeps_matching(),
+        Behavior::RegionDropsWithoutRegionName => region_drops_without_region_name(),
+        Behavior::RegionSkipsWithChecksOff => region_skips_with_checks_off(),
+        Behavior::RegionSkipsWithoutMessagesOrInput => region_skips_without_messages_or_input(),
+        Behavior::RegionSkipsWithoutAllowedRegion => region_skips_without_allowed_region(),
         Behavior::ContextErrorWhenParamsRemoveTheRest => {
             context_error_when_params_remove_the_rest();
         }
@@ -310,6 +330,7 @@ fn context_raises_when_no_window_fits() {
         }
         other @ (EligibilityError::Blocked { .. }
         | EligibilityError::Environment(_)
+        | EligibilityError::RateLimited(_)
         | EligibilityError::WebSearch(_)) => {
             panic!("expected a context window error, got {other:?}")
         }
@@ -519,6 +540,143 @@ fn params_keeps_an_unresolved_provider() {
     assert_eq!(ids(&result.deployments), ["legacy"]);
 }
 
+fn regional(id: &str, region: Option<&str>) -> DeploymentSpec {
+    let deployment = spec("gpt", id, "openai/gpt-4o", "");
+    match region {
+        Some(name) => with_param(deployment, "region_name", Json::Text(name.to_owned())),
+        None => deployment,
+    }
+}
+
+fn region_facts(region: Option<&str>) -> RequestFacts {
+    let mut facts = message_facts("hi");
+    facts.allowed_model_region = region.map(str::to_owned);
+    facts
+}
+
+fn regional_pool() -> Candidates {
+    pool(vec![
+        regional("eu", Some("eu")),
+        regional("us", Some("us")),
+        regional("none", None),
+        regional("eu-two", Some("eu")),
+    ])
+}
+
+fn region_keeps_matching() {
+    let result = run(regional_pool(), &region_facts(Some("eu")), true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "eu-two"]);
+    assert_eq!(
+        result.causes,
+        [
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+        ]
+    );
+}
+
+fn region_drops_without_region_name() {
+    let null_region = with_param(regional("null", None), "region_name", Json::Null);
+    let inferred = with_param(
+        regional("inferred", None),
+        "aws_region_name",
+        Json::Text("eu".to_owned()),
+    );
+    let result = run(
+        pool(vec![regional("missing", None), null_region, inferred]),
+        &region_facts(Some("eu")),
+        true,
+        &support(),
+    )
+    .unwrap();
+    assert!(result.deployments.is_empty());
+    assert_eq!(
+        result.causes,
+        [
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+            Cause::Region {
+                model_name: "gpt".to_owned(),
+            },
+        ]
+    );
+}
+
+fn region_skips_with_checks_off() {
+    let result = run(
+        regional_pool(),
+        &region_facts(Some("eu")),
+        false,
+        &support(),
+    )
+    .unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
+}
+
+fn region_skips_without_messages_or_input() {
+    let mut facts = empty_facts();
+    facts.allowed_model_region = Some("eu".to_owned());
+    let result = run(regional_pool(), &facts, true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
+}
+
+fn region_skips_without_allowed_region() {
+    let result = run(regional_pool(), &region_facts(None), true, &support()).unwrap();
+    assert_eq!(ids(&result.deployments), ["eu", "us", "none", "eu-two"]);
+    assert!(result.causes.is_empty());
+}
+
+// docs/deviations/B10276.yaml: LiteLLM skips the region check on a failed count; betterlite keeps filtering
+#[test]
+fn a_missing_token_count_still_drops_another_region() {
+    let facts = region_facts(Some("eu"));
+    let windowed = with_param(
+        spec("gpt", "eu", "openai/gpt-4o", r#"{"max_input_tokens":10}"#),
+        "region_name",
+        Json::Text("eu".to_owned()),
+    );
+    let result = run(
+        pool(vec![windowed, regional("us", Some("us"))]),
+        &facts,
+        true,
+        &support(),
+    )
+    .unwrap();
+    assert_eq!(ids(&result.deployments), ["eu"]);
+}
+
+// a window rejection in a deployment the region filter also drops still raises the context error
+#[test]
+fn context_window_rejection_survives_region_filtering() {
+    let facts = RequestFacts {
+        input_token_count: Some(9),
+        ..region_facts(Some("eu"))
+    };
+    let over = with_param(
+        spec("gpt", "over", "openai/gpt-4o", r#"{"max_input_tokens":4}"#),
+        "region_name",
+        Json::Text("us".to_owned()),
+    );
+    let error = run(
+        pool(vec![over, regional("apac", Some("apac"))]),
+        &facts,
+        true,
+        &support(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, EligibilityError::ContextWindow(_)));
+}
+
 // LiteLLM raises the context error when every pre-call candidate is invalid and one left over its window.
 fn context_error_when_params_remove_the_rest() {
     let facts = RequestFacts {
@@ -550,6 +708,7 @@ fn context_error_when_params_remove_the_rest() {
         }
         other @ (EligibilityError::Blocked { .. }
         | EligibilityError::Environment(_)
+        | EligibilityError::RateLimited(_)
         | EligibilityError::WebSearch(_)) => {
             panic!("expected a context window error, got {other:?}")
         }
@@ -696,20 +855,35 @@ async fn async_pre_call_checks_record_the_cooldown_then_fail() {
     let cooldown = Cooldown::default();
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
     let result = PreCallChecks {
         deployment: &deployment,
         checks: &checks,
     }
-    .run_async(&cooldown)
+    .run_async(&cooldown, &lookup, Seconds(12.5_f64))
     .await;
-    assert!(matches!(result, Err(PreCallError::RateLimited { .. })));
-    assert_eq!(
-        *cooldown
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-        [(String::from("d1"), 429)]
-    );
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "deployment d1 is over its limit");
+    let recorded = cooldown
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].deployment_id, "d1");
+    assert_eq!(recorded[0].failure.class, FailureClass::RateLimit);
+    assert_eq!(recorded[0].failure.status, ErrorStatus::Code(429));
+    assert_eq!(recorded[0].exception, "deployment d1 is over its limit");
+    assert_eq!(recorded[0].time_to_cooldown, Some(Seconds(12.5_f64)));
+    assert_eq!(recorded[0].requested_model_group, None);
 }
 
 // Only a rate limit records the cooldown; any other failure goes up with the cooldown untouched.
@@ -724,12 +898,22 @@ async fn async_pre_call_checks_do_not_record_a_plain_failure() {
     let cooldown = Cooldown::default();
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
     assert_eq!(
         PreCallChecks {
             deployment: &deployment,
             checks: &checks,
         }
-        .run_async(&cooldown)
+        .run_async(&cooldown, &lookup, Seconds(12.5_f64))
         .await,
         Err(PreCallError::Failed {
             message: "over budget".to_owned(),
@@ -742,6 +926,48 @@ async fn async_pre_call_checks_do_not_record_a_plain_failure() {
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn async_pre_call_checks_keep_the_rate_limit_when_the_cooldown_fails() {
+    let check = Check {
+        outcome: Err(PreCallError::RateLimited {
+            deployment_id: "d1".to_owned(),
+            status: 429,
+        }),
+    };
+    let view: &dyn DeploymentPreCallCheck = &check;
+    let cooldown = Cooldown {
+        recorded: Mutex::new(Vec::new()),
+        fail: true,
+    };
+    let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
+    let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
+    let result = PreCallChecks {
+        deployment: &deployment,
+        checks: &checks,
+    }
+    .run_async(&cooldown, &lookup, Seconds(5.0_f64))
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "deployment d1 is over its limit"
+    );
+    let recorded = cooldown
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
 }
 
 #[rstest]

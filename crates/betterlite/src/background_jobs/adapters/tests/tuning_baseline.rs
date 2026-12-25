@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::database_replica::availability::Availability;
@@ -28,6 +28,7 @@ use clap::Parser;
 use deadpool_postgres::{Client as PooledClient, Manager, Pool};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -184,7 +185,7 @@ fn catalog_spec(id: &str, model_name: &str, keywords: &str, db_model: bool) -> D
     .expect("a router deployment spec")
 }
 
-fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
+pub(super) fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
     let router = ProxyRouter::build(RouterParts {
         entries: Vec::new(),
         settings: RouterSettings::default(),
@@ -192,7 +193,9 @@ fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        environment: BTreeMap::new(),
+        construction: RouterConstruction::default(),
+        timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds");
     let mut catalog = DeploymentCatalog::default();
@@ -235,15 +238,19 @@ fn gate_with_sync(
     secrets: SecretLookup,
     deployment_sync: Arc<DeploymentSync>,
 ) -> TuningBaseline {
-    let mut overlay = overlay_with_general(&json_value("{}"));
+    let overlay = overlay_with_general(&json_value("{}"));
     if let Some(entries) = model_list {
         let mut snapshot = BTreeMap::new();
         let _previous = snapshot.insert(String::from("model_list"), entries.clone());
-        overlay.config.replace_snapshot(&snapshot);
+        let mut config = overlay.config.try_lock().unwrap();
+        config.replace_snapshot(&snapshot);
+        drop(config);
     }
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),
+        reader: Arc::clone(&database.store),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     TuningBaseline::new(TuningBaselineParts {
         database: handle,
@@ -761,7 +768,9 @@ async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
     let tuning = TuningBaseline::new(TuningBaselineParts {
         database: DatabaseHandle {
             store: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         },
         deployment_sync: SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync,
         overlay: Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}")))),

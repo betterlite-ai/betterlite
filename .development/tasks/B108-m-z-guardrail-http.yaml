@@ -6,8 +6,8 @@ description: >-
   planned before any chat route ran a guardrail: B8210 the decision model, B8211 PromptGuard, B8212 Qostodian Nexus,
   B8213 Qualifire, B8215 Singulr and B8216 Zscaler AI Guard. B8521 registers the wire names, B8666 runs a held
   guardrail through its class (B10303 builds the PromptGuard, Qostodian Nexus, Qualifire, Singulr, Zscaler and Generic
-  Guardrail API variants it runs, B8210 the decision model's), B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config
-  guardrails, B004 serves the chat route, B3515 with B524 send the decision model's decisions call through the router,
+  Guardrail API variants it runs, B10601 the decision model kind over its decisions slot), B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config
+  guardrails, B004 serves the chat route, B10603 fills the decision model's decisions slot at server start with the router's adecisions and the SDK client B10602 builds over B3515 and B524,
   and B9850 lets a case skip one captured request body. This task writes no code and
   registers no route, guardrail kind or class. A case that fails because a class answers differently from LiteLLM goes
   back to that class's task as a finding and is never fixed here.
@@ -164,7 +164,7 @@ oracle_cases:
   - tools/oracle/cases/guardrails/m-z-guard-http/no-auth.yaml
 deviations: []
 out_of_scope:
-  - "The classes and their initializers: B8210 (decision model), B8211 (PromptGuard), B8212 (Qostodian Nexus over B3770 and B3771's generic guardrail API), B8213 (Qualifire), B8215 (Singulr) and B8216 (Zscaler). Registry arms: B8521, and B8210 for decision_model. Running a held guardrail: B8666, with the vendor variants from B10303. Installing callbacks: B8613. Proxy hook dispatch: B8399. Config guardrail startup: B3683. The decisions call: B3513 to B3515 and B524."
+  - "The classes and their initializers: B8210 (decision model), B8211 (PromptGuard), B8212 (Qostodian Nexus over B3770 and B3771's generic guardrail API), B8213 (Qualifire), B8215 (Singulr) and B8216 (Zscaler). Registry arms: B8521, and B8210 for decision_model. Running a held guardrail: B8666, with the vendor variants from B10303 and the decision model kind from B10601. Installing callbacks: B8613. Proxy hook dispatch: B8399. Config guardrail startup: B3683. The decisions call: B3513 to B3515 and B524, sent from the server by B10602 and B10603."
   - "The `/upstream/{i}/body` selector the Qostodian cases use: B9850. The fields inside the generic guardrail API body, the forwarded x-qostodian-nexus-identifiers-* headers included, are left to B3770's, B3771's and B8212's tests."
   - "Semantic guard (B8214, B3808): semantic-router is not in tools/oracle/litellm's lock file, so LiteLLM cannot load the class in the oracle (see the B108 report notes)."
   - "The four class runtimes and their cases: B9460 to B9464. Noma, Ovalix, Pangea, Prompt Security, Repello, custom code and the judge: B9465."

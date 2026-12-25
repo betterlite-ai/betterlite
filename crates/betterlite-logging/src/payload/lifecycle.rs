@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_models::decisions::Json;
 use uuid::Uuid;
@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::exporter_options::redaction::ResponseStamp;
 use crate::logging_failure::callbacks::FailureCallbacks;
+use crate::logging_failure::deployment::DeploymentFailureListener;
 use crate::logging_failure::handlers::dispatch_failure_handlers;
 use crate::logging_failure::{
     BaselineInvalidator, FailureCall, FailureClock, FailureDeps, FailureReport, PostCallFlush,
@@ -17,7 +18,7 @@ use crate::logging_success::assembled::is_assembled_stream_success;
 use crate::logging_success::dispatch::dispatch_success_handlers;
 use crate::logging_success::handler::SuccessHandler;
 use crate::logging_success::payload_state::standard_logging_object;
-use crate::logging_success::ports::{StreamAssembler, SuccessClock};
+use crate::logging_success::ports::{StreamAssembler, SuccessClock, SuccessCost};
 use crate::logging_success::types::SuccessRequest;
 use crate::payload::builder::PayloadBuilder;
 use crate::payload::emit::PayloadEmitter;
@@ -28,7 +29,7 @@ pub const CANCELLED_LOG_MARKER: &str = "lifecycle_cancelled";
 pub const TERMINAL_PAYLOAD_MARKER: &str = "lifecycle_terminal_payload";
 
 pub struct LoggingLifecycleConfig {
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub payload: PayloadBuilder,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub success_clock: Arc<dyn SuccessClock>,
@@ -37,15 +38,17 @@ pub struct LoggingLifecycleConfig {
     pub baseline: Option<Arc<dyn BaselineInvalidator>>,
     pub flush: Option<Arc<dyn PostCallFlush>>,
     pub special_listeners: Vec<Arc<dyn RateLimitFailureListener>>,
+    pub deployment_listeners: Vec<Arc<dyn DeploymentFailureListener>>,
     pub counters: Vec<Arc<dyn CallbackFailureCounter + Send + Sync>>,
     pub excluded_fields: Vec<String>,
     pub known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub emitter: Arc<dyn PayloadEmitter>,
+    pub cost: Option<Arc<dyn SuccessCost>>,
 }
 
 // The success and failure dispatches of one logging track, in the order LiteLLM's Logging runs them.
 pub struct LoggingLifecycle {
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     payload: PayloadBuilder,
     stream_assembler: Arc<dyn StreamAssembler>,
     success_clock: Arc<dyn SuccessClock>,
@@ -54,10 +57,12 @@ pub struct LoggingLifecycle {
     baseline: Option<Arc<dyn BaselineInvalidator>>,
     flush: Option<Arc<dyn PostCallFlush>>,
     special_listeners: Vec<Arc<dyn RateLimitFailureListener>>,
+    deployment_listeners: Vec<Arc<dyn DeploymentFailureListener>>,
     counters: Vec<Arc<dyn CallbackFailureCounter + Send + Sync>>,
     excluded_fields: Vec<String>,
     known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     emitter: Arc<dyn PayloadEmitter>,
+    cost: Option<Arc<dyn SuccessCost>>,
 }
 
 impl LoggingLifecycle {
@@ -73,10 +78,12 @@ impl LoggingLifecycle {
             baseline: config.baseline,
             flush: config.flush,
             special_listeners: config.special_listeners,
+            deployment_listeners: config.deployment_listeners,
             counters: config.counters,
             excluded_fields: config.excluded_fields,
             known_callback: config.known_callback,
             emitter: config.emitter,
+            cost: config.cost,
         }
     }
 
@@ -98,6 +105,7 @@ impl LoggingLifecycle {
             excluded_fields: &self.excluded_fields,
             known_callback: self.known_callback.as_ref(),
             privacy: self.payload.privacy,
+            cost: self.cost.clone(),
         };
         dispatch_success_handlers(&handler, state, correlation, request).await;
         let complete =
@@ -133,6 +141,7 @@ impl LoggingLifecycle {
             baseline: self.baseline.as_deref(),
             flush: self.flush.as_deref(),
             special_listeners: &self.special_listeners,
+            deployment_listeners: &self.deployment_listeners,
             counters,
             excluded_fields: &self.excluded_fields,
             stamp,

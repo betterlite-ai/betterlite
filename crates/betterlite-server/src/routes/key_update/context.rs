@@ -1,10 +1,11 @@
+use crate::routing::router_weights;
 use std::sync::Arc;
 
 use crate::state::auth_key_lookup::{Composed, Slot};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_mcp::registry::servers::SharedRegistry;
@@ -54,14 +55,9 @@ pub(super) async fn build_context<'deps>(
     state: &'deps UpdateState,
     python: &Arc<PythonHooks>,
     tasks: &TaskTracker,
-    availability: &'deps Availability,
 ) -> UpdateContext<'deps> {
     let composed = Slot::composed(&state.server.auth_key_lookup);
-    let prisma = state.database.as_deref().map(|store| PrismaClient {
-        writer: store,
-        reader: store,
-        availability,
-    });
+    let prisma = state.database.as_ref().map(RoutedStores::client);
     let cipher = stored_cipher(state.server.as_ref());
     let registry = empty_registry();
     let mcp_rows = prisma.and_then(|client| {
@@ -75,13 +71,13 @@ pub(super) async fn build_context<'deps>(
             stored_cipher(state.server.as_ref()),
         )
     });
-    let deployments = DeploymentSet::from_config(&state.server.config)
+    let deployments = router_weights::deployments(&state.server)
         .inspect_err(|error| tracing::warn!(%error, "the configured deployments could not be indexed for a key update"))
         .ok();
     let reads = state
         .database
-        .as_deref()
-        .map(|store| limit_reads(state.server.as_ref(), store, tasks, Arc::new(NoOrgCache)));
+        .as_ref()
+        .map(|stores| limit_reads(state.server.as_ref(), stores, tasks, Arc::new(NoOrgCache)));
     let hooks = state.loaded_hooks(python).await;
     UpdateContext {
         composed,
@@ -102,7 +98,7 @@ pub(super) fn build_checks<'deps>(
     context: &'deps UpdateContext<'deps>,
 ) -> Checks<'deps> {
     Checks {
-        store: state.database.as_deref(),
+        store: state.database.as_ref().map(|stores| stores.writer.as_ref()),
         teams: &state.teams,
         access: state.access.as_ref(),
         reads: context.reads.as_ref(),
@@ -131,7 +127,11 @@ where
 {
     ProductionEffects {
         state: call.state.server.as_ref(),
-        store: call.state.database.as_deref(),
+        store: call
+            .state
+            .database
+            .as_ref()
+            .map(|stores| stores.writer.as_ref()),
         prisma: context.prisma,
         caller: call.caller,
         auth: call.auth,
@@ -157,8 +157,8 @@ where
         events: call
             .state
             .database
-            .as_deref()
-            .map(|_store| SupervisedUpdateEvents {
+            .as_ref()
+            .map(|_stores| SupervisedUpdateEvents {
                 tasks: call.tasks,
                 delivery: Arc::new(events::configured(&call.state.server)),
             }),

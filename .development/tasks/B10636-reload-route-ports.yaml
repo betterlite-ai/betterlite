@@ -1,0 +1,114 @@
+id: B10636
+title: The reload routes' cost map, beta headers and config row ports get their production types and reach Shared
+description: >-
+  B8586's reload routes (crates/betterlite-server-ops/src/reload_routes.rs) take three ports from
+  reload_routes/ports.rs, and nothing outside its tests implements any of them: CatalogReload (the cost map's current
+  snapshot and a refetch), BetaHeadersReload (reload_beta_headers_config) and ReloadConfigStore (the LiteLLM_Config rows
+  the schedule, cancel and status handlers read and write). The timer checks B10055 runs already hold the same values:
+  lifespan/sync_wiring/reload_sources.rs builds one CatalogServiceSource over the pod's CatalogService, and
+  settings_reloads builds ConfigReloadRows over the database and the litellm_config_cache. LiteLLM's routes and its
+  timer share them too: reload_model_cost_map and the scheduled check both refetch into one get_model_cost_map
+  singleton, and both schedule paths write the same LiteLLM_Config rows (proxy_server.py L19336-L19850). This task gives
+  the ports their production types over those instances and hands them to Shared, so B8676 only mounts.
+
+
+  1. Beta headers. BetaHeadersReload is the same contract as periodic_reloads' BetaHeadersSource (sources.rs L35-L43,
+  which BetaConfigLoader implements). Delete BetaHeadersReload and type ReloadRoutesState.beta_headers as `Arc<dyn
+  BetaHeadersSource>`, moving reload_routes' test fakes onto it, so one trait serves the timer and the routes.
+
+
+  2. The cost map. In periodic_reloads/sources.rs implement CatalogReload for CatalogServiceSource: current is the
+  service's `current.load()`, reload is the same refetch as refetch_cost_map (call it, never a second body). Move
+  CatalogJitter and CatalogJitterSource from crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs down to
+  sources.rs with their tests, and give sources.rs one `pub fn catalog_source(service, trust, environment)` that builds
+  the source (HttpFetch, TokioSleep, FetchLimits::default(), a seeded CatalogJitter) for reload_sources() and for
+  `SharedModelSync::offline` (server/inputs/model_sync_offline.rs), so the offline state reloads through the same type.
+  reload_sources() keeps the source in one Arc and hands it both as ReloadSources.cost_map and as a new
+  `ReloadBuild.catalog_reload: Arc<dyn CatalogReload>`; ModelSync carries it and `impl From<&ModelSync> for
+  SharedModelSync` (lifespan/handoff.rs) passes it on as `SharedModelSync.catalog_reload`.
+
+
+  3. The config rows. Implement ReloadConfigStore for ConfigReloadRows in
+  crates/betterlite/src/db_object_sync/settings_reloads/config_rows.rs over the handle, the same litellm_config_cache
+  and the TTL the timer's rows use: read_schedule, read_beta_config, write_beta_config and invalidate_beta_config go
+  through `with_rows` and DatabaseReloadConfigRows; write_interval, clear_interval and record_manual_reload call
+  betterlite-db's reload_schedule store (write_reload_interval, clear_reload_interval, record_manual_reload);
+  delete_beta_config deletes the anthropic_beta_headers_reload_config row through B725's ConfigRepository, as
+  cancel_anthropic_beta_headers_reload does (L19748). Map each error into the ReloadStoreError variant of its source.
+  The timer builds these rows in DatabaseSettingsReloads::beta_header_rows (settings_reloads.rs L205-L217, with its
+  ReloadPorts); make that pub(crate) as `reload_config_rows` and call it, never a second ConfigReloadRows literal.
+  DbObjectSync keeps the store only as an `Arc<dyn DbObjectStore>`, so take the rows before that: in
+  lifespan/startup/sync.rs build_sync, build the DatabaseObjectStore, keep `reload_config: Option<Arc<dyn
+  ReloadConfigStore>>` from its `reloads` (None without a database) on ConfigSync (lifespan/started/config_sync.rs),
+  and let Started::outputs() (lifespan/handoff.rs) set `SharedModelSync.reload_config` from it; offline() sets None.
+
+
+  Tests. reload_routes::tests keep passing on the BetaHeadersSource fakes. periodic_reloads/tests/sources.rs, names
+  `catalog_reload_` (periodic_reloads::tests::sources::catalog_reload_): current answers the service's snapshot and reload adopts a fetched map, through one
+  CatalogServiceSource over a fake client. settings_reloads/tests/postgres/tests.rs, names `reload_config_store_`
+  (db_object_sync::settings_reloads::tests::postgres::reload_config_store_), against the nextest Postgres: write_interval then read_schedule round-trips, record_manual_reload counts, the beta
+  write, read and delete round-trip, and invalidate evicts the cached row so the next read sees the database.
+  lifespan::handoff tests check that SharedModelSync's catalog_reload and the timer's cost map source are one Arc.
+scope:
+  paths:
+    - crates/betterlite-server-ops/src/reload_routes.rs
+    - crates/betterlite-server-ops/src/reload_routes/ports.rs
+    - crates/betterlite-server-ops/src/reload_routes/tests.rs
+    - crates/betterlite-server-ops/src/reload_routes/tests/**
+    - crates/betterlite-server-ops/src/periodic_reloads/sources.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests/**
+    - crates/betterlite-server-ops/Cargo.toml
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs/model_sync_offline.rs
+    - crates/betterlite-server/src/server/inputs/tests.rs
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources/**
+    - crates/betterlite/src/lifespan/startup/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/**
+    - crates/betterlite/src/lifespan/startup/sync.rs
+    - crates/betterlite/src/lifespan/startup/sync/**
+    - crates/betterlite/src/lifespan/started/config_sync.rs
+    - crates/betterlite/src/lifespan/started/model_sync.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/config_rows.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
+    - Cargo.lock
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19336-L19590
+    why: The cost map reload, schedule, cancel, status and source handlers and the rows they touch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19589-L19850
+    why: The beta headers reload, schedule, cancel and status handlers, with the row delete and the cache invalidation.
+dod:
+  - text: The reload routes' three ports have production types over the timer's own catalog source, beta loader and config rows, with one beta trait for both.
+    proof: [catalog-reload-tests, reload-config-store-tests, reload-port-regressions]
+  - text: SharedModelSync carries the catalog reload and the config store from the lifespan, and offline() builds the catalog reload through the same function.
+    proof: [reload-port-regressions]
+checks:
+  optional: []
+  commands:
+    - id: catalog-reload-tests
+      why: the routes' cost map reads a second service or reloads through a second body
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^periodic_reloads::tests::sources::catalog_reload_/)'
+    - id: reload-config-store-tests
+      why: a schedule or beta row write, read, delete or eviction differs from what the timer's rows see
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::settings_reloads::tests::postgres::reload_config_store_/)'
+    - id: reload-port-regressions
+      why: the trait merge, the jitter move or the hand-over broke the reload routes, the timer checks, the reload sources or the lifespan hand-over
+      run: "! grep -q 'trait BetaHeadersReload' crates/betterlite-server-ops/src/reload_routes/ports.rs && cargo nextest run --locked -p betterlite-server-ops -p betterlite -p betterlite-server --no-tests=fail -E 'test(/^reload_routes::/) | test(/^periodic_reloads::/) | test(/^lifespan::sync_wiring::reload_sources::/) | test(/^lifespan::handoff/) | test(/^server::inputs::/)'"
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Mounting the reload routes and their cases: B8676. The handlers: B8586. The timer checks and PeriodicReloads: B10055."
+pitfalls:
+  - A second CatalogService or BetaConfigLoader for the routes makes a manual reload invisible to the timer and to every cost read, which LiteLLM's one singleton never allows.
+  - The beta row reads go through litellm_config_cache; a write without invalidate_beta_config answers the old row until the TTL runs out.
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

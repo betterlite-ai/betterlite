@@ -12,6 +12,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_mcp_selection::tools::{McpToolConfig, should_use_mcp_gateway};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::Deserialize;
 
@@ -124,11 +125,13 @@ impl SemanticToolFilterHook {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<(), ContextWindowError> {
         if !matches!(
             call_type,
-            CallType::Completion | CallType::Acompletion | CallType::Aresponses
+            HookCallType::Known(
+                CallType::Completion | CallType::Acompletion | CallType::Aresponses
+            )
         ) {
             tracing::debug!(?call_type, "Skipping semantic filter for call type");
             return Ok(());

@@ -25,8 +25,8 @@ description: >-
     request's pre-call state. The type also gets a public constructor over an existing Arc, so B10353 hands the hook
     the request's own state instead of a fresh one.
     Each method maps to betterlite-logging's own function: pre_call (logging_pre_post/pre_call.rs),
-    failure_handler and async_failure_handler (logging_failure/handlers.rs) over the CallbackRegistry B8742's
-    callback_loggers slot holds, langfuse_trace_url (alert_settings/trace.rs), and the baseline calls over
+    failure_handler and async_failure_handler (logging_failure/handlers.rs) over the one CallbackRegistry,
+    state.shared.callbacks (B10376; B8742's callback_loggers slot holds only the catalog and the resolver), langfuse_trace_url (alert_settings/trace.rs), and the baseline calls over
     logging_failure.rs's BaselineInvalidator when one is installed and a no-op answer otherwise. FailureDeps takes the
     payload builder, the service-event clock and the blocking executor betterlite-logging already ships.
 

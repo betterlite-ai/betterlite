@@ -55,7 +55,6 @@ fn parses_typed_fields_and_keeps_unknown_parameters_for_forwarding() {
 #[case::api_base("api_base")]
 #[case::mock_delay("mock_delay")]
 #[case::mock_timeout("mock_timeout")]
-#[case::extra_headers("extra_headers")]
 #[case::timeout("timeout")]
 fn refuses_litellm_request_keys_it_does_not_act_on(#[case] name: &str) {
     let body = format!(r#"{{"model":"m","messages":[],"{name}":"x"}}"#);
@@ -230,6 +229,7 @@ fn family_answer(extra: IndexMap<String, Value>, calls: Option<Vec<ToolCall>>) -
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some(String::from("stop")),

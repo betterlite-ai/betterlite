@@ -1,7 +1,7 @@
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 use crate::team_access::access::TeamAccess;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
@@ -11,7 +11,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::team_delete::audit::SinkTeamDeleteAudit;
 use betterlite_server_management::team_member_delete::postgres::MEMBER_TX_TIMEOUT;
 use std::sync::{Arc, Mutex};
@@ -28,15 +30,18 @@ pub(crate) struct Engine {
     pub gauge: GaugeField<NoOpMetric>,
     pub labels: PrometheusLabelSettings,
     pub reconcile_lock: ModelReconcileLock,
+    pub eviction: Arc<dyn ModelEviction>,
+    pub usage_redis: Option<Arc<RedisCache>>,
     pub timeout: Duration,
 }
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
-    let store = cli_writer_store(state);
+    let stores = routed_stores(state);
+    let store = stores.as_ref().map(|routed| Arc::clone(&routed.writer));
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let jwt = store.as_ref().map(|writer| {
+    let jwt = stores.map(|routed| {
         Arc::new(DatabaseJwtMappings {
-            reader: writer.as_ref().clone(),
+            stores: routed,
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,
@@ -64,7 +69,9 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
             collector: NoOpMetric,
         },
         labels: PrometheusLabelSettings::with_defaults(),
-        reconcile_lock: ModelReconcileLock::default(),
+        reconcile_lock: state.shared.model_reconcile_lock.clone(),
+        eviction: Arc::clone(&state.shared.model_sync.eviction),
+        usage_redis: state.shared.redis.usage.clone(),
         timeout: MEMBER_TX_TIMEOUT,
     }
 }

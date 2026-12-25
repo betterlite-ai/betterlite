@@ -11,7 +11,6 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::assistants::transport::AssistantsTransport;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::thread_runs::stream::RunStreamTransport;
 
@@ -49,23 +48,14 @@ impl ThreadPrepare for LivePrepare {
         let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
             return Ok(BTreeMap::new());
         };
-        let original: ChatRequest =
-            serde_json::from_str(r#"{"messages":[]}"#).map_err(|error| PrepareFailure {
-                status: 500,
-                error_type: String::from("internal_server_error"),
-                param: None,
-                message: error.to_string(),
-            })?;
         let outcome =
-            request_setup::prepare(server, caller, &original, body).map_err(|failure| {
-                PrepareFailure {
-                    status: failure.status.as_u16(),
-                    error_type: failure.error_type.to_owned(),
-                    param: failure.param.clone(),
-                    message: failure.message,
-                }
+            request_setup::prepare(server, caller, body).map_err(|failure| PrepareFailure {
+                status: failure.status.as_u16(),
+                error_type: failure.error_type.to_owned(),
+                param: failure.param.clone(),
+                message: failure.message,
             })?;
-        Ok(outcome.result.data.into_iter().collect())
+        Ok(outcome.data.into_iter().collect())
     }
 }
 

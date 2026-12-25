@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -28,7 +27,7 @@ use crate::api::vector_file_routes::tests::support::context;
 use crate::api::vector_search_routes::{registry::Stores, routes};
 use crate::auth::route_match::admit;
 use crate::pre_call::route_type::RouteType;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -60,12 +59,7 @@ vector_store_registry:
     litellm_params: {{vector_store_id: vs_azure, custom_llm_provider: azure, api_base: 'http://{address}/azure'}}",
         address = server.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     (app, server)
 }
 

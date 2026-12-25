@@ -23,9 +23,7 @@ use betterlite_core::api::responses_create::bridge::{
 use betterlite_core::api::responses_create::error::BridgeError;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
@@ -56,12 +54,11 @@ impl ChatBridge<()> for Bridge<'_> {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache = empty_cache().map_err(bridge_error)?;
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: &cache,
+            cache: Arc::clone(&self.state.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

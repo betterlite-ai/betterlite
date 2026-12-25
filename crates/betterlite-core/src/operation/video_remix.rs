@@ -1,5 +1,6 @@
-#[derive(Debug, Clone, Copy)]
-pub struct VideoRemixRequest;
+use betterlite_config::sections::settings::JsonValue;
 
-#[derive(Debug, Clone, Copy)]
-pub struct VideoRemixResult;
+use super::video_content::VideoContentRequest;
+
+pub type VideoRemixRequest = VideoContentRequest;
+pub type VideoRemixResult = JsonValue;

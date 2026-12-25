@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::header::AUTHORIZATION;
@@ -5,10 +7,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use betterlite_config::loader::EnvironmentLookup;
+use betterlite_error::envelope::DetailBody;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
 use url::form_urlencoded;
 
 use super::router::CommonRoutesDeps;
@@ -28,17 +29,18 @@ pub(super) const INVALID_CREDENTIAL_HEADER: &str =
     "the pass-through credential is not a valid header value";
 
 // a failure is an already-built response, boxed so it stays out of every Result's Err slot
-pub(super) type RouteResult<T> = Result<T, Box<Response>>;
+pub(crate) type RouteResult<T> = Result<T, Box<Response>>;
 
 // Python's `os.getenv(name) or fallback`: an empty variable counts as unset
 pub(super) fn environment_base(
-    environment: &dyn EnvironmentLookup,
+    environment: &BTreeMap<String, String>,
     name: &str,
     fallback: &str,
 ) -> String {
     environment
-        .lookup(name)
+        .get(name)
         .filter(|value| !value.is_empty())
+        .cloned()
         .unwrap_or_else(|| fallback.to_owned())
 }
 
@@ -153,12 +155,7 @@ pub(super) fn gemini_query_params(
     params
 }
 
-#[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body str,
-}
-
-// ast-grep-ignore: no-one-line-functions - HTTPException's detail body is built once for the two 401 arms
-pub(super) fn detail_response(status: StatusCode, detail: &str) -> Response {
+// ast-grep-ignore: no-one-line-functions - HTTPException's detail body is built once for every detail answer of the pass-through routes
+pub(crate) fn detail_response(status: StatusCode, detail: &str) -> Response {
     (status, Json(DetailBody { detail })).into_response()
 }

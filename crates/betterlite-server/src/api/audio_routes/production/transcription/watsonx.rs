@@ -1,0 +1,128 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
+use betterlite_core::api::transcription_call::target::InjectedTranscription;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_openai::watsonx_audio::request::SUPPORTED_OPENAI_PARAMS;
+use betterlite_openai::watsonx_auth::WatsonxAuth;
+use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
+use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
+use betterlite_provider::watsonx_transcription::error::WatsonxTranscriptionError;
+use betterlite_provider::watsonx_transcription::{WatsonxTranscription, WatsonxTranscriptionCall};
+
+use super::ServerTranscription;
+use super::error::DispatchFailure;
+use super::http;
+use crate::api::audio_routes::production::support::pre_post_env;
+
+pub(super) struct WatsonxMapper;
+
+pub(super) static WATSONX_MAPPER: WatsonxMapper = WatsonxMapper;
+
+impl OptionalParamsMapper for WatsonxMapper {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_OPENAI_PARAMS.map(str::to_owned).to_vec()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        mut optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        for name in SUPPORTED_OPENAI_PARAMS {
+            if let Some(value) = non_default_params.get(name) {
+                optional_params.insert(String::from(name), value.clone());
+            }
+        }
+        Ok(optional_params)
+    }
+}
+
+pub(super) async fn watsonx(
+    server: &ServerTranscription<'_>,
+    operation: InjectedTranscription<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let input = &operation.input;
+    let (optional, litellm) = http::params(input)?;
+    let auth = watsonx_auth(server)?;
+    let audio = ProviderAudioFile {
+        filename: &input.file.filename,
+        content: &input.file.file_content,
+        content_type: &input.file.content_type,
+    };
+    let call = WatsonxTranscriptionCall {
+        model: input.model,
+        audio_file: audio,
+        api_key: input.api_key,
+        api_base: input.api_base,
+        optional_params: &optional,
+        litellm_params: &litellm,
+        timeout: Some(input.timeout),
+        asynchronous: input.atranscription,
+        supplied: None,
+        shared_session: input.shared_session,
+    };
+    let mut logging = super::logging(server, input.model)?;
+    let env = pre_post_env(server.state);
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    let mut transcription = WatsonxTranscription {
+        auth: &auth,
+        client: &server.state.shared.client,
+        log: &mut log,
+    };
+    let reply = transcription
+        .transcribe(&call)
+        .await
+        .map_err(watsonx_failure)?;
+    Ok(http::reply_answer(reply))
+}
+
+fn watsonx_auth(
+    server: &ServerTranscription<'_>,
+) -> Result<WatsonxAuth<ProxiedClient>, DispatchFailure> {
+    let environment = WatsonxEnvironment::from_lookup(server.environment);
+    WatsonxAuth::new(
+        environment,
+        server.state.shared.client.clone(),
+        Arc::new(epoch_seconds),
+    )
+    .map_err(|error| DispatchFailure::Provider {
+        status: None,
+        message: error.to_string(),
+    })
+}
+
+fn watsonx_failure(error: WatsonxTranscriptionError) -> DispatchFailure {
+    match error {
+        WatsonxTranscriptionError::Http(source) => http::http_failure(source),
+        WatsonxTranscriptionError::Audio(source) => {
+            let status = source.status();
+            DispatchFailure::Provider {
+                status,
+                message: source.to_string(),
+            }
+        }
+        header @ WatsonxTranscriptionError::Header { .. } => DispatchFailure::Provider {
+            status: None,
+            message: header.to_string(),
+        },
+    }
+}
+
+// the wall clock only seeds the Watsonx token cache, whose TTL no test in this module can read
+#[cfg_attr(test, mutants::skip)]
+fn epoch_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
+}

@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use serde::Serialize;
@@ -77,18 +78,8 @@ pub enum PatchError {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ErrorBody {
-    detail: ErrorDetail,
 }
 
 #[derive(Serialize)]
@@ -116,7 +107,7 @@ fn detail_text(status: StatusCode, message: &str) -> Response {
 fn detail_error(status: StatusCode, message: String) -> Response {
     (
         status,
-        Json(ErrorBody {
+        Json(DetailBody {
             detail: ErrorDetail { error: message },
         }),
     )

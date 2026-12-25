@@ -1,8 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
@@ -10,7 +8,6 @@ use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::generic::{FilterValue, GenericFilter, GenericReads as _};
 use betterlite_db::table_ops::rows::{RowDecoder, RowError};
@@ -25,7 +22,6 @@ use std::convert::Infallible;
 
 use super::DatabaseSettingsReloads;
 use super::beta_headers::{SILENT_FAILURES, config_client};
-use crate::deployment_sync::ports::DatabaseHandle;
 
 const LITELLM_SETTINGS_PARAM: &str = "litellm_settings";
 
@@ -92,7 +88,7 @@ impl RowDecoder for OverrideRow {
 }
 
 #[async_trait]
-impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory> {
+impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<Memory> {
     async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         let client = config_client(&self.handle);
         let operations = self.ports.operations(&client, self.ports.failures.as_ref());
@@ -100,7 +96,7 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
             operations: &operations,
         };
         let row = self
-            .config_cache
+            .config_view()
             .get(&store, LITELLM_SETTINGS_PARAM)
             .await
             .map_err(cache_failure)?;
@@ -143,20 +139,4 @@ pub(super) fn availability_snapshot(availability: &Availability) -> Availability
         reader_unavailable: AtomicBool::new(availability.reader_unavailable.load(Ordering::SeqCst)),
         writer_unavailable: AtomicBool::new(availability.writer_unavailable.load(Ordering::SeqCst)),
     }
-}
-
-pub(super) fn sso_settings(handle: &DatabaseHandle) -> DatabaseSsoSettings {
-    DatabaseSsoSettings {
-        store: Arc::clone(&handle.store),
-        availability: availability_snapshot(&handle.availability),
-    }
-}
-
-pub(super) fn native_fault<E>(source: &NativeDbError<E>) -> DbError {
-    let kind = if is_native_transport_error(source) {
-        ErrorType::Connect
-    } else {
-        ErrorType::Other
-    };
-    fault(kind, source.to_string())
 }

@@ -5,6 +5,7 @@ use axum::response::Response;
 use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::ErrorObject;
 use betterlite_error::envelope::ErrorResponse;
 use betterlite_error::envelope::WireField;
@@ -81,11 +82,6 @@ fn is_database_outage(error: &DbError) -> bool {
 #[derive(Serialize)]
 struct DetailMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailMessage,
 }
 
 #[derive(Serialize)]

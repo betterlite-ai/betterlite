@@ -5,6 +5,8 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
 
+pub mod watsonx;
+
 use crate::api::rerank_contracts::{
     BaseRerankConfig, OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
     get_optional_rerank_params,

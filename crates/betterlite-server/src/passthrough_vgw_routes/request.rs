@@ -6,6 +6,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::passthrough::get_response_headers;
 use indexmap::IndexMap;
@@ -112,11 +113,6 @@ impl IntoResponse for RouteFailure {
 #[derive(Serialize)]
 struct ErrorMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorMessage,
 }
 
 // HTTPException(status_code=status, detail={"error": message}), the shape the gigachat and watsonx routes answer

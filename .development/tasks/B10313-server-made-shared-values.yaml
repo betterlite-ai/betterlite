@@ -87,6 +87,7 @@ description: >-
   Found body. No oracle case: nothing a client sees changes, and the existing health cases replay.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/assistant_object_routes/tests.rs"
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/state.rs

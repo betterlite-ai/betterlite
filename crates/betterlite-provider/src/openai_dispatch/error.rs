@@ -1,6 +1,5 @@
 use betterlite_openai::text_completion_policy::reply::ReplyError;
 use betterlite_openai::text_completion_transport::error::TextCompletionFailure;
-use http::header::InvalidHeaderName;
 use thiserror::Error;
 
 use crate::operation::OperationError;
@@ -27,11 +26,5 @@ pub enum OpenAiProviderError {
     FieldType {
         field: &'static str,
         expected: &'static str,
-    },
-    #[error("the {name} header name HTTP cannot carry: {source}")]
-    HeaderName {
-        name: String,
-        #[source]
-        source: InvalidHeaderName,
     },
 }

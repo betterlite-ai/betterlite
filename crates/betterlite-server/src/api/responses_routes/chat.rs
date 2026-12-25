@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -17,20 +19,23 @@ use betterlite_core::api::responses_create::{
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
+use chrono::Utc;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
 use serde::de::Error as _;
 
 use super::provider::Provider;
+use crate::app::inference::success_logging::{FullReply, chat_reply};
+
+// the chat answer a bridged create got; LiteLLM's inner acompletion logs it on the request's logging object, never the Responses body
+pub(super) type BridgedReply = Arc<Mutex<Option<FullReply>>>;
 
 #[async_trait]
 impl ChatBridge<()> for Provider {
@@ -39,14 +44,11 @@ impl ChatBridge<()> for Provider {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache = empty_cache().map_err(|error| BridgeError {
-            message: error.to_string(),
-        })?;
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: &cache,
+            cache: Arc::clone(&self.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,
@@ -62,7 +64,9 @@ impl ChatBridge<()> for Provider {
                 kwargs: &prepared.kwargs,
                 logging: None,
                 sources: EventSources::system(),
-                context: Assembly,
+                context: Assembly {
+                    bridged: Arc::clone(&self.bridged),
+                },
             },
         )
         .await
@@ -178,13 +182,20 @@ impl CompletionClient for Provider {
             return Ok(CompletionOutput::Stream(CompletionBody(answer.body)));
         }
         let answer = calls.complete(input, control).await?;
-        let response = serde_json::from_slice(&answer.body)
-            .map_err(|source| ChatFailure::Route(ChatError::Decode { source }))?;
+        let decode = |source: serde_json::Error| ChatFailure::Route(ChatError::Decode { source });
+        let response = serde_json::from_slice(&answer.body).map_err(decode)?;
+        // the inner acompletion logs its own answer on the request's state, so the route logs this one in place of the Responses body
+        let reply = chat_reply(&answer.body, Utc::now().fixed_offset()).map_err(decode)?;
+        *self.bridged.lock().unwrap_or_else(PoisonError::into_inner) = Some(reply);
         Ok(CompletionOutput::Response(Box::new(response)))
     }
 }
 
-struct Assembly;
+// the bridged stream's assembly; the chat answer it assembles is what LiteLLM's inner acompletion logs for the request
+struct Assembly {
+    bridged: BridgedReply,
+}
+
 impl StreamAssembly for Assembly {
     fn assemble(
         &self,
@@ -197,7 +208,12 @@ impl StreamAssembly for Assembly {
             .map_err(|error| serde_json::Error::custom(error.to_string()))?;
         let counter = CollectedCounter::bundled()
             .ok_or_else(|| serde_json::Error::custom("bundled tokenizer unavailable"))?;
-        assemble_collected(&decoded, &counter, chrono::Utc::now().timestamp())
-            .map_err(|error| AssemblyError::from(serde_json::Error::custom(error.to_string())))
+        let assembled = assemble_collected(&decoded, &counter, Utc::now().timestamp())
+            .map_err(|error| AssemblyError::from(serde_json::Error::custom(error.to_string())))?;
+        if let Some(response) = &assembled {
+            let reply = chat_reply(&serde_json::to_vec(response)?, Utc::now().fixed_offset())?;
+            *self.bridged.lock().unwrap_or_else(PoisonError::into_inner) = Some(reply);
+        }
+        Ok(assembled)
     }
 }

@@ -7,7 +7,7 @@ pub mod gcp;
 pub mod gcp_production;
 pub mod production;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::io;
 use std::sync::Arc;

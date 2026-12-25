@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -17,7 +15,7 @@ use tower::ServiceExt as _;
 use super::{
     ClaudeGatewaySettingsState, LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH, mount,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: (&str, &str) = ("authorization", "Bearer oracle-master-gateway");
@@ -77,12 +75,7 @@ fn load_config(config_text: &str) -> Config {
 
 fn booted(config_text: &str) -> Router {
     let config = load_config(config_text);
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn send(

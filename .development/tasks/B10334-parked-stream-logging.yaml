@@ -69,6 +69,7 @@ description: >-
   logging still runs; serve_log::discard_for_failure over RequestParking writes the failure row's usage and cost.
 scope:
   paths:
+    - "crates/betterlite-server/src/pass_through_lifecycle/handler/logging.rs"
     - crates/betterlite-logging/src/logging_state.rs
     - crates/betterlite-logging/src/logging_state/parked_stream.rs
     - crates/betterlite-logging/src/logging_state/parked_stream/**

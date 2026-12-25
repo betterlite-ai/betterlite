@@ -81,19 +81,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore:
-        - pointer: /results/0/breakdown/entities
-          why: >-
-            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
-            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
-            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
-            docs/deviations/B3091.yaml records the difference
-        - pointer: /results/1/breakdown/entities
-          why: >-
-            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
-            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
-            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
-            docs/deviations/B3091.yaml records the difference
+      ignore: []
   # the requested key is one alice owns, so it filters to that key's row
   - request:
       method: GET
@@ -105,10 +93,4 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore:
-        - pointer: /results/0/breakdown/entities
-          why: >-
-            the paginated DailyActivityRow from B727 has no entity column, so B3091's page
-            conversion keys every row under Unassigned where LiteLLM keys by the row's tag;
-            B3091's route passes entity_id_field tag (crates/betterlite-server/src/routes/tag_reads/daily.rs) and
-            docs/deviations/B3091.yaml records the difference
+      ignore: []

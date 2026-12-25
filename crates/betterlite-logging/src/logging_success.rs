@@ -10,6 +10,7 @@ pub mod prepare;
 pub mod recognized;
 pub mod redaction;
 pub mod request_redaction;
+pub mod response_cost;
 pub mod types;
 
 mod tests;

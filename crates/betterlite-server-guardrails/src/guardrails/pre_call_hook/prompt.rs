@@ -6,7 +6,7 @@ use std::mem;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -74,7 +74,7 @@ pub struct PromptCompile<'request> {
 pub async fn process_prompt_template(
     data: &mut JsonMap,
     logging: &mut LoggingState,
-    call_type: CallType,
+    call_type: HookCallType,
     templates: &dyn PromptTemplates,
 ) -> Result<(), ProxyHookError> {
     let Some(requested_id) = text_of(data.get(PROMPT_ID), "prompt_id must be a string")? else {

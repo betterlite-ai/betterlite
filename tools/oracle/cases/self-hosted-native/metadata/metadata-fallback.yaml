@@ -1,0 +1,50 @@
+name: metadata-fallback
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: runtime
+      litellm_params: {model: ollama/test-runtime, api_base: "{{upstream}}"}
+      model_info: {id: fallback-ollama}
+    - model_name: citrus
+      litellm_params: {model: lemonade/team/test-runtime, api_base: "{{upstream}}", api_key: lemonade}
+      model_info: {id: fallback-lemonade}
+env:
+  OLLAMA_API_BASE: "{{upstream}}"
+  LEMONADE_API_BASE: "{{upstream}}/api/v1"
+upstream:
+  # Registration queries each backend. Only Lemonade is fetched again during enrichment.
+  - status: 404
+    headers: {content-type: application/json}
+    body: {error: Unknown Ollama model}
+  - &missing
+    status: 404
+    headers: {content-type: application/json}
+    body: {error: Unknown Lemonade model}
+  - *missing
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: unpriced-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      expected_difference:
+        - pointer: /data/0/model_info/input_cost_per_token
+          reference: null
+          rust: null
+          why: &unpriced Unpriced deployments expose null token prices even when the provider defaults to zero.
+          link: &projection https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14602
+        - {pointer: /data/0/model_info/output_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
+        - {pointer: /data/1/model_info/input_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
+        - {pointer: /data/1/model_info/output_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: unpriced-info-v1}
+      body: null
+    compare: *info

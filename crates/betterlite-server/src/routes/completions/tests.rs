@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::str;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,13 +28,14 @@ use super::bridge::{ChatChunks, ChunkUsage};
 use super::routes;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions::streaming::pump::FrameSource as _;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 mod anthropic;
+mod call_hooks;
 mod hosted;
 mod regional;
 mod self_hosted;
@@ -714,14 +714,7 @@ async fn auth_required() {
         "general_settings: {{master_key: oracle-master}}\nmodel_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
     );
     let state = state_for(&config(&source));
-    let application = || {
-        router(
-            Arc::clone(&state),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
-    };
+    let application = || router(Arc::clone(&state), Router::new(), Router::new());
     let body = r#"{"model":"text-model","prompt":"hi"}"#;
     let unauthorized = application()
         .oneshot(

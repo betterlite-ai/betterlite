@@ -1,0 +1,8 @@
+# The documented daily activity paths in registration order: /customer is listed and /end_user is not.
+kind: helper
+name: daily-activity-router-openapi-end-user-hidden
+call:
+  b8482:
+    prefixes: [/user, /team, /tag, /organization, /customer, /end_user, /agent]
+env: {}
+compare: {ignore: []}

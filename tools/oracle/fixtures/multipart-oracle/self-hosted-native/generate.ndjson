@@ -1,0 +1,5 @@
+{"model":"llama3.1","response":"<think>","done":false}
+{"model":"llama3.1","response":"Add","done":false}
+{"model":"llama3.1","response":"</think>","done":false}
+{"model":"llama3.1","response":"Two","done":false}
+{"model":"llama3.1","response":"","done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":5}

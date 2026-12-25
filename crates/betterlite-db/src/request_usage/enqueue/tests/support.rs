@@ -23,6 +23,8 @@ use crate::request_usage::turn_enqueue::{TurnEnqueueError, enqueue_autorouter_tu
 use crate::request_usage::{AutorouterQueues, TurnEnvironment};
 use crate::spend_log_storage::rows::SpendLogQueue;
 
+pub(super) use crate::spend_writer::request::tests::{turn_metadata, turn_payload};
+
 // A canonical record B1699 stores: the cap test only needs records the queue admits, not the capture that built them.
 const TEMPLATE_RECORD: &str = r#"{"scope":"autorouter-baseline:v3:0000000000000000000000000000000000000000000000000000000000000000","api_key":"sk-capture","session_id":"sess-1","router_name":"auto-router","baseline_model":"anthropic/claude-opus-5","observation":{"request_id":"req-template","started_at":1.5,"available_at":2.0,"outcome":"complete","baseline_equivalent":true},"pricing":{"model":"m","provider":"anthropic","prices":null,"basis":[null,null,null],"actual_spend":0.5,"classifier_cost":0.0},"turn":null,"daily":null}"#;
 
@@ -254,27 +256,6 @@ pub(super) fn names(values: &[&str]) -> Vec<String> {
 pub(super) fn captured(api_key: &str, session_id: &str) -> String {
     format!(
         r#"{{"scope":"autorouter-baseline:v3:0000000000000000000000000000000000000000000000000000000000000000","api_key":"{api_key}","session_id":"{session_id}","router_name":"auto-router","baseline_model":"anthropic/claude-opus-5","model":"anthropic/claude-sonnet-5","prices":null,"observation":{{"version":3,"request_id":"req-captured","started_at":1.5,"available_at":2.0,"outcome":"complete","baseline_equivalent":true}}}}"#
-    )
-}
-
-// The metadata a routed request logs, with the capture only when the case records one.
-pub(super) fn turn_metadata(capture: Option<&str>) -> String {
-    let mut metadata = String::from(
-        r#"{"routing_decision":{"router_model_name":"auto-router","savings_baseline_model":"anthropic/claude-opus-5"}"#,
-    );
-    if let Some(observation) = capture {
-        metadata.push_str(r#","autorouter_baseline_observation":"#);
-        metadata.push_str(&serde_json::to_string(observation).unwrap());
-    }
-    metadata.push('}');
-    metadata
-}
-
-// A successful routed request whose daily attribution and turn both build.
-pub(super) fn turn_payload(metadata: &str) -> String {
-    let quoted = serde_json::to_string(metadata).unwrap();
-    format!(
-        r#"{{"status":"success","model":"anthropic/claude-sonnet-5","model_group":"claude-sonnet-5","api_key":"sk-capture","user":"u1","session_id":"sess-1","startTime":"2026-01-02T03:04:05Z","endTime":"2026-01-02T03:04:06Z","prompt_tokens":3,"completion_tokens":4,"spend":0.25,"request_id":"req-log","model_id":"dep-1","custom_llm_provider":"anthropic","metadata":{quoted}}}"#
     )
 }
 

@@ -13,15 +13,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::pass_through_registry::PassThroughRouteType;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::settings::{DbRow, JsonValue};
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::endpoints::passthrough_config_writes::initialize::InitializeError;
-use betterlite_server::server_registries::PassThroughState;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::InitializeError;
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughEndpoint, PassThroughRoutes, RouteRegistrationError,
@@ -85,8 +86,10 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn empty_state() -> Arc<PassThroughState> {
-    let environment: BTreeMap<String, String> = BTreeMap::new();
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: environment_map(&[]),
+    };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
     let resolver: ProviderResolver = Arc::new(no_provider);
@@ -95,7 +98,7 @@ fn empty_state() -> Arc<PassThroughState> {
         executor,
         resolver,
         CredentialSnapshot::default(),
-        lookup,
+        secrets,
     ))
 }
 
@@ -129,8 +132,11 @@ fn overlay_with(
         );
     }
     Arc::new(AsyncMutex::new(OverlayState {
-        config,
-        secrets: RawSecretManager::new(SecretLookup::environment_only()),
+        config: Arc::new(AsyncMutex::new(config)),
+        secrets: RawSecretManager::new(
+            SecretLookup::environment_only(),
+            Arc::new(PythonHooks::new(None)),
+        ),
         runtime: Arc::new(NoopRuntime),
         startup_pass_through: startup,
         warned_shadowed: BTreeSet::new(),

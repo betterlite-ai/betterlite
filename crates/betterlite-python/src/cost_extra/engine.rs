@@ -2,6 +2,7 @@ use std::str::FromStr as _;
 use std::time::SystemTime;
 
 use betterlite_core::cost::batch::{BatchCostRequest, batch_cost_per_token, error::BatchCostError};
+use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::realtime::error::RealtimeCostError;
 use betterlite_core::cost::realtime::pricing::{RealtimeCostRequest, stream_cost};
@@ -18,6 +19,7 @@ use betterlite_models::ocr_pricing::{OcrCostError, ocr_batch_cost, ocr_cost};
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::usage_sum::Usage;
+use betterlite_provider::pricing::rerank::rerank_price;
 use rust_decimal::Decimal;
 
 use crate::cost::convert::Amount;
@@ -124,22 +126,27 @@ impl Engine {
     }
 
     pub(crate) fn rerank_cost(&self, request: &RerankRequest) -> Result<Pair, RerankFailure> {
-        let lookup = &self.settings.lookup;
-        let resolution = lookup.resolution();
-        let resolved = resolve(
-            &ResolutionRequest {
-                model: &request.model,
-                custom_llm_provider: request.custom_llm_provider.as_deref(),
-                api_base: None,
-                api_key: None,
-            },
-            &resolution,
-        )?;
-        let provider = resolved.provider.slug();
-        let record = lookup.effective_model_info(&request.model, Some(provider));
-        let units = request.billed_units.as_ref();
-        support::rerank_price(provider, record.as_ref(), units)
-            .map(|(prompt, completion)| (Amount(prompt), Amount(completion)))
+        let (provider, model_info) = support::rerank_record(&self.settings, request)?;
+        let cost = match rerank_price(&RerankPriceRequest {
+            provider: &provider,
+            model: &request.model,
+            billed_units: request.billed_units.as_ref(),
+            model_info: model_info.as_ref(),
+        }) {
+            Ok(cost) => cost,
+            Err(error) => {
+                return Err(match error {
+                    PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+                    PolicyError::Overflow => RerankFailure::Overflow,
+                    PolicyError::UnavailableAdapter(unavailable_provider) => {
+                        RerankFailure::UnknownProvider {
+                            provider: unavailable_provider,
+                        }
+                    }
+                });
+            }
+        };
+        Ok((Amount(cost.prompt_cost), Amount(cost.completion_cost)))
     }
 
     pub(crate) fn transcription_cost(

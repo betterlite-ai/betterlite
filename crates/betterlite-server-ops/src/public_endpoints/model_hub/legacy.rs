@@ -3,9 +3,9 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use axum::response::Response;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::list_api::problem::problem_response;
 use betterlite_server_management::model_management::group_info::ModelGroupInfoProxy;
-use serde::Serialize;
 
 use super::ModelHubState;
 use super::error::HubProblem;
@@ -42,9 +42,4 @@ async fn legacy_answer(state: &ModelHubState) -> Result<Vec<ModelGroupInfoProxy>
         attach_legacy_health(&mut rows, &checks);
     }
     Ok(rows)
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }

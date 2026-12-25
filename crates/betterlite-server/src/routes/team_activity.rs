@@ -9,12 +9,10 @@ use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::team_activity::date_range::{
     SpendByUserQuery, validate_spend_by_user,
 };
@@ -31,25 +29,25 @@ use betterlite_server_spend::daily_activity::recovery::repository::daily_activit
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 use serde::Deserialize;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::state::shared::routed_stores;
 
 const DAILY_ACTIVITY_PATH: &str = "/team/daily/activity";
 const SPEND_BY_USER_PATH: &str = "/team/spend/by_user";
 const TEAM_ID_FIELD: &str = "team_id";
 
-// the reads both handlers need: the writer pool the CLI resolved, and the user lookup B736 built
+// the reads both handlers need: the routed stores, and the user lookup B736 built
 struct TeamActivityState {
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     users: Option<Arc<UserLookup>>,
 }
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let routes = Arc::new(TeamActivityState {
-        database: cli_writer_store(state),
+        database: routed_stores(state),
         users: state.auth_key_validation.user_lookup(state, None),
     });
     Router::new()
@@ -95,10 +93,10 @@ async fn team_daily_activity(
     caller: Caller,
     Query(query): Query<DailyActivityQuery>,
 ) -> Result<Response, TeamActivityError> {
-    let Some((auth, store, lookup)) = request_parts(caller.as_ref(), &state)? else {
+    let Some((auth, stores, lookup)) = request_parts(caller.as_ref(), &state)? else {
         return Ok(unauthenticated());
     };
-    let page = daily_page(store, lookup, auth, &query).await?;
+    let page = daily_page(stores, lookup, auth, &query).await?;
     Ok(Json(page).into_response())
 }
 
@@ -109,7 +107,7 @@ fn request_parts<'state>(
 ) -> Result<
     Option<(
         &'state UserAPIKeyAuth,
-        &'state PostgresStore,
+        &'state RoutedStores,
         &'state UserLookup,
     )>,
     TeamActivityError,
@@ -121,31 +119,16 @@ fn request_parts<'state>(
     Ok(Some((auth, store, lookup)))
 }
 
-async fn activity_scope(
-    store: &PostgresStore,
-    lookup: &UserLookup,
-    auth: &UserAPIKeyAuth,
-    request: TeamScopeRequest<'_>,
-) -> Result<TeamDailyActivityScope, TeamActivityError> {
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    resolve_team_activity_scope(lookup, auth, Some(client), request).await
-}
-
 async fn daily_page(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     lookup: &UserLookup,
     auth: &UserAPIKeyAuth,
     query: &DailyActivityQuery,
 ) -> Result<DailySpendPage, TeamActivityError> {
-    let scope = activity_scope(
-        store,
+    let scope = resolve_team_activity_scope(
         lookup,
         auth,
+        Some(stores.client()),
         TeamScopeRequest {
             team_ids: query.team_ids.as_deref(),
             exclude_team_ids: query.exclude_team_ids.as_deref(),
@@ -153,17 +136,17 @@ async fn daily_page(
         },
     )
     .await?;
-    let session = store
-        .session()
+    let (writer, reader) = stores
+        .sessions()
         .await
         .map_err(|error| TeamActivityError::internal(&error))?;
     let database = PostgresDailyActivityDatabase {
-        writer: &session,
-        reader: None,
+        writer: &writer,
+        reader: reader.as_ref(),
     };
     let repository = daily_activity_repository(
         database,
-        store.clone(),
+        stores.writer.as_ref().clone(),
         Arc::new(SpendLogHistory::default()),
     );
     let request = daily_page_request(&scope, query);
@@ -202,7 +185,7 @@ async fn team_spend_by_user(
     caller: Caller,
     Query(query): Query<SpendByUserParams>,
 ) -> Result<Response, TeamActivityError> {
-    let Some((auth, store, lookup)) = request_parts(caller.as_ref(), &state)? else {
+    let Some((auth, stores, lookup)) = request_parts(caller.as_ref(), &state)? else {
         return Ok(unauthenticated());
     };
     let validated = validate_spend_by_user(SpendByUserQuery {
@@ -210,10 +193,10 @@ async fn team_spend_by_user(
         start_date: query.start_date.as_deref(),
         end_date: query.end_date.as_deref(),
     })?;
-    let scope = activity_scope(
-        store,
+    let scope = resolve_team_activity_scope(
         lookup,
         auth,
+        Some(stores.client()),
         TeamScopeRequest {
             team_ids: Some(validated.team_ids),
             exclude_team_ids: None,
@@ -223,7 +206,7 @@ async fn team_spend_by_user(
     .await?;
     let caller_user_id = key_identity(auth).user_id.unwrap_or_default();
     let response = team_user_spend_response(
-        store,
+        &stores.writer,
         &scope,
         validated.start_date,
         validated.end_date,
@@ -235,10 +218,10 @@ async fn team_spend_by_user(
 
 fn database_and_lookup(
     state: &TeamActivityState,
-) -> Result<(&PostgresStore, &UserLookup), TeamActivityError> {
+) -> Result<(&RoutedStores, &UserLookup), TeamActivityError> {
     let database = state
         .database
-        .as_deref()
+        .as_ref()
         .ok_or_else(TeamActivityError::database_not_connected)?;
     let lookup = state
         .users

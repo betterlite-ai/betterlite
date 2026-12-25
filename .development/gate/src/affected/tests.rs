@@ -187,6 +187,46 @@ fn an_edited_package_over_an_even_share_runs_on_every_shard_split_by_nextest() {
 }
 
 #[test]
+fn a_full_run_splits_a_heavy_package_over_its_share_of_the_shards() {
+    let names: Vec<String> = ["c", "heavy", "a", "b"].map(str::to_owned).to_vec();
+    let seconds = BTreeMap::from([
+        ("a".to_owned(), 1000),
+        ("b".to_owned(), 1000),
+        ("c".to_owned(), 1000),
+        ("heavy".to_owned(), 3000),
+    ]);
+    let shards: Vec<Vec<String>> = (1..=6)
+        .map(|index| shard_arguments(9, &names, &seconds, (index, 6), false))
+        .collect();
+    assert_eq!(
+        shards,
+        [
+            vec!["-p heavy --partition count:1/3"],
+            vec!["-p heavy --partition count:2/3"],
+            vec!["-p heavy --partition count:3/3"],
+            vec!["-p a"],
+            vec!["-p b"],
+            vec!["-p c"],
+        ]
+    );
+}
+
+#[test]
+fn a_heavy_package_under_ten_minutes_a_part_stays_on_one_shard() {
+    let names: Vec<String> = ["heavy", "light"].map(str::to_owned).to_vec();
+    let seconds = BTreeMap::from([("heavy".to_owned(), 900), ("light".to_owned(), 100)]);
+    assert_eq!(
+        shard_arguments(9, &names, &seconds, (1, 4), false),
+        vec!["-p heavy"]
+    );
+    assert_eq!(
+        shard_arguments(9, &names, &seconds, (2, 4), false),
+        vec!["-p light"]
+    );
+    assert!(shard_arguments(9, &names, &seconds, (3, 4), false).is_empty());
+}
+
+#[test]
 fn edited_packages_that_pack_evenly_stay_whole() {
     let names: Vec<String> = ["a", "b", "heavy"].map(str::to_owned).to_vec();
     let seconds = BTreeMap::from([

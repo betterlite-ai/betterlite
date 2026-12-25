@@ -1,15 +1,18 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::unified_dispatch::flags::resolve_streaming_flag;
+use betterlite_guardrails::unified_dispatch::flags::{
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_RELEASE_ON_SCAN,
+    // ast-grep-ignore: no-long-names
+    STREAMING_BUFFER_UNTIL_MODERATED,
+    STREAMING_END_OF_STREAM_ONLY,
+    STREAMING_SAMPLING_RATE,
+    STREAMING_TRANSFORM_MODE,
+    resolve_streaming_flag,
+};
 use thiserror::Error;
 
 use super::StreamFlagSources;
-
-const SAMPLING_RATE: &str = "streaming_sampling_rate";
-const END_OF_STREAM_ONLY: &str = "streaming_end_of_stream_only";
-const TRANSFORM_MODE: &str = "streaming_transform_mode";
-const BUFFER_UNTIL_MODERATED: &str = "streaming_buffer_until_moderated";
-const RELEASE_ON_SCAN: &str = "streaming_buffer_release_on_scan";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("the streaming flag {name} does not hold a value of its declared type")]
@@ -39,11 +42,13 @@ impl StreamSettings {
         base: &GuardrailBase,
     ) -> Result<Self, InvalidFlag> {
         let sampling_rate = sampling_rate(sources)?;
-        let mut end_of_stream_only = bool_flag(sources, END_OF_STREAM_ONLY, false)?;
+        let mut end_of_stream_only = bool_flag(sources, STREAMING_END_OF_STREAM_ONLY, false)?;
         let transform_mode = transform_mode(sources)?;
         let mut buffer_until_moderated =
-            bool_flag(sources, BUFFER_UNTIL_MODERATED, buffer_default)?;
-        let release_on_scan = bool_flag(sources, RELEASE_ON_SCAN, false)?;
+            // ast-grep-ignore: no-long-names
+            bool_flag(sources, STREAMING_BUFFER_UNTIL_MODERATED, buffer_default)?;
+        // ast-grep-ignore: no-long-names
+        let release_on_scan = bool_flag(sources, STREAMING_BUFFER_RELEASE_ON_SCAN, false)?;
         if buffer_until_moderated && base.settings.mask_response_content {
             tracing::warn!(
                 "UnifiedLLMGuardrails: streaming_buffer_until_moderated is disabled for {} because mask_response_content=True -- buffered replay would release unredacted original chunks instead of the moderated output.",
@@ -65,9 +70,9 @@ impl StreamSettings {
 
 fn sampling_rate(sources: &StreamFlagSources) -> Result<usize, InvalidFlag> {
     let invalid = InvalidFlag {
-        name: SAMPLING_RATE,
+        name: STREAMING_SAMPLING_RATE,
     };
-    match flag_value(sources, SAMPLING_RATE) {
+    match flag_value(sources, STREAMING_SAMPLING_RATE) {
         None => Ok(5),
         Some(GuardrailValue::SignedInteger(rate)) if rate >= 1 => {
             usize::try_from(rate).map_err(|_overflow| invalid)
@@ -81,13 +86,13 @@ fn sampling_rate(sources: &StreamFlagSources) -> Result<usize, InvalidFlag> {
 
 // LiteLLM compares against "incremental_diff" only, so any other text is block-only
 fn transform_mode(sources: &StreamFlagSources) -> Result<TransformMode, InvalidFlag> {
-    match flag_value(sources, TRANSFORM_MODE) {
+    match flag_value(sources, STREAMING_TRANSFORM_MODE) {
         Some(GuardrailValue::Text(mode)) if mode == "incremental_diff" => {
             Ok(TransformMode::IncrementalDiff)
         }
         None | Some(GuardrailValue::Text(_)) => Ok(TransformMode::BlockOnly),
         Some(_) => Err(InvalidFlag {
-            name: TRANSFORM_MODE,
+            name: STREAMING_TRANSFORM_MODE,
         }),
     }
 }

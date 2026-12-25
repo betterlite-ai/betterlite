@@ -81,9 +81,8 @@ fn parts_for(token: &str) -> Parts {
 }
 
 fn application_on(state: Arc<ServerState>) -> Router {
-    routes::router(
+    routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(ROUTE, post(downstream)),
         Router::new(),
     )

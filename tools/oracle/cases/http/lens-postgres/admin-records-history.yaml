@@ -1,0 +1,131 @@
+# The master key creates a paused lens, renames it while its queued job keeps the first settings, re-runs into the same job, cancels, and reads the archived job back.
+name: lens-postgres-admin-records-history
+config: |
+  general_settings:
+    master_key: lens-admin-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-admin-owner}]
+    keys: [{token: sk-lens-admin-billing, user_id: lens-admin-owner}]
+steps:
+  - request:
+      method: GET
+      path: /lens
+      headers: &admin {authorization: Bearer lens-admin-master, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # enabled false keeps the scheduler away, and creation still queues the first job
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Support review, model: lens-review, context: Replies stay polite and cite the order number., enabled: false}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: first-job, source: {body: {pointer: /jobs/0/id}}}
+    compare: &lens
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  # the saved settings move to revision 2 while the queued job keeps revision 1 and the first name
+  - request:
+      method: PUT
+      path: "/lens/{{capture:lens-id:query}}"
+      headers: *admin
+      body: {name: Support review renamed, model: lens-review, context: Replies stay polite and cite the order number., enabled: false, concurrency: 3}
+    compare: *lens
+  # a run while a job is queued returns the lens unchanged instead of a second job
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/runs", headers: *admin, body: {}}
+    compare: *lens
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/cancel", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/finished_at, why: *clock}
+  # the new job takes the renamed settings and revision 2, and the cancelled one moves to the history table
+  - request: {method: POST, path: "/lens/{{capture:lens-id:query}}/runs", headers: *admin, body: {}}
+    captures:
+      - {name: second-job, source: {body: {pointer: /jobs/0/id}}}
+    compare: *lens
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}", headers: *admin, body: null}
+    compare: *lens
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs?offset=0", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/id, why: *uuid}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/start, why: *clock}
+        - {pointer: /0/end, why: *clock}
+        - {pointer: /1/id, why: *uuid}
+        - {pointer: /1/created_at, why: *clock}
+        - {pointer: /1/start, why: *clock}
+        - {pointer: /1/end, why: *clock}
+        - {pointer: /1/finished_at, why: *clock}
+  # the archived job comes from LiteLLM_LensRun and the active one from the lens row
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:first-job:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+        - {pointer: /finished_at, why: *clock}
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:second-job:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/missing", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # an unknown finding leaves the lens unchanged and still answers 200
+  - request:
+      method: PATCH
+      path: "/lens/{{capture:lens-id:query}}/findings/missing"
+      headers: *admin
+      body: {status: dismissed, reason: Covered by the order desk.}
+    compare: *lens
