@@ -17,6 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use secrecy::ExposeSecret as _;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
@@ -28,6 +29,7 @@ use crate::api::anthropic_messages_routes::state::{
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
+use crate::messages_call::cached::MessagesCache;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::standalone::standalone_routing;
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
@@ -104,16 +106,26 @@ fn dispatch_and_routing(
     let routing = if state.config.model_list.is_empty() {
         None
     } else {
-        Some(standalone_routing(
-            "anthropic_messages",
-            Arc::clone(&state.executor),
-            Arc::clone(&dispatch),
-        ))
+        Some(cached_routing(state, &dispatch))
     };
     if let Some(active) = &routing {
         install(&routing_slot, Arc::downgrade(active));
     }
     (dispatch, routing)
+}
+
+// the router over the response cache step that every routed call looks up first
+fn cached_routing(
+    state: &Arc<ServerState>,
+    dispatch: &Arc<dyn MessagesDispatch>,
+) -> Arc<dyn MessagesRouting> {
+    let cache = MessagesCache {
+        slot: Arc::new(OnceCell::new()),
+        server: Arc::clone(state),
+    };
+    let executor = Arc::clone(&state.executor);
+    let shared = Arc::clone(dispatch);
+    standalone_routing("anthropic_messages", executor, shared, Some(cache))
 }
 
 type DispatchSlot = Arc<Mutex<Option<Weak<dyn MessagesDispatch>>>>;
