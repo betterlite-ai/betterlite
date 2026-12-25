@@ -12,6 +12,7 @@ use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteErr
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
@@ -23,6 +24,8 @@ use super::{CachedOutcome, answered};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::step::FormedCall;
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::routed::{pre_called, settled};
 use crate::messages_call::stream_cache::{UnloggedReplay, wraps, writer};
 use crate::state::ServerState;
 
@@ -31,7 +34,7 @@ const HIDDEN_PARAMS: &str = "_hidden_params";
 // the provider stream B980's writer reads chunks from, shared so its own facts stay readable beside the writer
 type SharedProvider = Arc<Mutex<Box<dyn GenericStream>>>;
 
-// B312's anthropic_messages entry with B125's cache step around each deployment's call, where litellm.anthropic_messages sits under the client decorator
+// B312's anthropic_messages entry with the client decorator around each deployment's call: the SDK deployment hooks and B125's cache step
 pub(crate) struct CachedMessagesEntry {
     entry: Arc<dyn MessagesEntry>,
     slot: CacheStepSlot,
@@ -58,11 +61,18 @@ impl MessagesEntry for CachedMessagesEntry {
         &self,
         mut call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
+        // one read of the SDK callback list per request, so a fallback hop runs the hooks the first attempt ran
+        let hooks = match self.state.upgrade() {
+            Some(state) => SdkHooks::snapshot(&state.sdk_callbacks, &state.shared.proxy_logging)
+                .map_err(|error| GenericError::from(plain_error(&error.to_string())))?,
+            None => SdkHooks::default(),
+        };
         // every attempt and fallback hop of the chain calls this executor, so each deployment's kwargs are looked up
         call.executor = Arc::new(CachedMessagesCall {
             executor: call.executor,
             slot: Arc::clone(&self.slot),
             state: Weak::clone(&self.state),
+            hooks: Arc::new(hooks),
         });
         self.entry.with_streaming_fallbacks(call).await
     }
@@ -73,13 +83,16 @@ struct CachedMessagesCall {
     executor: Arc<dyn GenericCallExecutor>,
     slot: CacheStepSlot,
     state: Weak<ServerState>,
+    hooks: Arc<SdkHooks>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for CachedMessagesCall {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let attempt = self.begin(&request.args).await;
-        answered(attempt, self.executor.call(request)).await
+        // the pre-call hooks run before the lookup, so the key is built from the kwargs they leave
+        let sent = pre_called(&self.hooks, request).await?;
+        let attempt = self.begin(&sent.args).await;
+        answered(attempt, settled(&self.hooks, self.executor.as_ref(), sent)).await
     }
 }
 

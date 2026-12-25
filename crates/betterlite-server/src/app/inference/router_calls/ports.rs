@@ -25,7 +25,6 @@ use betterlite_sdk::router_single_calls::ports::{BlockingFallbacks, PreCallCheck
 
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::RouterPortError;
-use crate::app::inference::sdk_hooks::routed::HookedMessagesCall;
 use crate::messages_call::cached::routed::CachedMessagesEntry;
 use crate::routes::anthropic_messages::gateway::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
@@ -108,13 +107,9 @@ fn messages_ports(
         weighted_failover: sections.weighted_failover,
     };
     Ok(MessagesPorts {
-        messages: Arc::new(HookedMessagesCall {
-            inner: Arc::new(MessagesCallAdapter {
-                source: Arc::clone(source),
-                dispatcher: Arc::new(dispatcher),
-            }),
-            callbacks: state.sdk_callbacks.clone(),
-            logging: Arc::clone(&state.shared.proxy_logging),
+        messages: Arc::new(MessagesCallAdapter {
+            source: Arc::clone(source),
+            dispatcher: Arc::new(dispatcher),
         }),
         entry: CachedMessagesEntry::new(
             state,

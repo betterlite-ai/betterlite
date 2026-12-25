@@ -9,11 +9,13 @@ use betterlite_context::agentic_callback::{
 };
 use betterlite_context::agentic_loop_plan::JsonMap;
 
-use super::{Script, install, upstream};
+use super::{MESSAGE, Script, install, upstream};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 use crate::state::sdk_callbacks::list::SdkCallbackEntry;
 
 const MODEL: &str = "openai/gpt-4o";
+
+const BRIDGED: &str = "anthropic/claude-3-haiku-20240307";
 
 const ASKED: &str = r#"{"model":"routed","input":"hello","tools":[{"type":"function","name":"original","parameters":{"type":"object"}}]}"#;
 
@@ -114,6 +116,23 @@ async fn responses_success_hook_replaces_the_answer() {
     let exchange = exchanged(app, posted("/v1/responses", ASKED), provider).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(exchange.body.contains("hooked"), "{}", exchange.body);
+    drain_tasks(&state).await;
+}
+
+// the gateway's chat bridge answers a complete anthropic reply as a Responses body, so the success hooks run on it
+#[tokio::test]
+async fn responses_success_hook_replaces_a_bridged_answer() {
+    let provider = upstream("200 OK", MESSAGE);
+    let (app, state, _logging) = hooked_app(BRIDGED, provider.address, "").await;
+    install(&state, Script::Replace);
+    let exchange = exchanged(app, posted("/v1/responses", ASKED), provider).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    assert!(exchange.body.contains("hooked"), "{}", exchange.body);
+    assert!(
+        exchange.sent.contains("claude-3-haiku-20240307"),
+        "{}",
+        exchange.sent
+    );
     drain_tasks(&state).await;
 }
 

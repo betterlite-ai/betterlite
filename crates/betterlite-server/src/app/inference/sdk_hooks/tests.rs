@@ -63,10 +63,11 @@ enum Script {
     Listen,
 }
 
-// one scripted behaviour per hook, with a count of the failure calls it saw
+// one scripted behaviour per hook, with a count of the failure and success calls it saw
 struct Scripted {
     script: Script,
     failures: AtomicUsize,
+    successes: AtomicUsize,
 }
 
 impl CallbackLogger for Scripted {
@@ -105,6 +106,7 @@ impl DeploymentHook for Scripted {
         _response: &Json,
         call_type: Option<CallType>,
     ) -> Result<Option<Json>, HookError> {
+        self.successes.fetch_add(1, Ordering::SeqCst);
         let answer = if matches!(call_type, Some(CallType::Aresponses)) {
             RESPONSES_HOOKED
         } else {
@@ -214,6 +216,7 @@ fn install(state: &ServerState, script: Script) -> Arc<Scripted> {
     let hook = Arc::new(Scripted {
         script,
         failures: AtomicUsize::new(0),
+        successes: AtomicUsize::new(0),
     });
     let deployment: Arc<dyn DeploymentHook> = Arc::<Scripted>::clone(&hook);
     let scripted = SdkCallbackEntry {

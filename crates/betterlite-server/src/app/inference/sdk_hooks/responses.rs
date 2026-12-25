@@ -100,7 +100,7 @@ async fn answered(
                 success_deployment_hook(&hooks.deployment, request, &response, CALL_TYPE).await?;
             Ok(Created::Raw(to_raw_value(&hooked)?))
         }
-        // a stream returns before the wrapper's success hook, and a bridged chat answer becomes a Responses body only in the route's answer
+        // a stream returns before the wrapper's success hook; the gateway's chat bridge answers a complete reply as Responses (chat.rs bridge_answer), so Chat never comes here
         kept @ (Created::Live(_) | Created::Synthetic(_) | Created::Chat(_)) => Ok(kept),
     }
 }

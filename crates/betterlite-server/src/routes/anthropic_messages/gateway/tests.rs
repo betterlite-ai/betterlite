@@ -442,11 +442,7 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
     let data = object(&format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_key":"sk-upstream"{tools}}}"#
     ));
-    let hooks = SdkHooks {
-        deployment: Vec::new(),
-        pre_request: Vec::new(),
-        search: Vec::new(),
-    };
+    let hooks = SdkHooks::default();
     let message = entry_of(error_of(
         service::dispatch_with(&dispatch.parts, &[], &hooks, &ExpandingMcp, data).await,
     ));

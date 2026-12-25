@@ -38,14 +38,16 @@ pub(super) async fn call(
         exit,
         hooks,
     } = planned;
-    let (create, request) = deployment_hooked(&provider, &prepared.data, projected_call).await?;
+    let (create, request, hooked_data) =
+        deployment_hooked(&provider, &prepared.data, projected_call).await?;
     let streaming = create.stream == Some(true);
     let deferring = Mutex::new(prepared.logging);
     exit.defer_for_guardrails(&deferring, streaming).await;
     let lookup = Lookup {
         step,
         deployment: &provider.deployment,
-        data: &prepared.data,
+        // the wrapper keys its lookup on the kwargs the pre-call hooks left
+        data: hooked_data.as_ref().unwrap_or(&prepared.data),
         streaming,
     };
     let (looked, logging) = cached::look_up(lookup, deferring).await?;
@@ -69,12 +71,12 @@ pub(super) async fn call(
     Ok((created, called))
 }
 
-// litellm.aresponses' wrapper before the send: the hooks see the request with the deployment merged, and the call sends what they leave
+// litellm.aresponses' wrapper before the lookup and the send: the hooks see the request with the deployment merged, the call sends what they leave, and the lookup keys on it once they ran
 async fn deployment_hooked(
     provider: &Provider,
     data: &Object,
     create: ResponsesCreateCall,
-) -> Result<(ResponsesCreateCall, RequestMap), Box<Response>> {
+) -> Result<(ResponsesCreateCall, RequestMap, Option<Object>), Box<Response>> {
     let unreadable = |error: ResponseRewriteError| Box::new(internal(&error.to_string()));
     let mut request: RequestMap = transcode(data).map_err(unreadable)?;
     let deployment = &provider.deployment;
@@ -88,7 +90,7 @@ async fn deployment_hooked(
     );
     // with no hooks the call stays the one the route projected, so an empty list sends the request unchanged
     if provider.sdk.deployment.is_empty() {
-        return Ok((create, request));
+        return Ok((create, request, None));
     }
     let hooked = pre_call_deployment_hook(&provider.sdk.deployment, &request, CALL_TYPE)
         .await
@@ -98,7 +100,7 @@ async fn deployment_hooked(
         })?;
     let fields = transcode(&hooked).map_err(unreadable)?;
     let call = projected(&fields)?;
-    Ok((placed(call, deployment), hooked))
+    Ok((placed(call, deployment), hooked, Some(fields)))
 }
 
 // a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
