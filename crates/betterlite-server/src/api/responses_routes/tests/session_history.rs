@@ -84,7 +84,7 @@ struct ColdRequest;
 
 #[async_trait]
 impl CallbackLogger for ColdRequest {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "s3_v2"
     }
 
