@@ -865,7 +865,7 @@ fn decode_validate_request_requires_the_policies_object() {
 #[test]
 fn decode_validate_request_rejects_extra_and_malformed_bodies() {
     let extra = decode_validate_request(br#"{"policies":{},"extra":1}"#).unwrap_err();
-    assert!(extra.to_string().contains("unknown field `extra`"));
+    assert_eq!(extra.to_string(), "Extra inputs are not permitted");
     let malformed = decode_validate_request(b"{").unwrap_err();
     assert_eq!(malformed.to_string(), "JSON decode error");
     let trailing = decode_validate_request(br#"{"policies":{}} {}"#).unwrap_err();
@@ -879,15 +879,15 @@ fn decode_resolve_request_ignores_unknown_fields_and_keeps_nulls() {
     assert_eq!(request.model.as_deref(), Some("gpt-4"));
     assert_eq!(request.team_alias, None);
     let wrong = decode_resolve_request(br#"{"tags":[1]}"#).unwrap_err();
-    assert!(wrong.to_string().contains("invalid type"));
+    assert_eq!(wrong.to_string(), "Input should be a valid string");
 }
 
 #[test]
 fn decode_match_context_rejects_unknown_fields_and_wrong_types() {
     let unknown = decode_match_context(br#"{"extra":1}"#).unwrap_err();
-    assert!(unknown.to_string().contains("unknown field `extra`"));
+    assert_eq!(unknown.to_string(), "Extra inputs are not permitted");
     let tags = decode_match_context(br#"{"tags":"healthcare"}"#).unwrap_err();
-    assert!(tags.to_string().contains("invalid type"));
+    assert_eq!(tags.to_string(), "Input should be a valid list");
     let context = decode_match_context(br#"{"team_alias":"team-a","tags":["a","b"]}"#).unwrap();
     assert_eq!(context.team_alias.as_deref(), Some("team-a"));
     assert_eq!(context.tags, Some(texts(&["a", "b"])));
