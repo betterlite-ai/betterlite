@@ -2,7 +2,8 @@
 
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
-use crate::server::shared_state::{shared_for, shared_from_startup};
+use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};

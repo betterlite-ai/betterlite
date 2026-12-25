@@ -71,18 +71,21 @@ pub(crate) fn settings_ports(
 // the LiteLLM_Config writes over the lifespan's database, sealed with its cipher; without a database prisma_client is None
 fn config_database(startup: &StartupOutputs) -> Option<ConfigFieldDatabase> {
     let sync = &startup.config_sync;
-    startup.db.as_ref().map(|db| ConfigFieldDatabase {
-        rows: Arc::new(TableConfigFieldRows {
-            store: Arc::clone(db),
-        }),
-        store: Arc::new(OwnedConfigDatabase {
-            store: Arc::clone(db),
-            cipher: Arc::clone(&sync.cipher),
-            config_cache: Arc::clone(&sync.config_cache),
-            config_ttl_seconds: sync.config_ttl_seconds,
-            publisher: RedisParamChangePublisher {
-                cache: startup.redis.usage.clone(),
-            },
-        }),
-    })
+    startup
+        .routed_db
+        .as_ref()
+        .map(|stores| ConfigFieldDatabase {
+            rows: Arc::new(TableConfigFieldRows {
+                stores: stores.clone(),
+            }),
+            store: Arc::new(OwnedConfigDatabase {
+                store: Arc::clone(&stores.writer),
+                cipher: Arc::clone(&sync.cipher),
+                config_cache: Arc::clone(&sync.config_cache),
+                config_ttl_seconds: sync.config_ttl_seconds,
+                publisher: RedisParamChangePublisher {
+                    cache: startup.redis.usage.clone(),
+                },
+            }),
+        })
 }

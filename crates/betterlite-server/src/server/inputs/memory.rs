@@ -103,8 +103,7 @@ struct ClientServices {
 impl StartupOutputs {
     // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
     pub fn in_memory() -> Result<Self, InMemoryError> {
-        let values = memory_values()?;
-        Ok(Self {
+        memory_values().map(|values| Self {
             db: None,
             routed_db: None,
             redis: values.redis,

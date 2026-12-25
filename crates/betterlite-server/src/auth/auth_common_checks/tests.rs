@@ -384,10 +384,10 @@ fn common_settings(state: &Arc<ServerState>, context: &AuthContext) -> CommonSet
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(Arc::clone(state));
-    let Ok(StageInput::AuthCommonChecks(stage)) = stage_input(&request, Some(context), None) else {
+    let Ok(StageInput::AuthCommonChecks(input)) = stage_input(&request, Some(context), None) else {
         panic!("the B732 constructor builds the stage input");
     };
-    stage.settings
+    input.settings
 }
 
 // common_checks reads the module attribute per request, so a stored flag decides the next unpriced model

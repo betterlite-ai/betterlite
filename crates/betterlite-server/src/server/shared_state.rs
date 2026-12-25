@@ -10,6 +10,8 @@ use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+#[cfg(any(test, feature = "testing"))]
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
@@ -20,14 +22,20 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
+#[cfg(any(test, feature = "testing"))]
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use betterlite_vertex::gemini_response::logging::transform;
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
+#[cfg(any(test, feature = "testing"))]
+use crate::admission_control::in_flight::InFlightRequests;
 use crate::budget_services::BudgetServices;
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::{ProductionBudget, build};
+#[cfg(any(test, feature = "testing"))]
+use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
@@ -42,9 +50,8 @@ use crate::state::shared::general_settings::{SettingsPorts, settings_ports};
 #[cfg(any(test, feature = "testing"))]
 mod in_memory;
 #[cfg(any(test, feature = "testing"))]
-pub use in_memory::shared_from_process;
-#[cfg(any(test, feature = "testing"))]
-pub(crate) use in_memory::{shared, shared_for};
+pub(crate) use in_memory::shared;
+pub(crate) mod tests;
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -237,6 +244,37 @@ pub(crate) async fn shared_from_startup(
         startup,
         tasks: tasks.clone(),
         reservations_enabled,
+        audit_events: config.sections.audit_events.clone(),
+        block_unpriced: config.sections.auth_common_checks.block_unpriced,
+    };
+    let derived = derive(&values)?;
+    Ok(Arc::new(assemble(values, derived)))
+}
+
+// the process environment and the config's drain timeout, over in-memory lifespan values
+#[cfg(any(test, feature = "testing"))]
+pub fn shared_from_process(
+    config: &Config,
+    executor: &ChatExecutor,
+    python_hooks: Arc<PythonHooks>,
+) -> Result<Arc<Shared>, SharedStateError> {
+    let mut startup = StartupOutputs::in_memory()
+        .map_err(|source| SharedStateError::InMemory(Box::new(source)))?;
+    startup.python_hooks = python_hooks;
+    let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&startup.in_flight);
+    let drain = config.sections.health_readiness.graceful_shutdown_timeout;
+    startup.shutdown = Arc::new(ShutdownState::new(counter, drain));
+    let values = SharedValues {
+        catalog: Arc::clone(&executor.bundled_catalog),
+        client: executor.client.clone(),
+        environment: process_environment(),
+        stream_assembler: Arc::new(LoggedStreamAssembler {
+            chat: ChatStreamAssembler,
+            gemini: transform,
+        }),
+        startup,
+        tasks: TaskTracker::new(),
+        reservations_enabled: false,
         audit_events: config.sections.audit_events.clone(),
         block_unpriced: config.sections.auth_common_checks.block_unpriced,
     };
