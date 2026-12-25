@@ -26,8 +26,11 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_mcp::request_headers::client_headers::MCP_AUTH_HEADER;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use betterlite_sdk::mcp_loop::responses_ports::{ResponsesMcpPorts, TOOL_TIMEOUT};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset, Utc};
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::bridge::Bridge;
@@ -72,8 +75,13 @@ pub(crate) async fn run(
     let interception = interception(state, &gateway);
     let subscription = &state.subscription;
     let copilot_native = subscription.copilot_responses_supported(&call.model).await;
+    // LiteLLM's SDK reads the session environment with no secret manager
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(state.environment.clone())),
+    };
     let configs = ResponsesConfigs {
-        environment: &state.environment,
+        secrets: &secrets,
         subscription,
         copilot_native,
         normalize: |data| {
@@ -88,8 +96,7 @@ pub(crate) async fn run(
     };
     let deps = create_deps(state, &gateway, &configs, &interception, &bridge);
     let mut logging = state.logging(&call.model, "aresponses", call.stream)?;
-    let sink = SilentSink;
-    let env = environment(state, &sink, logging.start_time);
+    let env = environment(state, &SilentSink, logging.start_time);
     let mut log = LogContext {
         state: &mut logging,
         env: &env,

@@ -35,6 +35,7 @@ use crate::server::chat_setup::chat_executor;
 
 struct Fixture {
     environment: BTreeMap<String, String>,
+    secrets: LiveSecrets,
     executor: ChatExecutor,
     subscription: SubscriptionRuntime,
     regional: RegionalKeys,
@@ -52,6 +53,10 @@ fn fixture() -> Fixture {
     let subscription = SubscriptionRuntime::new(&config, &executor.client);
     Fixture {
         environment,
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         executor,
         subscription,
         regional: RegionalKeys::default(),
@@ -61,7 +66,7 @@ fn fixture() -> Fixture {
 fn route_configs(fixture: &Fixture) -> RouteConfigs<'_> {
     RouteConfigs {
         core: ResponsesConfigs {
-            environment: &fixture.environment,
+            secrets: &fixture.secrets,
             subscription: &fixture.subscription,
             copilot_native: false,
             normalize: |data| Ok(data),
@@ -69,10 +74,7 @@ fn route_configs(fixture: &Fixture) -> RouteConfigs<'_> {
         environment: &fixture.environment,
         client: fixture.executor.client.clone(),
         secrets: SecretLookup::environment_only(),
-        live_secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        live_secrets: fixture.secrets.clone(),
         regional: &fixture.regional,
     }
 }

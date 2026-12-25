@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::non_default_params::Params;
@@ -13,6 +13,9 @@ use betterlite_models::decisions::Json as CallJson;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_openai::sail_common::error::SailError;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{map_sail_params, sail_extra_body, without_service_tier};
 use crate::api::responses_create::deps::{ConfigRequest, CreateConfigFactory as _};
@@ -41,12 +44,11 @@ fn object(text: &str) -> Object {
     serde_json::from_str(text).unwrap()
 }
 
-#[derive(Default)]
-struct SailEnvironment(BTreeMap<String, String>);
-
-impl EnvironmentLookup for SailEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0.get(name).cloned()
+// Sail reads no environment name, so its binding gets the empty environment-only reader
+fn sail_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     }
 }
 
@@ -62,11 +64,11 @@ fn sail_runtime() -> SubscriptionRuntime {
 }
 
 fn sail_binding<'env>(
-    environment: &'env SailEnvironment,
+    secrets: &'env LiveSecrets,
     runtime: &'env SubscriptionRuntime,
 ) -> ResponsesProviderConfig<'env> {
     ResponsesConfigs {
-        environment,
+        secrets,
         subscription: runtime,
         copilot_native: false,
         normalize: Ok,
@@ -237,9 +239,9 @@ fn the_unsupported_param_names_the_sail_variant() {
 
 #[test]
 fn the_sail_responses_binding_maps_and_strips_its_window() {
-    let environment = SailEnvironment::default();
+    let secrets = sail_secrets();
     let runtime = sail_runtime();
-    let binding = sail_binding(&environment, &runtime);
+    let binding = sail_binding(&secrets, &runtime);
     let mapped = binding
         .map_params(&params(r#"{"service_tier":"flex"}"#), "sail-model", false)
         .unwrap();
@@ -264,9 +266,9 @@ fn the_sail_responses_binding_maps_and_strips_its_window() {
 
 #[test]
 fn the_sail_responses_binding_merges_its_extra_body() {
-    let environment = SailEnvironment::default();
+    let secrets = sail_secrets();
     let runtime = sail_runtime();
-    let binding = sail_binding(&environment, &runtime);
+    let binding = sail_binding(&secrets, &runtime);
     let merged = binding
         .transform_extra_body(&ExtraBodyRequest {
             extra_body: &object(r#"{"custom":"x","metadata":{"a":1,"trace":"extra"}}"#),

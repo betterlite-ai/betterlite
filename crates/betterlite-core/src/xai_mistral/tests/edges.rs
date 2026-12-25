@@ -216,8 +216,9 @@ async fn openai_responses_keep_the_openai_key_and_base() {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     let runtime = SubscriptionRuntime::new(&config, &client);
+    let secrets = environment_secrets(env);
     let lookup = ResponsesConfigs {
-        environment: &env,
+        secrets: &secrets,
         subscription: &runtime,
         copilot_native: false,
         normalize: Ok,
