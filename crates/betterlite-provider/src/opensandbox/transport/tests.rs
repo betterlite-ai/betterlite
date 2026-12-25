@@ -1,17 +1,20 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_provider::opensandbox::helpers::{
-    OpenSandboxError, RequestTimeout, SandboxHttp as _, SandboxRequest,
-};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::RequestBody;
 use http::{HeaderMap, Method};
 use url::Url;
 
 use super::ProxiedOpenSandboxHttp;
-use crate::completion::setup::outbound_client;
-use betterlite_http::proxy::outbound::RequestBody;
+use crate::opensandbox::helpers::{
+    OpenSandboxError, RequestTimeout, SandboxHttp as _, SandboxRequest,
+};
 
 fn request(url: &str, body: &[u8], timeout: Option<RequestTimeout>) -> SandboxRequest {
     SandboxRequest {
@@ -25,7 +28,10 @@ fn request(url: &str, body: &[u8], timeout: Option<RequestTimeout>) -> SandboxRe
 
 fn http() -> ProxiedOpenSandboxHttp {
     ProxiedOpenSandboxHttp {
-        client: outbound_client(&BTreeMap::new()).unwrap(),
+        client: ProxiedClient::outbound(&Arc::new(
+            ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap(),
+        ))
+        .unwrap(),
     }
 }
 

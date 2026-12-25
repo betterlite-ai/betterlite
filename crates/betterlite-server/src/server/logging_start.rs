@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
+use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
 use betterlite_logging::cold_storage_locator::CatalogColdStorage;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
@@ -17,7 +18,6 @@ use betterlite_logging::payload::builder::PayloadBuilderConfig;
 use betterlite_logging::payload::deps::{
     AbsentAutorouterAudit, AbsentModelCostInformation, AbsentRequestAccessGroups,
     AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
-    unconverted_responses_usage,
 };
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
@@ -145,7 +145,8 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
             Arc::clone(&state.callback_loggers.catalog),
         ))),
         clock: Arc::new(SystemPayloadClock),
-        responses_converter: Arc::new(unconverted_responses_usage),
+        // without B906's conversion a usage with input_tokens and output_tokens fails the payload, so a native Responses reply never logs
+        responses_converter: Arc::new(logging_usage),
     }
 }
 
