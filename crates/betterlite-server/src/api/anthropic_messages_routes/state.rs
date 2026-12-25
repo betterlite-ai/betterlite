@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_anthropic::api::messages_errors::decode::WireDecodeLimits;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::types::Config;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
+use futures_util::stream::BoxStream;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
@@ -14,8 +17,9 @@ use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
 use crate::messages_call::MessagesCallParts;
 use crate::pre_call::step_port::PreCall;
 use crate::router_views::RouterViews;
-use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
-use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
+use crate::shared_stream::call::{SharedCall, StreamAbort};
+use crate::shared_stream::generator::DEFAULT_LIMITS;
+use crate::shared_stream::sse::Emitted;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Authentication {
@@ -72,10 +76,20 @@ impl MessagesSettings {
     }
 }
 
+// The shared generator a stream answer runs through; production builds one per stream, since its hooks read the callbacks when the stream starts
+#[async_trait]
+pub(crate) trait MessagesStreams: Send + Sync {
+    async fn serve(
+        &self,
+        call: SharedCall<UserAPIKeyAuth>,
+        client_model: Option<&str>,
+    ) -> BoxStream<'static, Result<Emitted, StreamAbort>>;
+}
+
 // The ports and settings the route state hands the pipeline, all of them replaceable in tests
 pub(crate) struct MessagesRouteParts {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
-    pub(crate) generator: SharedStreamGenerator<MessagesKey, StreamPassThroughHooks>,
+    pub(crate) streams: Arc<dyn MessagesStreams>,
     pub(crate) calls: MessagesCallParts,
     // LiteLLM's llm_router is None until the config or the database sync installs one, so each request asks this slot; None keeps the routing for every request
     pub(crate) router_slot: Option<Arc<RouterViews>>,
@@ -88,7 +102,7 @@ impl MessagesRouteServices {
         let shared_settings = Arc::new(settings);
         let pipeline = Arc::new(MessagesPipeline {
             pre_call: parts.pre_call,
-            generator: parts.generator,
+            streams: parts.streams,
             calls: parts.calls,
             router_slot: parts.router_slot,
             hooks: parts.hooks,

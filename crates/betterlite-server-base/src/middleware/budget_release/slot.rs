@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-// The release layer takes the reservation by locking the cell itself, so there is no one-line take wrapper.
-pub struct ReservationSlot<R>(pub(super) Arc<Mutex<Option<R>>>);
+// The release layer takes the reservation and a stream's cancel settlement reads it, each by locking the cell itself, so there is no one-line wrapper.
+pub struct ReservationSlot<R>(pub Arc<Mutex<Option<R>>>);
 
 impl<R> ReservationSlot<R> {
     pub fn set(&self, reservation: R) {

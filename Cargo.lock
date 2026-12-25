@@ -1838,6 +1838,7 @@ name = "betterlite-dashboard-browser"
 version = "0.1.0"
 dependencies = [
  "betterlite-postgres-fixture",
+ "chrono",
  "clap",
  "secrecy",
  "tempfile",
@@ -2764,6 +2765,7 @@ dependencies = [
  "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-redis-fixture",
  "betterlite-router",
  "betterlite-router-ports",
  "betterlite-sdk",
