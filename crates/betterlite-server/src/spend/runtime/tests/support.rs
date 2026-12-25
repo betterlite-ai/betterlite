@@ -7,6 +7,7 @@ use std::future::ready;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_db::daily_records::projection::CallTypeEndpoints;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
@@ -36,6 +37,7 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::spend::runtime::parts::SpendRuntimeParts;
@@ -103,7 +105,7 @@ pub(crate) fn pricing() -> Arc<dyn SpendPricingSource> {
     })
 }
 
-pub(super) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimeParts {
+pub(crate) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimeParts {
     SpendRuntimeParts {
         spend_logs: None,
         redis: None,
@@ -117,6 +119,7 @@ pub(super) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimePa
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     }
 }
 

@@ -32,6 +32,7 @@ fn parts(
 ) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
