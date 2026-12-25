@@ -688,14 +688,8 @@ async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
         provider.execute(&client, &failed_prepared, &failed_entry),
         serve_once(failed_listener, &error_reply),
     );
-    let failed_upstream = error_result.expect("the upstream");
-    let Err(error) = provider.decode(&failed_prepared, failed_upstream) else {
-        panic!("the provider error");
-    };
-    assert!(
-        matches!(error, OperationError::Provider { .. }),
-        "{error:?}"
-    );
+    let failed = provider.decode(&failed_prepared, error_result.expect("the upstream"));
+    assert!(matches!(failed, Err(OperationError::Provider { .. })));
     assert!(captured.has("RAW RESPONSE"));
     assert!(captured.has("the model is overloaded"));
     let posts = captured.count("RAW RESPONSE");

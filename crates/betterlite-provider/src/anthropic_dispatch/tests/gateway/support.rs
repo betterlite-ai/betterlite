@@ -130,6 +130,7 @@ pub(super) fn deployment(
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: Some(runtime(client)),
         regional: None,
         self_hosted: None,

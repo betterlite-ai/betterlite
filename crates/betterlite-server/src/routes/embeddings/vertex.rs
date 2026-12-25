@@ -13,6 +13,7 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 use super::embedding_mocks_resolve;
 use super::provider_route::embed as provider_embed;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
@@ -23,6 +24,7 @@ struct EmbeddingCalls {
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
     subscription: Option<Arc<SubscriptionRuntime>>,
+    legacy: Option<Arc<LegacyProviders>>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
 }
 
@@ -58,6 +60,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     subscription: self.subscription.as_ref(),
                     azure: &self.azure,
                     logging: None,
+                    legacy: self.legacy.as_ref(),
                 },
             )
             .await
@@ -101,6 +104,7 @@ pub(super) fn calls(
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
         subscription: runtimes.subscription.cloned(),
+        legacy: runtimes.legacy.cloned(),
         vertex,
     })
 }

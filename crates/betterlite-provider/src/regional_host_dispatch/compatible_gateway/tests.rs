@@ -80,6 +80,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: Some(runtime(ModelCatalog::default())),
         self_hosted: None,

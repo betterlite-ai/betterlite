@@ -100,6 +100,7 @@ fn deployment(
         additional_drop_params: Vec::new(),
         global_drop_params: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: runtime.map(Arc::clone),
