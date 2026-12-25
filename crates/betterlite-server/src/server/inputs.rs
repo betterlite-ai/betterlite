@@ -7,6 +7,8 @@
 pub mod memory;
 #[cfg(any(test, feature = "testing"))]
 pub mod model_sync_offline;
+#[cfg(any(test, feature = "testing"))]
+pub mod offline;
 mod tests;
 
 use std::sync::{Arc, OnceLock, RwLock};
@@ -26,7 +28,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -49,7 +50,9 @@ use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use crate::state::shared::{SharedCli, SharedGuardrails, SharedModelSync, SharedRedis};
+use crate::state::shared::{
+    SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
+};
 
 impl Clone for SharedRedis {
     fn clone(&self) -> Self {
@@ -68,14 +71,14 @@ pub struct StartupOutputs {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub response_cache: Arc<ResponseCacheSlot>,
     pub cache_reinit: Arc<ResponseCacheReinit>,
     pub cache_settings: Arc<CacheSettingsManager>,
     pub cache_writes: Arc<CacheWriteTracker>,
-    pub secrets: Arc<SecretLookup>,
-    // start's secret lookup and the environment map the overlay writes, which Shared copies once
+    // start's secret lookup and the environment map the overlay writes, which Shared copies once; Shared.secrets is its lookup
     pub live_secrets: LiveSecrets,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
