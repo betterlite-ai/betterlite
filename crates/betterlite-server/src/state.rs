@@ -93,7 +93,7 @@ pub struct ServerState {
     pub executor: Arc<ChatExecutor>,
     pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
-    pub routing_budgets: routing_budgets::Slot,
+    pub routing_budgets: Arc<routing_budgets::Slot>,
     pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
@@ -188,7 +188,7 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
-            routing_budgets: routing_budgets::Slot::new(),
+            routing_budgets: Arc::new(routing_budgets::Slot::new()),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
                     tracing::warn!(%error, "the routing counter cache is unavailable");

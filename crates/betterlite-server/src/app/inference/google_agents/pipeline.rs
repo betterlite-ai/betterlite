@@ -63,6 +63,7 @@ pub(super) async fn failed(
         redactor: &state.executor.redactor,
         notices: &state.proxy_diagnostics.notices,
         timing: state.config.sections.detailed_timing,
+        logging: None,
     };
     let answer = handle_llm_api_exception(failure, call, &state.shared.proxy_logging).await;
     let include_call_id = state
