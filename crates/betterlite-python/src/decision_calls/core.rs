@@ -21,6 +21,7 @@ use betterlite_openai::decisions::transformation::provider_config::DecisionsProv
 use betterlite_provider::e2b::E2bSandbox;
 use betterlite_provider::e2b::transport::ProxiedSandboxHttp;
 use betterlite_provider::opensandbox::helpers::{MonotonicClock, OpenSandbox};
+use betterlite_provider::opensandbox::transport::ProxiedOpenSandboxHttp;
 use betterlite_provider::sandbox_dispatch::lifecycle::SandboxDispatch;
 use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -31,7 +32,6 @@ use self::decisions::{DecisionFormat, sync_decision};
 use self::sandbox::{register_tools, resolve_tool, sandbox_call};
 use super::convert::{CallWire, ConvertError, SessionWire, parse};
 use super::error::{SessionError, SessionFailure};
-use super::transport::ProxiedOpenSandboxHttp;
 use crate::completion::setup::{outbound_client, runtime_config};
 
 mod asynchronous;
