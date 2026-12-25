@@ -20,10 +20,11 @@ use betterlite_bedrock::openai_invoke::{
     urls::{UrlRequest, complete_url},
 };
 use betterlite_bedrock::signing::target::RegionInputs;
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 
 #[rustfmt::skip]
-pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, optional_params: &Params, ) -> Result<String, OperationError> {
+pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, optional_params: &Params, platform: &PlatformEnvironment, ) -> Result<String, OperationError> {
     let api_base = call.api_base.as_deref();
     let model = &call.model;
     let stream = call.stream.0;
@@ -34,7 +35,7 @@ pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions:
         runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
     };
     if matches!(call.tag, Tag::ClaudePlatform | Tag::Mantle) {
-        return special_url(call, runtime, regions, optional_params);
+        return special_url(call, runtime, regions, optional_params, platform);
     }
     if matches!(call.tag, Tag::OpenAi | Tag::RuntimeChatCompletions) {
         let surface = if call.tag == Tag::OpenAi {
@@ -53,7 +54,7 @@ pub(super) fn destination( call: &Completion, runtime: &BedrockRuntime, regions:
 }
 
 #[rustfmt::skip]
-fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, options: &Params, ) -> Result<String, OperationError> {
+fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInputs<'_>, options: &Params, platform: &PlatformEnvironment, ) -> Result<String, OperationError> {
     let api_base = call.api_base.as_deref();
     if call.tag == Tag::ClaudePlatform {
         let request = UrlInputs {
@@ -63,7 +64,7 @@ fn special_url( call: &Completion, runtime: &BedrockRuntime, regions: RegionInpu
         };
         let mut endpoints = runtime.endpoints.clone();
         endpoints.aws_region_name = regions.environment_region_name.map(str::to_owned);
-        return endpoint::complete_url(&request, &runtime.platform.environment, &endpoints)
+        return endpoint::complete_url(&request, platform, &endpoints)
             .map_err(|error| {
                 if let PlatformInputError::Signing(source) = error {
                     return signing(source);

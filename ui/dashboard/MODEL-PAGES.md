@@ -43,7 +43,7 @@ Run them with:
 
 `tools/dashboard/browser/model-pages/provider.ts` listens on the port the support module gives every gateway as `OPENAI_API_BASE`. It answers `/v1/chat/completions` plain or as a stream of two chunks, and `/v1/responses` plain or as the created, delta and completed events, with fixed bodies. Each spec starts it before its first test and closes it after the last. The configured models carry no `api_base`, and the forms point their models at the same port, so no call leaves the test machine. The walk sends no embeddings or image request; those, realtime, audio and image edits stay with their HTTP cases in `tools/oracle/cases/ui/playground`.
 
-The support module sets `LITELLM_LOCAL_MODEL_COST_MAP=True` for every gateway, so the price reload reads the packaged cost map and never fetches `LITELLM_MODEL_COST_MAP_URL`. Nothing reaches GitHub, and the test needs no cost map server of its own.
+The support module sets `LITELLM_LOCAL_MODEL_COST_MAP=True` for every gateway. With that flag the reload adopts the bundled cost map and never fetches `LITELLM_MODEL_COST_MAP_URL`, in betterlite (`crates/betterlite-models/src/reload.rs`) as in [LiteLLM](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L380-L386). Nothing reaches GitHub, and the test needs no cost map server of its own.
 
 ## Fixture
 

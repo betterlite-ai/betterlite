@@ -8,6 +8,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rust_decimal::Decimal;
 use tokio::runtime::Handle;
 
+use super::logger::register_budget_logger;
 use super::{config_ids, fill, period_inputs, read_windows};
 use crate::routing::budget_windows::PeriodParser;
 use crate::routing::routing_value_store::wall_clock;
@@ -32,6 +33,13 @@ pub(crate) fn install_applied(
             return;
         };
         fill(&server, &tracker, windows, wall_clock()).await;
+        // the new limiter joins the live litellm.callbacks so its success hook counts spend; the registry keeps one entry when two lists race
+        let mut registry = server
+            .shared
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        register_budget_logger(&server, &mut registry);
     };
     let _install = tasks.spawn_on(install, runtime);
 }

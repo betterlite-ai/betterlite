@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-mod gateway;
+pub(crate) mod gateway;
+mod live_keys;
 mod logging;
 mod send;
 
