@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -6,7 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_http::health_probe::HealthTransport;
-use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::collector::server::SpendEventHandler;
 use rand::rngs::StdRng;
@@ -21,7 +21,7 @@ use crate::background_jobs::adapters::spend_flush::{RuntimeSpendPass, SpendBuffe
 use crate::background_jobs::adapters::spend_logs::RuntimeSpendLogs;
 use crate::collector::{PendingHandler, environment_log_level};
 use crate::diagnostic_commands::ProcessLauncher;
-use crate::lifespan::ports::{ComponentServe, ProxyServe, ShutdownSteps, StartupSteps};
+use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::production::shutdown::ProductionShutdown;
 use crate::startup_checks::database_tokens::EnvironmentTokens;
@@ -202,23 +202,47 @@ fn spend_shutdown(slot: &SpendRuntimeSlot) -> ProductionShutdown {
     )
 }
 
-// a gateway or backend main: its --config, --host and --port through the proxy CLI and the same lifespan
+// a component main's own flags, and the keep-alive it resolved itself, which the proxy CLI then never reads from KEEPALIVE_TIMEOUT
+pub struct ComponentArgs<'args> {
+    pub config: &'args Path,
+    pub host: &'args str,
+    pub port: u16,
+    pub keepalive_timeout: Option<i64>,
+}
+
+// a gateway or backend main: its flags through the proxy CLI and the same lifespan, over the parts and environment the main built
 #[cfg_attr(test, mutants::skip)]
 #[must_use]
-pub fn run_component(config: &Path, host: &str, port: u16, routes: ComponentRoutes) -> ExitCode {
-    let parts = production_parts(Arc::new(ComponentServe { routes }));
-    let mut environment = process_environment();
-    let Some(path) = config.to_str() else {
+pub fn run_component(
+    parts: &CliParts,
+    mut environment: BTreeMap<String, String>,
+    component: &ComponentArgs<'_>,
+) -> ExitCode {
+    let Some(path) = component.config.to_str() else {
         tracing::error!("the config path is not valid UTF-8");
         return ExitCode::FAILURE;
     };
-    let port_text = port.to_string();
-    let args = ["--config", path, "--host", host, "--port", &port_text].map(str::to_owned);
+    let port_text = component.port.to_string();
+    let mut args = Vec::from(
+        [
+            "--config",
+            path,
+            "--host",
+            component.host,
+            "--port",
+            &port_text,
+        ]
+        .map(str::to_owned),
+    );
+    // the joined spelling keeps a negative value from reading as a flag
+    if let Some(seconds) = component.keepalive_timeout {
+        args.push(format!("--keepalive_timeout={seconds}"));
+    }
     let cli_io = CliIo::new(Box::new(io::stdout()), Box::new(io::stderr()));
     let served = Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map(|runtime| runtime.block_on(run_cli(&args, &mut environment, &cli_io, &parts)));
+        .map(|runtime| runtime.block_on(run_cli(&args, &mut environment, &cli_io, parts)));
     // a startup failure exits 2, as the component binaries did before they ran the lifespan
     match served {
         Ok(code) if code == ExitCode::SUCCESS => code,

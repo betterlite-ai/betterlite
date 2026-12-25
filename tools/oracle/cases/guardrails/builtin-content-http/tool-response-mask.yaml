@@ -1,0 +1,67 @@
+# in post_call mode the provider's tool call arguments come back to the client with the MASK word masked inside nested values
+name: guardrails-builtin-content-http-tool-response-mask
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: post_call
+        blocked_words:
+          - {keyword: forbidden, action: MASK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-builtin-tool-response-mask
+  body:
+    model: chat
+    guardrails: [word-filter]
+    messages:
+      - {role: user, content: Find the project.}
+    tools:
+      - type: function
+        function:
+          name: lookup
+          description: Look up a project.
+          parameters:
+            type: object
+            properties:
+              query: {type: object}
+            required: [query]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-tool-response-mask}
+    body:
+      id: chatcmpl-builtin-tool-response-mask
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: null
+            refusal: null
+            annotations: []
+            tool_calls:
+              - id: call_lookup
+                type: function
+                function:
+                  name: lookup
+                  arguments: '{"query": {"name": "forbidden project", "tags": ["forbidden", "open"], "limit": 3}}'
+          logprobs: null
+          finish_reason: tool_calls
+      usage: {prompt_tokens: 40, completion_tokens: 20, total_tokens: 60}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

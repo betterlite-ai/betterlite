@@ -6,6 +6,7 @@ mod configured;
 mod entities;
 mod environment;
 mod live_catalog;
+mod live_secrets;
 mod outbound;
 mod production;
 mod replies;

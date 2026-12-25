@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod environment;
+
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
     ConfiguredCredentials, CredentialSource,
 };
@@ -9,6 +11,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
 use super::aliases::keeps;
+use super::environment::VertexEnvironment;
 use super::{Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select};
 use crate::vertex_embedding_dispatch::{Pinned, pin};
 
@@ -39,6 +42,7 @@ struct Case {
     optional_params: Extra,
     litellm_params: Extra,
     pinned: Pinned,
+    environment: VertexEnvironment,
     acompletion: bool,
 }
 
@@ -53,6 +57,7 @@ impl Case {
             optional_params: Extra::new(),
             litellm_params: Extra::new(),
             pinned: Pinned::default(),
+            environment: VertexEnvironment::default(),
             acompletion: false,
         }
     }
@@ -67,6 +72,7 @@ impl Case {
             optional_params: &self.optional_params,
             litellm_params: &self.litellm_params,
             pinned: Some(&self.pinned),
+            environment: &self.environment,
             acompletion: self.acompletion,
         }
     }
@@ -83,6 +89,7 @@ impl Case {
 fn resolved(options: &str) -> Resolution {
     let mut case = Case::new("gemini-1.5-pro");
     case.optional_params = params(options);
+    case.environment = answered();
     case.resolve(&configured())
 }
 
@@ -92,19 +99,27 @@ fn rejected(options: &str) -> String {
     case.reject(&VertexDispatchSettings::default()).to_string()
 }
 
-// the settings an entry falls back to before its handler supplies an endpoint default
+// the settings an entry falls back to before its handler supplies an endpoint default; the studio key and base are not the chat's
 fn configured() -> VertexDispatchSettings {
     VertexDispatchSettings {
         project: Some("settings-project".to_owned()),
         location: Some("settings-location".to_owned()),
-        credentials: Some(Box::new(credentials("settings-creds"))),
         generic_api_base: Some("https://settings.example".to_owned()),
-        vertex_api_base: Some("https://vertex-settings.example".to_owned()),
         gemini_api_base: Some("https://gemini-settings.example".to_owned()),
         generic_api_key: Some(SecretString::from("settings-key")),
-        environment_key: Some(SecretString::from("environment-key")),
-        palm_api_key: Some(SecretString::from("palm-key")),
+        environment_key: Some(SecretString::from("studio-key")),
         thinking: GeminiThinkingSettings::default(),
+    }
+}
+
+// the get_secret answers a call read, the last link of every chain
+fn answered() -> VertexEnvironment {
+    VertexEnvironment {
+        project: Some("environment-project".to_owned()),
+        location: Some("environment-location".to_owned()),
+        credentials: Some(credentials("environment-creds")),
+        api_key: Some(SecretString::from("environment-key")),
+        api_base: Some("https://environment.example".to_owned()),
     }
 }
 
@@ -164,17 +179,19 @@ fn a_falsy_alias_falls_through_to_the_second_name(#[case] source: &str) {
 }
 
 #[test]
-fn the_configured_values_are_the_last_fallback() {
-    let case = Case::new("gemini-1.5-pro");
+fn the_environment_answers_are_the_last_fallback() {
+    let mut case = Case::new("gemini-1.5-pro");
+    case.environment = answered();
     let resolution = case.resolve(&configured());
     assert_eq!(resolution.project.as_deref(), Some("settings-project"));
     assert_eq!(resolution.location.as_deref(), Some("settings-location"));
+    // the credential chain has no litellm tier, so VERTEXAI_CREDENTIALS follows the two options
     assert_eq!(
         resolution
             .credentials
             .as_ref()
             .and_then(ConfiguredCredentials::as_text),
-        Some("settings-creds")
+        Some("environment-creds")
     );
 }
 
@@ -259,87 +276,46 @@ fn the_settings_generic_base_follows_the_pin() {
     );
 }
 
-#[test]
-fn an_empty_configured_fallback_base_reads_as_unset() {
-    let settings = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: Some(String::new()),
-        gemini_api_base: Some(String::new()),
-        generic_api_key: None,
-        environment_key: None,
-        palm_api_key: None,
-        thinking: GeminiThinkingSettings::default(),
-    };
-    let case = Case::new("gemini-1.5-pro");
-    assert!(case.resolve(&settings).api_base.is_none());
-    let mut beta = Case::new("gemini-1.5-pro");
-    beta.entry = Entry::Beta;
-    assert!(beta.resolve(&settings).api_base.is_none());
-}
-
-#[test]
-fn normal_falls_back_to_the_vertex_base() {
-    let settings = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: Some("https://vertex-env.example".to_owned()),
-        gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        generic_api_key: None,
-        environment_key: None,
-        palm_api_key: None,
-        thinking: GeminiThinkingSettings::default(),
-    };
-    let case = Case::new("gemini-1.5-pro");
-    let resolution = case.resolve(&settings);
-    assert_eq!(
-        resolution.api_base.as_deref(),
-        Some("https://vertex-env.example")
+#[rstest]
+#[case::normal(Entry::Normal)]
+#[case::beta(Entry::Beta)]
+fn an_empty_environment_base_reads_as_unset(#[case] entry: Entry) {
+    let mut case = Case::new("gemini-1.5-pro");
+    case.entry = entry;
+    case.environment.api_base = Some(String::new());
+    assert!(
+        case.resolve(&VertexDispatchSettings::default())
+            .api_base
+            .is_none()
     );
 }
 
-#[test]
-fn beta_falls_back_to_the_gemini_base() {
+// VERTEXAI_API_BASE for the normal entry and GEMINI_API_BASE for the beta one, whichever the call read
+#[rstest]
+#[case::normal(Entry::Normal)]
+#[case::beta(Entry::Beta)]
+fn both_entries_fall_back_to_the_environment_base(#[case] entry: Entry) {
+    let mut case = Case::new("gemini-1.5-pro");
+    case.entry = entry;
+    case.environment = answered();
+    let resolution = case.resolve(&VertexDispatchSettings::default());
+    assert_eq!(
+        resolution.api_base.as_deref(),
+        Some("https://environment.example")
+    );
+}
+
+// the load-time GEMINI_API_BASE belongs to the studio media calls, so no chat entry reads it
+#[rstest]
+#[case::normal(Entry::Normal)]
+#[case::beta(Entry::Beta)]
+fn the_chat_never_reads_the_load_time_gemini_base(#[case] entry: Entry) {
     let settings = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
         generic_api_base: None,
-        vertex_api_base: Some("https://vertex-env.example".to_owned()),
-        gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        generic_api_key: None,
-        environment_key: None,
-        palm_api_key: None,
-        thinking: GeminiThinkingSettings::default(),
+        ..configured()
     };
     let mut case = Case::new("gemini-1.5-pro");
-    case.entry = Entry::Beta;
-    let resolution = case.resolve(&settings);
-    assert_eq!(
-        resolution.api_base.as_deref(),
-        Some("https://gemini-env.example")
-    );
-}
-
-#[test]
-fn normal_never_reads_the_gemini_base() {
-    let settings = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: None,
-        gemini_api_base: Some("https://gemini-env.example".to_owned()),
-        generic_api_key: None,
-        environment_key: None,
-        palm_api_key: None,
-        thinking: GeminiThinkingSettings::default(),
-    };
-    let case = Case::new("gemini-1.5-pro");
+    case.entry = entry;
     assert!(case.resolve(&settings).api_base.is_none());
 }
 
@@ -368,6 +344,7 @@ fn beta_reads_the_key_chain_in_order() {
     let mut with_explicit = Case::new("gemini-1.5-pro");
     with_explicit.entry = Entry::Beta;
     with_explicit.api_key = Some(SecretString::from("explicit-key"));
+    with_explicit.environment = answered();
     let explicit = with_explicit.resolve(&configured());
     assert_eq!(
         explicit.api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -376,6 +353,7 @@ fn beta_reads_the_key_chain_in_order() {
 
     let mut without_explicit = Case::new("gemini-1.5-pro");
     without_explicit.entry = Entry::Beta;
+    without_explicit.environment = answered();
     let chained = without_explicit.resolve(&configured());
     assert_eq!(
         chained.api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -383,44 +361,33 @@ fn beta_reads_the_key_chain_in_order() {
     );
 }
 
+// litellm.api_key is the last link, and the load-time studio key is never part of the chat's chain
 #[test]
-fn beta_falls_back_to_the_palm_and_then_the_module_key() {
-    let palm_only = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: None,
-        gemini_api_base: None,
-        generic_api_key: Some(SecretString::from("settings-key")),
-        environment_key: None,
-        palm_api_key: Some(SecretString::from("palm-key")),
-        thinking: GeminiThinkingSettings::default(),
-    };
+fn beta_falls_back_to_the_module_key_after_the_environment() {
     let mut case = Case::new("gemini-1.5-pro");
     case.entry = Entry::Beta;
     assert_eq!(
-        case.resolve(&palm_only)
+        case.resolve(&configured())
             .api_key
             .as_ref()
             .map(ExposeSecret::expose_secret),
-        Some("palm-key")
+        Some("settings-key")
     );
-
-    let module_only = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: None,
-        gemini_api_base: None,
-        generic_api_key: Some(SecretString::from("settings-key")),
-        environment_key: None,
-        palm_api_key: None,
-        thinking: GeminiThinkingSettings::default(),
+    let studio_only = VertexDispatchSettings {
+        generic_api_key: None,
+        ..configured()
     };
+    assert!(case.resolve(&studio_only).api_key.is_none());
+}
+
+#[test]
+fn beta_skips_an_empty_key_in_the_chain() {
+    let mut case = Case::new("gemini-1.5-pro");
+    case.entry = Entry::Beta;
+    case.api_key = Some(SecretString::from(""));
+    case.environment.api_key = Some(SecretString::from(""));
     assert_eq!(
-        case.resolve(&module_only)
+        case.resolve(&configured())
             .api_key
             .as_ref()
             .map(ExposeSecret::expose_secret),
@@ -429,35 +396,10 @@ fn beta_falls_back_to_the_palm_and_then_the_module_key() {
 }
 
 #[test]
-fn beta_skips_an_empty_key_in_the_chain() {
-    let settings = VertexDispatchSettings {
-        project: None,
-        location: None,
-        credentials: None,
-        generic_api_base: None,
-        vertex_api_base: None,
-        gemini_api_base: None,
-        generic_api_key: None,
-        environment_key: Some(SecretString::from("")),
-        palm_api_key: Some(SecretString::from("palm-key")),
-        thinking: GeminiThinkingSettings::default(),
-    };
-    let mut case = Case::new("gemini-1.5-pro");
-    case.entry = Entry::Beta;
-    case.api_key = Some(SecretString::from(""));
-    assert_eq!(
-        case.resolve(&settings)
-            .api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("palm-key")
-    );
-}
-
-#[test]
 fn normal_never_reads_a_key() {
     let mut case = Case::new("gemini-1.5-pro");
     case.api_key = Some(SecretString::from("explicit-key"));
+    case.environment = answered();
     assert!(case.resolve(&configured()).api_key.is_none());
 }
 
@@ -542,6 +484,7 @@ fn agent_engine_keeps_other_litellm_params() {
     let mut case = Case::new("agent_engine/project/location/id");
     case.route = Route::AgentEngine;
     case.litellm_params = params(r#"{"custom_llm_provider": "vertex_ai", "stream": true}"#);
+    case.environment = answered();
     let resolution = case.resolve(&configured());
     assert_eq!(
         resolution.litellm_params.get("custom_llm_provider"),
@@ -557,7 +500,7 @@ fn agent_engine_keeps_other_litellm_params() {
     );
     assert_eq!(
         resolution.litellm_params.get("vertex_credentials"),
-        Some(&text("settings-creds"))
+        Some(&text("environment-creds"))
     );
 }
 
@@ -713,13 +656,14 @@ fn an_empty_pinned_credential_reads_as_absent() {
             .credentials
             .is_none()
     );
+    case.environment = answered();
     let resolution = case.resolve(&configured());
     assert_eq!(
         resolution
             .credentials
             .as_ref()
             .and_then(ConfiguredCredentials::as_text),
-        Some("settings-creds")
+        Some("environment-creds")
     );
 }
 
@@ -731,7 +675,7 @@ fn an_empty_credential_option_falls_through() {
             .credentials
             .as_ref()
             .and_then(ConfiguredCredentials::as_text),
-        Some("settings-creds")
+        Some("environment-creds")
     );
 }
 

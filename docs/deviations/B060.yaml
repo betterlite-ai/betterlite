@@ -1,8 +1,5 @@
 task: B060
 deviations:
-  - what: A wildcard model name in model_list is listed as written; LiteLLM expands it into the provider's model list through get_complete_model_list.
-    why: The route injects no provider enumeration and no configured credentials, so ProviderModels.valid_models answers None; provider model lists are a live provider API this task does not own.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L265-L323
   - what: user_model is always None in both listings; LiteLLM passes the run_server --model value, which appears in the listing even when model_list is empty.
     why: betterlite's CLI has no --model flag, so the global has no source; the config's general_settings.user_model is not read either.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9184

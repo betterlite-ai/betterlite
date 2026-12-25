@@ -15,10 +15,12 @@ use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
 use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::types::Config;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -32,6 +34,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
+use super::cost::cost_injection;
 use super::release::ProxyReservationRelease;
 use super::shared_stream_generator;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
@@ -40,6 +43,8 @@ use crate::routes::tests::{router, state_for};
 use crate::shared_stream::ports::ReservationRelease as _;
 use crate::shared_stream::tail::ANTHROPIC_PING_CHUNK;
 use crate::spend::settlement::ports::ReservationSettlement;
+use crate::state::ServerState;
+use crate::stream_cleanup::cleanup::DisconnectCleanup;
 
 const MASTER_KEY: &str = "sk-ping-test";
 const MESSAGE_START: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ping\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-4-5-20251001\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n";
@@ -104,6 +109,16 @@ fn config(yaml: &str) -> Config {
     }
     .load(yaml)
     .unwrap()
+}
+
+// B8633's cleanup over a request that keeps no logging object, as the route builds it
+fn cleanup_for(state: &ServerState) -> Arc<DisconnectCleanup<UserAPIKeyAuth>> {
+    let logging = Arc::new(ChatRequestLogging {
+        logged: None,
+        tracker: state.shared.http.tracker.clone(),
+        now: SystemTime::now,
+    });
+    Arc::new(disconnect_cleanup(state, logging, ""))
 }
 
 fn open_reservation() -> ReservationHandle {
@@ -177,13 +192,7 @@ async fn the_generator_pings_at_the_configured_interval(
     #[case] expected: PingSetting,
 ) {
     let state = state_for(&config(yaml));
-    let logging = Arc::new(ChatRequestLogging {
-        logged: None,
-        tracker: state.shared.http.tracker.clone(),
-        now: SystemTime::now,
-    });
-    let cleanup = disconnect_cleanup(&state, logging, "");
-    let generator = shared_stream_generator(&state, Arc::new(cleanup), None, None).await;
+    let generator = shared_stream_generator(&state, cleanup_for(&state), None, None, None).await;
     assert_eq!(generator.anthropic_ping, Some(expected));
     let limits = generator.limits;
     assert_eq!(
@@ -194,6 +203,19 @@ async fn the_generator_pings_at_the_configured_interval(
         ),
         (0x0100_0000, 0x0010_0000, 0x0001_0000)
     );
+}
+
+#[rstest]
+#[case::off("", false)]
+#[case::on("litellm_settings:\n  include_cost_in_streaming_usage: true\n", true)]
+#[tokio::test]
+async fn stream_cost_is_injected_only_with_the_flag(#[case] yaml: &str, #[case] injects: bool) {
+    let state = state_for(&config(yaml));
+    let client = Arc::new(state.shared.client.clone());
+    let counter =
+        Arc::new(runtime_counter(&state.config, &client, &state.shared.bundled_catalog).unwrap());
+    let injection = cost_injection(&state, Some(&counter), false);
+    assert_eq!(injection.is_some(), injects);
 }
 
 // message_start, then a pause longer than the ping interval before the other events

@@ -1,0 +1,74 @@
+# The chat app's ConnectFlowSurface: a signed-in browser registers a gateway DCR client, starts an unscoped connect flow at /authorize/mcp-session, then reads GET /authorize/flow with its cookies and no bearer, once with the flow's handle and once with an unknown one.
+name: ui-chat-app-connect-flow-status
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-connect-flow
+    password_policy_check_breached_passwords: false
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: connect-flow-password
+upstream: []
+database:
+  seed:
+    users: [{user_id: default_user_id, user_email: admin@example.com}]
+    teams: [{team_id: litellm-dashboard}]
+steps:
+  # the token cookie this sets is the session _session_cookie_user_id reads on the later steps
+  - request:
+      method: POST
+      path: /v2/login
+      headers: {content-type: application/json}
+      body: {username: admin, password: connect-flow-password}
+    compare:
+      headers: [content-type]
+      headers_present: [set-cookie]
+      upstream_headers: []
+      ignore:
+        - {pointer: /token, why: The signed JWT carries a freshly generated database session key and expiry.}
+  # a root register with redirect_uris is the aggregate registration, so the client id is a sealed gateway DCR id
+  - request:
+      method: POST
+      path: /register
+      headers: {content-type: application/json}
+      body: {client_name: oracle-chat-app, redirect_uris: ["https://app.example.com/cb"]}
+    captures:
+      - {name: client, source: {body: {pointer: /client_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /client_id, why: Each proxy seals the registration with its own cipher and clock.}
+        - {pointer: /client_id_issued_at, why: Independent clocks.}
+  # the 303 goes to /ui/connect with the random handle and sets the sealed flow in the per-flow cookie
+  - request:
+      method: GET
+      path: "/authorize/mcp-session?client_id={{capture:client:query}}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=oracle-state&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&response_type=code"
+      headers: {}
+      body: null
+    captures:
+      - {name: flow, source: {location_query: {name: connect_flow}}}
+    compare:
+      headers: []
+      headers_present: [location, set-cookie]
+      upstream_headers: []
+      ignore: []
+  # an unscoped flow names no server, so state is unscoped and server_id, server_name and connected are null
+  - request:
+      method: GET
+      path: "/authorize/flow?flow={{capture:flow:query}}"
+      headers: {}
+      body: null
+    compare: &flow_read
+      headers: [content-type, cache-control, pragma]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # no mcp_connect_flow_ cookie carries this handle, so it is the 400 invalid_request "unknown or expired connect flow"
+  - request:
+      method: GET
+      path: /authorize/flow?flow=oracle-unknown-flow
+      headers: {}
+      body: null
+    compare: *flow_read
