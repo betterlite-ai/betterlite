@@ -72,12 +72,12 @@ async fn patch_group(
         Err(response) => return Ok(*response),
     };
     tracing::debug!(operations = request.operations.len(), "SCIM group PATCH");
-    let store = services
+    let stores = services
         .users
-        .store
-        .as_deref()
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let group = Box::pin(apply(&services, store, &id, &request)).await?;
+    let group = Box::pin(apply(&services, stores, &id, &request)).await?;
     let mut response = Json(group).into_response();
     set_scim_content_type(&mut response);
     Ok(response)
@@ -85,16 +85,17 @@ async fn patch_group(
 
 async fn apply(
     services: &Services,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     id: &str,
     request: &Patch,
 ) -> Result<Group, PatchError> {
+    let store = stores.writer.as_ref();
     let lookups = ScimLookups { store };
     let existing = lookups.check_team_exists(id).await?;
     let snapshot = team_member_user_ids(&existing).into_iter().collect();
     let base = existing.fields.base;
     let metadata = base.metadata.unwrap_or_default();
-    let changes = Changes::evaluate(services, store, request, &snapshot, metadata).await?;
+    let changes = Changes::evaluate(services, stores, request, &snapshot, metadata).await?;
     let renamed = changes
         .alias
         .as_ref()
