@@ -100,27 +100,40 @@ async fn embeddings_log_waits_for_the_post_call_hook_when_a_guardrail_defers_it(
     assert_eq!(seen.logged().len(), logged);
 }
 
+// a deferring guardrail whose hook raises drops the miss's log, while the hit logged before its hook ran
+#[rstest]
+#[case::unguarded_hook_ok(false, true, 2_usize)]
+#[case::guarded_hook_raises(true, false, 1_usize)]
 #[tokio::test]
-async fn embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit() {
+async fn embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit(
+    #[case] guarded: bool,
+    #[case] hook_ok: bool,
+    #[case] logs: usize,
+) {
     let answer = reply(
         "200 OK",
         &[("content-type", "application/json")],
         EMBEDDING_ANSWER,
     );
     let upstream = serve(answer, Duration::ZERO).unwrap();
-    let (app, state, _test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
+    let (app, state, test) = hooked_app(EMBEDDING_MODEL, upstream.address, "").await;
     open_local_cache(&state);
+    guard_post_call(&test.logging, guarded);
+    if !hook_ok {
+        test.hooks
+            .set_success(Err(ProxyHookError::Other(String::from("blocked"))));
+    }
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
     let first = exchanged(app.clone(), posted("/v1/embeddings", CACHED), upstream).await;
-    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.status.is_success(), hook_ok, "{}", first.body);
     state.shared.cache_writes.wait_idle().await;
     // the upstream answered once and is gone, so only the cache can answer the repeat
     let repeat = app.oneshot(posted("/v1/embeddings", CACHED)).await.unwrap();
-    assert_eq!(repeat.status(), StatusCode::OK);
+    assert_eq!(repeat.status().is_success(), hook_ok);
     drain_tasks(&state).await;
     let logged = seen.logged();
-    assert_eq!(logged.len(), 2);
+    assert_eq!(logged.len(), logs);
     let hits: Vec<_> = logged
         .iter()
         .filter(|event| event.cache_hit == Some(true))
