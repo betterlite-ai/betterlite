@@ -174,6 +174,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         aws_credentials: derived.aws_credentials,
         environment: values.environment,
         python_hooks: values.startup.python_hooks,
+        legacy_providers: values.startup.legacy_providers,
         stream_assembler: values.stream_assembler,
         prometheus_registry: values.startup.prometheus_registry,
         in_flight: values.startup.in_flight,
