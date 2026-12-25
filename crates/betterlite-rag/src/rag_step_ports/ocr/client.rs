@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use async_trait::async_trait;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_config::tls::TlsPolicy;
+use betterlite_config::tls::Verification;
 use betterlite_core::rag::ingestion::ocr::OcrOperation;
-use betterlite_http::proxy::pool::{ClientPool, PoolError};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_ocr::json::{Json, Object};
@@ -16,29 +19,26 @@ use betterlite_ocr::ocr_config::connection::OcrSourced;
 use betterlite_ocr::ocr_error::{OcrAuthError, OcrError, OcrSecretError};
 use betterlite_ocr::ocr_http::{OcrClient, SecretSource};
 use betterlite_ocr::ocr_settings::OcrSettings;
-use betterlite_rag::rag_step_ports::ocr::{NativeOcr, OcrCall};
 use betterlite_sigv4::credentials::Credentials;
 use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::SystemTime;
-// One client per call, built from the session's environment: the secrets LiteLLM would read from os.environ.
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn ocr_port(
-    pool: &ClientPool,
-    tls: &TlsPolicy,
-    proxy: &Arc<ProxyPolicy>,
+
+use super::{NativeOcr, OcrCall};
+
+// One client per call over the given transport, with the secrets LiteLLM would read from os.environ.
+#[must_use]
+pub fn ocr_port(
+    client: ProxiedClient,
+    verification: &Verification,
     environment: &BTreeMap<String, String>,
     aws: &AwsCredentialChain,
-) -> Result<Arc<dyn OcrOperation>, PoolError> {
-    let client = pool.client(tls, proxy)?;
+) -> Arc<dyn OcrOperation> {
     let template = OcrClient {
         provider_http: client.clone(),
         polling_http: client.clone(),
         document_http: client,
         document_fetcher: UserUrlFetcher {
-            validator: UrlValidator::new(SystemResolver, &[], &tls.verification),
+            validator: UrlValidator::new(SystemResolver, &[], verification),
             validation: true,
         },
         settings: OcrSettings::from_environment(environment),
@@ -60,16 +60,17 @@ pub(crate) fn ocr_port(
         aws: Arc::clone(&template.aws),
         vertex: Arc::clone(&template.vertex),
     };
-    Ok(Arc::new(OcrCall {
+    Arc::new(OcrCall {
         backend: NativeOcr { client: factory },
-    }))
+    })
 }
+
 // get_secret_str: the environment value, with an empty one counting as unset
 struct EnvironmentSecrets {
     environment: BTreeMap<String, String>,
 }
+
 impl SecretSource for EnvironmentSecrets {
-    #[cfg_attr(test, mutants::skip)]
     fn secret(&self, name: &str) -> Result<Option<SecretString>, OcrSecretError> {
         Ok(self
             .environment
@@ -78,11 +79,12 @@ impl SecretSource for EnvironmentSecrets {
             .map(|value| SecretString::from(value.clone())))
     }
 }
+
 // Entra ID needs azure-identity, which betterlite does not port, so a caller token is the only Azure credential.
 struct NoAzureToken;
+
 #[async_trait]
 impl AzureTokenSource for NoAzureToken {
-    #[cfg_attr(test, mutants::skip)]
     async fn token(
         &self,
         _request: &PreparedOcrRequest,
@@ -90,13 +92,14 @@ impl AzureTokenSource for NoAzureToken {
         Ok(None)
     }
 }
-// litellm-rust's SigV4Signer over the session's chain: Textract resolved the region and service before signing
+
+// litellm-rust's SigV4Signer over the chain: Textract resolved the region and service before signing
 struct ChainSigner {
     aws: AwsCredentialChain,
 }
+
 #[async_trait]
 impl AwsRequestSigner for ChainSigner {
-    #[cfg_attr(test, mutants::skip)]
     async fn sign(
         &self,
         request: &AwsSigningRequest<'_>,
@@ -132,8 +135,8 @@ impl AwsRequestSigner for ChainSigner {
         })
     }
 }
+
 // aws_auth_config: every aws_* text the caller passed, with the matching AWS_* name filled in by the chain
-#[cfg_attr(test, mutants::skip)]
 fn aws_settings(params: &Object) -> Result<AwsSettings, OcrError> {
     Ok(AwsSettings {
         access_key_id: text_param(params, "aws_access_key_id")?.map(SecretString::from),
@@ -152,7 +155,7 @@ fn aws_settings(params: &Object) -> Result<AwsSettings, OcrError> {
         bearer_token: None,
     })
 }
-#[cfg_attr(test, mutants::skip)]
+
 fn text_param(params: &Object, name: &str) -> Result<Option<String>, OcrError> {
     match params.get(name) {
         None | Some(Json::Null) => Ok(None),
@@ -162,8 +165,8 @@ fn text_param(params: &Object, name: &str) -> Result<Option<String>, OcrError> {
         }),
     }
 }
+
 // from_params: a host's own key pair signs as given, before any role or profile the environment names
-#[cfg_attr(test, mutants::skip)]
 fn host_supplied_credentials(settings: &AwsSettings) -> Option<Credentials> {
     Some(Credentials {
         access_key_id: text_credential(settings.access_key_id.as_ref())?,
@@ -171,8 +174,8 @@ fn host_supplied_credentials(settings: &AwsSettings) -> Option<Credentials> {
         session_token: text_credential(settings.session_token.as_ref()),
     })
 }
+
 // from_params trims every host-supplied value and reads an empty one as unset
-#[cfg_attr(test, mutants::skip)]
 fn text_credential(value: Option<&SecretString>) -> Option<SecretString> {
     let text = value?.expose_secret().trim();
     if text.is_empty() {
@@ -180,11 +183,12 @@ fn text_credential(value: Option<&SecretString>) -> Option<SecretString> {
     }
     Some(SecretString::from(text.to_owned()))
 }
+
 // A Vertex access token needs google-auth; without it the provider answers its own auth failure.
 struct NoVertexToken;
+
 #[async_trait]
 impl VertexTokenSource for NoVertexToken {
-    #[cfg_attr(test, mutants::skip)]
     async fn token(&self, _request: &PreparedOcrRequest) -> Result<VertexAccessToken, OcrError> {
         Err(OcrError::Unsupported("vertex access tokens"))
     }
