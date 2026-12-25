@@ -26,18 +26,13 @@ use betterlite_postgres_fixture::pinned_schema;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use secrecy::SecretString;
 use serde::Deserialize;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::{cached_call_write, master_view, other_key_view};
-use crate::routes::router;
-use crate::routes::tests::state_for;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::state::ServerState;
 
 const CHAT_ANSWER: &str = r#"{"id":"chat_next","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"6"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}"#;
@@ -142,13 +137,7 @@ async fn stored_turn(settings: &str, request_id: &str, request: &str, metadata: 
     );
     pool.get().await.unwrap().batch_execute(&row).await.unwrap();
     let loaded = config(&upstream, settings);
-    let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let (executor, mut memory) = executor_and_shared(&loaded);
     memory.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
     let state = ServerState::new(&loaded, Arc::new(executor), Arc::new(memory));
     Seeded {
