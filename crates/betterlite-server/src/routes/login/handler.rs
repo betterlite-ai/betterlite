@@ -101,7 +101,7 @@ async fn dispatch(state: &LoginState, parts: &Parts, route: Route, bytes: &[u8])
             .map(|cookie| cookie.value_trimmed().as_bytes()),
         network,
     };
-    respond(state, context, bytes)
+    Box::pin(respond(state, context, bytes))
         .await
         .unwrap_or_else(IntoResponse::into_response)
 }

@@ -17,6 +17,7 @@ use betterlite_core::openai_pricing::{
     CostedResponse,
 };
 use betterlite_core::routes::CallType;
+use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_models::catalog::BundledCatalog;
@@ -401,4 +402,19 @@ async fn db_override_cost_margin_config_media() {
         listen_cost("0.00016"),
         "a stored empty map replaces the margin, it is not merged"
     );
+}
+
+// LiteLLM's _price_map_cost over the bundled map: gpt-4o's 2.5e-06 and 1e-05 per token, an unmapped model unpriced.
+#[rstest::rstest]
+#[case::mapped("gpt-4o", Some(Decimal::new(125, 4)))]
+#[case::unmapped("no-such-priced-model-b10408", None)]
+fn the_price_map_prices_a_shadow_reply_from_the_bundled_map(
+    #[case] model: &str,
+    #[case] expected: Option<Decimal>,
+) {
+    let text = format!(
+        r#"{{"id":"chat-1","model":"{model}","usage":{{"prompt_tokens":1000,"completion_tokens":1000,"total_tokens":2000}},"_hidden_params":{{"custom_llm_provider":"openai"}}}}"#
+    );
+    let body: Json = serde_json::from_str(&text).expect("the chat fixture decodes");
+    assert_eq!(PriceMap::completion_cost(&costs(), &body), expected);
 }
