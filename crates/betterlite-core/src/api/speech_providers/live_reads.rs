@@ -63,19 +63,19 @@ pub async fn provider_answers(
     Ok(answers)
 }
 
-// get_secret_str: an empty text or a boolean answer leaves the name out
+// get_secret_str: a text as written, an empty one included, while a boolean answer leaves the name out
 async fn text_answer(
     secrets: &LiveSecrets,
     name: &str,
     answers: &mut BTreeMap<String, String>,
 ) -> Result<(), SecretLookupError> {
-    if let Some(secret) = secrets.secret_str(name).await? {
-        answers.insert(name.to_owned(), secret.expose_secret().to_owned());
+    if let Some(text) = secrets.secret_if_text(name).await? {
+        answers.insert(name.to_owned(), text);
     }
     Ok(())
 }
 
-// both names are read before the region is chosen, each kept only when get_secret answers a str, an empty one included
+// both names are read before the region is chosen
 async fn region_answers(
     call: &CallValues<'_>,
     secrets: &LiveSecrets,
@@ -85,9 +85,7 @@ async fn region_answers(
         return Ok(answers);
     }
     for name in [REGION_NAME_VARIABLE, REGION_VARIABLE] {
-        if let Some(text) = secrets.secret_if_text(name).await? {
-            answers.insert(name.to_owned(), text);
-        }
+        text_answer(secrets, name, &mut answers).await?;
     }
     Ok(answers)
 }

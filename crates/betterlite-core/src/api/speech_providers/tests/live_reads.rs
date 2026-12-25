@@ -183,11 +183,15 @@ async fn live_a_changed_answer_reaches_the_next_call() {
     );
 }
 
+// get_secret_str keeps an empty key, and `or` ends on it, so LiteLLM sends it as given
+#[rstest]
+#[case::a_reader_key("reader-key")]
+#[case::an_empty_reader_key("")]
 #[tokio::test]
-async fn live_an_elevenlabs_speech_with_no_key_sends_the_reader_key() {
+async fn live_an_elevenlabs_speech_with_no_key_sends_the_reader_key(#[case] key: &str) {
     let transport = capture();
     let settings = Settings::default();
-    let recording = reader(&[("ELEVENLABS_API_KEY", "reader-key")]);
+    let recording = reader(&[("ELEVENLABS_API_KEY", key)]);
     let live = secrets(&recording, None, &[]);
     let operations = ProviderSpeechOperations {
         transport: &transport,
@@ -201,7 +205,7 @@ async fn live_an_elevenlabs_speech_with_no_key_sends_the_reader_key() {
     operation.litellm_params.remove("api_key");
     operations.execute(operation).await.unwrap();
     let request = transport.request.lock().unwrap().take().unwrap();
-    assert_eq!(request.headers.get("xi-api-key").unwrap(), "reader-key");
+    assert_eq!(request.headers.get("xi-api-key").unwrap(), key);
 }
 
 struct StaticResolver;
