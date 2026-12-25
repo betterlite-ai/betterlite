@@ -21,6 +21,7 @@ use betterlite_policy::pipeline::{
     PipelineAction, PipelineExecutionResult, PipelineMode, PipelineStepResult, StepOutcome,
 };
 
+use crate::guardrail_dispatch::tests::test_ports::keyed_store;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
@@ -280,6 +281,7 @@ pub(crate) fn pipeline_execution(executor: PipelineExecutor) -> PipelineExecutio
     PipelineExecution {
         executor: Arc::new(executor),
         hooks: Arc::new(hook_execution()),
+        tool_calls: keyed_store(),
     }
 }
 
