@@ -39,6 +39,11 @@ pub(crate) const STABILITY_REPLY: &str =
     r#"{"image":"aGVsbG8=","finish_reason":"SUCCESS","seed":1}"#;
 const AZURE_REPLY: &str = r#"{"created":7,"data":[{"url":"https://images.example/3.png"}]}"#;
 const TITAN_REPLY: &str = r#"{"images":["aGVsbG8="]}"#;
+const RECRAFT_REPLY: &str = r#"{"data":[{"url":"https://images.example/4.png"}]}"#;
+// a submission whose polling URL is plain http on a host outside bfl.ai
+const BFL_SUBMITTED: &str =
+    r#"{"id":"task-1","polling_url":"http://127.0.0.1:9/v1/get_result?id=task-1"}"#;
+const AIML_REPLY: &str = r#"{"data":[{"url":"https://images.example/5.png"}]}"#;
 
 // the route's setup with no secret manager, so every secret read answers from the given environment
 pub(crate) fn offline_setup(
@@ -395,22 +400,22 @@ async fn route_stability_deployment_without_a_key_raises_before_the_base_read() 
 
 // a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send
 #[tokio::test]
-async fn route_recraft_deployment_answers_not_supported() {
+async fn route_fal_deployment_answers_not_supported() {
     let route = calls(
         &loaded(
-            "recraft/recraftv3",
+            "fal_ai/fal-ai/flux/dev",
             Some("http://127.0.0.1:9"),
-            Some("sk-recraft"),
+            Some("sk-fal"),
         ),
         BTreeMap::new(),
     );
     let Err(failure) = generated(&route, &IndexMap::new()).await else {
-        panic!("recraft is not wired");
+        panic!("fal_ai is not wired");
     };
     assert!(
         failure
             .message
-            .contains("image generation config is not supported for recraft"),
+            .contains("image generation config is not supported for fal_ai"),
         "{}",
         failure.message
     );
@@ -513,4 +518,251 @@ async fn route_runway_deployment_creates_the_task_and_needs_its_id() {
     assert_field(&request, &["promptText"], r#""a lighthouse""#);
     assert_field(&request, &["ratio"], r#""1024:1024""#);
     assert_eq!(reads(&reader), ["RUNWAYML_API_SECRET", "RUNWAYML_API_BASE"]);
+}
+
+// with no key of its own the Recraft config reads RECRAFT_API_KEY and posts the prompt, the model and the mapped params
+#[tokio::test]
+async fn route_recraft_deployment_posts_its_body_with_the_secret_key() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("recraft/recraftv3", Some(&base), None);
+    let (route, reader) = recorded(&config, &[("RECRAFT_API_KEY", "sk-recraft")]);
+    let answer = generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    assert_eq!(
+        answer.reply.data[0].url.as_deref(),
+        Some("https://images.example/4.png")
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-recraft"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""recraftv3""#);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["size"], r#""1024x1024""#);
+    assert_field(&request, &["n"], "1");
+    // the deployment's base stands, so RECRAFT_API_BASE is never read
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+// a deployment key skips RECRAFT_API_KEY, and without a base of its own the config posts to RECRAFT_API_BASE
+#[tokio::test]
+async fn route_recraft_deployment_reads_its_base_at_the_call() {
+    let serving = answering(RECRAFT_REPLY);
+    let base = format!("http://{}", serving.address);
+    let answers = [("RECRAFT_API_BASE", base.as_str())];
+    let config = loaded("recraft/recraftv3", None, Some("sk-own"));
+    let (route, reader) = recorded(&config, &answers);
+    generated(&route, &IndexMap::new())
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-own"), "{head}");
+    assert_eq!(reads(&reader), ["RECRAFT_API_BASE"]);
+}
+
+// without RECRAFT_API_KEY the config's ValueError answers before the base is read or anything is sent
+#[tokio::test]
+async fn route_recraft_deployment_without_a_key_raises_before_the_base_read() {
+    let (route, reader) = recorded(&loaded("recraft/recraftv3", None, None), &[]);
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("RECRAFT_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["RECRAFT_API_KEY"]);
+}
+
+// the deployment's own key and base never reach the BFL handler, so it posts with BFL_API_KEY to BFL_API_BASE and refuses a polling URL outside bfl.ai
+#[tokio::test]
+async fn route_bfl_deployment_submits_and_refuses_an_untrusted_poll() {
+    let serving = answering(BFL_SUBMITTED);
+    let base = format!("http://{}", serving.address);
+    let config = loaded(
+        "black_forest_labs/flux-pro-1.1",
+        Some("http://127.0.0.1:9"),
+        Some("sk-ignored"),
+    );
+    let answers = [("BFL_API_KEY", "bfl-key"), ("BFL_API_BASE", base.as_str())];
+    let (route, reader) = recorded(&config, &answers);
+    let Err(failure) = generated(&route, &sized("1792x1024")).await else {
+        panic!("the polling URL is not trusted");
+    };
+    assert!(
+        failure.message.contains("Rejected polling URL"),
+        "{}",
+        failure.message
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/flux-pro-1.1 HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-key: bfl-key"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["width"], "1792");
+    assert_field(&request, &["height"], "1024");
+    // a non-ultra model drops n, since one image is BFL's default
+    let Json::Object(entries) = &request else {
+        panic!("the body is an object");
+    };
+    assert!(!entries.contains_key("n"), "{entries:?}");
+    assert_eq!(reads(&reader), ["BFL_API_KEY", "BFL_API_BASE"]);
+}
+
+// without a key of its own the BFL arm reads BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and then BFL_API_BASE
+#[tokio::test]
+async fn route_bfl_deployment_reads_the_key_chain_and_the_base() {
+    let serving = answering(BFL_SUBMITTED);
+    let base = format!("http://{}", serving.address);
+    let answers = [
+        ("BLACK_FOREST_LABS_API_KEY", "bfl-vault"),
+        ("BFL_API_BASE", base.as_str()),
+    ];
+    let config = loaded("black_forest_labs/flux-dev", None, None);
+    let (route, reader) = recorded(&config, &answers);
+    let Err(_untrusted) = generated(&route, &IndexMap::new()).await else {
+        panic!("the polling URL is not trusted");
+    };
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/flux-dev HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("x-key: bfl-vault"), "{head}");
+    assert_eq!(
+        reads(&reader),
+        ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY", "BFL_API_BASE"]
+    );
+}
+
+// with no key at all the BFL config raises its missing-key error before the base is read or anything is sent
+#[tokio::test]
+async fn route_bfl_deployment_without_a_key_raises_before_the_base_read() {
+    let config = loaded("black_forest_labs/flux-dev", None, None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure.message.contains("BFL_API_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["BFL_API_KEY", "BLACK_FOREST_LABS_API_KEY"]);
+}
+
+// without a key of its own the AIML config reads AIML_API_KEY, then AIMLAPI_KEY, and posts the Flux body to the base without its /v1
+#[tokio::test]
+async fn route_aiml_deployment_posts_the_flux_body_with_the_secret_key() {
+    let serving = answering(AIML_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let config = loaded("aiml/flux/dev", Some(&base), None);
+    let (route, reader) = recorded(&config, &[("AIMLAPI_KEY", "sk-aiml")]);
+    let answer = generated(&route, &sized("1024x768"))
+        .await
+        .expect("the generation");
+    assert_eq!(
+        answer.reply.data[0].url.as_deref(),
+        Some("https://images.example/5.png")
+    );
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-aiml"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""flux/dev""#);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["num_images"], "1");
+    assert_field(&request, &["image_size"], r#"{"width":1024,"height":768}"#);
+    assert_eq!(reads(&reader), ["AIML_API_KEY", "AIMLAPI_KEY"]);
+}
+
+// an openai/ model keeps the OpenAI names, and the deployment's own key reads no secret
+#[tokio::test]
+async fn route_aiml_openai_style_model_keeps_the_openai_names() {
+    let serving = answering(AIML_REPLY);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("aiml/openai/gpt-image-1", Some(&base), Some("sk-own"));
+    let (route, reader) = recorded(&config, &[]);
+    generated(&route, &sized("1024x1024"))
+        .await
+        .expect("the generation");
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-own"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""openai/gpt-image-1""#);
+    assert_field(&request, &["n"], "1");
+    assert_field(&request, &["size"], r#""1024x1024""#);
+    assert!(reads(&reader).is_empty());
+}
+
+// with neither key the AIML config raises its ValueError before anything is sent
+#[tokio::test]
+async fn route_aiml_deployment_without_a_key_raises_before_the_send() {
+    let config = loaded("aiml/flux/dev", Some("http://127.0.0.1:9"), None);
+    let (route, reader) = recorded(&config, &[]);
+    let Err(failure) = generated(&route, &IndexMap::new()).await else {
+        panic!("no key is set");
+    };
+    assert!(
+        failure
+            .message
+            .contains("AIML_API_KEY or AIMLAPI_KEY is not set"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(reads(&reader), ["AIML_API_KEY", "AIMLAPI_KEY"]);
+}
+
+// CometAPI maps through its own config and then takes the OpenAI arm, posting the SDK body with the deployment key
+#[tokio::test]
+async fn route_cometapi_deployment_posts_the_sdk_body() {
+    let serving = answering(OPENAI_REPLY);
+    let base = format!("http://{}/v1", serving.address);
+    let route = calls(
+        &loaded("cometapi/dall-e-3", Some(&base), Some("sk-comet")),
+        BTreeMap::new(),
+    );
+    let mut optional = sized("1024x1024");
+    optional.insert(String::from("style"), Json::Text(String::from("vivid")));
+    let answer = generated(&route, &optional).await.expect("the generation");
+    assert_eq!(answer.body, body(OPENAI_REPLY));
+    let sent = serving.finish().expect("the request");
+    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
+    let head = sent.head.to_lowercase();
+    assert!(head.contains("authorization: bearer sk-comet"), "{head}");
+    let request = body(&sent.body);
+    assert_field(&request, &["model"], r#""dall-e-3""#);
+    assert_field(&request, &["style"], r#""vivid""#);
+}
+
+// XInferenceImageGenerationConfig lists n, response_format and size only, so a quality is refused before the send
+#[tokio::test]
+async fn route_xinference_deployment_refuses_an_option_its_config_lacks() {
+    let route = calls(
+        &loaded(
+            "xinference/test-image",
+            Some("http://127.0.0.1:9/v1"),
+            Some("sk-xinference"),
+        ),
+        BTreeMap::new(),
+    );
+    let optional = IndexMap::from([(String::from("quality"), Json::Text(String::from("hd")))]);
+    let Err(failure) = generated(&route, &optional).await else {
+        panic!("xinference has no quality");
+    };
+    assert!(
+        failure
+            .message
+            .contains("quality is not supported by xinference"),
+        "{}",
+        failure.message
+    );
 }
