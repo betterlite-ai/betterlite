@@ -20,7 +20,7 @@ use crate::app::inference::success_logging::tests::recording::{
     Logged, SeenSuccesses, record_successes,
 };
 use crate::routes::chat::call_hooks::tests::drain_tasks;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const CALL_ID: &str = "call-logged";
