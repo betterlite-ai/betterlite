@@ -209,26 +209,26 @@ fn completion(
 // B9741's sess-one: u-one's two calls five minutes apart on 2026-07-23 (UTC).
 const FIRST: Exchange = Exchange {
     spend: "0.5",
-    tokens: [30, 10, 20],
+    tokens: [30_i32, 10_i32, 20_i32],
     prompt: &[("user", "first question")],
     answer: "first answer",
 };
 const SECOND: Exchange = Exchange {
     spend: "0.25",
-    tokens: [12, 4, 8],
+    tokens: [12_i32, 4_i32, 8_i32],
     prompt: &[("system", "be brief"), ("user", "second question")],
     answer: "second answer",
 };
 // u-two's call in the same window, and u-one's call from now, the one the default 24 hour window and a deep link find.
 const OTHER: Exchange = Exchange {
     spend: "1.0",
-    tokens: [40, 15, 25],
+    tokens: [40_i32, 15_i32, 25_i32],
     prompt: &[("user", "other caller")],
     answer: "other answer",
 };
 const RECENT: Exchange = Exchange {
     spend: "0.125",
-    tokens: [6, 4, 2],
+    tokens: [6_i32, 4_i32, 2_i32],
     prompt: &[("user", "what changed today")],
     answer: "nothing yet",
 };
