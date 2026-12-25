@@ -50,10 +50,7 @@ struct Arguments {
     data: BTreeMap<String, Json>,
 }
 #[derive(Deserialize)]
-struct Supplied(#[serde(with = "Client")] AssistantClient);
-#[derive(Deserialize)]
-#[serde(remote = "AssistantClient")]
-struct Client {
+struct Supplied {
     class: SuppliedClass,
     api_key: Option<SecretString>,
     api_base: Option<String>,
@@ -61,6 +58,19 @@ struct Client {
     timeout: Option<f64>,
     max_retries: Option<i64>,
     organization: Option<String>,
+}
+impl From<Supplied> for AssistantClient {
+    fn from(client: Supplied) -> Self {
+        Self {
+            class: client.class,
+            api_key: client.api_key,
+            api_base: client.api_base,
+            api_version: client.api_version,
+            timeout: client.timeout,
+            max_retries: client.max_retries,
+            organization: client.organization,
+        }
+    }
 }
 #[async_trait]
 impl Assistants for AssistantAdapter {
@@ -91,7 +101,7 @@ impl Assistants for AssistantAdapter {
             data: &args.data,
             thread_id: id,
             assistant_id: id,
-            client: args.client.map(|client| client.0),
+            client: args.client.map(AssistantClient::from),
             event_handler: None,
         };
         dispatch(&server, &call).await
@@ -99,10 +109,12 @@ impl Assistants for AssistantAdapter {
 }
 
 async fn dispatch(server: &ServerState, request: &AssistantRequest<'_>) -> Answer {
+    let known_model_names = BTreeSet::new();
+    let custom_providers = BTreeSet::new();
     let resolution = ResolutionContext {
-        catalog: &server.shared.bundled_catalog,
-        known_model_names: &BTreeSet::new(),
-        custom_providers: &BTreeSet::new(),
+        catalog: server.shared.bundled_catalog.as_ref(),
+        known_model_names: &known_model_names,
+        custom_providers: &custom_providers,
         environment: &server.shared.environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
@@ -169,9 +181,9 @@ pub(super) fn dispatch_error(error: Dispatch, redactor: &Redactor) -> ErrorClass
         Dispatch::Failure { failure } => provider_error(*failure),
         Dispatch::Message(failure) => failure.class,
         Dispatch::Thread { failure } => failure.class,
-        Dispatch::Run(run) => match *run {
-            Run::Mapped(failure) => failure.class,
-            Run::Dispatch(source) => map_failure("openai", &source, redactor).class,
+        Dispatch::Run(run) => match run.as_ref() {
+            Run::Mapped(failure) => failure.class.clone(),
+            Run::Dispatch(source) => map_failure("openai", source, redactor).class,
             Run::Unsupported { .. } => {
                 failed("openai", run.to_string(), Some(400), None, redactor).class
             }

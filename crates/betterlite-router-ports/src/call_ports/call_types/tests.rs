@@ -48,7 +48,7 @@ use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::ports::Search as _;
 use betterlite_sdk::router_completion::RouterSettings;
-use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _};
+use betterlite_sdk::router_generic::ports::GenericAttempt;
 use secrecy::SecretString;
 
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};

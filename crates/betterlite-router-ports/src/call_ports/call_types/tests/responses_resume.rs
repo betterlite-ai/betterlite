@@ -5,9 +5,8 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::GenericStream as _;
 use betterlite_sdk::router_call_types::ports::Answer;
-use betterlite_sdk::router_generic::ports::GenericAttempt;
+use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _};
 use std::sync::Arc;
 
 struct Interrupted;

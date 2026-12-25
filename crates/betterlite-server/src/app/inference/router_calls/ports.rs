@@ -51,8 +51,7 @@ pub(super) fn call_ports(
     state: &Arc<ServerState>,
     completion: &RouterCompletion,
 ) -> Result<CallPorts, RouterCallsError> {
-    let router_handle = Arc::clone(&state.shared.router);
-    let source: Arc<dyn RouterSource> = router_handle;
+    let source: Arc<dyn RouterSource> = Arc::clone(&state.shared.router);
     let fallbacks = Arc::new(fallbacks_config(state)?);
     let messages = messages_ports(state, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {

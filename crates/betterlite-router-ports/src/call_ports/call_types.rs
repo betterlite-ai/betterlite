@@ -98,7 +98,7 @@ impl Moderation for ModerationAdapter {
     async fn select(&self, model: &str, request: &RequestMap) -> Result<Deployment, GenericError> {
         self.parts
             .routing
-            .select(&Selection(model, &Json::Null, None, request, None))
+            .select(&Selection(model, &Json::Null, None, request, None, None))
             .await
             .map_err(|error| GenericError::from(error.class))
     }
