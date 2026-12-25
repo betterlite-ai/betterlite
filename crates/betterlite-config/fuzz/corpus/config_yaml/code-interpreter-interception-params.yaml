@@ -1,0 +1,12 @@
+model_list:
+  - model_name: gpt-code
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: oracle-key
+
+litellm_settings:
+  callbacks: ["code_interpreter_interception"]
+  code_interpreter_interception_params:
+    enabled: true
+    enabled_providers: ["openai"]
+    sandbox_tool_name: my-e2b

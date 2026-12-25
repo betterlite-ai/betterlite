@@ -1,0 +1,102 @@
+# An internal user on the Skills and Search Tools pages. The reads the pages make still answer, but every write
+# the admin forms send is refused: plugin writes pass the route gate as Claude Code routes and get the
+# marketplace handler's 403, while search tool writes and the connection test stop at the route gate with a 401.
+# The admin's own plugin and search tool writes succeed, and the admin list shows the refused calls changed
+# nothing. The two search tools come from the B860 search catalog, so their ids and clocks are fixed.
+name: ui-skills-search-nonadmin-write-boundaries
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-skills-search-nonadmin-write-boundaries}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    search_tools: catalog
+    users:
+      - {user_id: ui-admin, user_email: admin@example.com}
+      - {user_id: ui-member, user_email: member@example.com}
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user}
+steps:
+  # setup through the page: the admin registers one plugin
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: &admin {authorization: Bearer sk-ui-admin, content-type: application/json}
+      body: {name: team-notes, source: {source: github, repo: acme/team-notes}, description: Shared meeting notes}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: &plugin-id each peer generates its own plugin id}]}
+  # AddPluginForm as the internal user: the handler's admin check answers 403
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: &member {authorization: Bearer sk-ui-member, content-type: application/json}
+      body: {name: member-notes, source: {source: url, url: "https://git.example.com/member/notes"}}
+    compare: &handler-denied {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /detail/error, why: &own betterlite writes its own message}]}
+  # the plugin row's delete button, also refused by the handler
+  - request: {method: DELETE, path: /claude-code/plugins/team-notes, headers: *member, body: null}
+    compare: *handler-denied
+  # SkillSelector and ClaudeCodePluginsPanel still list the enabled plugin for the internal user
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *member, body: null}
+    compare: &plugins {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugins/0/id, why: *plugin-id},
+      {pointer: /plugins/0/created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /plugins/0/updated_at, why: *clock}]}
+  # the search tool create form, refused at the route gate
+  - request:
+      method: POST
+      path: /search_tools
+      headers: *member
+      body:
+        search_tool:
+          search_tool_name: member-search
+          litellm_params: {search_provider: tavily, api_key: tvly-member-secret}
+    compare: &gate-denied {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: *own}]}
+  # the edit form on a catalog row, refused at the route gate
+  - request:
+      method: PUT
+      path: /search_tools/search-tool-shared
+      headers: *member
+      body:
+        search_tool:
+          search_tool_name: shared
+          litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-member-retyped}
+          search_tool_info: {description: Edited by a member}
+    compare: *gate-denied
+  - request: {method: DELETE, path: /search_tools/search-tool-db-only, headers: *member, body: null}
+    compare: *gate-denied
+  # Test Connection needs no stored tool and is still refused before any provider call
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers: *member
+      body: {litellm_params: {search_provider: tavily, api_key: tvly-member-secret}}
+    compare: *gate-denied
+  # the two reads the route gate leaves to internal users: the masked table and the provider picker
+  - request: {method: GET, path: /search_tools/list, headers: *member, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search_tools/ui/available_providers, headers: *member, body: null}
+    compare: *plain
+  # the admin's edit of the same row succeeds with the retyped key, then the admin's table reload
+  - request:
+      method: PUT
+      path: /search_tools/search-tool-shared
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: shared
+          litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-admin-retyped}
+          search_tool_info: {description: Shared tool after the admin's edit}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /updated_at, why: *clock}]}
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /search_tools/1/updated_at, why: *clock}]}
+  # the admin removes the plugin, and the panel reloads an empty list
+  - request: {method: DELETE, path: /claude-code/plugins/team-notes, headers: *admin, body: null}
+    compare: *plain
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *admin, body: null}
+    compare: *plain
