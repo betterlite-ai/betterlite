@@ -21,6 +21,8 @@ const MODEL_INFO: &str = "model_info";
 const INTEGER_PARAMS: [&str; 4] = ["max_retries", "rpm", "tpm", "weight"];
 const IO_LIMIT_PARAMS: [&str; 2] = ["itpm", "otpm"];
 const FLOAT_PARAMS: [&str; 2] = ["timeout", "stream_timeout"];
+const PTU_COUNT: &str = "ptu_count";
+const PTU_RATE: &str = "cost_per_ptu_per_hour";
 
 #[derive(Clone, Copy)]
 pub(super) enum Context {
@@ -49,7 +51,8 @@ impl fmt::Debug for Deployment {
 }
 
 impl Deployment {
-    pub(super) fn into_entry(self) -> ModelEntry {
+    // LiteLLM's complexity pin writes the config row, so only the pinned id joins model_info; a generated one goes back beside the entry
+    pub(super) fn into_entry(self) -> (ModelEntry, Option<String>) {
         let mut fields = self.entry.render_object(Secrets::Visible);
         let model_name = match fields.shift_remove(MODEL_NAME) {
             Some(Json::Text(name)) => name,
@@ -68,15 +71,20 @@ impl Deployment {
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
             | None => JsonObject::new(),
         };
-        if let Some(id) = self.pinned_id.or(self.implicit_id) {
-            info.insert("id".to_owned(), Json::Text(id));
-        }
-        ModelEntry {
+        let generated = match self.pinned_id {
+            Some(pinned) => {
+                info.insert("id".to_owned(), Json::Text(pinned));
+                None
+            }
+            None => self.implicit_id,
+        };
+        let entry = ModelEntry {
             model_name,
             litellm_params: params,
             model_info: info,
             extra: fields,
-        }
+        };
+        (entry, generated)
     }
 }
 
@@ -123,19 +131,12 @@ impl Resolver<'_> {
         source: &ConfigObject,
         resolved: &mut ResolvedValue,
     ) -> Result<(), RouterBootError> {
-        let (Some(ConfigValue::Object(source_params)), ResolvedValue::Object(fields)) =
-            (source.get(LITELLM_PARAMS), resolved)
-        else {
+        let ResolvedValue::Object(fields) = resolved else {
             return Ok(());
         };
-        let Some((_, ResolvedValue::Object(params))) =
-            fields.iter_mut().find(|(key, _)| key == LITELLM_PARAMS)
-        else {
-            return Ok(());
-        };
-        for (key, value) in params {
-            if let Some(source_value) = source_params.get(key) {
-                numeric_param(key, source_value, value)?;
+        for (section, values) in fields {
+            if let Some(ConfigValue::Object(given)) = source.get(section) {
+                convert_section(section, given, values)?;
             }
         }
         Ok(())
@@ -210,7 +211,59 @@ impl Resolver<'_> {
     }
 }
 
-fn numeric_param(
+#[derive(Clone, Copy)]
+enum NumberKind {
+    Signed,
+    Count,
+    Float,
+}
+
+fn convert_section(
+    section: &str,
+    given: &ConfigObject,
+    values: &mut ResolvedValue,
+) -> Result<(), RouterBootError> {
+    let ResolvedValue::Object(entries) = values else {
+        return Ok(());
+    };
+    for (key, value) in entries {
+        let Some(source) = given.get(key) else {
+            continue;
+        };
+        if let Some(kind) = number_kind(section, key, source) {
+            numeric_value(kind, key, source, value)?;
+        }
+    }
+    Ok(())
+}
+
+// get_config resolves model_info references to text, and ModelInfo(**model_info) reads its PTU count and rate back as numbers.
+fn number_kind(section: &str, key: &str, source: &ConfigValue) -> Option<NumberKind> {
+    if section == MODEL_INFO {
+        let reference =
+            matches!(source, ConfigValue::Text(text) if text.starts_with(raw::ENVIRONMENT_PREFIX));
+        return match key {
+            PTU_COUNT if reference => Some(NumberKind::Signed),
+            PTU_RATE if reference => Some(NumberKind::Float),
+            _ => None,
+        };
+    }
+    if section != LITELLM_PARAMS {
+        return None;
+    }
+    if IO_LIMIT_PARAMS.contains(&key) {
+        Some(NumberKind::Signed)
+    } else if INTEGER_PARAMS.contains(&key) {
+        Some(NumberKind::Count)
+    } else if FLOAT_PARAMS.contains(&key) {
+        Some(NumberKind::Float)
+    } else {
+        None
+    }
+}
+
+fn numeric_value(
+    kind: NumberKind,
     key: &str,
     source: &ConfigValue,
     resolved: &mut ResolvedValue,
@@ -219,16 +272,12 @@ fn numeric_param(
         return Ok(());
     };
     let name = raw::source_name(key, source);
-    let converted = if IO_LIMIT_PARAMS.contains(&key) {
-        number::<i64>(name, text)?.map(Number::from)
-    } else if INTEGER_PARAMS.contains(&key) {
-        number::<u32>(name, text)?.map(Number::from)
-    } else if FLOAT_PARAMS.contains(&key) {
-        number::<f64>(name, text)?
-            .map(|seconds| Number::from_f64(seconds).ok_or_else(|| number_error(name)))
-            .transpose()?
-    } else {
-        return Ok(());
+    let converted = match kind {
+        NumberKind::Signed => number::<i64>(name, text)?.map(Number::from),
+        NumberKind::Count => number::<u32>(name, text)?.map(Number::from),
+        NumberKind::Float => number::<f64>(name, text)?
+            .map(|value| Number::from_f64(value).ok_or_else(|| number_error(name)))
+            .transpose()?,
     };
     *resolved = converted.map_or(ResolvedValue::Null, ResolvedValue::Number);
     Ok(())
