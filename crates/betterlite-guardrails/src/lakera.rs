@@ -1,7 +1,7 @@
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
 
 use self::flagged::violation_of;
 use self::rejection::{LakeraRejection, LakeraViolation};
@@ -13,13 +13,6 @@ pub mod response;
 
 pub const DEFAULT_API_BASE: &str = "https://api.lakera.ai";
 pub const DEFAULT_MODERATION_CHECK: ModerationCheck = ModerationCheck::InParallel;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModerationCheck {
-    PreCall,
-    InParallel,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LakeraEventHook {

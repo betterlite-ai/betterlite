@@ -11,8 +11,9 @@ use serde::Deserialize;
 
 use super::error::ThirdPartyHookError;
 use crate::guardrail_selection::gate::GuardrailSelection;
+use crate::lakera::LegacyLakeraModeration;
 use crate::lakera::response::LakeraModerationResponse;
-use crate::lakera::{LegacyLakeraModeration, ModerationCheck};
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 
 mod body;
 pub mod error;
