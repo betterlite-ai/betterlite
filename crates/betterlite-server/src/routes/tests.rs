@@ -44,11 +44,25 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
 // a server whose startup handed over routed stores, as a lifespan with a read replica does
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
+    assembled(config, routed_db, BTreeMap::new())
+}
+
+// a server whose process environment holds these variables, which the callback builders read at startup
+#[must_use]
+pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    assembled(config, None, environment)
+}
+
+fn assembled(
+    config: &Config,
+    routed_db: Option<RoutedStores>,
+    environment: BTreeMap<String, String>,
+) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
-        BTreeMap::new(),
+        environment,
     )
     .unwrap();
     memory.routed_db = routed_db;

@@ -16,7 +16,7 @@ mod pillar;
 mod pipeline;
 pub mod ports;
 mod prompt_security;
-mod prompt_vendors;
+pub mod prompt_vendors;
 mod responses;
 pub mod router_kinds;
 mod scan_vendors;

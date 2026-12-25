@@ -12,8 +12,10 @@ use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::custom_code::runtime::ModuleHost;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
+use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
@@ -25,7 +27,9 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use uuid::Uuid;
 
+use super::callback::LiveCallback;
 use super::decisions::DecisionsSlot;
+use super::live::LiveGuardrail;
 use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::custom_code_test::run::SandboxHost;
@@ -92,6 +96,26 @@ pub struct ClassPorts {
     pub completion: CompletionSlot,
     // the proxy router and SDK client the decision model guardrail calls; B10603 fills it at server start
     pub decisions: Arc<DecisionsSlot>,
+}
+
+impl ClassPorts {
+    // a held class and a legacy callback built over these ports share the process's pre-call token, stream parts and clock
+    #[must_use]
+    pub fn live_callback(
+        &self,
+        live: LiveGuardrail,
+        base: GuardrailBase,
+        scoping: CallbackScoping,
+    ) -> LiveCallback {
+        LiveCallback {
+            live: Arc::new(live),
+            base: Arc::new(base),
+            token: self.token.clone(),
+            scoping,
+            stream_parts: Arc::clone(&self.stream_parts),
+            clock: Arc::clone(&self.clock),
+        }
+    }
 }
 
 impl ClassPortInputs {

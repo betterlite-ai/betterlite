@@ -16,10 +16,15 @@ use super::{
     hook_post_success, optional_duration, record_applied_guardrail, response_object, should_run,
 };
 
+// aporia_ai.py's GUARDRAIL_NAME, the name should_proceed_based_on_metadata checks for the legacy callback
+const LEGACY_GUARDRAIL_NAME: &str = "aporia";
+
 struct AporiaVendorHook {
     guard: AporiaGuardrail,
     base: GuardrailBase,
     guardrail_name: String,
+    // add_guardrail_to_applied_guardrails_header records nothing for a class built without a guardrail_name
+    applied_name: Option<String>,
 }
 
 impl VendorHook for AporiaVendorHook {
@@ -41,8 +46,8 @@ impl VendorHook for AporiaVendorHook {
             .async_moderation_hook(gate, messages, &dynamic)
             .await
             .map_err(aporia_failure)?;
-        if ran {
-            record_applied_guardrail(data, &this.guardrail_name);
+        if ran && let Some(name) = &this.applied_name {
+            record_applied_guardrail(data, name);
         }
         Ok(())
     });
@@ -60,8 +65,8 @@ impl VendorHook for AporiaVendorHook {
             .async_post_call_success_hook(true, Some(text), messages, &dynamic)
             .await
             .map_err(aporia_failure)?;
-        if ran {
-            record_applied_guardrail(data, &this.guardrail_name);
+        if ran && let Some(name) = &this.applied_name {
+            record_applied_guardrail(data, name);
         }
         Ok(None)
     });
@@ -186,5 +191,22 @@ pub(crate) fn build(
         guard,
         base: base.clone(),
         guardrail_name: args.name.clone(),
+        applied_name: Some(args.name.clone()),
     })))
+}
+
+// the aporia_prompt_injection callback: AporiaGuardrail() with no params checks under LiteLLM's GUARDRAIL_NAME and has no guardrail_name
+#[must_use]
+pub fn legacy(settings: Settings, client: reqwest::Client, base: GuardrailBase) -> LiveGuardrail {
+    let guard = AporiaGuardrail {
+        settings,
+        client,
+        timeout: DEFAULT_TIMEOUT,
+    };
+    LiveGuardrail::Vendor(Box::new(AporiaVendorHook {
+        guard,
+        base,
+        guardrail_name: LEGACY_GUARDRAIL_NAME.to_owned(),
+        applied_name: None,
+    }))
 }

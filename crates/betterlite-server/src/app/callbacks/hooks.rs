@@ -10,7 +10,8 @@ use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 
-use crate::app::callbacks::{azure_content_safety, prompt_injection};
+use crate::app::callbacks::third_party_legacy::{aporia, lakera};
+use crate::app::callbacks::{azure_content_safety, prompt_injection, third_party_legacy};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::state::ServerState;
 use names::HookName;
@@ -32,6 +33,9 @@ pub enum HookError {
     // LiteLLM stops startup with update_environment's own PromptInjectionDetection text
     #[error(transparent)]
     PromptInjection(#[from] prompt_injection::BuildError),
+    // its message names lakera_prompt_injection or aporia_prompt_injection, or is CustomGuardrail's own event_hook text
+    #[error(transparent)]
+    ThirdPartyLegacy(#[from] third_party_legacy::error::BuildError),
 }
 
 // the hooks of litellm_settings.callbacks, then those of the legacy guardrail plan, which LiteLLM appends after them
@@ -83,10 +87,10 @@ fn path_hooks(
     Ok(hooks)
 }
 
-// each owner swaps its name for a build call: lakera and aporia B107, presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
+// each owner swaps its name for a build call: presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
 pub fn hook_for(
     name: HookName,
-    _args: HookArgs<'_>,
+    args: HookArgs<'_>,
     state: &Arc<ServerState>,
 ) -> Result<Option<Arc<dyn ProxyCallback>>, HookError> {
     let limiters = &state.callback_loggers.limiters;
@@ -112,11 +116,20 @@ pub fn hook_for(
             let hook: Arc<dyn ProxyCallback> = prompt_injection::build(state)?;
             Ok(Some(hook))
         }
-        HookName::VectorStorePreCallHook
-        | HookName::LakeraPromptInjection
-        | HookName::AporiaPromptInjection
-        | HookName::Presidio => Err(HookError::from(RegistryError::UnavailableAdapter {
-            name: <&str>::from(name).to_owned(),
-        })),
+        // callback_settings.lakera_prompt_injection, or the callback_args of the legacy item that lists it
+        HookName::LakeraPromptInjection => {
+            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args)?;
+            Ok(Some(hook))
+        }
+        // AporiaGuardrail() is built without params, so the arm never reads its HookArgs
+        HookName::AporiaPromptInjection => {
+            let hook: Arc<dyn ProxyCallback> = aporia::build(state)?;
+            Ok(Some(hook))
+        }
+        HookName::VectorStorePreCallHook | HookName::Presidio => {
+            Err(HookError::from(RegistryError::UnavailableAdapter {
+                name: <&str>::from(name).to_owned(),
+            }))
+        }
     }
 }

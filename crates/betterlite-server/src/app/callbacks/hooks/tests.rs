@@ -33,7 +33,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{FailureReply, PreCallReturn, ProxyCallback as _};
 use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
 use crate::proxy_logging::testing::stub_callback;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::sdk_callbacks::tests::entry;
 use crate::state::{ServerState, logging_wiring};
@@ -138,6 +138,7 @@ async fn sdk_start_replaces_prior_hooks() {
         .await;
 }
 
+const APORIA: &str = "litellm_settings:\n  callbacks: [aporia_prompt_injection]\n";
 const LAKERA_BOTH: &str = "callback_settings:\n  lakera_prompt_injection:\n    api_key: sk-configured\n    category_thresholds:\n      jailbreak: 0.5\nlitellm_settings:\n  callbacks: [lakera_prompt_injection]\n  guardrails:\n    - injection:\n        callbacks: [lakera_prompt_injection]\n        default_on: true\n        callback_args:\n          lakera_prompt_injection:\n            api_key: sk-legacy\n";
 const LIMITER_BOTH: &str = "litellm_settings:\n  callbacks: [dynamic_rate_limiter]\n  guardrails:\n    - limits:\n        callbacks: [dynamic_rate_limiter]\n        default_on: true\n";
 const LIMITER_LEGACY: &str = "litellm_settings:\n  guardrails:\n    - limits:\n        callbacks: [dynamic_rate_limiter]\n        default_on: true\n";
@@ -147,21 +148,65 @@ const LOGGING_ONLY_PRESIDIO: &str = "litellm_settings:\n  guardrails:\n    - pii
 const LEGACY_LOGGERS: &str = "litellm_settings:\n  guardrails:\n    - logs:\n        callbacks: [prometheus, websearch_interception]\n        default_on: true\n";
 const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, prometheus, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
 
-#[rstest]
-#[case::lakera_prompt_injection("lakera_prompt_injection")]
-#[case::aporia_prompt_injection("aporia_prompt_injection")]
-#[case::presidio("presidio")]
 #[tokio::test]
-async fn hook_without_a_builder_stops_startup_naming_it(#[case] hook: &str) {
-    let state = state_with(&format!(
-        "litellm_settings:\n  callbacks: [prometheus, {hook}]\n"
-    ));
+async fn hook_without_a_builder_stops_startup_naming_it() {
+    let state = state_with("litellm_settings:\n  callbacks: [prometheus, presidio]\n");
     let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
         configured_hooks(&state)
     else {
         panic!("the hook name has no builder yet");
     };
-    assert_eq!(name, hook);
+    assert_eq!(name, "presidio");
+}
+
+// one Lakera build per path: callback_settings for litellm_settings.callbacks, then the default_on item's callback_args
+#[tokio::test]
+async fn hook_lakera_builds_once_per_path() {
+    let hooks = configured_hooks(&state_with(LAKERA_BOTH)).unwrap();
+    let names: Vec<&str> = hooks.iter().map(|(name, _hook)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["lakera_prompt_injection", "lakera_prompt_injection"]
+    );
+    assert!(!addr_eq(Arc::as_ptr(&hooks[0].1), Arc::as_ptr(&hooks[1].1)));
+    let classes: Vec<&str> = hooks
+        .iter()
+        .map(|(_name, hook)| hook.class_name())
+        .collect();
+    assert_eq!(classes, ["lakeraAI_Moderation", "lakeraAI_Moderation"]);
+}
+
+#[tokio::test]
+async fn hook_aporia_builds_from_its_variables() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(APORIA)
+    .unwrap();
+    let environment = BTreeMap::from([
+        ("APORIO_API_KEY".to_owned(), "ak-aporia".to_owned()),
+        (
+            "APORIO_API_BASE".to_owned(),
+            "http://aporia.local".to_owned(),
+        ),
+    ]);
+    let hooks = configured_hooks(&state_in(&config, environment)).unwrap();
+    let [(name, hook)] = hooks.as_slice() else {
+        panic!("aporia_prompt_injection builds one hook");
+    };
+    assert_eq!(name, "aporia_prompt_injection");
+    assert_eq!(hook.class_name(), "AporiaGuardrail");
+}
+
+#[tokio::test]
+async fn hook_aporia_without_its_variables_stops_startup() {
+    let Err(HookError::ThirdPartyLegacy(error)) = configured_hooks(&state_with(APORIA)) else {
+        panic!("AporiaGuardrail() raises without APORIO_API_KEY");
+    };
+    assert_eq!(
+        error.to_string(),
+        "aporia_prompt_injection cannot start: the APORIO_API_KEY environment variable is not set"
+    );
 }
 
 #[rstest]

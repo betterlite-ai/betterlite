@@ -42,14 +42,11 @@ impl ClassStore {
         let mut group = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
             let live = LiveGuardrail::build(callback, &self.ports)?;
-            group.push(Arc::new(LiveCallback {
-                live: Arc::new(live),
-                base: Arc::new(callback.base.clone()),
-                token: self.ports.token.clone(),
-                scoping: callback.scoping,
-                stream_parts: Arc::clone(&self.ports.stream_parts),
-                clock: Arc::clone(&self.ports.clock),
-            }));
+            group.push(Arc::new(self.ports.live_callback(
+                live,
+                callback.base.clone(),
+                callback.scoping,
+            )));
         }
         Ok(group)
     }
@@ -133,6 +130,12 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::decisions so B10603's start can set the slot
     pub fn decisions(&self) -> &DecisionsSlot {
         &self.store.ports.decisions
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B107 builds the legacy Lakera and Aporia callbacks over the same ports as the held classes
+    pub fn ports(&self) -> &ClassPorts {
+        &self.store.ports
     }
 
     #[must_use]
