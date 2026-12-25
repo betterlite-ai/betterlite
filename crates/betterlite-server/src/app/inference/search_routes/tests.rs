@@ -1,16 +1,24 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_openai::search::records::SearchResponse;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -23,18 +31,25 @@ use betterlite_websearch::search_tool_access::search_metadata::{
     SearchMetadataSource as _, SearchMetadataValue, SearchRequestMetadata,
 };
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::access::{
     CachedTeamLookup, KeySearchGrants, KeySearchMetadata, SearchGrantChecks, SearchGrantError,
+    ServerTeams,
 };
 use super::tools::RouterSearchTools;
 use crate::app::inference;
 use crate::app::inference::router_calls::router_calls;
-use crate::auth_context::testing::master_caller;
+use crate::auth_context::AuthContext;
+use crate::auth_context::testing::{caller_through_key_stage, master_caller};
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::handle::RouterHandle;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::state::ServerState;
 
 const RESTRICTED_KEY: &str = r#"{"api_key":"hashed-key","key_alias":"search-key","team_id":"team-1","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["allowed-tool"]}}"#;
 
@@ -258,4 +273,327 @@ async fn the_inference_mount_answers_the_decisions_paths(#[case] path: &str) {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("Invalid Decisions request"), "{text}");
+}
+
+const SEARCH_REPLY: &str =
+    r#"{"results":[{"title":"Rust","url":"https://example.org/rust","content":"Found"}]}"#;
+const SEARCH_HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
+
+fn mounted(state: &Arc<ServerState>, caller: AuthContext) -> Router {
+    let calls = router_calls(state).unwrap();
+    let app = inference::mount(Router::new(), state, &calls);
+    app.layer(Extension(caller))
+}
+
+fn install_tools(state: &ServerState, tools: Vec<SearchToolEntry>) {
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.search_tools = tools;
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+}
+
+async fn send(app: Router, path: &str, body: Option<&str>) -> (StatusCode, Bytes) {
+    let request = match body {
+        Some(text) => Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(text.to_owned())),
+        None => Request::get(path).body(Body::empty()),
+    }
+    .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    (status, bytes)
+}
+
+#[rstest::rstest]
+#[case::short("/search/tools")]
+#[case::versioned("/v1/search/tools")]
+#[tokio::test]
+async fn lists_live_tools(#[case] path: &str) {
+    let state = state_for(&empty_config());
+    let app = mounted(&state, master_caller());
+    let (status, before) = send(app.clone(), path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(before.as_ref(), br#"{"object":"list","data":[]}"#);
+    install_tools(&state, vec![search_tool("docs")]);
+    let (listed, after) = send(app, path, None).await;
+    assert_eq!(listed, StatusCode::OK);
+    assert_eq!(
+        after.as_ref(),
+        br#"{"object":"list","data":[{"search_tool_name":"docs","search_provider":"tavily"}]}"#
+    );
+}
+
+#[rstest::rstest]
+#[case::named("/search/docs", "other")]
+#[case::versioned_named("/v1/search/docs", "other")]
+#[case::body("/search", "docs")]
+#[case::versioned_body("/v1/search", "docs")]
+#[tokio::test]
+async fn routes_search(#[case] path: &str, #[case] name: &str) {
+    let mock = serve(
+        reply("200 OK", &SEARCH_HEADERS, SEARCH_REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_for(&empty_config());
+    let mut tool = search_tool("docs");
+    tool.litellm_params.api_base = Some(format!("http://{}/chosen", mock.address));
+    tool.litellm_params.api_key = Some(SecretString::from("chosen-key"));
+    tool.litellm_params.extra =
+        serde_json::from_str(r#"{"max_results":5,"topic":"news"}"#).unwrap();
+    install_tools(&state, vec![tool]);
+    let request = format!(
+        r#"{{"search_tool_name":"{name}","search_provider":"other","query":["rust","news"],"max_results":2,"country":"US","search_domain_filter":["example.org"]}}"#
+    );
+    let (status, bytes) = send(mounted(&state, master_caller()), path, Some(&request)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let answer: SearchResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.results.first().unwrap().snippet, "Found");
+    assert!(!answer.extra.contains_key("_hidden_params"));
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /chosen/search HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer chosen-key")
+    );
+    let body: IndexMap<String, JsonData> = serde_json::from_str(&sent.body).unwrap();
+    let expected = r#"{"query":"rust news","max_results":2,"country":"us","include_domains":["example.org"],"topic":"news"}"#;
+    assert_eq!(
+        body,
+        serde_json::from_str::<IndexMap<String, JsonData>>(expected).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn direct_search_uses_live_key() {
+    let mock = serve(
+        reply("200 OK", &SEARCH_HEADERS, SEARCH_REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_for(&empty_config());
+    let app = mounted(&state, master_caller());
+    state.shared.live_secrets.environment.lock().await.extend([
+        (
+            "TAVILY_API_BASE".to_owned(),
+            format!("http://{}", mock.address),
+        ),
+        ("TAVILY_API_KEY".to_owned(), "live-key".to_owned()),
+    ]);
+    let body = r#"{"search_provider":"tavily","query":"rust"}"#;
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /search HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer live-key")
+    );
+}
+
+#[tokio::test]
+async fn unknown_tool_runs_failure_hook() {
+    let state = state_for(&empty_config());
+    install_tools(&state, Vec::new());
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let app = mounted(&state, master_caller());
+    let body = Some(r#"{"query":"rust","num_retries":0}"#);
+    let (status, bytes) = send(app.clone(), "/v1/search/missing", body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bytes:?}");
+    let text = str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("missing"), "{text}");
+    assert!(text.contains("internal_server_error"), "{text}");
+    let recorded = hooks.calls();
+    assert_eq!(
+        recorded.during,
+        vec![HookCallType::Known(CallType::Asearch)]
+    );
+    assert_eq!(recorded.failures, 1);
+    hooks.set_failure(Some(HttpException {
+        status: 403,
+        detail: "denied".to_owned(),
+    }));
+    let (replacement, denied) = send(app, "/search/missing", body).await;
+    assert_eq!(replacement, StatusCode::FORBIDDEN);
+    assert!(str::from_utf8(&denied).unwrap().contains("denied"));
+}
+
+#[tokio::test]
+async fn search_hooks_can_refuse() {
+    let state = state_for(&empty_config());
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_during(Err(ProxyHookError::Http {
+        status: 429,
+        detail: "rate limited".to_owned(),
+    }));
+    install_hooks_service(&state.shared.proxy_logging, hooks);
+    let (status, bytes) = send(
+        mounted(&state, master_caller()),
+        "/search",
+        Some(r#"{"query":"rust"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{bytes:?}");
+}
+
+#[tokio::test]
+async fn search_checks_mock_gate() {
+    let state = state_for(&empty_config());
+    let body = r#"{"query":"rust","mock_testing_fallbacks":true}"#;
+    let (status, bytes) = send(mounted(&state, master_caller()), "/search/web", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    assert!(
+        str::from_utf8(&bytes)
+            .unwrap()
+            .contains("mock_testing_fallbacks")
+    );
+}
+
+#[tokio::test]
+async fn team_read_needs_the_database() {
+    let teams = ServerTeams {
+        server: state_for(&empty_config()),
+    };
+    assert!(matches!(
+        teams.team_object("team-1").await,
+        Err(TeamLookupError::NoDatabase)
+    ));
+}
+
+#[rstest::rstest]
+#[case::named("/search/other-tool")]
+#[case::model("/search")]
+#[tokio::test]
+async fn denied_tool_stays_denied(#[case] path: &str) {
+    let state = state_for(&empty_config());
+    install_tools(&state, vec![search_tool("other-tool")]);
+    let caller = caller_through_key_stage(RESTRICTED_KEY);
+    let body = r#"{"model":"other-tool","query":"q","num_retries":0}"#;
+    let (status, bytes) = send(mounted(&state, caller), path, Some(body)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");
+    let message = str::from_utf8(&bytes).unwrap();
+    assert!(message.contains("key_model_access_denied"), "{message}");
+    assert!(message.contains("search_tool_name"), "{message}");
+}
+
+#[rstest::rstest]
+#[case::missing_provider(r#"{"query":"rust"}"#, "search_provider")]
+#[case::body_url(
+    r#"{"query":"rust","search_provider":"tavily","api_base":"https://example.org"}"#,
+    "api_base"
+)]
+#[case::missing_query(r#"{"search_provider":"tavily"}"#, "query")]
+#[case::bad_timeout(
+    r#"{"search_provider":"tavily","query":"rust","timeout":-1}"#,
+    "timeout"
+)]
+#[case::bad_limit(
+    r#"{"search_provider":"tavily","query":"rust","max_results":"all"}"#,
+    "max_results"
+)]
+#[tokio::test]
+async fn invalid_direct_search(#[case] body: &str, #[case] field: &str) {
+    let state = state_for(&empty_config());
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/v1/search", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    let message = str::from_utf8(&bytes).unwrap();
+    assert!(message.contains(field), "{message}");
+}
+
+#[tokio::test]
+async fn search_retries_another_tool() {
+    let mock = serve(
+        reply("200 OK", &SEARCH_HEADERS, SEARCH_REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_for(&empty_config());
+    let mut tool = search_tool("docs");
+    tool.litellm_params.api_base = Some(format!("http://{}", mock.address));
+    tool.litellm_params.api_key = Some(SecretString::from("chosen-key"));
+    install_tools(&state, vec![tool]);
+    let app = mounted(&state, master_caller());
+    let body = r#"{"query":"rust","num_retries":0,"router_settings_override":{"fallbacks":[{"missing":["docs"]}]}}"#;
+    let (status, bytes) = send(app, "/search/missing", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let upstream = mock.finish().unwrap();
+    assert_eq!(upstream.line, "POST /search HTTP/1.1");
+    assert!(!upstream.body.contains("missing"), "{}", upstream.body);
+}
+
+#[tokio::test]
+async fn direct_search_uses_cli_base() {
+    let mock = serve(
+        reply("200 OK", &SEARCH_HEADERS, SEARCH_REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = empty_config();
+    let (executor, mut shared) = executor_and_shared(&config);
+    shared.cli.cli_overrides.api_base = Some(format!("http://{}/cli", mock.address));
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_success(Ok(JsonValue::String("checked".to_owned())));
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let app = mounted(&state, master_caller());
+    let body = r#"{"query":"rust","search_provider":"tavily","api_key":"caller-key","api_base":"https://example.org"}"#;
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    assert_eq!(bytes.as_ref(), br#""checked""#);
+    assert_eq!(hooks.calls().successes, 1);
+    let upstream = mock.finish().unwrap();
+    assert_eq!(upstream.line, "POST /cli/search HTTP/1.1");
+    assert!(
+        upstream
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer caller-key")
+    );
+}
+
+#[tokio::test]
+async fn model_only_checks_the_team() {
+    let state = state_for(&empty_config());
+    install_tools(&state, Vec::new());
+    let caller = caller_through_key_stage(RESTRICTED_KEY);
+    let body = r#"{"model":"allowed-tool","query":"q","num_retries":0}"#;
+    let (status, bytes) = send(mounted(&state, caller), "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bytes:?}");
+    let message = str::from_utf8(&bytes).unwrap();
+    assert!(message.contains("No DB Connected"), "{message}");
+}
+
+#[tokio::test]
+async fn empty_tool_cannot_pick_a_model() {
+    let state = state_for(&empty_config());
+    install_tools(&state, Vec::new());
+    let body = r#"{"search_tool_name":"","model":"docs","query":"q","num_retries":0}"#;
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bytes:?}");
+    let message = str::from_utf8(&bytes).unwrap();
+    assert!(
+        message.contains("search_tool_name or model parameter is required"),
+        "{message}"
+    );
 }

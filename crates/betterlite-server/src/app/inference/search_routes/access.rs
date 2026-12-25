@@ -26,6 +26,9 @@ use indexmap::IndexMap;
 use serde_json::value::RawValue;
 use tracing::Instrument as _;
 
+use crate::state::ServerState;
+use crate::state::shared::routed_stores;
+
 // a denial from B749's checks, or B737's team read failing
 #[derive(Debug, thiserror::Error)]
 pub enum SearchGrantError {
@@ -150,5 +153,26 @@ impl SearchMetadataSource for KeySearchMetadata {
 
     fn logged_api_key(&self, _caller: &SearchCaller) -> Option<String> {
         self.logged_key.clone()
+    }
+}
+
+// Authentication may install the shared ports after routes are built.
+pub(super) struct ServerTeams {
+    pub(super) server: Arc<ServerState>,
+}
+
+#[async_trait]
+impl SearchTeamLookup for ServerTeams {
+    async fn team_object(
+        &self,
+        team_id: &str,
+    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
+        let state = &self.server;
+        let ports = state
+            .virtual_key_auth
+            .central_ports
+            .install(state, || routed_stores(state), &state.auth_key_lookup.tasks)
+            .ok_or(TeamLookupError::NoDatabase)?;
+        default_team_read(&ports.team_lookup, team_id).await
     }
 }
