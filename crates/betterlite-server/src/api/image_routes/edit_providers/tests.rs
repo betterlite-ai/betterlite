@@ -34,24 +34,15 @@ async fn edited(
     calls: &ImageCalls,
     options: &ImageParams,
 ) -> Result<ImageEditResult, ImageRouteFailure> {
+    let deployment = pick_deployment(&calls.executor, "image-model")
+        .expect("the deployment")
+        .clone();
     let image = [ImageEditFile {
         content: b"abc".to_vec(),
         name: None,
     }];
-    uploaded(calls, options, &image).await
-}
-
-// the edit port over the route's deployment with these form uploads
-async fn uploaded(
-    calls: &ImageCalls,
-    options: &ImageParams,
-    image: &[ImageEditFile],
-) -> Result<ImageEditResult, ImageRouteFailure> {
-    let deployment = pick_deployment(&calls.executor, "image-model")
-        .expect("the deployment")
-        .clone();
     let files = ImageEditFiles {
-        image: Some(image),
+        image: Some(&image),
         mask: None,
     };
     EditPort::edit(calls, deployment, Some("repaint the door"), files, options).await
@@ -276,9 +267,22 @@ async fn edit_route_recraft_edit_sends_a_named_upload_as_image_png() {
         content: b"abc".to_vec(),
         name: Some(String::from("a.png")),
     }];
-    uploaded(&route, &one_image(), &image)
-        .await
-        .expect("the edit");
+    let deployment = pick_deployment(&route.executor, "image-model")
+        .expect("the deployment")
+        .clone();
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    EditPort::edit(
+        &route,
+        deployment,
+        Some("repaint the door"),
+        files,
+        &one_image(),
+    )
+    .await
+    .expect("the edit");
     let sent = serving.finish().expect("the request");
     assert!(
         sent.body.contains("name=\"image\"; filename=\"image.png\""),
