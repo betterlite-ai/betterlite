@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: a root register with redirect_uris goes to the aggregate client registration, which refuses http on a non-loopback host
+name: mcp-oauth-browser-register-aggregate-bad-redirect-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {client_name: oracle-client, redirect_uris: ["http://app.example.com/cb"]}
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []
