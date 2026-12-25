@@ -25,7 +25,6 @@ fn request_absent_and_null_fields_take_the_default() {
         r#"{
             "text": null,
             "flag": null,
-            "count": null,
             "ratio": null,
             "items": null,
             "nested": null
@@ -33,13 +32,11 @@ fn request_absent_and_null_fields_take_the_default() {
     );
     assert_eq!(field::<TextValue>(&fields, "text").unwrap(), None);
     assert_eq!(field::<BooleanValue>(&fields, "flag").unwrap(), None);
-    assert_eq!(field::<IntegerValue>(&fields, "count").unwrap(), None);
     assert_eq!(field::<NumberValue>(&fields, "ratio").unwrap(), None);
     assert_eq!(field::<ListValue>(&fields, "items").unwrap(), None);
     assert_eq!(field::<ObjectValue>(&fields, "nested").unwrap(), None);
     assert_eq!(field::<TextValue>(&fields, "absent").unwrap(), None);
     assert_eq!(field::<BooleanValue>(&fields, "absent").unwrap(), None);
-    assert_eq!(field::<IntegerValue>(&fields, "absent").unwrap(), None);
     assert_eq!(field::<NumberValue>(&fields, "absent").unwrap(), None);
     assert_eq!(field::<ListValue>(&fields, "absent").unwrap(), None);
     assert_eq!(field::<ObjectValue>(&fields, "absent").unwrap(), None);
@@ -107,11 +104,7 @@ fn request_boolean_field_reads_flags_and_refuses_other_types() {
 }
 
 #[test]
-fn request_integer_and_number_fields_check_types() {
-    assert_eq!(
-        field::<IntegerValue>(&object(r#"{"count": 3}"#), "count").unwrap(),
-        Some(3_i64)
-    );
+fn request_number_fields_check_types() {
     assert_eq!(
         field::<NumberValue>(&object(r#"{"ratio": 3}"#), "ratio").unwrap(),
         Some(3.0_f64)
@@ -119,31 +112,6 @@ fn request_integer_and_number_fields_check_types() {
     assert_eq!(
         field::<NumberValue>(&object(r#"{"ratio": 2.5}"#), "ratio").unwrap(),
         Some(2.5_f64)
-    );
-    assert_request_field(
-        field::<IntegerValue>(&object(r#"{"count": 1.5}"#), "count"),
-        "count",
-        "an integer",
-    );
-    assert_request_field(
-        field::<IntegerValue>(&object(r#"{"count": "3"}"#), "count"),
-        "count",
-        "an integer",
-    );
-    assert_request_field(
-        field::<IntegerValue>(&object(r#"{"count": true}"#), "count"),
-        "count",
-        "an integer",
-    );
-    assert_request_field(
-        field::<IntegerValue>(&object(r#"{"count": []}"#), "count"),
-        "count",
-        "an integer",
-    );
-    assert_request_field(
-        field::<IntegerValue>(&object(r#"{"count": {}}"#), "count"),
-        "count",
-        "an integer",
     );
     assert_request_field(
         field::<NumberValue>(&object(r#"{"ratio": "3"}"#), "ratio"),

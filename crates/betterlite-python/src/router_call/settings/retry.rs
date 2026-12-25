@@ -1,33 +1,23 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::retry_policy::policy::RetryPolicy;
+use serde_json::Deserializer;
 
-use super::super::convert::{ConvertError, FieldValue as _, IntegerValue, ObjectValue, field};
+use super::super::convert::{ConvertError, OBJECT};
+use super::parse::present;
 
-// RetryPolicy(**retry_policy): pydantic ignores a key the model does not declare.
 pub(super) fn retry_policy(fields: &JsonObject) -> Result<Option<RetryPolicy>, ConvertError> {
-    let Some(raw) = field::<ObjectValue>(fields, "retry_policy")? else {
+    let Some(value) = present(fields, "retry_policy") else {
         return Ok(None);
     };
-    let mut policy = RetryPolicy::default();
-    for (key, value) in raw {
-        let slot = match key.as_str() {
-            "BadRequestErrorRetries" => &mut policy.bad_request,
-            "AuthenticationErrorRetries" => &mut policy.authentication,
-            "TimeoutErrorRetries" => &mut policy.timeout,
-            "RateLimitErrorRetries" => &mut policy.rate_limit,
-            "ContentPolicyViolationErrorRetries" => &mut policy.content_policy,
-            "InternalServerErrorRetries" => &mut policy.internal_server,
-            "ServiceUnavailableErrorRetries" => &mut policy.service_unavailable,
-            "NotFoundErrorRetries" => &mut policy.not_found,
-            "DefaultRetries" => &mut policy.fallback,
-            _ => continue,
-        };
-        if !matches!(value, Json::Null) {
-            *slot = Some(IntegerValue::parse(&value).ok_or_else(|| {
-                ConvertError::Settings(format!("the retry_policy.{key} value must be an integer"))
-            })?);
-        }
-    }
+    let Json::Object(raw) = value else {
+        return Err(ConvertError::Field {
+            field: "retry_policy",
+            expected: OBJECT,
+        });
+    };
+    let bytes = serde_json::to_vec(raw).map_err(|source| ConvertError::Encode { source })?;
+    let mut decoder = Deserializer::from_slice(&bytes);
+    let policy = serde_path_to_error::deserialize(&mut decoder)?;
     Ok(Some(policy))
 }

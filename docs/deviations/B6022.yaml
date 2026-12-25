@@ -3,6 +3,9 @@ deviations:
   - what: A settings key the router does not know raises `ValueError` at build time.
     why: LiteLLM's `Router.__init__` takes keyword arguments and a wrong name is a `TypeError`; the native text has no signature, so the check is by key and has the same effect.
     link: ''
+  - what: Unknown retry_policy fields raise a ValueError that names the field.
+    why: The native bridge uses the strict router retry policy so a misspelled retry count cannot silently change which calls are retried.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1194-L1204
   - what: The router takes no Python callables (callbacks, custom routing functions, `client`).
     why: A Python object cannot drive the Rust call; B165 handles hooks that config names.
     link: ''

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,8 +26,8 @@ use betterlite_sdk::router_passthrough::logging::HopError;
 use serde_json::Number;
 
 use super::{
-    BooleanValue, ConvertError, IntegerValue, ListValue, NativeErrorPayload, NumberValue,
-    ObjectValue, TextValue, batch_answer, field, generic_request, object_text,
+    BooleanValue, ConvertError, ListValue, NativeErrorPayload, NumberValue, ObjectValue, TextValue,
+    batch_answer, field, generic_request, object_text,
 };
 use crate::completion::setup::outbound_client;
 use crate::router_call::executors::generic_executors;
@@ -125,14 +126,11 @@ fn assert_unknown_setting(text: &str, key: &str) {
 
 fn assert_settings_error(text: &str, expected: &str) {
     let error = invalid_settings(text);
-    if let ConvertError::Settings(message) = &error {
-        assert!(
-            message.contains(expected),
-            "the message {message:?} does not name {expected}"
-        );
-        return;
-    }
-    panic!("the error is not a settings error: {error}");
+    assert!(error.source().is_some(), "missing source for {error}");
+    assert!(
+        error.to_string().contains(expected),
+        "the message {error:?} does not name {expected}"
+    );
 }
 
 fn assert_settings_errors(cases: &[(&str, &str)]) {

@@ -73,6 +73,7 @@ fn router_parts(
 ) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: config.router_settings.as_ref().clone(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,

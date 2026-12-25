@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::loader::ConfigError;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_sdk::call_wrapper::error::{class_name, class_status, plain_error};
+use betterlite_router::fallback_attempts::targets::FallbackValidationError;
+use betterlite_router::strategy_dispatch::error::StrategyDispatchError;
+use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::router_call_contract::GenericRequest;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use serde::Serialize;
 
@@ -16,7 +19,6 @@ const BATCH_STREAM: &str = "a batch item cannot answer with a stream";
 pub(crate) const OBJECT: &str = "a JSON object";
 const STRING: &str = "a string";
 const BOOLEAN: &str = "a boolean";
-const INTEGER: &str = "an integer";
 const NUMBER: &str = "a number";
 const LIST: &str = "a list";
 pub(crate) const VALUE_ERROR: &str = "ValueError";
@@ -42,7 +44,13 @@ pub(crate) enum ConvertError {
     #[error("the router does not know the setting '{0}'")]
     UnknownSetting(String),
     #[error("{0}")]
-    Settings(String),
+    Strategy(#[from] StrategyDispatchError),
+    #[error("{0}")]
+    Fallback(#[from] FallbackValidationError),
+    #[error("{0}")]
+    Config(#[source] Box<ConfigError>),
+    #[error("invalid retry_policy.{}", .0.path())]
+    RetryPolicy(#[from] serde_path_to_error::Error<serde_json::Error>),
 }
 
 pub(crate) fn object_text(
@@ -118,7 +126,6 @@ macro_rules! json_field_value {
 
 json_field_value!(TextValue, String, STRING, Text, |text| Some(text.clone()));
 json_field_value!(BooleanValue, bool, BOOLEAN, Bool, |flag| Some(*flag));
-json_field_value!(IntegerValue, i64, INTEGER, Number, |number| number.as_i64());
 json_field_value!(NumberValue, f64, NUMBER, Number, |number| number.as_f64());
 json_field_value!(ListValue, Vec<Json>, LIST, List, |items| Some(
     items.clone()
@@ -183,22 +190,8 @@ impl NativeErrorPayload {
     #[must_use]
     pub(crate) fn from_generic_error(error: &GenericError) -> Self {
         match error {
-            GenericError::UnknownCallType(call_type) => Self::plain(
-                VALUE_ERROR,
-                format!("no executor is registered for the call type {call_type}"),
-            ),
-            GenericError::Failed(failure) => {
-                let class = match &failure.cause {
-                    FailureCause::Class(class)
-                    | FailureCause::Messages { class, .. }
-                    | FailureCause::Hop { class, .. } => class.clone(),
-                    FailureCause::Passthrough(error) => plain_error(&error.to_string()),
-                    FailureCause::Argument { key, expected } => {
-                        plain_error(&format!("the {key} argument is not {expected}"))
-                    }
-                };
-                Self::of_class(&class, None)
-            }
+            GenericError::UnknownCallType(_) => Self::plain(VALUE_ERROR, error.to_string()),
+            GenericError::Failed(failure) => Self::of_class(&failure.cause.class(), None),
         }
     }
 

@@ -6,6 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::targets::validate_fallbacks;
+use betterlite_router::strategy_dispatch::accepted::accepted;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::RouterSettings;
 use serde_json::Number;
@@ -65,13 +66,8 @@ pub(super) fn routing_strategy(fields: &JsonObject) -> Result<RoutingStrategy, C
         Some(name) => name,
         None => String::from(DEFAULT_ROUTING_STRATEGY),
     };
-    let strategy =
-        RoutingStrategy::parse(&name).map_err(|error| ConvertError::Settings(error.to_string()))?;
-    if strategy != RoutingStrategy::SimpleShuffle {
-        return Err(ConvertError::Settings(format!(
-            "router_settings.routing_strategy {name:?} is not supported, only simple-shuffle is"
-        )));
-    }
+    let strategy = RoutingStrategy::parse(&name)?;
+    accepted(strategy)?;
     Ok(strategy)
 }
 
@@ -150,8 +146,7 @@ fn fallbacks_field(
         return Ok(Json::Null);
     };
     if validate {
-        validate_fallbacks(Some(entries.as_slice()))
-            .map_err(|error| ConvertError::Settings(error.to_string()))?;
+        validate_fallbacks(Some(entries.as_slice()))?;
     }
     Ok(Json::List(entries))
 }
@@ -191,5 +186,5 @@ pub(super) fn load_config(
         lookup: environment.clone(),
     }
     .load(&text)
-    .map_err(|error| ConvertError::Settings(error.to_string()))
+    .map_err(|source| ConvertError::Config(Box::new(source)))
 }

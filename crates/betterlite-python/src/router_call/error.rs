@@ -12,7 +12,10 @@ pub(crate) fn convert_error(error: ConvertError) -> PyErr {
         ConvertError::Json { .. }
         | ConvertError::Field { .. }
         | ConvertError::UnknownSetting(_)
-        | ConvertError::Settings(_) => VALUE_ERROR,
+        | ConvertError::Strategy(_)
+        | ConvertError::Fallback(_)
+        | ConvertError::Config(_)
+        | ConvertError::RetryPolicy(_) => VALUE_ERROR,
         ConvertError::Encode { .. } => "Exception",
     };
     native(NativeErrorPayload::plain(kind, error.to_string()))

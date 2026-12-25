@@ -490,11 +490,28 @@ fn settings_retry_policy_reads_every_named_field() {
 }
 
 #[test]
-fn settings_retry_policy_ignores_unknown_and_clears() {
-    let config = parse_settings(
-        r#"{"retry_policy": {"UnknownErrorRetries": "x", "RateLimitErrorRetries": null}}"#,
-    );
-    assert_eq!(config.retry_policy, Some(RetryPolicy::default()));
+fn settings_retry_policy_rejects_unknown_keys_by_path() {
+    assert_settings_errors(&[
+        (
+            r#"{"retry_policy": {"RateLimitErrorRetry": 2}}"#,
+            "retry_policy.RateLimitErrorRetry",
+        ),
+        (
+            r#"{"retry_policy": {"DefaultRetries": 0, "UnknownErrorRetries": null}}"#,
+            "retry_policy.UnknownErrorRetries",
+        ),
+    ]);
+}
+
+#[test]
+fn settings_retry_policy_distinguishes_null_and_zero() {
+    let config =
+        parse_settings(r#"{"retry_policy": {"DefaultRetries": 0, "RateLimitErrorRetries": null}}"#);
+    let policy = config.retry_policy.unwrap();
+    assert_eq!(policy.fallback, Some(0_i64));
+    assert_eq!(policy.rate_limit, None);
+    let empty = parse_settings(r#"{"retry_policy": {}}"#);
+    assert_eq!(empty.retry_policy, Some(RetryPolicy::default()));
 }
 
 #[test]
@@ -511,6 +528,10 @@ fn settings_retry_policy_rejects_non_integers() {
         (
             r#"{"retry_policy": {"DefaultRetries": false}}"#,
             "retry_policy.DefaultRetries",
+        ),
+        (
+            r#"{"retry_policy": {"RateLimitErrorRetries": {}}}"#,
+            "retry_policy.RateLimitErrorRetries",
         ),
         (
             r#"{"retry_policy": {"NotFoundErrorRetries": []}}"#,
@@ -535,6 +556,11 @@ fn settings_model_list_preserves_raw_and_sanitizes_config() {
         }"#,
     );
     assert_eq!(config.parts.entries.len(), 2);
+    assert!(config.parts.generated_ids.is_empty());
+    assert_eq!(
+        config.parts.entries[0].model_info.get("id"),
+        Some(&Json::Text(String::from("dep-1")))
+    );
     assert_eq!(
         config.parts.entries[0].litellm_params.get("rpm"),
         Some(&number(10))
