@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: the dummy reply echoes a well-formed redirect_uris list instead of the proxy callback
+name: mcp-oauth-browser-register-unknown-server-keeps-redirect-uris
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /oracle_missing/register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {client_name: oracle-client, redirect_uris: ["https://app.example.com/cb", "http://localhost:3000/callback"]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

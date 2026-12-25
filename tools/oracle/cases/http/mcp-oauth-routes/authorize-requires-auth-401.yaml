@@ -1,0 +1,19 @@
+# B4719 through B8702's mount: no Authorization header, no session cookie and no delegated server, so the auth builder's 401 comes before the handler
+name: mcp-oauth-routes-authorize-requires-auth-401
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: GET
+  path: /v1/mcp/server/oauth/oracle_missing/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the auth error text is betterlite's own (rules.yaml error rule)}

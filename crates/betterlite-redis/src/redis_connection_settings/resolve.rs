@@ -31,14 +31,16 @@ where
 {
     let (resolved_overrides, reference_names) = resolve_overrides_os_environ(overrides, env);
 
+    // init_redis_cluster reads REDIS_CLUSTER_NODES again on the cluster path, so it is read whatever the overrides name
+    let cluster_text = env.lookup("REDIS_CLUSTER_NODES");
     let startup_nodes = resolve_nodes(
         resolved_overrides.startup_nodes.clone(),
-        env.lookup("REDIS_CLUSTER_NODES"),
+        || cluster_text,
         |source| RedisSettingsError::InvalidClusterNodesJson { source },
     )?;
     let sentinel_nodes = resolve_nodes(
         resolved_overrides.sentinel_nodes.clone(),
-        env.lookup("REDIS_SENTINEL_NODES"),
+        || env.lookup("REDIS_SENTINEL_NODES"),
         |source| RedisSettingsError::InvalidSentinelNodesJson { source },
     )?;
     let mut settings = merge_settings(

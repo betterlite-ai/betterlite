@@ -1,6 +1,8 @@
 use clap::Parser;
 use std::path::PathBuf;
 
+use crate::launch::LaunchFlags;
+
 #[derive(Debug, Parser)]
 #[command(version)]
 pub struct Cli {
@@ -10,4 +12,6 @@ pub struct Cli {
     pub host: String,
     #[arg(long, env = "PORT", default_value_t = 4000)]
     pub port: u16,
+    #[command(flatten)]
+    pub launch: LaunchFlags,
 }

@@ -37,12 +37,14 @@ use betterlite_router::routing_state_store::BreakerClock;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, ConfigCacheSlot};
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use betterlite_server_ops::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_test_ports::refused_port::RefusedPort;
 use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::plugins::BootPlugins;
 use super::super::{
@@ -461,6 +463,7 @@ pub(crate) struct BootEnv {
     pub(crate) references: BTreeMap<String, String>,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) secrets: SecretLookup,
+    pub(crate) live_secrets: LiveSecrets,
     pub(crate) caches: Arc<RecordingCaches>,
     pub(crate) router: Arc<RouterHandle>,
     pub(crate) wiring: Arc<RedisCacheWiring>,
@@ -472,10 +475,15 @@ pub(crate) struct BootEnv {
 
 impl BootEnv {
     pub(crate) fn new(environment: BTreeMap<String, String>) -> Self {
+        let live_secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Self {
             references: environment.clone(),
             environment,
             secrets: SecretLookup::environment_only(),
+            live_secrets,
             caches: RecordingCaches::new(false),
             router: Arc::new(RouterHandle::new(None)),
             wiring: Arc::new(wiring()),
@@ -512,6 +520,7 @@ impl BootEnv {
             secrets: &self.secrets,
             references: &self.references,
             environment: &self.environment,
+            live_secrets: &self.live_secrets,
             usage_redis: self.usage.as_ref().map(Arc::clone),
             attach: self.caches.targets(),
             wiring: Arc::clone(&self.wiring),

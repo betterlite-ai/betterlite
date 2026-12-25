@@ -3,6 +3,7 @@
 mod cancel;
 mod decoding;
 mod invoke;
+mod live_secrets;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::batch_provider_cancel::Settings;
 use betterlite_openai::api::batch_records::BatchIdRequest;
 use betterlite_openai::batches::records::{BatchObject, BatchObjectKind, BatchStatus};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
@@ -22,6 +24,7 @@ use super::{
     CancelCall, CancelProvider, CancelTarget, CancelValues,
 };
 use crate::api::api_boundaries::ApiLimits;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 
 const SECOND: i64 = 1_704_067_200;
@@ -267,12 +270,17 @@ fn scripted(status: BatchStatus) -> (Scripted, Arc<Mutex<Vec<Recorded>>>) {
     (dispatch, calls)
 }
 
-fn service(settings: Settings, dispatch: Scripted) -> BatchProviderCancel<Scripted> {
+fn service(
+    settings: Settings,
+    dispatch: Scripted,
+    secrets: LiveSecrets,
+) -> BatchProviderCancel<Scripted> {
     BatchProviderCancel {
         clock: Arc::new(|| SECOND),
         dispatch,
         limits: ApiLimits::default(),
         settings,
+        secrets,
     }
 }
 
@@ -294,8 +302,17 @@ fn request(provider: &str, params: CancelParams, call: CancelCall) -> BatchProvi
 
 // the one call a provider branch received from a run that answered
 async fn first_call(settings: Settings, provider: &str, params: CancelParams) -> Recorded {
+    first_call_with(settings, provider, params, environment_only(&[])).await
+}
+
+async fn first_call_with(
+    settings: Settings,
+    provider: &str,
+    params: CancelParams,
+    secrets: LiveSecrets,
+) -> Recorded {
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(settings, dispatch);
+    let service = service(settings, dispatch, secrets);
     service
         .run(&request(provider, params, CancelCall::Sync))
         .await
