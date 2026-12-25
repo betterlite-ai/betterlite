@@ -60,6 +60,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         references: environment.clone(),
         environment: Arc::new(AsyncMutex::new(environment)),
         chat,
+        legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
     }

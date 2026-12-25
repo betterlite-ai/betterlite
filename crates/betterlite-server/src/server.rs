@@ -23,7 +23,6 @@ use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use chat_setup::legacy_providers::LegacyProviders;
 use inputs::ServerInputs;
 use logging_start::start_logging;
 use shared_state::shared_from_startup;
@@ -52,25 +51,7 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    // LiteLLM imports every custom_handler while it loads the config, so a failed import stops startup here
-    let environment = inputs.startup.live_secrets.environment.lock().await.clone();
-    let hooks = &inputs.startup.python_hooks;
-    let legacy = LegacyProviders::load(
-        &inputs.config,
-        &inputs.chat.deployments,
-        &environment,
-        hooks,
-    )
-    .await
-    .map_err(|source| ServerError::LegacyProviders(Box::new(source)))?;
-    let shared = shared_from_startup(
-        &inputs.chat,
-        inputs.startup,
-        Arc::new(legacy),
-        &tasks,
-        reservations,
-    )
-    .await?;
+    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,

@@ -66,7 +66,7 @@ fn executor(config: &Config) -> ChatExecutor {
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
     let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, Arc::default(), &TaskTracker::new(), false)
+    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -100,7 +100,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let failure_alerts = Arc::clone(&outputs.failure_alerts);
     let shutdown = Arc::clone(&outputs.shutdown);
     let in_flight = Arc::clone(&outputs.in_flight);
-    let secrets = Arc::clone(&outputs.secrets);
+    let secrets = Arc::clone(&outputs.live_secrets.lookup);
     let factory = Arc::clone(&outputs.redis.factory);
     let response_cache = Arc::clone(&outputs.response_cache);
     let proxy_config = Arc::clone(&outputs.proxy_config);

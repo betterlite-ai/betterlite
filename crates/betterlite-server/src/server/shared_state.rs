@@ -38,7 +38,6 @@ use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
@@ -65,7 +64,6 @@ struct SharedValues {
     catalog: Arc<ModelCatalog>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    legacy_providers: Arc<LegacyProviders>,
     stream_assembler: Arc<dyn StreamAssembler>,
     startup: StartupOutputs,
     tasks: TaskTracker,
@@ -86,7 +84,7 @@ struct Derived {
 fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     let startup = &values.startup;
     let environment = values.environment.clone();
-    let secrets = Arc::clone(&startup.secrets);
+    let secrets = Arc::clone(&startup.live_secrets.lookup);
     let aws_credentials =
         AwsCredentialChain::from_environment(environment, &values.client, secrets)
             .map_err(|source| SharedStateError::AwsCredentials(Box::new(source)))?;
@@ -138,7 +136,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         aws_credentials: derived.aws_credentials,
         environment: values.environment,
         python_hooks: values.startup.python_hooks,
-        legacy_providers: values.legacy_providers,
+        legacy_providers: values.startup.legacy_providers,
         stream_assembler: values.stream_assembler,
         prometheus_registry: values.startup.prometheus_registry,
         in_flight: values.startup.in_flight,
@@ -154,7 +152,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         cache_reinit: values.startup.cache_reinit,
         cache_settings: values.startup.cache_settings,
         cache_writes: values.startup.cache_writes,
-        secrets: values.startup.secrets,
+        secrets: Arc::clone(&values.startup.live_secrets.lookup),
         live_secrets: values.startup.live_secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
@@ -192,7 +190,6 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
 pub(crate) async fn shared_from_startup(
     executor: &ChatExecutor,
     startup: StartupOutputs,
-    legacy_providers: Arc<LegacyProviders>,
     tasks: &TaskTracker,
     reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
@@ -201,7 +198,6 @@ pub(crate) async fn shared_from_startup(
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),
         environment,
-        legacy_providers,
         stream_assembler: Arc::new(LoggedStreamAssembler {
             chat: ChatStreamAssembler,
             gemini: transform,
@@ -224,7 +220,6 @@ pub(crate) fn shared(
         catalog: bundled_catalog,
         client,
         environment,
-        legacy_providers: Arc::default(),
         stream_assembler: Arc::new(ChatStreamAssembler),
         startup: StartupOutputs::in_memory()
             .map_err(|source| SharedStateError::InMemory(Box::new(source)))?,
@@ -253,7 +248,6 @@ pub fn shared_from_process(
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),
         environment: process_environment(),
-        legacy_providers: Arc::default(),
         stream_assembler: Arc::new(LoggedStreamAssembler {
             chat: ChatStreamAssembler,
             gemini: transform,

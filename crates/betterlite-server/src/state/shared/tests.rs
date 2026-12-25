@@ -253,7 +253,7 @@ async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
         StdRng::seed_from_u64(2),
     )
     .unwrap();
-    shared_from_startup(&chat, outputs, Arc::default(), &TaskTracker::new(), false)
+    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -316,7 +316,7 @@ async fn shared_tool_calls_offline_ports_read_the_startup_store() {
     .unwrap();
     let ports = offline::ports(
         chat.client,
-        &outputs.secrets,
+        &outputs.live_secrets.lookup,
         &outputs.proxy_logging,
         &outputs.tool_calls,
     )
@@ -360,13 +360,21 @@ async fn shared_classes_offline_ports() {
     let config = config_for("{}");
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
     let logging = &outputs.proxy_logging;
-    let ports =
-        offline::ports(chat.client, &outputs.secrets, logging, &outputs.tool_calls).unwrap();
+    let ports = offline::ports(
+        chat.client,
+        &outputs.live_secrets.lookup,
+        logging,
+        &outputs.tool_calls,
+    )
+    .unwrap();
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &logging.internal_usage_cache()
     ));
-    assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
+    assert!(Arc::ptr_eq(
+        &ports.aws.secrets,
+        &outputs.live_secrets.lookup
+    ));
     assert!(ports.secrets.get_secret_str("UNSET").is_none());
     assert!(ports.environment.lookup("UNSET").is_none());
     assert!(ports.strict_modes);

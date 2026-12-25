@@ -71,15 +71,9 @@ fn configured(yaml: &str) -> Arc<ServerState> {
 
 async fn with_startup(yaml: &str, startup: StartupOutputs) -> Arc<ServerState> {
     let state = configured(yaml);
-    let services = shared_from_startup(
-        &state.executor,
-        startup,
-        Arc::default(),
-        &TaskTracker::new(),
-        false,
-    )
-    .await
-    .unwrap();
+    let services = shared_from_startup(&state.executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
     Arc::new(ServerState::new(
         &state.config,
         Arc::clone(&state.executor),
