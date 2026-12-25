@@ -101,7 +101,9 @@ fn chat_deployment(
     } else {
         credentials.organization.clone()
     };
-    build_deployment(&call.model, call.timeout, credentials, organization)
+    let mut deployment = build_deployment(&call.model, call.timeout, credentials, organization)?;
+    deployment.openai_system_messages_first = call.openai_system_messages_first;
+    Ok(deployment)
 }
 
 // extra_headers travel as HTTP headers; the normal branch hands them to the SDK through optional_params
