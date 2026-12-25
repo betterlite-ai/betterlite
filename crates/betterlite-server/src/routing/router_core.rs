@@ -44,7 +44,7 @@ use crate::routing::deployment_affinity;
 use crate::routing::model_rate_limits::ModelRateLimitInputs;
 use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
-use crate::routing::routing_budgets::Slot;
+use crate::state::ServerState;
 
 mod budgets;
 mod health;
@@ -109,10 +109,9 @@ impl RouterServices {
 
     // Router.__init__ appends RouterBudgetLimiting over the runtime startup installed, and every call reads the slot a later list may fill
     #[must_use]
-    pub fn with_routing_budgets(mut self, slot: Arc<Slot>, config: &Config) -> Self {
-        let settings = config.sections.routing_budgets;
+    pub fn with_routing_budgets(mut self, state: &Arc<ServerState>) -> Self {
         let after_listed = self.optional.affinity_after_listed;
-        self.budgets = Some(RouterBudgets::new(slot, settings, after_listed));
+        self.budgets = Some(RouterBudgets::new(state, after_listed));
         self
     }
 
