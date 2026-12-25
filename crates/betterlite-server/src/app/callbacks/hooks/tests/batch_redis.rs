@@ -133,7 +133,7 @@ async fn configured_builds_one_batch_redis_hook_for_the_name() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [batch_redis_requests, prometheus, batch_redis_requests]\n",
     );
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(first, listed), (second, again)] = hooks.as_slice() else {
         panic!("both positions of the name get the hook");
     };

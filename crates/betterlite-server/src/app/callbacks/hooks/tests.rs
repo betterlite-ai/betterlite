@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 mod batch_redis;
+mod presidio;
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::ptr::addr_eq;
 use std::sync::Arc;
 
@@ -27,7 +29,7 @@ use rstest::rstest;
 
 use super::names::HookName;
 use super::rate_limit::legacy;
-use super::{HookError, NamedHook, configured, hook_for};
+use super::{HookBuild, HookError, NamedHook, booted, configured, hook_for};
 use crate::app::callbacks::start;
 use crate::app::inference::chat_stream::ProxySlotRelease;
 use crate::app::tests::started_state;
@@ -50,18 +52,20 @@ fn state_with(source: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
-fn configured_hooks(state: &Arc<ServerState>) -> Result<Vec<NamedHook>, HookError> {
-    configured(&state.config, &mut |name, args| hook_for(name, args, state))
+async fn configured_hooks(state: &Arc<ServerState>) -> Result<Vec<NamedHook>, HookError> {
+    booted(state).await
 }
 
 // every hook builds as a stub named after it, and each build is recorded with its args as JSON
-fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
+async fn stub_hooks(source: &str) -> (Vec<NamedHook>, Vec<(HookName, String)>) {
     let state = state_with(source);
     let mut builds = Vec::new();
     let hooks = configured(&state.config, &mut |name, args| {
         builds.push((name, serde_json::to_string(&args).unwrap()));
-        Ok(Some(stub_callback(<&str>::from(name))))
+        let stub: HookBuild = Ok(Some(stub_callback(<&str>::from(name))));
+        Box::pin(ready(stub))
     })
+    .await
     .unwrap();
     (hooks, builds)
 }
@@ -72,7 +76,7 @@ async fn the_vector_store_hook_still_stops_startup_naming_it() {
         "litellm_settings:\n  callbacks: [prometheus, vector_store_pre_call_hook, dynamic_rate_limiter]\n",
     );
     let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
-        configured_hooks(&state)
+        configured_hooks(&state).await
     else {
         panic!("the hook name has no built arm");
     };
@@ -87,7 +91,12 @@ async fn the_vector_store_hook_still_stops_startup_naming_it() {
 )]
 #[tokio::test]
 async fn callbacks_without_hook_names_give_no_hooks(#[case] source: &str) {
-    assert!(configured_hooks(&state_with(source)).unwrap().is_empty());
+    assert!(
+        configured_hooks(&state_with(source))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -95,7 +104,7 @@ async fn sdk_interceptions_skip_hooks() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [compression_interception, code_interpreter_interception, websearch_interception]\n",
     );
-    assert!(configured_hooks(&state).unwrap().is_empty());
+    assert!(configured_hooks(&state).await.unwrap().is_empty());
     let interceptions: Vec<_> = state
         .config
         .sections
@@ -150,21 +159,10 @@ const LOGGING_ONLY_PRESIDIO: &str = "litellm_settings:\n  guardrails:\n    - pii
 const LEGACY_LOGGERS: &str = "litellm_settings:\n  guardrails:\n    - logs:\n        callbacks: [prometheus, websearch_interception]\n        default_on: true\n";
 const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, prometheus, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
 
-#[tokio::test]
-async fn hook_without_a_builder_stops_startup_naming_it() {
-    let state = state_with("litellm_settings:\n  callbacks: [prometheus, presidio]\n");
-    let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
-        configured_hooks(&state)
-    else {
-        panic!("the hook name has no builder yet");
-    };
-    assert_eq!(name, "presidio");
-}
-
 // one Lakera build per path: callback_settings for litellm_settings.callbacks, then the default_on item's callback_args
 #[tokio::test]
 async fn hook_lakera_builds_once_per_path() {
-    let hooks = configured_hooks(&state_with(LAKERA_BOTH)).unwrap();
+    let hooks = configured_hooks(&state_with(LAKERA_BOTH)).await.unwrap();
     let names: Vec<&str> = hooks.iter().map(|(name, _hook)| name.as_str()).collect();
     assert_eq!(
         names,
@@ -192,7 +190,9 @@ async fn hook_aporia_builds_from_its_variables() {
             "http://aporia.local".to_owned(),
         ),
     ]);
-    let hooks = configured_hooks(&state_in(&config, environment)).unwrap();
+    let hooks = configured_hooks(&state_in(&config, environment))
+        .await
+        .unwrap();
     let [(name, hook)] = hooks.as_slice() else {
         panic!("aporia_prompt_injection builds one hook");
     };
@@ -202,7 +202,8 @@ async fn hook_aporia_builds_from_its_variables() {
 
 #[tokio::test]
 async fn hook_aporia_without_its_variables_stops_startup() {
-    let Err(HookError::ThirdPartyLegacy(error)) = configured_hooks(&state_with(APORIA)) else {
+    let Err(HookError::ThirdPartyLegacy(error)) = configured_hooks(&state_with(APORIA)).await
+    else {
         panic!("AporiaGuardrail() raises without APORIO_API_KEY");
     };
     assert_eq!(
@@ -231,7 +232,7 @@ async fn legacy_hooks_follow_the_configured_ones(
     #[case] source: &str,
     #[case] expected: &[(&str, &str)],
 ) {
-    let (hooks, builds) = stub_hooks(source);
+    let (hooks, builds) = stub_hooks(source).await;
     let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
     let built: Vec<(&str, &str)> = builds
         .iter()
@@ -244,7 +245,7 @@ async fn legacy_hooks_follow_the_configured_ones(
 
 #[tokio::test]
 async fn hook_listed_twice_shares_one_arc() {
-    let (hooks, builds) = stub_hooks(TWICE_IN_CALLBACKS);
+    let (hooks, builds) = stub_hooks(TWICE_IN_CALLBACKS).await;
     assert_eq!(builds.len(), 2);
     let [(first, listed), (second, again), (third, legacy)] = hooks.as_slice() else {
         panic!("two configured positions and one legacy hook");
@@ -263,7 +264,12 @@ async fn hook_listed_twice_shares_one_arc() {
 )]
 #[tokio::test]
 async fn the_cache_control_hook_registers_no_proxy_hook(#[case] source: &str) {
-    assert!(configured_hooks(&state_with(source)).unwrap().is_empty());
+    assert!(
+        configured_hooks(&state_with(source))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -274,12 +280,14 @@ async fn a_name_without_a_proxy_hook_is_left_out_and_built_once() {
     let mut builds = Vec::new();
     let hooks = configured(&state.config, &mut |name, _args| {
         builds.push(name);
-        if name == HookName::AnthropicCacheControlHook {
+        let built: HookBuild = if name == HookName::AnthropicCacheControlHook {
             Ok(None)
         } else {
             Ok(Some(stub_callback(<&str>::from(name))))
-        }
+        };
+        Box::pin(ready(built))
     })
+    .await
     .unwrap();
     let names: Vec<&str> = hooks.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["presidio"]);
@@ -337,7 +345,7 @@ const BOTH_LIMITERS: &str = "litellm_settings:\n  callbacks: [dynamic_rate_limit
 #[tokio::test]
 async fn each_limiter_name_builds_once_for_every_position() {
     let state = state_with(BOTH_LIMITERS);
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(first, legacy), (second, v3), (third, again)] = hooks.as_slice() else {
         panic!("three configured positions");
     };
@@ -358,6 +366,7 @@ async fn each_limiter_name_builds_once_for_every_position() {
     assert_eq!(built_legacy.class_name(), "_PROXY_DynamicRateLimitHandler");
     assert_eq!(built_v3.class_name(), "_PROXY_DynamicRateLimitHandlerV3");
     let rebuilt = hook_for(HookName::DynamicRateLimiterV3, None, &state)
+        .await
         .unwrap()
         .expect("the v3 name registers a proxy hook");
     assert!(addr_eq(Arc::as_ptr(&rebuilt), Arc::as_ptr(&built_v3)));
@@ -371,7 +380,7 @@ async fn the_v3_name_is_one_object_as_hook_and_as_logger() {
         .resolve("dynamic_rate_limiter_v3", &BTreeMap::new())
         .unwrap()
         .expect("the v3 handler logs its token accounting");
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(_, hook)] = hooks.as_slice() else {
         panic!("one configured position");
     };
@@ -509,7 +518,7 @@ async fn hook_azure_content_safety_builds_from_its_params() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [azure_content_safety]\n  azure_content_safety_params:\n    endpoint: https://safety.example.com\n    api_key: oracle-azure-key\n",
     );
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(name, hook)] = hooks.as_slice() else {
         panic!("one configured position");
     };
@@ -523,7 +532,7 @@ async fn hook_detect_prompt_injection_builds_once_for_both_positions() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [detect_prompt_injection, prometheus, detect_prompt_injection]\n  prompt_injection_params:\n    heuristics_check: true\n",
     );
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(first_name, first), (second_name, second)] = hooks.as_slice() else {
         panic!("two configured positions");
     };
