@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
@@ -23,6 +23,7 @@ use betterlite_server_mcp::agent_persistence::error::AgentPersistenceError;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::admin::admin_state;
 use super::embedder::InferenceAgentEmbedders;
 use super::public_groups::{PublicAgentGroups, ServerAgentListSettings};
 use super::routes;
@@ -53,14 +54,6 @@ fn config(source: &str, environment: &[(&str, &str)]) -> Config {
 
 fn names(groups: &[&str]) -> Vec<String> {
     groups.iter().map(|group| (*group).to_owned()).collect()
-}
-
-fn seeded(loaded: &Config) -> PublicAgentGroups {
-    PublicAgentGroups {
-        current: Arc::new(RwLock::new(
-            loaded.sections.agent_routes.public_agent_groups.clone(),
-        )),
-    }
 }
 
 fn embedders(state: &Arc<ServerState>) -> InferenceAgentEmbedders {
@@ -157,7 +150,7 @@ fn jwt_agent_settings_read_the_switch_and_the_agent_field(
 #[test]
 fn a_make_public_write_is_seen_by_the_next_list_read() {
     let loaded = config(GROUPS_CONFIG, &[]);
-    let groups = seeded(&loaded);
+    let groups = PublicAgentGroups::new(&loaded);
     let list = ServerAgentListSettings {
         groups: groups.clone(),
         jwt: jwt_agent_settings(&loaded),
@@ -174,7 +167,7 @@ fn a_make_public_write_is_seen_by_the_next_list_read() {
 
 #[test]
 fn the_holder_starts_unset_without_configured_groups() {
-    let groups = seeded(&config("", &[]));
+    let groups = PublicAgentGroups::new(&config("", &[]));
     assert_eq!(groups.groups(), None);
     groups.set_groups(Vec::new());
     assert_eq!(groups.groups(), Some(Vec::new()));
@@ -184,7 +177,7 @@ fn the_holder_starts_unset_without_configured_groups() {
 fn the_list_settings_answer_the_values_read_at_mount() {
     let loaded = config(&format!("{GROUPS_CONFIG}{JWT_CONFIG}"), &[]);
     let list = ServerAgentListSettings {
-        groups: seeded(&loaded),
+        groups: PublicAgentGroups::new(&loaded),
         jwt: jwt_agent_settings(&loaded),
         search: loaded.sections.agent_search.clone(),
     };
@@ -230,6 +223,8 @@ async fn with_a_router_the_embedder_runs_the_router_embedder() {
 const CREATE_BODY: &str = r#"{"agent_name":"writer"}"#;
 const PRISMA_TEXT: &str = r#"{"detail":"Prisma client not initialized"}"#;
 const POLICY_TEXT: &str = r#"{"detail":"Agent policy could not be loaded"}"#;
+const NO_DB_TEXT: &str = r#"{"detail":"DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"}"#;
+const MISSING_TEXT: &str = r#"{"detail":"Agent with ID agent-1 not found"}"#;
 
 fn services(state: &ServerState) -> AgentServices {
     AgentServices::new(&state.config, &state.shared)
@@ -310,6 +305,27 @@ async fn without_team_reads_only_a_proxy_admin_has_admin_privileges(
     StatusCode::INTERNAL_SERVER_ERROR,
     PRISMA_TEXT
 )]
+#[case::make_public(
+    Method::POST,
+    "/v1/agents/agent-1/make_public",
+    "",
+    StatusCode::INTERNAL_SERVER_ERROR,
+    NO_DB_TEXT
+)]
+#[case::make_public_bulk(
+    Method::POST,
+    "/v1/agents/make_public",
+    r#"{"agent_ids":["agent-1"]}"#,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    NO_DB_TEXT
+)]
+#[case::kill_switch(
+    Method::POST,
+    "/v1/agents/agent-1/kill_switch",
+    "",
+    StatusCode::NOT_FOUND,
+    MISSING_TEXT
+)]
 #[tokio::test]
 async fn the_mounted_routes_answer_without_a_database(
     #[case] method: Method,
@@ -334,4 +350,20 @@ async fn the_mounted_routes_answer_without_a_database(
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let answer: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(answer, serde_json::from_str::<JsonValue>(expected).unwrap());
+}
+
+#[tokio::test]
+async fn the_admin_state_shares_the_holder_and_has_no_table_without_a_database() {
+    let state = state_for(&config(GROUPS_CONFIG, &[]));
+    let groups = PublicAgentGroups::new(&state.config);
+    let admin = admin_state(&state, &services(&state), &groups);
+    assert!(admin.database.is_none());
+    admin
+        .public_groups
+        .set_groups(names(&["research", "agent-2"]));
+    assert_eq!(groups.groups(), Some(names(&["research", "agent-2"])));
+    assert_eq!(
+        admin.litellm_proxy_admin_name.as_deref(),
+        Some("default_user_id")
+    );
 }
