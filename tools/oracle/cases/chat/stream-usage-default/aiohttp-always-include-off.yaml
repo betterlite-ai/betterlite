@@ -1,0 +1,33 @@
+name: chat-stream-usage-default-aiohttp-always-include-off
+config: |
+  general_settings:
+    always_include_stream_usage: false
+  model_list:
+    - model_name: usage-model
+      litellm_params:
+        model: aiohttp_openai/gpt-upstream
+        api_base: "{{upstream}}"
+        api_key: configured-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-aiohttp-stream-usage}
+  body:
+    model: usage-model
+    messages: [{role: user, content: Say hello.}]
+    stream: true
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {message: The server had an error, type: server_error, param: null, code: null}}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
+    - {pointer: /error/type, why: "LiteLLM wraps every aiohttp upstream failure in its own error type, so the error envelope is not what this case compares"}
+    - {pointer: /error/param, why: the error envelope is not what this case compares; the upstream request body is}
+    - {pointer: /error/code, why: the error envelope is not what this case compares; the upstream request body is}
