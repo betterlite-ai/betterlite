@@ -10,6 +10,9 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, SemanticIndexError};
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::{
+    initialize_guardrail, reinitialize_guardrail, update_in_memory_guardrail,
+};
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 
 use betterlite_router::semantic_router::index::ROUTE_INDEX_MAX_BYTES;
@@ -19,8 +22,8 @@ use tokio::fs;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::{
-    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, caller, install, install_named, ports,
-    row, row_named, runtime,
+    Embeddings, PERMISSION, POLICY, SEMANTIC, VENDOR_SECRETS, caller, install, install_named,
+    ports, row, row_named, runtime, test_secrets,
 };
 use crate::guardrails::callback_caps::traits::GuardrailEvent;
 use crate::guardrails::pipeline_executor::hooks::PipelineGuardrailLookup as _;
@@ -54,11 +57,13 @@ async fn classes_refresh() {
         source.callbacks().await[0].class_name(),
         "ToolPermissionGuardrail"
     );
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(&row("one", POLICY), GuardrailDefinitionLocation::Db)
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("one", POLICY),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let second = classes.live("one").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &second));
     assert_eq!(
@@ -136,15 +141,13 @@ async fn classes_pipeline_forwards_the_callback_skip_flags() {
 #[tokio::test]
 async fn live_hide_secrets_error() {
     let (held, _store) = runtime(ports());
-    let error = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(
-            row("hide", r#"{"guardrail":"hide-secrets","mode":"pre_call"}"#),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap_err();
+    let error = initialize_guardrail(
+        held.handler(),
+        row("hide", r#"{"guardrail":"hide-secrets","mode":"pre_call"}"#),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(error, RegistryError::Enterprise(_)));
     assert_eq!(held.handler().read().await.all_callbacks().count(), 0);
 }
@@ -207,10 +210,7 @@ async fn classes_retry_semantic() {
 #[tokio::test]
 async fn classes_typesafe_marker() {
     let mut settings = ports();
-    settings.secrets = Arc::new(TestSecrets {
-        presidio: false,
-        vendor: true,
-    });
+    settings.secrets = test_secrets(VENDOR_SECRETS);
     let (held, store) = runtime(settings);
     install(&held, "compact", TYPESAFE_COMPACT).await;
     assert!(
@@ -281,11 +281,14 @@ async fn classes_changed_info() {
     assert!(!first[0].use_native_lifecycle_hooks());
     let mut updated = row("tools", PERMISSION);
     updated.guardrail_info = Some(serde_json::from_str(r#"{"description":"changed"}"#).unwrap());
-    held.handler()
-        .write()
-        .await
-        .update_in_memory_guardrail("tools", updated, GuardrailDefinitionLocation::Db)
-        .unwrap();
+    update_in_memory_guardrail(
+        held.handler(),
+        "tools",
+        updated,
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let second = source.callbacks().await;
     assert!(Arc::ptr_eq(&first[0], &second[0]));
     assert!(Arc::ptr_eq(&second[0], &source.callbacks().await[0]));
@@ -298,14 +301,13 @@ async fn classes_invalid_reinit_restores_previous() {
     install(&held, "tools", PERMISSION).await;
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let first = classes.live("tools").await.unwrap();
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(
-            &row("tools", INVALID_PERMISSION),
-            GuardrailDefinitionLocation::Db,
-        )
-        .unwrap_err();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("tools", INVALID_PERMISSION),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap_err();
     let restored = classes.live("tools").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &restored));
     let mut data =
@@ -319,11 +321,13 @@ async fn classes_invalid_reinit_restores_previous() {
         refused,
         GuardrailFailure::HttpObject { status: 400, .. }
     ));
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(&row("tools", POLICY), GuardrailDefinitionLocation::Db)
-        .unwrap();
+    reinitialize_guardrail(
+        held.handler(),
+        &row("tools", POLICY),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap();
     let changed = classes.live("tools").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &changed));
 }
@@ -335,14 +339,13 @@ async fn classes_failed_rename_restores_the_original_name() {
     install(&held, "tools", PERMISSION).await;
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let original = classes.live("tools").await.unwrap();
-    held.handler()
-        .write()
-        .await
-        .reinitialize_guardrail(
-            &row_named("tools", "renamed", INVALID_PERMISSION),
-            GuardrailDefinitionLocation::Db,
-        )
-        .unwrap_err();
+    reinitialize_guardrail(
+        held.handler(),
+        &row_named("tools", "renamed", INVALID_PERMISSION),
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .unwrap_err();
     let restored = classes.live("tools").await.unwrap();
     assert!(!Arc::ptr_eq(&original, &restored));
     assert!(Arc::ptr_eq(
@@ -414,10 +417,8 @@ async fn classes_typesafe_unreachable_fallback_reinit() {
     let record = &logged["metadata"]["standard_logging_guardrail_information"][0];
     assert_eq!(record["guardrail_status"], "guardrail_failed_to_respond");
     let closed = row("compact", TYPESAFE_CLOSED);
-    held.handler()
-        .write()
+    reinitialize_guardrail(held.handler(), &closed, GuardrailDefinitionLocation::Db)
         .await
-        .reinitialize_guardrail(&closed, GuardrailDefinitionLocation::Db)
         .unwrap();
     let second = classes.live("compact").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &second));
@@ -459,22 +460,24 @@ async fn classes_semantic_invalid_routes_fail_registration() {
     let (held, store) = runtime(ports());
     let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let params = r#"{"guardrail":"semantic_guard","mode":"pre_call","custom_routes":[]}"#;
-    let error = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("empty", params), GuardrailDefinitionLocation::Config)
-        .unwrap_err();
+    let error = initialize_guardrail(
+        held.handler(),
+        row("empty", params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(error, RegistryError::Class(_)));
     assert!(error.to_string().contains("no routes configured"));
     assert!(classes.live("empty").await.is_none());
     let invalid = r#"{"guardrail":"semantic_guard","mode":"pre_call","route_templates":["unknown-template"]}"#;
-    let failure = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("bad", invalid), GuardrailDefinitionLocation::Config)
-        .unwrap_err();
+    let failure = initialize_guardrail(
+        held.handler(),
+        row("bad", invalid),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(failure, RegistryError::Class(_)));
     assert!(held.handler().read().await.guardrail_ids().next().is_none());
 }
@@ -510,12 +513,13 @@ async fn classes_semantic_routes_are_loaded_before_embedding() {
 async fn classes_semantic_oversized_index_fails_registration() {
     let (held, _store) = runtime(ports());
     let params = SEMANTIC.replace("example", &"x".repeat(ROUTE_INDEX_MAX_BYTES));
-    let failure = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("large", &params), GuardrailDefinitionLocation::Config)
-        .unwrap_err();
+    let failure = initialize_guardrail(
+        held.handler(),
+        row("large", &params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.to_string(), "invalid semantic route index");
     let RegistryError::Class(cause) = failure else {
         panic!("expected a class construction error");
