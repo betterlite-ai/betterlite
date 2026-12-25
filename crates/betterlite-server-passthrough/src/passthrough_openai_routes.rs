@@ -26,7 +26,7 @@ use self::helpers::{
     openai_base_target_url,
 };
 use self::ports::{PassThroughRoutePort, RouteCall, RouteParams};
-use self::socket::{ModelAllowlistPort, RouteSocket};
+use self::socket::{AllowlistError, ModelAllowlistPort, RouteSocket};
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 
 pub const ALL_ACCESS_MODELS: [&str; 3] = ["all-proxy-models", "all-team-models", "*"];
@@ -181,16 +181,16 @@ pub async fn openai_ws_refusal(
     settings: &Settings,
     key: &UserAPIKeyAuth,
     allowlists: &dyn ModelAllowlistPort,
-) -> Option<OpenAiWsRefusal> {
+) -> Result<Option<OpenAiWsRefusal>, AllowlistError> {
     if !settings.enable_websocket_passthrough {
-        return Some(DISABLED_REFUSAL);
+        return Ok(Some(DISABLED_REFUSAL));
     }
-    let lists = allowlists.model_allowlists(key).await;
+    let lists = allowlists.model_allowlists(key).await?;
     let restricted = lists
         .iter()
         .flat_map(|list| list.iter())
         .any(|model| !ALL_ACCESS_MODELS.contains(&model.as_str()));
-    restricted.then_some(RESTRICTED_REFUSAL)
+    Ok(restricted.then_some(RESTRICTED_REFUSAL))
 }
 
 #[must_use]

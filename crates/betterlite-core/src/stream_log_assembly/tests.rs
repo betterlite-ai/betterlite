@@ -19,6 +19,7 @@ use rstest::rstest;
 use serde::Deserialize as _;
 use serde_json::{from_str, json, to_value};
 
+use super::responses::logging_usage;
 use super::{LoggedStreamAssembler, gemini};
 
 const ASSEMBLER: LoggedStreamAssembler = LoggedStreamAssembler {
@@ -123,6 +124,24 @@ fn responses_cost_survives_usage_failure() {
         response["_hidden_params"]["additional_headers"]["llm_provider-x-litellm-response-cost"],
         2_i64
     );
+}
+
+#[rstest]
+#[case::converted(r#"{"input_tokens":2,"output_tokens":3,"total_tokens":99}"#, Some((2, 3, 5)))]
+#[case::invalid(r#"{"input_tokens":"bad","output_tokens":3}"#, None)]
+fn logging_usage_reads_a_responses_usage_as_chat_usage(
+    #[case] raw: &str,
+    #[case] expected: Option<(i64, i64, i64)>,
+) {
+    let usage: Extra = from_str(raw).unwrap();
+    let converted = logging_usage(&usage).ok().map(|chat| {
+        (
+            chat.prompt_tokens,
+            chat.completion_tokens,
+            chat.total_tokens,
+        )
+    });
+    assert_eq!(converted, expected);
 }
 
 #[test]
