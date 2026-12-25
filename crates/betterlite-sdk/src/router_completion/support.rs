@@ -6,7 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::ports::{ApiBaseLookup, DeploymentClients};
-use super::types::{Deployment, DeploymentSlot, RouterError};
+use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
@@ -18,6 +18,7 @@ pub(crate) struct AttemptContext {
     pub(crate) deployment: Deployment,
     pub(crate) request: RequestMap,
     pub(crate) model_name: Option<String>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[derive(Clone, Copy)]

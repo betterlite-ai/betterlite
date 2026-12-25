@@ -1,0 +1,36 @@
+name: regional-native-rerank-provider-error
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: error-rerank
+      litellm_params:
+        model: dashscope/qwen3-rerank
+      model_info: {id: error-rerank-deployment}
+env:
+  DASHSCOPE_API_BASE_RERANK: "{{upstream}}/compatible-api/v1/reranks"
+  DASHSCOPE_API_KEY: dashscope-error-rerank-key
+request:
+  method: POST
+  path: /v1/rerank
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-rerank-provider-error
+  body:
+    model: error-rerank
+    query: Which harbour opens first?
+    documents: [The north harbour opens at six.]
+    top_n: 1
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body: {code: InvalidParameter, message: "Range of top_n should be [1, 500]", request_id: dashscope-rerank-error-request}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
