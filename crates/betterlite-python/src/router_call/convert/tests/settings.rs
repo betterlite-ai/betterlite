@@ -1,3 +1,4 @@
+#[test]
 fn settings_defaults_follow_litellm() {
     let config = parse_settings("{}");
     assert!(config.config.model_list.is_empty());

@@ -187,8 +187,6 @@ fn generic_field_error(text: &str) -> (&'static str, &'static str) {
     panic!("the generic request error is not a field error: {error}");
 }
 
-#[test]
-
 include!("tests/settings.rs");
 include!("tests/request.rs");
 include!("tests/errors.rs");
