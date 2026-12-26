@@ -13,8 +13,11 @@ use axum::Extension;
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
+use axum::middleware::from_fn_with_state;
 use axum::routing::get;
 use betterlite_config::sections::admission_control::Settings as AdmissionSettings;
+use http_body::Body as _;
+use hyper_util::server::graceful::GracefulShutdown;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rcgen::{CertificateParams, KeyPair};
@@ -25,17 +28,19 @@ use rustls::{ClientConfig, RootCertStore};
 use tempfile::{TempDir, tempdir};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
-use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{advance, sleep, timeout};
 use tokio_rustls::TlsConnector;
+use tower::Layer as _;
 use tower::ServiceExt as _;
 
+use super::gate::admit;
 use super::{ListenerOptions, Listening, RequestLimit, RequestScheme, TlsFiles};
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::admission_control::{AdmissionControl, AdmissionStack};
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
-use crate::server::connections::serve_until_stopped;
+use crate::server::connections::{serve_connection, serve_until_stopped};
 use crate::server::tests::log_file;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -52,6 +57,7 @@ struct Served {
     stopping: Arc<AtomicBool>,
     shutdown: Arc<ShutdownState>,
     serving: JoinSet<()>,
+    slots: Arc<Semaphore>,
 }
 
 async fn serve(
@@ -64,6 +70,7 @@ async fn serve(
     let listening = Listening::prepare(options, Arc::clone(&in_flight))
         .await
         .unwrap();
+    let slots = Arc::clone(&listening.gate.slots);
     let counter: Arc<dyn InFlightCounter> = in_flight;
     let shutdown = Arc::new(ShutdownState::new(counter, Duration::from_secs(1)));
     let stopping = Arc::new(AtomicBool::new(false));
@@ -78,6 +85,7 @@ async fn serve(
         stopping,
         shutdown,
         serving,
+        slots,
     }
 }
 
@@ -121,9 +129,15 @@ const fn secured(files: TlsFiles) -> ListenerOptions {
     }
 }
 
-async fn slow(entered: Arc<Notify>) -> &'static str {
-    entered.notify_one();
-    sleep(Duration::from_millis(500)).await;
+#[derive(Default)]
+struct Slow {
+    entered: Notify,
+    release: Notify,
+}
+
+async fn slow(request: Arc<Slow>) -> &'static str {
+    request.entered.notify_one();
+    request.release.notified().await;
     "slow"
 }
 
@@ -138,8 +152,8 @@ fn scheme_router() -> Router {
     Router::new().route("/", get(handler))
 }
 
-// GET / answers at once, GET /slow says when it started and answers half a second later
-fn application(entered: &Arc<Notify>) -> Router {
+// GET / answers at once, GET /slow says when it started and waits for the test to release it
+fn application(entered: &Arc<Slow>) -> Router {
     let reached = Arc::clone(entered);
     Router::new()
         .route("/", get(|| async { "ok" }))
@@ -286,16 +300,18 @@ async fn a_client_asking_to_close_is_answered_and_closed() {
 
 #[tokio::test]
 async fn stopping_closes_idle_connections_and_lets_in_flight_ones_finish() {
-    let entered = Arc::new(Notify::new());
-    let mut served = serve(&keep_alive(5), application(&entered), in_flight()).await;
+    let request = Arc::new(Slow::default());
+    let mut served = serve(&keep_alive(5), application(&request), in_flight()).await;
     let mut idle = TcpStream::connect(served.address).await.unwrap();
     exchange(&mut idle, PLAIN).await;
     let mut busy = TcpStream::connect(served.address).await.unwrap();
     busy.write_all(SLOW).await.unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    timeout(WAIT, request.entered.notified()).await.unwrap();
     served.stopping.store(true, Ordering::Release);
     assert!(closed_within(&mut idle, Duration::from_secs(1)).await);
+    request.release.notify_one();
     let answer = read_response(&mut busy).await;
+    assert!(closed_within(&mut busy, Duration::from_secs(1)).await);
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(answer.contains("\r\nconnection: close\r\n"), "{answer}");
     assert!(answer.ends_with("\r\n\r\nslow"), "{answer}");
@@ -331,15 +347,16 @@ async fn a_limit_of_one_answers_every_request_with_uvicorns_503() {
 
 #[tokio::test]
 async fn a_limit_of_two_answers_a_second_connection_503_while_one_is_slow() {
-    let entered = Arc::new(Notify::new());
-    let served = serve(&limited(2), application(&entered), in_flight()).await;
+    let request = Arc::new(Slow::default());
+    let served = serve(&limited(2), application(&request), in_flight()).await;
     let mut busy = TcpStream::connect(served.address).await.unwrap();
     busy.write_all(SLOW).await.unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    timeout(WAIT, request.entered.notified()).await.unwrap();
     let mut second = TcpStream::connect(served.address).await.unwrap();
     second.write_all(PLAIN).await.unwrap();
     let refused = read_to_close(&mut second).await;
     assert!(refused.starts_with(UNAVAILABLE), "{refused}");
+    request.release.notify_one();
     let answer = read_response(&mut busy).await;
     assert!(answer.ends_with("\r\n\r\nslow"), "{answer}");
 }
@@ -390,6 +407,9 @@ async fn max_requests_of_two_stops_the_loop_after_two_responses() {
     let (_folder, path, _guard) = log_file();
     let mut served = serve(&recycled(2, 0), application(&Arc::default()), in_flight()).await;
     let mut client = TcpStream::connect(served.address).await.unwrap();
+    let mut upgrading = TcpStream::connect(served.address).await.unwrap();
+    let upgrade = exchange(&mut upgrading, UPGRADE).await;
+    assert!(upgrade.ends_with("\r\n\r\nok"));
     exchange(&mut client, PLAIN).await;
     sleep(Duration::from_millis(300)).await;
     assert!(served.serving.try_join_next().is_none());
@@ -484,11 +504,13 @@ enum Broken {
     EncryptedKey,
     MissingCertificate,
     EmptyCertificate,
+    MismatchedKey,
 }
 
 #[rstest]
 #[case::a_missing_key_file(Broken::MissingKey)]
 #[case::an_empty_key_file(Broken::EmptyKey)]
+#[case::a_mismatched_key(Broken::MismatchedKey)]
 #[case::an_encrypted_key(Broken::EncryptedKey)]
 #[case::a_missing_certificate_file(Broken::MissingCertificate)]
 #[case::a_certificate_file_with_no_certificate(Broken::EmptyCertificate)]
@@ -507,6 +529,10 @@ async fn an_unusable_tls_file_fails_naming_its_path(#[case] broken: Broken) {
         }
         Broken::EncryptedKey => {
             fs::write(&files.keyfile, ENCRYPTED).unwrap();
+            files.keyfile.clone()
+        }
+        Broken::MismatchedKey => {
+            fs::write(&files.keyfile, KeyPair::generate().unwrap().serialize_pem()).unwrap();
             files.keyfile.clone()
         }
         Broken::MissingCertificate => {
@@ -564,6 +590,7 @@ async fn rejected_requests_count_toward_recycling() {
     let mut client = TcpStream::connect(served.address).await.unwrap();
     let answer = exchange(&mut client, PLAIN).await;
     assert!(answer.starts_with(UNAVAILABLE));
+    assert!(answer.ends_with("\r\n\r\nService Unavailable"));
     timeout(WAIT, served.serving.join_next())
         .await
         .unwrap()
@@ -618,4 +645,82 @@ async fn first_header_read_has_a_timeout(#[case] seconds: i64) {
     let mut client = TcpStream::connect(served.address).await.unwrap();
     assert!(!closed_within(&mut client, Duration::from_millis(500)).await);
     assert!(closed_within(&mut client, Duration::from_secs(3)).await);
+}
+
+#[tokio::test]
+async fn recycling_waits_for_the_body_to_drop_and_preserves_framing() {
+    let listening = Listening::prepare(&recycled(2, 0), in_flight())
+        .await
+        .unwrap();
+    let layer = from_fn_with_state(Arc::clone(&listening.gate), admit);
+    let router = Router::new()
+        .route("/", get(|| async { "stream" }))
+        .route("/empty", get(|| async {}));
+    let gated = layer.layer(router);
+    let held = gated
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(held.body().size_hint().exact(), Some(6));
+    assert!(!held.body().is_end_stream());
+    let empty = gated
+        .oneshot(Request::get("/empty").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(empty.body().is_end_stream());
+    drop(empty);
+    assert_eq!(listening.limit_reached(), None);
+    drop(held);
+    assert_eq!(listening.limit_reached(), Some(2));
+}
+
+#[tokio::test]
+async fn the_connection_cap_releases_slots_after_close() {
+    let served = serve(&keep_alive(5), scheme_router(), in_flight()).await;
+    assert_eq!(served.slots.available_permits(), 1024);
+    let reserved = served.slots.try_acquire_many(1023).unwrap();
+    let mut last = TcpStream::connect(served.address).await.unwrap();
+    let response = exchange(&mut last, PLAIN).await;
+    assert!(response.ends_with("\r\n\r\nhttp"));
+    let mut excess = TcpStream::connect(served.address).await.unwrap();
+    assert!(closed_within(&mut excess, Duration::from_secs(1)).await);
+    drop(last);
+    let free = timeout(WAIT, served.slots.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    drop((free, reserved));
+    assert_eq!(served.slots.available_permits(), 1024);
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_tls_handshakes_expire_after_sixty_seconds() {
+    let folder = tempdir().unwrap();
+    let (files, _certificate) = identity(&folder);
+    let listening = Listening::prepare(&secured(files), in_flight())
+        .await
+        .unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _client = TcpStream::connect(socket.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, remote) = socket.accept().await.unwrap();
+    let shutdown = GracefulShutdown::new();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(serve_connection(
+        listening,
+        scheme_router(),
+        stream,
+        remote,
+        shutdown.watcher(),
+    ));
+    yield_now().await;
+    advance(Duration::from_secs(59)).await;
+    assert!(tasks.try_join_next().is_none());
+    timeout(Duration::from_millis(1500), tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

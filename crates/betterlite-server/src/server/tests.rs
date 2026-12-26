@@ -7,6 +7,7 @@ mod request_stack;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, read_to_string};
 use std::future::pending;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticToolIndex,
 };
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use hyper_util::server::graceful::GracefulShutdown;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -48,17 +50,14 @@ use super::component::serve_component;
 use super::connections::{Background, CONNECTION_DRAIN_TIMEOUT, serve_connection};
 use super::filter::ComponentRoutes;
 use super::inputs::{ServerInputs, StartupOutputs};
-use super::listener::{ListenerError, Listening, TlsFiles};
+use super::listener::{ListenerError, ListenerOptions, Listening, RequestLimit, TlsFiles};
 use super::shared_state::{shared_from_process, shared_from_startup};
 use super::{Bound, OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, run, serve};
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_logging::state::install_semantic_filter;
-use crate::server::listener::ListenerOptions;
 use crate::state::logging_wiring;
 use crate::state::shared::Shared;
-use hyper_util::server::graceful::GracefulShutdown;
-use std::net::SocketAddr;
 
 // Answers with headers and then keeps the response open, so the client holds a lease on it.
 async fn hold_open(listener: TcpListener) {
@@ -265,6 +264,16 @@ fn shared_for(config: &Config) -> Arc<Shared> {
     shared_from_process(config, &chat, Arc::new(PythonHooks::new(None))).unwrap()
 }
 
+async fn bound_server(listener: TcpListener, shared: &Shared) -> Bound<'static> {
+    Bound {
+        host: "127.0.0.1",
+        socket: listener,
+        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
+            .await
+            .unwrap(),
+    }
+}
+
 #[tokio::test]
 async fn shared_values_signal_starts_the_shared_shutdown() {
     let config = empty_config();
@@ -277,13 +286,7 @@ async fn shared_values_signal_starts_the_shared_shutdown() {
         outbound: shared.http.clone(),
         tasks: TaskTracker::new(),
     };
-    let bound = Bound {
-        host: "127.0.0.1",
-        socket: listener,
-        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
-            .await
-            .unwrap(),
-    };
+    let bound = bound_server(listener, &shared).await;
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(
@@ -312,13 +315,7 @@ async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
         outbound: shared.http.clone(),
         tasks: TaskTracker::new(),
     };
-    let bound = Bound {
-        host: "127.0.0.1",
-        socket: listener,
-        listening: Listening::prepare(&ListenerOptions::default(), Arc::clone(&shared.in_flight))
-            .await
-            .unwrap(),
-    };
+    let bound = bound_server(listener, &shared).await;
     let (_folder, path, _guard) = log_file();
     let (served, ()) = tokio::join!(
         timeout(
@@ -478,4 +475,51 @@ async fn tls_errors_precede_binding_the_port() {
     assert!(
         matches!(error, ServerError::Listener(ListenerError::Certificate{path,..}) if path == certfile)
     );
+}
+
+#[tokio::test]
+async fn plain_http_reserves_the_port_before_app_start() {
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let prepared = prepare(inputs(config, chat, 0)).await.unwrap();
+    let listener = prepared.bind_plain().await.unwrap().unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+}
+
+#[tokio::test]
+async fn recycling_returns_success_without_a_signal() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let mut configured = inputs(config, chat, address.port());
+    let shutdown = Arc::clone(&configured.startup.shutdown);
+    configured.listener.max_requests = Some(RequestLimit {
+        limit: 2,
+        jitter: 0,
+    });
+    let mut server = JoinSet::new();
+    server.spawn(run_with_listener(configured, listener));
+    let probe = || async {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(
+                b"GET /health/liveliness HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).await.unwrap();
+        assert!(raw.starts_with("HTTP/1.1 200 OK"), "{raw}");
+    };
+    timeout(Duration::from_secs(30), probe()).await.unwrap();
+    assert!(!shutdown.is_shutting_down());
+    timeout(Duration::from_secs(5), probe()).await.unwrap();
+    timeout(Duration::from_secs(30), server.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(shutdown.is_shutting_down());
 }

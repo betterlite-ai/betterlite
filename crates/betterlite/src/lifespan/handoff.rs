@@ -5,6 +5,7 @@ use std::sync::Arc;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::server::listener::ListenerOptions;
 use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
 use crate::deployment_sync::DeploymentSync;
@@ -98,6 +99,7 @@ impl ServeApp {
             host: address.host.to_owned(),
             port: address.port,
             startup: self.startup,
+            listener: ListenerOptions::default(),
         }
     }
 }

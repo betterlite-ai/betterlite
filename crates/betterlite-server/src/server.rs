@@ -11,11 +11,9 @@ use crate::proxy_logging::translations::registry::{
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
-use crate::server::connections::{
-    Background, accept_connection, configure_connection_builder, drain_connections,
-    serve_connection,
-};
+use crate::server::connections::{Background, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
+use crate::server::listener::{ListenerOptions, Listening};
 use crate::shutdown::build_shutdown_signal;
 use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -32,7 +30,7 @@ use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers
 use inputs::ServerInputs;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
@@ -48,6 +46,7 @@ struct Prepared {
     chat: ChatExecutor,
     host: String,
     port: u16,
+    listener: ListenerOptions,
     shared: Arc<Shared>,
     tasks: TaskTracker,
 }
@@ -62,38 +61,63 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
         chat: inputs.chat,
         host: inputs.host,
         port: inputs.port,
+        listener: inputs.listener,
         shared,
         tasks,
     })
 }
 
+impl Prepared {
+    // Preserve early port conflicts on plain HTTP. HTTPS has to validate the identity first.
+    async fn bind_plain(&self) -> Result<Option<TcpListener>, ServerError> {
+        if self.listener.tls.is_some() {
+            Ok(None)
+        } else {
+            bind(&self.host, self.port).await.map(Some)
+        }
+    }
+}
+
 pub async fn run(inputs: ServerInputs) -> Result<(), ServerError> {
     let prepared = prepare(inputs).await?;
-    // a taken port stops startup before the application is built
-    let listener = bind(&prepared.host, prepared.port).await?;
+    let listener = prepared.bind_plain().await?;
     Box::pin(launch(prepared, listener, None)).await
 }
 
 // the callbacks' start lines run on the built state before the listener accepts
 async fn launch(
     prepared: Prepared,
-    listener: TcpListener,
+    listener: Option<TcpListener>,
     routes: Option<ComponentRoutes>,
 ) -> Result<(), ServerError> {
     let config = &prepared.config;
     let shared = prepared.shared;
     let (app, state) =
         application(config, prepared.chat, Arc::clone(&shared), &prepared.tasks).await?;
-    app::start(&state).await?;
-    let layered = match routes {
-        Some(component) => app.layer(Extension(component)),
-        None => app,
-    };
-    let background = Background {
-        outbound: shared.http.clone(),
-        tasks: prepared.tasks,
-    };
-    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    let served = async {
+        let listening =
+            Listening::prepare(&prepared.listener, Arc::clone(&shared.in_flight)).await?;
+        let socket = match listener {
+            Some(bound) => bound,
+            None => bind(&prepared.host, prepared.port).await?,
+        };
+        let bound = Bound {
+            host: &prepared.host,
+            socket,
+            listening,
+        };
+        app::start(&state).await?;
+        let layered = match routes {
+            Some(component) => app.layer(Extension(component)),
+            None => app,
+        };
+        let background = Background {
+            outbound: shared.http.clone(),
+            tasks: prepared.tasks,
+        };
+        Box::pin(serve(layered, shared, background, bound)).await
+    }
+    .await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
@@ -105,50 +129,47 @@ async fn bind(host: &str, port: u16) -> Result<TcpListener, ServerError> {
         .map_err(|source| ServerError::Bind { address, source })
 }
 
+struct Bound<'host> {
+    host: &'host str,
+    socket: TcpListener,
+    listening: Listening,
+}
+
 async fn serve(
     application: Router,
     shared: Arc<Shared>,
     background: Background,
-    host: &str,
-    listener: TcpListener,
+    bound: Bound<'_>,
 ) -> Result<(), ServerError> {
     let shutdown_signal = build_shutdown_signal()?;
     // a server started with port 0 listens on the port the kernel chose
-    let bound = listener
+    let address = bound
+        .socket
         .local_addr()
         .map_err(|source| ServerError::ListenerAddress { source })?;
-    tracing::info!(host, port = bound.port(), "betterlite server listening");
-    let mut connections = JoinSet::new();
-    let connection_builder = configure_connection_builder();
-    // the accept loop stops on the signal flag; the signal also starts the shared shutdown
+    tracing::info!(
+        host = bound.host,
+        port = address.port(),
+        "betterlite server listening"
+    );
     let shutting_down = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&shutting_down);
-    connections.spawn(async move {
+    let signalled = Arc::clone(&shared.shutdown);
+    let mut signals = JoinSet::new();
+    signals.spawn(async move {
         shutdown_signal.wait(flag).await;
-        shared.shutdown.start_shutdown();
+        signalled.start_shutdown();
     });
-    while !shutting_down.load(Ordering::Acquire) {
-        while let Some(result) = connections.try_join_next() {
-            if let Err(error) = result {
-                tracing::error!(error = ?error, "HTTP connection task stopped");
-            }
-        }
-        let Some((stream, remote_address)) = accept_connection(&listener).await else {
-            continue;
-        };
-        // The set also holds the shutdown signal task, so this admits MAX_CONNECTIONS connections.
-        if connections.len() > MAX_CONNECTIONS {
-            tracing::warn!(address = ?remote_address, "HTTP connection limit reached");
-            continue;
-        }
-        connections.spawn(serve_connection(
-            connection_builder.clone(),
-            application.clone(),
-            stream,
-            remote_address,
-        ));
-    }
-    drain_connections(&mut connections).await;
+    serve_until_stopped(
+        bound.socket,
+        application,
+        bound.listening,
+        &shutting_down,
+        &shared.shutdown,
+    )
+    .await;
+    // Recycling does not wake the process signal handler.
+    signals.shutdown().await;
     background.drain().await;
     Ok(())
 }
