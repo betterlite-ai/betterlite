@@ -1,9 +1,12 @@
 use std::io;
+use std::sync::Arc;
 
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::strategy_registration::error::RegistrationError;
 use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
@@ -12,7 +15,9 @@ use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
 use crate::alerting::bindings::AlertBindingError;
+use crate::app::callbacks::hooks::HookError;
 use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::app::management::memory_sso::generation::SsoLoadError;
 use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
@@ -44,7 +49,7 @@ pub enum ServerError {
     #[error(transparent)]
     ChatCalls {
         #[from]
-        source: ChatCallsError,
+        source: Arc<ChatCallsError>,
     },
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
@@ -63,6 +68,9 @@ pub enum ServerError {
     // the registry's error already names the callback, so startup reports it as it is
     #[error(transparent)]
     CallbackLoggers(#[from] RegistryError),
+    // a proxy hook name whose builder refused it, or the registry error naming it
+    #[error(transparent)]
+    Hooks(#[from] HookError),
     #[error(transparent)]
     LegacyGuardrails(#[from] StartupError),
     #[error(transparent)]
@@ -76,6 +84,16 @@ pub enum ServerError {
     SdkCallbacks {
         #[from]
         source: SdkCallbackError,
+    },
+    // Router(model_list=...) raises the strategy error at proxy start, so the gateway does not serve without it
+    #[error("the configured routing strategies cannot be registered: {0}")]
+    StrategyRegistration(#[source] Box<RegistrationError>),
+    #[error("the adaptive routers' persisted state cannot be loaded: {0}")]
+    AdaptivePersistence(#[source] Box<AdaptivePersistenceError>),
+    #[error("could not load the SSO settings: {source}")]
+    SsoSettings {
+        #[from]
+        source: SsoLoadError,
     },
     // boxed: RouterCallsError holds a ConfigError inline, and every startup Result carries this enum
     #[error("the router's calls could not be built: {0}")]

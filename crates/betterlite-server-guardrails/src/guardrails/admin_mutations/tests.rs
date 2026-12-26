@@ -43,6 +43,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::config_sync::publish::{PublishChange, PublishFuture};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -67,6 +68,8 @@ include!("tests/body.rs");
 include!("tests/write.rs");
 include!("tests/review.rs");
 include!("tests/storage.rs");
+#[path = "tests/references.rs"]
+mod references;
 
 pub(super) const BEDROCK_PARAMS: &str = r#"{"guardrail":"bedrock","mode":"pre_call"}"#;
 pub(super) const CREATE_JSON: &str = r#"{"guardrail":{"guardrail_name":"my-guard","litellm_params":{"guardrail":"bedrock","mode":"pre_call"}}}"#;
@@ -139,13 +142,13 @@ impl RequestToolNames for NoNames {
     }
 }
 
-fn handler() -> InMemoryGuardrailHandler {
+fn handler(secrets: LiveSecrets) -> InMemoryGuardrailHandler {
     let factories = GuardrailFactories::new(Arc::new(NoPolicies), Arc::new(NoNames));
     let settings = HandlerSettings {
         strict_modes: true,
         global_skip_tool_message: false,
     };
-    InMemoryGuardrailHandler::new(factories, Box::new(BTreeMap::new()), settings)
+    InMemoryGuardrailHandler::new(factories, secrets, settings)
 }
 
 fn harness() -> Harness {
@@ -153,8 +156,16 @@ fn harness() -> Harness {
 }
 
 fn harness_with(guardrails: FakeGuardrails, reviews: FakeReviews) -> Harness {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    harness_from(guardrails, reviews, secrets)
+}
+
+fn harness_from(guardrails: FakeGuardrails, reviews: FakeReviews, secrets: LiveSecrets) -> Harness {
     let runtime = Arc::new(GuardrailRuntime::new(
-        handler(),
+        handler(secrets),
         GuardrailRegistry::new(guardrails.clone()),
     ));
     let state = MutationState {

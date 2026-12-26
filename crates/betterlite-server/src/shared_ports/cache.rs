@@ -1,6 +1,7 @@
 pub mod params;
 
 mod failure;
+mod redis_reads;
 mod reinit;
 mod runtime;
 
@@ -13,16 +14,18 @@ use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::handler::retrieve::ReplacedRead;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use crate::proxy_router::handle::RouterHandle;
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
-// litellm.cache, the global /cache/settings replaces while requests read it
+// litellm.cache, the global /cache/settings replaces while requests read it, with the redis kwargs it was opened with
 #[derive(Default)]
 pub struct ResponseCacheSlot {
-    pub(crate) held: RwLock<Option<Arc<Cache>>>,
+    pub(crate) held: RwLock<Option<LiveCache>>,
     replaced: RwLock<Option<ReplacedCacheRead>>,
 }
 
@@ -38,7 +41,21 @@ impl ResponseCacheSlot {
         self.held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|live| Arc::clone(&live.cache))
+    }
+
+    // the /cache routes show vars(litellm.cache.cache), and the Cache keeps no redis kwargs of its own
+    #[must_use]
+    pub fn live(&self) -> Option<LiveCache> {
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|live| LiveCache {
+                cache: Arc::clone(&live.cache),
+                redis: live.redis.clone(),
+            })
     }
 
     // litellm.cache.async_get_cache = hook.async_get_cache on the cache held now; with no cache nothing is replaced
@@ -104,6 +121,8 @@ pub struct CacheAttachTargets {
 // every collaborator _init_cache reads besides the stored params
 pub struct CacheRuntimeEnv {
     pub environment: BTreeMap<String, String>,
+    // the Redis cache and its usage client read their REDIS_* names through the manager on every open
+    pub secrets: LiveSecrets,
     pub wiring: Arc<RedisCacheWiring>,
     pub router: Arc<RouterHandle>,
     pub enable_redis_auth_cache: bool,
@@ -119,6 +138,7 @@ pub struct ResponseCacheReinit {
 }
 
 // ProxyConfig._init_cache's startup caller publishes the resolved coordination Redis; the database reload leaves it alone
+#[derive(Clone)]
 pub struct CacheRuntime {
     pub slot: Arc<ResponseCacheSlot>,
     pub reinit: Arc<ResponseCacheReinit>,

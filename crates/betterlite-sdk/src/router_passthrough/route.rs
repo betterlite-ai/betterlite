@@ -33,7 +33,8 @@ fn routing_error(error: GenericError) -> PassthroughCallError {
             FailureCause::Passthrough(source) => source,
             FailureCause::Class(class)
             | FailureCause::Messages { class, .. }
-            | FailureCause::Hop { class, .. } => PassthroughCallError::Routing {
+            | FailureCause::Hop { class, .. }
+            | FailureCause::Context { class, .. } => PassthroughCallError::Routing {
                 status: class.metadata().status_code,
                 message,
             },

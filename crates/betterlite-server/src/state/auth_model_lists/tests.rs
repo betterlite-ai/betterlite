@@ -14,6 +14,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -62,8 +63,13 @@ fn slot(source: &str, environment: &BTreeMap<String, String>, catalog: &str) -> 
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let shared =
-        shared(Arc::new(parsed_catalog), client, environment.clone()).expect("the shared state");
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::new(parsed_catalog),
+        cost_map: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    };
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(snapshot)));
+    let shared = shared(model_cost, client, environment.clone()).expect("the shared state");
     Slot::new(&config, &shared)
 }
 

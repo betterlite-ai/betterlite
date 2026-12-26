@@ -6,13 +6,16 @@ use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHan
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_models::reload::{BundledSource, CatalogService};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -30,6 +33,7 @@ use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettin
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{auth_cache::GatewayAuthCache, error::StepError, initialize::CliModelConfig};
@@ -64,7 +68,7 @@ pub enum ServeError {
 pub type Env = BTreeMap<String, String>;
 pub type Db<'run> = &'run DatabaseHandle;
 pub type Job<'run> = &'run mut ModelInfoRefresh;
-pub type SchedRef<'run> = Option<&'run mut ProxyScheduler>;
+pub type SchedRef<'run> = Option<&'run AsyncMutex<ProxyScheduler>>;
 pub type RuntimeRef<'run> = Option<&'run Arc<SpendRuntime>>;
 pub type SyncRef<'run> = Option<&'run Arc<DeploymentSync>>;
 pub type ProducerRef<'run> = Option<&'run SpendProducerHandle>;
@@ -98,7 +102,7 @@ pub struct ModelInfoRefreshRequest<'run> {
     pub config: &'run Config,
     pub env: &'run Env,
     pub refresh: Option<JobFn>,
-    pub scheduler: Option<&'run mut ProxyScheduler>,
+    pub scheduler: SchedRef<'run>,
     pub general_settings: SettingsStore,
 }
 
@@ -174,6 +178,15 @@ pub trait StartupSteps: Send + Sync {
         SpendRuntimeSlot::default()
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
+    // the bundled map with a Local provenance and no fetch; ProductionStartup runs LiteLLM's import-time load instead
+    fn seed_cost_map<'run>(
+        &'run self,
+        service: &'run Arc<CatalogService>,
+        _fetch: &'run Arc<HttpFetch>,
+    ) -> StepUnit<'run> {
+        let _seeded = service.adopt_bundled(BundledSource::Local, (service.clock)());
+        Box::pin(future::ready(Ok(())))
+    }
     fn start_audit<'run>(
         &'run self,
         inputs: AuditInputs<'run>,
@@ -268,6 +281,11 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh>;
-    fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    // register_scheduled_sync: proxy_startup_event adds it only with a scheduler and a database
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
+    ) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
 }

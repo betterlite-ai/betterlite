@@ -5,6 +5,7 @@ use rust_decimal::prelude::ToPrimitive as _;
 use serde::Deserialize;
 
 use crate::agent_policy::AgentResponse;
+use crate::resolved_key::auth::ParentOtelSpan;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod tests;
@@ -33,6 +34,10 @@ pub struct RequestQuotaView<'auth> {
     pub rpm_limit_type: Option<&'auth str>,
     pub tpm_limit_type: Option<&'auth str>,
     pub source_team_rpm_limits: Option<&'auth BTreeMap<String, BTreeMap<String, i64>>>,
+    // the dynamic limiters read the priority off these and pass the span to their limiter calls
+    pub metadata: &'auth BTreeMap<String, JsonData>,
+    pub team_metadata: Option<&'auth BTreeMap<String, JsonData>>,
+    pub parent_otel_span: Option<&'auth ParentOtelSpan>,
 }
 
 // The auth crate strips these from caller input, so the paths that own them attach them after auth as LiteLLM does
@@ -91,6 +96,9 @@ impl RequestQuotaViewExt for UserAPIKeyAuth {
             rpm_limit_type: metadata_text(self, "rpm_limit_type"),
             tpm_limit_type: metadata_text(self, "tpm_limit_type"),
             source_team_rpm_limits: self.extra.mcp_source_team_rpm_limits.as_ref(),
+            metadata: &self.view.token.metadata.0,
+            team_metadata: self.view.team_metadata.as_ref().map(|payload| &payload.0),
+            parent_otel_span: self.extra.parent_otel_span.as_ref(),
         }
     }
 

@@ -1,0 +1,27 @@
+# B4718 through B8702's mount: with no database a supplied server_id is kept, and the answer is the redacted temporary record
+name: mcp-oauth-session-session-supplied-id-kept
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-session-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/session
+  headers: {authorization: Bearer sk-oauth-session-master, content-type: application/json}
+  body:
+    server_id: oracle-session-1
+    server_name: oracle_session
+    url: https://mcp.example.test/mcp
+    transport: http
+    auth_type: oauth2
+    authorization_url: https://idp.example.test/authorize
+    token_url: https://idp.example.test/token
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /created_at, why: each proxy stamps its own clock}
+    - {pointer: /updated_at, why: each proxy stamps its own clock}

@@ -15,6 +15,7 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::records::{FileKind, FileObject, FilePage, FilesPurpose, ListKind};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -22,6 +23,7 @@ use serde_json::Number;
 use uuid::Uuid;
 
 use crate::api::fine_tuning_read::{ReadStructuredTimeout, ReadTimeout, ReadTimeoutValue};
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
@@ -35,6 +37,8 @@ use super::target::{
 use super::{
     CallerClient, FileProviderRead, Kwarg, ReadContext, ReadEntry, ReadKwargs, ReadProvider,
 };
+
+mod live_secrets;
 
 const STARTED: &str = "2026-01-01T00:00:00+00:00";
 const GENERATED_ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -215,6 +219,14 @@ impl FakeDispatch {
 }
 
 fn service(settings: Settings, listing: FileListing) -> FileProviderRead<FakeDispatch> {
+    service_with(settings, listing, environment_only(&[]))
+}
+
+fn service_with(
+    settings: Settings,
+    listing: FileListing,
+    secrets: LiveSecrets,
+) -> FileProviderRead<FakeDispatch> {
     FileProviderRead {
         dispatch: FakeDispatch {
             configured: vec![ProviderId::Anthropic, ProviderId::Bedrock],
@@ -224,6 +236,7 @@ fn service(settings: Settings, listing: FileListing) -> FileProviderRead<FakeDis
         settings,
         clock: || DateTime::parse_from_rfc3339(STARTED).unwrap(),
         call_ids: || Uuid::from_u128(1),
+        secrets,
     }
 }
 
@@ -356,10 +369,11 @@ async fn retrieve_provider_metadata_defaults_to_openai() {
 
 #[tokio::test]
 async fn retrieve_provider_metadata_azure() {
-    let mut settings = bare_settings();
-    settings.azure_api_version = Some("2024-06-01".to_owned());
-    settings.azure_api_key = Some(SecretString::from("sk-env-azure"));
-    let read = service(settings, FileListing::Files(Vec::new()));
+    let environment = environment_only(&[
+        ("AZURE_API_VERSION", "2024-06-01"),
+        ("AZURE_API_KEY", "sk-env-azure"),
+    ]);
+    let read = service_with(bare_settings(), FileListing::Files(Vec::new()), environment);
     let mut call = kwargs("azure");
     call.api_base = Some("https://azure.example".to_owned());
     call.organization = Some("org-ignored".to_owned());

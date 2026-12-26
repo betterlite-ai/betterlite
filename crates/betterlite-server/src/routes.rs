@@ -88,8 +88,8 @@ mod prompts;
 mod realtime;
 mod realtime_secret;
 mod realtime_websocket;
-mod rerank;
-mod responses;
+pub(crate) mod rerank;
+pub(crate) mod responses;
 mod responses_input_tokens;
 mod responses_read;
 mod responses_ws_auth;
@@ -162,7 +162,6 @@ macro_rules! stub_router {
             .merge(assistant_runs::routes($state))
             .merge(auto_router_read_api::routes($state))
             .merge(batch_read::routes($state))
-            .merge(claude_gateway_oauth::routes($state))
             .merge(claude_plugin_write::routes($state))
             .merge(credentials::routes($state))
             .merge(customer_update::routes($state))
@@ -197,7 +196,7 @@ macro_rules! stub_router {
             .merge(cursor_responses_compat::routes($state))
             .merge(debug_report::routes($state))
             .merge(image::routes($state))
-            .merge(key_delete::http::mount(key_delete::deps::build($state)))
+            .merge(key_delete::routes($state))
             .merge(key_regenerate::routes($state))
             .merge(management_v1::routes($state))
             .merge(model_block::routes($state))
@@ -305,6 +304,7 @@ pub(crate) fn router(
             .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &router_state));
     router = router.merge(login::routes(&router_state));
+    router = router.merge(claude_gateway_oauth::routes(&router_state));
     app::wrap(router, &router_state)
 }
 

@@ -96,8 +96,9 @@ impl AccessGroupServers for Servers {
     }
 }
 
+#[async_trait]
 impl RegisteredServers for Servers {
-    fn server_ids(&self) -> BTreeSet<String> {
+    async fn server_ids(&self) -> BTreeSet<String> {
         self.0.get_all_mcp_server_ids()
     }
 }
@@ -106,6 +107,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
+        let runtime = Builder::new_current_thread().build()?;
         match input {
             Input::Permission(call) => {
                 let guard = McpEndUserPermission::new(
@@ -116,7 +118,6 @@ impl Helper for Op {
                     Arc::new(Servers::new(&call.servers)),
                 );
                 let mut tools = call.tools.clone();
-                let runtime = Builder::new_current_thread().build()?;
                 runtime.block_on(guard.filter_tools(Some(&mut tools), &call.request_data));
                 Ok(json!({"tools": tools}))
             }
@@ -126,7 +127,7 @@ impl Helper for Op {
                     "tools".to_owned(),
                     GuardrailValue::Array(call.tools.clone()),
                 )]);
-                match guard.pre_call_hook(&data, &BTreeSet::new()) {
+                match runtime.block_on(guard.pre_call_hook(&data, &BTreeSet::new())) {
                     Ok(()) => Ok(serde_json::to_value(data)?),
                     Err(GuardrailFailure::HttpObject { status, detail }) => {
                         Ok(json!({"status":status, "detail": detail}))

@@ -1,4 +1,4 @@
-mod database;
+pub(crate) mod database;
 mod tests;
 
 use std::env::current_exe;
@@ -20,7 +20,7 @@ use chrono::Utc;
 use self::database::Database;
 use crate::app::edge::ui::assets::Paths;
 use crate::state::ServerState;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, shared_stores};
 
 pub(crate) fn breach_checker(config: &Config, shared: &Shared) -> BreachChecker {
     BreachChecker {
@@ -34,10 +34,7 @@ pub(crate) fn breach_checker(config: &Config, shared: &Shared) -> BreachChecker 
 fn onboarding(state: &Arc<ServerState>) -> Onboarding<Database, BreachChecker> {
     let config = &state.config;
     let shared = &state.shared;
-    let database = shared
-        .db
-        .as_ref()
-        .map(|store| Database::build(state, store));
+    let database = shared_stores(shared).map(|stores| Database::build(state, stores));
     Onboarding {
         database: database.map(Arc::new),
         master_key: config.general_settings.master_key.clone(),

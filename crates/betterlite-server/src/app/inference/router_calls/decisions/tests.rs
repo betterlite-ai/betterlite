@@ -52,7 +52,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -88,6 +88,8 @@ fn request(call_type: &str, text: &str) -> GenericRequest {
     GenericRequest {
         call_type: String::from(call_type),
         args: serde_json::from_str(text).unwrap(),
+        logging: None,
+        caller: None,
     }
 }
 

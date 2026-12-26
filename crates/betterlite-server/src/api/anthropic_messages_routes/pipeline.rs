@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::try_join;
 
@@ -10,7 +11,7 @@ use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::anthropic_messages_routes::state::MessagesSettings;
+use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -19,8 +20,6 @@ use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::router_views::RouterViews;
-use crate::shared_stream::generator::SharedStreamGenerator;
-use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_error_frames::SseFailure;
 
 mod answers;
@@ -37,7 +36,7 @@ const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 // The route's half of base_process_llm_request: keepalive wrap, pre-call, call, and the two success tails
 pub(crate) struct MessagesPipeline {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
-    pub(crate) generator: SharedStreamGenerator<MessagesKey, PassThroughHooks>,
+    pub(crate) streams: Arc<dyn MessagesStreams>,
     pub(crate) calls: MessagesCallParts,
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
@@ -114,12 +113,13 @@ impl MessagesPipeline {
             Ok(ready) => ready,
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
-        let call_id = output.logging.litellm_call_id;
+        let call_id = output.logging.litellm_call_id.clone();
         let (outcome, data) = match run_call(
             Arc::clone(&self.hooks),
             call.steps,
             caller.clone(),
             output.data,
+            Arc::new(Mutex::new(output.logging)),
         )
         .await
         {
@@ -190,12 +190,13 @@ impl MessagesPipeline {
     }
 }
 
-// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data.
+// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
     hooks: Arc<dyn MessagesHooks>,
     calls: Arc<MessagesCallSteps>,
     key: MessagesKey,
     data: JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
 ) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
     let is_proxy_admin = key.is_proxy_admin;
     let mut during_data = data.clone();
@@ -217,7 +218,7 @@ async fn run_call(
     };
     let call = async move {
         calls
-            .call(data.clone(), is_proxy_admin)
+            .call(data.clone(), is_proxy_admin, Some(&logging))
             .await
             .map_err(|error| MessagesFailure::from_call(error, data))
     };

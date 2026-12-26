@@ -7,19 +7,23 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_cancel::service::BatchProviderCancel;
 use betterlite_core::api::batch_provider_cancel::{BatchProviderCancelInput, CancelBatchCall};
+use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_list::{BatchProviderList, BatchProviderListInput};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::convert::{
     CallMode, CancelAnswer, HiddenParams, SessionWire, cancel_input, cancel_payload, list_input,
     list_payload, parse, section_settings,
 };
 use super::error::{ListingError, SessionError, listing_error};
-use super::transport::{CancelDispatch, ListTransport};
+use super::transport::ListTransport;
 
 // One Python batch listing session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct ListingCore {
@@ -28,6 +32,7 @@ pub(crate) struct ListingCore {
     xai_profile: xai_identity::Settings,
     limits: ApiLimits,
     decode_limits: WireDecodeLimits,
+    secrets: LiveSecrets,
 }
 
 impl ListingCore {
@@ -49,6 +54,11 @@ impl ListingCore {
                 max_items: limits.max_items,
             },
             limits,
+            // the SDK without a configured manager reads get_secret from the session's environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment)),
+            },
             client,
         })
     }
@@ -61,8 +71,8 @@ impl ListingCore {
         }
     }
 
-    fn dispatch(&self) -> CancelDispatch {
-        CancelDispatch {
+    fn dispatch(&self) -> BatchTransport {
+        BatchTransport {
             client: self.client.clone(),
             xai: self.xai_profile.clone(),
             limits: self.decode_limits,
@@ -77,8 +87,9 @@ impl ListingCore {
         let prepared = list_input(input, mode);
         let service = BatchProviderList {
             settings: ResourceSdkSettings::from(self.sdk_profile.clone()),
+            secrets: self.secrets.clone(),
         };
-        let result = service.run(&prepared)?;
+        let result = service.run(&prepared).await?;
         let answer = self.transport().list(&result.call, result.is_async).await?;
         serde_json::to_string(&answer).map_err(|source| ListingError::Encode { source })
     }
@@ -97,6 +108,7 @@ impl ListingCore {
             dispatch: self.dispatch(),
             limits: self.limits,
             settings: self.sdk_profile.clone(),
+            secrets: self.secrets.clone(),
         };
         let input = BatchProviderCancelInput::Cancel(Box::new(prepared));
         let result = service.run(&input).await?;

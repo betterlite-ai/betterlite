@@ -11,12 +11,11 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
 
 use crate::state::central_auth_checks::build::stores::permission_store;
 use crate::state::central_auth_checks::build::{GatewayCache, tracker};
 use crate::state::end_user_identity::ResolverSettings;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, shared_stores};
 
 // litellm/constants.py: DEFAULT_IN_MEMORY_TTL = int(os.getenv("DEFAULT_IN_MEMORY_TTL", 5))
 const DEFAULT_IN_MEMORY_TTL: i32 = 5;
@@ -24,7 +23,7 @@ const DEFAULT_IN_MEMORY_TTL: i32 = 5;
 const CADENCE_MAX_SIZE: usize = 100;
 
 // get_team_object's prisma_client and user_api_key_cache; the cache writes through B734's invalidation over the shared spend counters
-pub(super) fn team_lookup(
+pub(crate) fn team_lookup(
     config: &Config,
     shared: &Shared,
     settings: &ResolverSettings,
@@ -41,8 +40,7 @@ pub(super) fn team_lookup(
         clock: Arc::new(InvalidationClock),
         access_group_ttl: config.sections.auth_invalidation.access_group_ttl,
     });
-    // B10363 moves this onto the routed stores; until then shared.db is the writer alone
-    let routed = shared.db.clone().map(RoutedStores::writer_only);
+    let routed = shared_stores(shared);
     let database = routed.as_ref().map(|stores| TeamDatabase {
         store: Arc::new(DatabaseTeamStore {
             reader: stores.reader.as_ref().clone(),

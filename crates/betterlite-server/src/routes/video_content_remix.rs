@@ -1,6 +1,9 @@
+mod creation;
 mod deployments;
 mod openai;
 mod sdk;
+mod status;
+mod videos;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,10 +16,11 @@ use betterlite_core::api::video_content_call::{
     VideoContentCaller, handler::ContentTransportHandler,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
+use self::creation::HostedVllm;
 use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::sdk::Calls;
@@ -31,7 +35,7 @@ use crate::state::ServerState;
 
 type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
 
-fn services(state: &Arc<ServerState>) -> Routes {
+pub(super) fn services(state: &Arc<ServerState>) -> Routes {
     let server = Arc::clone(state);
     let sdk = caller(state);
     let handle = Arc::clone(&state.shared.router);
@@ -84,18 +88,16 @@ fn caller(server: &ServerState) -> Option<Arc<Caller>> {
     let providers = OpenAi {
         client: server.shared.http.clone(),
         key,
+        upload: None,
     };
     let request_timeout =
         Duration::try_from_secs_f64(server.config.sections.routing_timeouts.global.seconds)
             .inspect_err(|error| tracing::error!(%error,"invalid video timeout"))
             .ok()?;
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .inspect_err(|error| tracing::error!(%error,"video redaction unavailable"))
-        .ok()?;
     Some(Arc::new(VideoContentCaller {
         providers,
         handler: ContentTransportHandler,
-        redactor,
+        redactor: Redactor::clone(&server.redactor),
         request_timeout,
     }))
 }
@@ -107,15 +109,24 @@ fn bind(
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
 ) -> VideoContentRequest {
+    let url_policy = &state.config.sections.user_url_policy;
     let direct = Arc::new(Calls {
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+        drop_params: state.config.sections.drop_params.policy.global_drop_params,
+        hosted: HostedVllm {
+            openai: caller.providers.clone(),
+            environment: state.shared.environment.clone(),
+            allowed_hosts: url_policy.user_url_allowed_hosts.clone(),
+        },
     });
     let sdk_calls = Arc::clone(&direct);
     let team = team_id(key).map(str::to_owned);
     let mut request = VideoContentRequest {
         fields: output.data,
+        uploads: Vec::new(),
         admin_without_team: team.is_none() && auth_is_proxy_admin(key),
         team_id: team.clone(),
         user_model: None,

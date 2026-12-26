@@ -1,0 +1,18 @@
+# Without a database the cost map status is not scheduled and carries the loaded map's provenance.
+name: reload-routes-cost-map-status-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /schedule/model_cost_map_reload/status
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}

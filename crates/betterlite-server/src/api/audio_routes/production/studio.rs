@@ -27,6 +27,7 @@ pub(super) async fn transcription(
         additional_headers: reply.additional_headers,
         model_id: deployment.model_id.clone(),
         api_base: deployment.api_base.clone(),
+        cache_key: None,
     })
 }
 

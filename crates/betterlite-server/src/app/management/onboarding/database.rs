@@ -4,15 +4,13 @@ use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_invalidation::keys::InvalidationKey;
 use betterlite_auth::auth_invalidation::ports::AuthInvalidationCache as _;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
 };
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
@@ -46,7 +44,7 @@ use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceSta
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
 
-pub(super) struct Database {
+pub(crate) struct Database {
     server: Arc<ServerState>,
     invitations: PostgresInvitations,
     sessions: PostgresUiSessions,
@@ -54,12 +52,13 @@ pub(super) struct Database {
     cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     zones: TimeZoneDatabase,
     jitter: Result<SystemJitter, Arc<LockError>>,
-    availability: Availability,
+    stores: RoutedStores,
 }
 
 impl Database {
-    pub(super) fn build(server: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Self {
+    pub(crate) fn build(server: &Arc<ServerState>, stores: RoutedStores) -> Self {
         let config = &server.config;
+        let store = &stores.writer;
         Self {
             server: Arc::clone(server),
             invitations: PostgresInvitations {
@@ -76,11 +75,12 @@ impl Database {
             },
             zones: TimeZoneDatabase::bundled(),
             jitter: SystemJitter::try_new().map_err(Arc::new),
-            availability: Availability::default(),
+            stores,
         }
     }
 
-    async fn generate(&self, input: &GenerateKeyInput) -> Result<Row, LoginError> {
+    // the onboarding session and the SSO dashboard key both answer the minted token alone
+    pub(crate) async fn issue(&self, input: &GenerateKeyInput) -> Result<SecretString, LoginError> {
         let store = self.sessions.store.as_ref();
         let jitter = self
             .jitter
@@ -91,11 +91,7 @@ impl Database {
             models: None,
             configured: None,
             membership: &PostgresKeyMembership {
-                client: Some(PrismaClient {
-                    writer: store,
-                    reader: store,
-                    availability: &self.availability,
-                }),
+                client: Some(self.stores.client()),
             },
             cache: self,
             settings: &self.settings,
@@ -111,9 +107,10 @@ impl Database {
                 database: &self.zones,
             },
         };
-        generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
+        let row = generate_key_helper_fn(&persistence, input, &self.cipher, &OsNonces)
             .await
-            .map_err(mint_error)
+            .map_err(mint_error)?;
+        session_token(row)
     }
 }
 
@@ -155,16 +152,19 @@ impl Backend for Database {
             models: request.models.clone(),
             ..defaults
         };
-        let mut row = self.generate(&input).await?;
-        let Some(JsonData::String(token)) = row.remove("token") else {
-            return Err(LoginError::from(rejection(
-                500,
-                "None",
-                "Missing UI session key",
-            )));
-        };
-        Ok(SecretString::from(token))
+        self.issue(&input).await
     }
+}
+
+fn session_token(mut row: Row) -> Result<SecretString, LoginError> {
+    let Some(JsonData::String(token)) = row.remove("token") else {
+        return Err(LoginError::from(rejection(
+            500,
+            "None",
+            "Missing UI session key",
+        )));
+    };
+    Ok(SecretString::from(token))
 }
 
 pub(super) fn mint_error(error: KeyPersistenceError) -> LoginError {

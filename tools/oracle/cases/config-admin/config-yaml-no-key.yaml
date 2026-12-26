@@ -1,0 +1,21 @@
+# /config/yaml carries user_api_key_auth as a route dependency, so a caller without a key gets the 401 even though the
+# handler itself is a mock.
+name: config-admin-config-yaml-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /config/yaml
+  headers:
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

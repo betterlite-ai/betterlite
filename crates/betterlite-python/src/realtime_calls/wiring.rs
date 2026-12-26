@@ -1,11 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
-use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::api::realtime_connect::{
     RealtimeConnectionSettings, load_settings as load_connection_settings,
@@ -16,7 +13,6 @@ use betterlite_config::api::realtime_http_calls::{
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -25,7 +21,6 @@ use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
 use betterlite_error::normalize::Normalizer;
-use betterlite_http::aws_sources::SourceError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::logging_failure::blocking_executor::BlockingFailureExecutor;
@@ -46,12 +41,14 @@ use betterlite_provider::api::realtime_provider_configs::{
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::sdk::{
     GoogleAuth, HttpPolicy, SystemClock as VertexClock,
 };
 use betterlite_vertex::genai::session::provider::LookupParts;
 use pyo3::Python;
 use pyo3_async_runtimes::tokio::get_runtime;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -62,10 +59,11 @@ use crate::cost::settings::SettingsWire;
 use crate::python_callbacks::registered::RegisteredCallbacks;
 use crate::python_callbacks::registry::{SessionCallbacks, build_registry};
 
-// Every section one session reads, from the single document its settings wire builds
+// Every section one session reads, from the single document its settings wire builds, and the lookup its provider names go through
 pub(crate) struct SessionSections {
     pub(crate) http: RealtimeHttpCallSettings,
     pub(crate) connection: RealtimeConnectionSettings,
+    pub(crate) secrets: LiveSecrets,
     pub(crate) max_message_size_bytes: usize,
     pub(crate) logged_event_types: LoggedEventTypes,
     pub(crate) refresh_enabled: bool,
@@ -99,9 +97,15 @@ impl SessionSections {
         }
         .load(document)
         .map_err(SessionError::Config)?;
+        // environment-only, which is what the SDK reads its provider names through with no secret manager
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        };
         Ok(Self {
             http,
             connection,
+            secrets,
             max_message_size_bytes: config.sections.openai_realtime.max_message_size_bytes,
             logged_event_types: (*config
                 .sections
@@ -273,22 +277,4 @@ pub(crate) fn callbacks(
         aws: Arc::<AwsCredentialChain>::clone(&transport.chain),
     });
     Python::attach(|py| build_registry(py, python, &catalog)).map_err(SessionError::Callbacks)
-}
-
-// B10213 resolves Bedrock credentials through this trait, and the chain's missing provider is a session without credentials
-pub(crate) struct ChainCredentials(pub(crate) Arc<AwsCredentialChain>);
-
-impl RealtimeCredentials for ChainCredentials {
-    #[cfg_attr(test, mutants::skip)]
-    async fn resolve(
-        &self,
-        settings: &AwsSettings,
-        region: &str,
-    ) -> Result<Option<Credentials>, CredentialError> {
-        match self.0.resolve_with_region(settings, Some(region)).await {
-            Ok(credentials) => Ok(Some(credentials)),
-            Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
 }

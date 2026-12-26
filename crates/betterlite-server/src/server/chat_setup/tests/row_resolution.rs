@@ -1,0 +1,129 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::execution::ChatExecutor;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::entry::RowInputs;
+use crate::state::azure_runtime;
+
+const ENTRY: &str = "model_list:\n  - model_name: vendor\n    model_info:\n      id: vendor-one\n    litellm_params:\n      model: vendor-model\n      custom_llm_provider: openai\n      api_base: http://vendor.example/v1\n      api_key: k\n      drop_params: true\n      additional_drop_params: [logit_bias]\n      temperature: 0.3\n";
+const ENTRY_PARAMS: &str = r#"{"model":"vendor-model","custom_llm_provider":"openai","api_base":"http://vendor.example/v1","api_key":"k","drop_params":true,"additional_drop_params":["logit_bias"],"temperature":0.3}"#;
+const DATABASE_PARAMS: &str = r#"{"model":"openai/gpt-4o-mini","api_base":"http://db.example/v1","api_key":"db-key","drop_params":true,"messages":[{"role":"user","content":"hi"}]}"#;
+
+fn config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(ENTRY)
+    .unwrap()
+}
+
+fn executor(config: &Config) -> ChatExecutor {
+    chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap()
+}
+
+fn rows(config: &Config, executor: &ChatExecutor) -> RowInputs {
+    RowInputs::new(
+        config,
+        BTreeMap::new(),
+        Arc::clone(&executor.model_cost),
+        Arc::new(azure_runtime::build(config)),
+    )
+}
+
+fn params(text: &str) -> JsonObject {
+    serde_json::from_str(text).unwrap()
+}
+
+// a database row as the router holds it: its own id and group, outside config.model_list
+fn database_row() -> ModelDeployment {
+    ModelDeployment {
+        model_name: String::from("db-group"),
+        litellm_params: LiteLlmParams {
+            ssl_verify: None,
+            model: Some(String::from("openai/gpt-4o-mini")),
+            api_base: Some(String::from("http://db.example/v1")),
+            api_key: Some(SecretString::from(String::from("db-key"))),
+            api_version: None,
+            timeout: None,
+            stream_timeout: None,
+            max_retries: None,
+            rpm: None,
+            tpm: None,
+            weight: None,
+        },
+        model_info: ModelInfo {
+            id: Some(String::from("db-row")),
+            access_groups: Vec::new(),
+        },
+    }
+}
+
+fn assert_same(startup: &ChatDeployment, row: &ChatDeployment) {
+    assert_eq!(row.provider, startup.provider);
+    assert_eq!(row.model_id, startup.model_id);
+    assert_eq!(row.model_group, startup.model_group);
+    assert_eq!(row.api_base, startup.api_base);
+    assert_eq!(row.endpoint, startup.endpoint);
+    assert_eq!(row.drop_policy, startup.drop_policy);
+    assert_eq!(row.request_params, startup.request_params);
+}
+
+#[test]
+fn a_config_entry_resolves_through_the_moved_function_as_before() {
+    let config = config();
+    let chat = executor(&config);
+    let [startup] = chat.deployments.as_slice() else {
+        panic!("the one entry starts");
+    };
+    assert_eq!(
+        startup.provider,
+        Provider::OpenAi {
+            model: String::from("vendor-model")
+        }
+    );
+    assert_eq!(startup.drop_policy.drop_params, Some(true));
+    assert_eq!(
+        startup.drop_policy.additional_drop_params,
+        vec![String::from("logit_bias")]
+    );
+    assert!(startup.request_params.temperature.is_some());
+    let resolved = rows(&config, &chat)
+        .resolve(&config.model_list[0], &params(ENTRY_PARAMS))
+        .unwrap();
+    assert_same(startup, &resolved);
+}
+
+#[test]
+fn a_database_row_resolves_with_its_drop_params_and_api_base() {
+    let config = config();
+    let chat = executor(&config);
+    let resolved = rows(&config, &chat)
+        .resolve(&database_row(), &params(DATABASE_PARAMS))
+        .unwrap();
+    assert_eq!(resolved.model_id, "db-row");
+    assert_eq!(resolved.model_group, "db-group");
+    assert_eq!(resolved.drop_policy.drop_params, Some(true));
+    assert!(resolved.api_base.starts_with("http://db.example/v1"));
+    assert_eq!(
+        resolved
+            .api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        Some(String::from("db-key"))
+    );
+    assert_eq!(
+        resolved.provider,
+        Provider::OpenAi {
+            model: String::from("gpt-4o-mini")
+        }
+    );
+}

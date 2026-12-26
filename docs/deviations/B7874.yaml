@@ -27,9 +27,6 @@ deviations:
   - what: list_fine_tuning_jobs returns betterlite's FineTuningJobPage with the same object, data, has_more, first_id and last_id fields, where LiteLLM returns the openai SDK SyncCursorPage of openai FineTuningJob objects.
     why: The page carries every field LiteLLM's page exposes and its items are LiteLLMFineTuningJob, the type the other three calls return; test_list_matches_litellm checks those fields and the wire request against LiteLLM's call.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/fine_tuning/main.py#L583-L594
-  - what: custom_llm_provider="vertex_ai" on a create answers Exception naming B1384, where LiteLLM calls its Vertex fine-tuning API.
-    why: The Vertex provider calls belong to B1384; the Rust dispatch has no Vertex request shape yet.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/fine_tuning/main.py#L288-L315
 kept_bugs:
   - what: An unsupported provider answers BadRequestError whose message says "for 'create_batch'" and whose model is "n/a", although the call is create_fine_tuning_job; the text, status, body and parameters are kept.
     why: A working setup may match on that message, so the copy is deliberate.

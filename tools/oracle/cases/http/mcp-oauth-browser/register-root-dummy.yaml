@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: the root register with no redirect_uris and no single oauth2 server is the dummy reply with dummy_client
+name: mcp-oauth-browser-register-root-dummy
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

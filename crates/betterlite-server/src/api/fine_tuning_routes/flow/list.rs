@@ -10,12 +10,11 @@ use super::failure::{Failure, raised};
 use super::providers;
 use super::{Flow, ROUTER_MISSING, Start, TARGET_NAMES, invalid_request};
 use crate::api::fine_tuning_reply;
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) async fn run<K>(start: Start<'_, K>) -> Response
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let query = match decode_query(&start.parts.uri, Scope::List) {
         Ok(query) => query,
@@ -44,7 +43,7 @@ where
 
 async fn list<K>(flow: &mut Flow<'_, K>, query: &ListQuery) -> Result<Response, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     flow.pre_call(RouteType::ListFineTuningJobs).await?;
     if let Some(target) = target_name(query)? {
@@ -71,6 +70,7 @@ where
         flow.state.detailed_timing,
         flow.auth,
         &page.hidden,
+        None,
     )
     .map_err(|error| Failure::Refused(raised("TypeError", error.to_string())))?;
     Ok((headers, Json(page.page)).into_response())
@@ -101,7 +101,7 @@ async fn target_page<K>(
     limit: Option<i64>,
 ) -> Result<Response, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let Some(executor) = flow.state.resolved.as_deref() else {
         return Err(Failure::Refused(TuningError::Http {

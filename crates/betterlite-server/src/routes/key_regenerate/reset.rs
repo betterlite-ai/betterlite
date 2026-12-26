@@ -138,7 +138,7 @@ async fn perform_reset(
         .database
         .as_ref()
         .map_or_else(empty_team_lookup, |stores| {
-            team_lookup(&stores.writer, deadline, call.tasks.clone())
+            team_lookup(stores, deadline, call.tasks.clone())
         });
     let lookup = TeamLookupTeams { lookup: &teams };
     let rows = collabs.database.as_ref().map(|stores| PostgresKeyRows {

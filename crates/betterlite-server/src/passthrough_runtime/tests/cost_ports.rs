@@ -6,16 +6,24 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
+use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     ProviderPricePolicy, TokenPriceRequest, VertexRoute,
 };
+use betterlite_core::cost::prepare::TypedResponse;
+use betterlite_core::cost::recording::success::success_response;
+use betterlite_core::cost::recording::{RecordInput, RecordResponse};
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::openai_pricing::{
     CompletionCost as OpenAiCompletionCost, CompletionCostRequest as OpenAiCostRequest,
     CostedResponse,
 };
 use betterlite_core::routes::CallType;
 use betterlite_core::shadow_evidence::cost::PriceMap;
+use betterlite_logging::fields::usage::Usage;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
@@ -36,7 +44,10 @@ use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, CostResponse, PassthroughCompletionCost,
 };
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
+use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::passthrough_runtime::cost::B068Costs;
+use crate::passthrough_runtime::cost::recorder::ServiceRecorder;
+use crate::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder as _};
 
 // B068's cost port over the bundled catalog, the same service the runtime prices a pass-through reply with.
 fn costs() -> B068Costs {
@@ -304,4 +315,104 @@ fn the_price_map_prices_a_shadow_reply_from_the_bundled_map(
     );
     let body: Json = serde_json::from_str(&text).expect("the chat fixture decodes");
     assert_eq!(PriceMap::completion_cost(&costs(), &body), expected);
+}
+
+// B8930's stream frame usage: 1000 tokens each way at gpt-4o's 2.5e-06 and 1e-05 per token, an unmapped model unpriced.
+fn frame_usage() -> Usage {
+    Usage {
+        prompt_tokens: 1000,
+        completion_tokens: 1000,
+        total_tokens: 2000,
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+        server_tool_use: None,
+        cost: None,
+        extras: IndexMap::new(),
+    }
+}
+
+#[rstest::rstest]
+#[case::mapped("gpt-4o", Some(Decimal::new(125, 4)))]
+#[case::unmapped("no-such-priced-model-b8640", None)]
+fn the_stream_fallback_prices_a_frame_by_its_model_name(
+    #[case] model: &str,
+    #[case] expected: Option<Decimal>,
+) {
+    let usage = frame_usage();
+    assert_eq!(
+        StreamCostCalculator::completion_cost(&costs(), &usage, model, None),
+        expected
+    );
+}
+
+// B1717's recorder over the same service, with no Vertex, Mantle or PTU settings.
+fn service_recorder() -> ServiceRecorder {
+    let B068Costs { service, counter } = costs();
+    ServiceRecorder {
+        service,
+        counter,
+        vertex: VertexSettings::default(),
+        mantle: MantleGlobals::default(),
+        ptu_cost_attribution: false,
+    }
+}
+
+// B1717's recorder over the same service prices a frame's chat record under the logged model.
+#[test]
+fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
+    let recorder = service_recorder();
+    let mut log = logging_state().expect("the logging state builds");
+    log.model = "gpt-4o".to_owned();
+    let usage = frame_usage();
+    let input = RecordInput {
+        response: RecordResponse::Typed {
+            response: TypedResponse {
+                kind: ResponseKind::Chat,
+                model: None,
+                usage: BillingUsage::Chat(&usage),
+                service_tier: None,
+                hidden_params: None,
+            },
+            background: false,
+        },
+        cache_hit: None,
+        litellm_model_name: None,
+        router_model_id: None,
+    };
+    let cost = recorder
+        .response_cost(&mut log, input)
+        .expect("a chat record with tokens prices");
+    assert!(cost > Decimal::ZERO, "charged: {cost}");
+}
+
+const TYPED_IMAGE_MODEL: &str = "azure/standard/1024-x-1024/dall-e-3";
+const TYPED_IMAGE_ANSWER: &str = r#"{"created":1700000000,"data":[{"url":"https://example.invalid/1.png"}],"size":"1024x1024","quality":"standard","_hidden_params":{}}"#;
+
+// The success bodies' _response_cost_calculator(result=...) over the server's recorder, for an aimage_generation log.
+fn typed_image_cost(result: &SuccessResult) -> Option<Decimal> {
+    let mut log = logging_state()?;
+    log.model = TYPED_IMAGE_MODEL.to_owned();
+    log.call_type = "aimage_generation".to_owned();
+    log.model_call_details.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("azure".to_owned()),
+    );
+    let input = RecordInput {
+        response: success_response(&log.call_type, result),
+        cache_hit: None,
+        litellm_model_name: None,
+        router_model_id: None,
+    };
+    service_recorder().response_cost(&mut log, input)
+}
+
+// B10578: a Typed image answer is priced by the log's call type through the image branch; as Other it reads as a mapping.
+#[test]
+fn typed_image_answer_is_priced_by_the_image_branch_and_other_is_not() {
+    let answer: Json = serde_json::from_str(TYPED_IMAGE_ANSWER).expect("the answer is JSON");
+    let typed = typed_image_cost(&SuccessResult::Typed(answer.clone()));
+    let other = typed_image_cost(&SuccessResult::Other(answer));
+    let charged = typed.expect("the typed image answer is priced");
+    assert!(charged > Decimal::ZERO, "charged: {charged}");
+    assert_ne!(other, typed);
 }

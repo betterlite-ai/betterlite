@@ -19,6 +19,7 @@ use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
@@ -37,6 +38,15 @@ pub(crate) struct Collaborators {
     pub(crate) eviction: SharedCacheEviction,
     pub(crate) registry: SharedRegistry,
     pub(in crate::routes) events: Arc<KeyEventDispatch>,
+}
+
+// The interval jobs and their event deliveries run on the spend runtime's tracker and stop on its shutdown token; before one is installed a job gets a pair of its own.
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn job_tasks(state: &ServerState) -> (TaskTracker, CancellationToken) {
+    state.spend_runtime.runtime.get().map_or_else(
+        || (TaskTracker::new(), CancellationToken::new()),
+        |running| (running.tasks.clone(), running.shutdown_signal.clone()),
+    )
 }
 
 // The scheduled job keeps the stores it already holds, so they are an input here.
@@ -151,7 +161,7 @@ pub(in crate::routes) fn limit_reads(
         tasks: tasks.clone(),
     });
     PostgresKeyLimitReads {
-        store: stores.writer.as_ref().clone(),
+        stores: stores.clone(),
         projects,
         users,
         now: timestamp(),

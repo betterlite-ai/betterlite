@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, path::PathBuf};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -23,8 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use url::Url;
 
-use super::custom::{self, CustomChatMethod, custom_chat_llm_router, decode_custom_output};
-use super::error::LegacyError;
+use super::custom::{self, CustomChatMethod, custom_chat_llm_router};
 use super::{Legacy, LegacyRequest, aleph, proxy};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -55,12 +53,15 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 fn chat_operation(body: &[u8], streamed: bool) -> OperationRequest {
@@ -668,40 +669,6 @@ fn a_non_url_custom_base_is_refused() {
 }
 
 #[test]
-fn decode_custom_output_reads_the_first_text_output() {
-    let body = br#"{"data":[{"prompt":"The capital of France is P","output":["The capital of France is PARIS.","second"]}],"message":"ok"}"#;
-    assert_eq!(
-        decode_custom_output(body).unwrap(),
-        "The capital of France is PARIS."
-    );
-    let empty = br#"{"data":[{"output":[]}]}"#;
-    assert!(matches!(
-        decode_custom_output(empty),
-        Err(LegacyError::CustomOutput)
-    ));
-    let number = br#"{"data":[{"output":[7]}]}"#;
-    assert!(matches!(
-        decode_custom_output(number),
-        Err(LegacyError::CustomOutput)
-    ));
-    let no_data = br#"{"output":["x"]}"#;
-    assert!(matches!(
-        decode_custom_output(no_data),
-        Err(LegacyError::CustomOutput)
-    ));
-    let array_root = b"[]";
-    assert!(matches!(
-        decode_custom_output(array_root),
-        Err(LegacyError::CustomOutput)
-    ));
-    let invalid = b"\xff";
-    assert!(matches!(
-        decode_custom_output(invalid),
-        Err(LegacyError::Reply { .. })
-    ));
-}
-
-#[test]
 fn the_custom_reply_becomes_the_synthetic_chat_completion() {
     let request = chat_operation(
         br#"{"model":"client-alias","messages":[{"role":"user","content":"hi"}]}"#,
@@ -899,32 +866,6 @@ fn the_legacy_adapter_wraps_each_call_as_a_legacy_prepared_request() {
         refused,
         OperationError::UnsupportedOperation { .. }
     ));
-}
-
-// The fuzzer's seed files: every named shape decodes to its text or the error LiteLLM raises
-#[rstest]
-fn replays_custom_output(#[files("fuzz/corpus/custom_output/*")] path: PathBuf) {
-    let bytes = fs::read(&path).unwrap();
-    let name = path.file_stem().unwrap().to_str().unwrap();
-    match name {
-        "first-output" => assert_eq!(
-            decode_custom_output(&bytes).unwrap(),
-            "The capital of France is PARIS."
-        ),
-        "multiple-data" => assert_eq!(decode_custom_output(&bytes).unwrap(), "a"),
-        "empty-output" | "number-output" | "missing-data" | "data-not-array"
-        | "output-not-array" | "empty-data" | "null-output" | "array-root" | "message-only" => {
-            assert!(matches!(
-                decode_custom_output(&bytes),
-                Err(LegacyError::CustomOutput)
-            ));
-        }
-        "invalid-json" => assert!(matches!(
-            decode_custom_output(&bytes),
-            Err(LegacyError::Reply { .. })
-        )),
-        other => panic!("unknown custom_output seed {other}"),
-    }
 }
 
 #[test]

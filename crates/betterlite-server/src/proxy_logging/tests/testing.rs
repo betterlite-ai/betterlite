@@ -20,7 +20,7 @@ use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
 
 use crate::failure_hook::hook::FailureHookInput;
-use crate::failure_hook::ports::RequestStatus;
+use crate::failure_hook::ports::{FailureLogging, RequestStatus};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
@@ -64,10 +64,21 @@ struct Answers {
     failure: Option<HttpException>,
 }
 
+// What one failure hook call was handed: the key's request route and the hook's route, which tell a proxy-only error apart, and the raised error
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandedFailure {
+    pub request_route: Option<String>,
+    pub route: Option<String>,
+    pub error: ProxyHookError,
+}
+
 #[derive(Default)]
 pub struct RecordingProxyHooks {
     calls: Mutex<RecordedCalls>,
     answers: Mutex<Answers>,
+    // the logging object each failure hook call was handed, so a test can log on it as the proxy-only branch does
+    failure_logging: Mutex<Vec<Arc<dyn FailureLogging>>>,
+    handed_failures: Mutex<Vec<HandedFailure>>,
 }
 
 impl RecordingProxyHooks {
@@ -105,6 +116,22 @@ impl RecordingProxyHooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failure = answer;
+    }
+
+    #[must_use]
+    pub fn failure_logging(&self) -> Vec<Arc<dyn FailureLogging>> {
+        self.failure_logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub fn handed_failures(&self) -> Vec<HandedFailure> {
+        self.handed_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn lock_calls(&self) -> MutexGuard<'_, RecordedCalls> {
@@ -165,8 +192,23 @@ impl ProxyHooks for RecordingProxyHooks {
 
     fn post_call_failure_hook<'call>(
         &'call self,
-        _input: FailureHookInput<'call>,
+        input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
+        if let Some(logging) = input.logging {
+            self.failure_logging
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(logging);
+        }
+        let handed = HandedFailure {
+            request_route: input.key.request_route,
+            route: input.route.map(str::to_owned),
+            error: input.error.clone(),
+        };
+        self.handed_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handed);
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         calls.failures = calls.failures.saturating_add(1);
         drop(calls);

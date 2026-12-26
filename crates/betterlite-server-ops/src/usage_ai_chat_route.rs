@@ -14,6 +14,7 @@ use axum::routing::post;
 
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::keepalive_interval::coerce_keepalive_interval;
+use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 use self::body::decode_body;
 use self::error::UsageAiChatError;
@@ -38,10 +39,9 @@ async fn usage_ai_chat<F>(
 where
     F: UsageChatFactory + 'static,
 {
-    let Some(Extension(context)) = auth else {
-        return Err(UsageAiChatError::Unauthenticated);
-    };
     let request = decode_body(&payload)?;
+    // Without a master key, auth projects no context for LiteLLM's unbound internal user.
+    let Extension(context) = auth.ok_or(ManagementGuardError::ServiceAccountAnalytics)?;
     let caller = caller::identity(&context.principal, state.caller_id.as_ref())?;
     let parts = state.factory.parts();
     let interval = coerce_keepalive_interval(state.ping_interval.as_ref());

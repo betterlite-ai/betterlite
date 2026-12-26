@@ -564,9 +564,9 @@ fn failure_logging_uses_info_and_error_levels() {
 #[test]
 fn hook_proxy_exception_and_sensitive_route_are_internal() {
     let exception = proxy_exception("guardrail failed", "GuardrailFailure");
-    let proxy_failure = ToolCallFailure::from_hook(ProxyHookError::Proxy(Box::new(exception)));
+    let proxy_failure = ToolCallFailure::from(ProxyHookError::Proxy(Box::new(exception)));
     assert_eq!(proxy_failure.call_failure().error_type, "GuardrailFailure");
-    let route_failure = ToolCallFailure::from_hook(ProxyHookError::SensitiveDataRoute(Box::new(
+    let route_failure = ToolCallFailure::from(ProxyHookError::SensitiveDataRoute(Box::new(
         SensitiveRouteError {
             session_id: "sess".to_owned(),
             route_to_model: "safe-model".to_owned(),
@@ -579,7 +579,7 @@ fn hook_proxy_exception_and_sensitive_route_are_internal() {
         route_failure.call_failure().error_type,
         "SensitiveDataRouteException"
     );
-    let rejected_failure = ToolCallFailure::from_hook(ProxyHookError::RejectedRequest {
+    let rejected_failure = ToolCallFailure::from(ProxyHookError::RejectedRequest {
         message: "no model".to_owned(),
         model: "m".to_owned(),
     });
@@ -587,14 +587,19 @@ fn hook_proxy_exception_and_sensitive_route_are_internal() {
         rejected_failure.call_failure().error_type,
         "RejectedRequest"
     );
-    let other_failure = ToolCallFailure::from_hook(ProxyHookError::Other("odd".to_owned()));
+    let other_failure = ToolCallFailure::from(ProxyHookError::Other("odd".to_owned()));
     assert_eq!(other_failure.call_failure().error_type, "Exception");
     assert_eq!(other_failure.call_failure().message, "odd");
+    let provider_failure = ToolCallFailure::from(ProxyHookError::Provider {
+        status: 429,
+        message: "rate limited".to_owned(),
+    });
+    assert_eq!(provider_failure.call_failure().error_type, "Exception");
 }
 
 #[test]
 fn hook_modify_response_uses_the_guardrail_shape() {
-    let failure = ToolCallFailure::from_hook(ProxyHookError::ModifyResponse(Box::new(
+    let failure = ToolCallFailure::from(ProxyHookError::ModifyResponse(Box::new(
         ModifiedResponseError {
             message: "replaced".to_owned(),
             model: "m".to_owned(),

@@ -30,6 +30,7 @@ pub(crate) fn hook_failure(error: &ProxyHookError) -> RealtimeFailure {
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => RealtimeFailure {
             message: error.to_string(),
             error_type: None,
