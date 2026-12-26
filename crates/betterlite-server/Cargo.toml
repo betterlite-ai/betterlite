@@ -48,6 +48,7 @@ betterlite-policy = { path = "../betterlite-policy" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-provider = { path = "../betterlite-provider" }
+betterlite-proxy = { path = "../betterlite-proxy" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-rag = { path = "../betterlite-rag" }
 betterlite-rate-limit = { path = "../betterlite-rate-limit" }
