@@ -26,7 +26,9 @@ use betterlite_openai::scaleway_audio::{
     error::ScalewayAudioError, reply as scaleway_reply, request as scaleway,
 };
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use http::Method;
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::slice;
 use url::Url;
@@ -50,6 +52,12 @@ pub enum AudioError {
     Scaleway(#[from] ScalewayAudioError),
     #[error("invalid transcription URL")]
     Url(#[from] url::ParseError),
+    #[error("reading the {name} variable failed")]
+    Secret {
+        name: &'static str,
+        #[source]
+        source: SecretLookupError,
+    },
 }
 
 pub async fn transcribe<Transport>(
@@ -61,7 +69,8 @@ pub async fn transcribe<Transport>(
 where
     Transport: TranscriptionTransport,
 {
-    let (url, auth, parts) = form(tag, deployment, call)?;
+    let variable = variable_key(tag, deployment).await?;
+    let (url, auth, parts) = form(tag, deployment, call, variable.as_ref())?;
     let request = OutboundRequest {
         method: Method::POST,
         url: Url::parse(&url)?,
@@ -99,22 +108,46 @@ where
     ))
 }
 
+// the OVHCloud and Scaleway configs read their variable through get_secret_str only when the call passed no key, so an empty one asks nothing
+async fn variable_key(
+    tag: Tag,
+    deployment: &Deployment,
+) -> Result<Option<SecretString>, AudioError> {
+    let name = if tag == Tag::OVHCloud {
+        "OVHCLOUD_API_KEY"
+    } else if tag == Tag::Scaleway {
+        "SCW_SECRET_KEY"
+    } else {
+        return Ok(None);
+    };
+    let Some(runtime) = deployment.regional.as_deref() else {
+        return Ok(None);
+    };
+    if deployment.api_key.is_some() {
+        return Ok(None);
+    }
+    runtime
+        .secrets
+        .secret_str(name)
+        .await
+        .map_err(|source| AudioError::Secret { name, source })
+}
+
 fn form(
     tag: Tag,
     deployment: &Deployment,
     call: &AudioCall<'_>,
+    variable: Option<&SecretString>,
 ) -> Result<(String, Headers, Vec<MultipartPart>), AudioError> {
     let key = deployment.api_key.as_ref();
-    let runtime = deployment.regional.as_deref();
-    let env = |name: &str| runtime?.compatible_m_z.environment.get(name);
     let base = explicit_base(deployment);
     let empty = Headers::new();
     let (url, auth, fields, file) = if tag == Tag::OVHCloud {
-        let auth = ovh::validate_environment(&empty, key, env("OVHCLOUD_API_KEY"));
+        let auth = ovh::validate_environment(&empty, key, variable);
         let body = ovh::transcription_request(&deployment.model, call.file, &call.params);
         (ovh::complete_url(base), auth, body.fields, body.file)
     } else if tag == Tag::Scaleway {
-        let auth = scaleway::validate_environment(&empty, key, env("SCW_SECRET_KEY"))?;
+        let auth = scaleway::validate_environment(&empty, key, variable)?;
         let body = scaleway::transcription_request(&deployment.model, call.file, &call.params);
         (scaleway::complete_url(base), auth, body.fields, body.file)
     } else {
@@ -187,7 +220,10 @@ fn exception(error: &AudioError) -> Box<ProxyException> {
         AudioError::Operation(OperationError::Provider { response }) => Some(response.status),
         AudioError::Scaleway(source) => Some(source.status_code),
         AudioError::Ovhcloud(source) => source.status_code,
-        AudioError::Operation(_) | AudioError::Url(_) | AudioError::Unsupported => None,
+        AudioError::Operation(_)
+        | AudioError::Url(_)
+        | AudioError::Unsupported
+        | AudioError::Secret { .. } => None,
     };
 
     // Decode failures below 400 map to APIConnectionError, whose empty type renders as null.

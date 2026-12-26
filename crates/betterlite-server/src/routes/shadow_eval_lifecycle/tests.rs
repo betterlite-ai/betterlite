@@ -166,7 +166,7 @@ fn the_lifecycle_state_holds_the_server_catalog() {
     let server = state_for(&configured_config(BTreeMap::new()));
     assert!(Arc::ptr_eq(
         &lifecycle_state(&server).catalog,
-        &server.shared.bundled_catalog
+        &server.shared.model_cost.load().catalog
     ));
 }
 

@@ -90,6 +90,7 @@ mod bytez;
 mod dispatch;
 mod fim_transport;
 pub(crate) mod live_credentials;
+mod no_environment;
 mod replies;
 
 #[rstest]

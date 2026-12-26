@@ -7,8 +7,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::resource_repository::config::ConfigRepository;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_models::model_registration::JsonObject;
@@ -29,7 +27,6 @@ use betterlite_server_management::model_write_fields::teams::WriterTeamRows;
 
 use self::runtime::Pod;
 use super::model_create::{DenyAllOrgRoles, caller_of, codec};
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::audit_identity;
 use crate::config_fields::records::GENERAL_SETTINGS;
@@ -44,7 +41,6 @@ struct Endpoint {
     server: Arc<ServerState>,
     teams: Option<WriterTeamRows>,
     access: TeamAccess,
-    availability: Availability,
 }
 
 #[derive(Clone, Copy)]
@@ -59,18 +55,17 @@ enum Command {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let database = state.shared.db.clone().or_else(|| cli_writer_store(state));
+    let database = routed_stores(state);
     let users = state.auth_key_validation.user_lookup(state, None);
     let endpoint = Endpoint {
         server: Arc::clone(state),
-        teams: database.map(|writer| WriterTeamRows { writer }),
+        teams: database.map(|stores| WriterTeamRows { stores }),
         access: users.map_or_else(
             || TeamAccess {
                 org_roles: Arc::new(DenyAllOrgRoles),
             },
             TeamAccess::from,
         ),
-        availability: Availability::default(),
     };
     Router::new()
         .route(
@@ -170,11 +165,7 @@ impl Endpoint {
     ) -> Service<'call, AuthInvalidation> {
         let server = &self.server;
         let shared = &server.shared;
-        let client = PrismaClient {
-            writer: &teams.writer,
-            reader: &teams.writer,
-            availability: &self.availability,
-        };
+        let client = teams.stores.client();
         let configured = server.config.sections.model_patch.store_model_in_db;
         let settings = ConfigRepository::new(Some(client), false);
         let stored = settings
@@ -244,7 +235,7 @@ async fn update(
         admission: &ports.member_checks.admission(&access),
         lookup: Some(&ports.team_lookup),
         cipher: &service.cipher,
-        store: &teams.writer,
+        store: teams.stores.writer.as_ref(),
     };
     service.update(request, raw, Some(&members)).await
 }

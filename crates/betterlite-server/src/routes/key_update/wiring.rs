@@ -34,7 +34,7 @@ impl UpdateState {
         let database = routed_stores(state);
         let deadline = state.config.sections.database_failures.deadline_seconds;
         let teams = database.as_ref().map_or_else(empty_team_lookup, |stores| {
-            team_lookup(&stores.writer, deadline, TaskTracker::new())
+            team_lookup(stores, deadline, TaskTracker::new())
         });
         let access = Arc::new(team_access(
             state.auth_key_validation.user_lookup(state, None),

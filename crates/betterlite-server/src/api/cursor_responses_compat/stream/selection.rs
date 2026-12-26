@@ -47,7 +47,7 @@ impl Selection {
 
     // Before the first byte a model group can identify the provider only if its deployments agree.
     pub(super) fn provider(&self, server: &ServerState, model: &str) -> Option<ProviderIdentity> {
-        let tables = CatalogTables::new(Arc::clone(&server.shared.bundled_catalog));
+        let tables = CatalogTables::new(Arc::clone(&server.shared.model_cost.load().catalog));
         let mut context = tables.context();
         context.environment = &server.shared.environment;
         context.globals = GlobalCredentials::from(&server.config);

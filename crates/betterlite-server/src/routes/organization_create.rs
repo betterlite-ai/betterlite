@@ -4,15 +4,15 @@ use axum::Router;
 use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelAccessView};
 use indexmap::IndexMap;
 
-use crate::app::spend::cli_writer_store;
 use crate::organization_create::creation::OrganizationCreateState;
 use crate::organization_create::http;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     http::mount(Arc::new(OrganizationCreateState {
-        database: cli_writer_store(state),
+        database: routed_stores(state),
         router_configured: !state.executor.deployments.is_empty(),
         view: router_view(state),
         max_recurse_depth: state.auth_model_patterns.max_recurse_depth,

@@ -22,7 +22,7 @@ use self::router_ports::{
 use self::tags::{FALLBACK_DEADLINE, HookTagResolver, StoreTagRows};
 
 mod estimation_ports;
-mod router_ports;
+pub(crate) mod router_ports;
 mod tags;
 mod tests;
 

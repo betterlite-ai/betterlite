@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::vantage_settings::VantageSettingsWrite;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -88,8 +88,7 @@ fn write() -> VantageSettingsWrite {
 async fn database_adapter_round_trips_and_deletes_settings() {
     let database = Database::provision().await;
     let adapter = DatabaseVantageSettings::new(
-        Arc::clone(&database.store),
-        Availability::default(),
+        RoutedStores::writer_only(Arc::clone(&database.store)),
         cipher_settings(),
     );
     assert!(adapter.load().await.expect("a settings read").is_none());
@@ -125,8 +124,7 @@ async fn database_adapter_delete_counts_a_null_row() {
         .await
         .expect("a null row");
     let adapter = DatabaseVantageSettings::new(
-        Arc::clone(&database.store),
-        Availability::default(),
+        RoutedStores::writer_only(Arc::clone(&database.store)),
         cipher_settings(),
     );
     assert!(adapter.delete().await.expect("a delete"));

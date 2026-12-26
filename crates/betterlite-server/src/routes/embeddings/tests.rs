@@ -553,7 +553,7 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let group = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -786,7 +786,7 @@ fn embedding_router(
     .load("model_list:\n")
     .expect("config");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

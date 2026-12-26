@@ -90,7 +90,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
             use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
             anthropic_version: AnthropicSettings::default().anthropic_version,
         },
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
     }
 }
 

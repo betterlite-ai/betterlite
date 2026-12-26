@@ -1,0 +1,62 @@
+# a post_call moderation of the model's answer comes back flagged, so the client gets 400 with the moderation detail
+name: guardrails-cloud-http-openai-moderation-output-flagged
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: moderation-check
+      litellm_params:
+        guardrail: openai_moderation
+        mode: post_call
+        api_key: oracle-moderation-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-openai-moderation-output-flagged
+  body:
+    model: chat
+    guardrails: [moderation-check]
+    messages:
+      - {role: user, content: Describe a medieval battle.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-openai-moderation-output-flagged
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The knights cut down their enemies., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: modr-oracle-output-flagged
+      model: omni-moderation-latest
+      results:
+        - flagged: true
+          categories: {violence: true, hate: false}
+          category_scores: {violence: 0.93, hate: 0.01}
+          category_applied_input_types: {violence: [text], hate: [text]}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the guardrail detail}
