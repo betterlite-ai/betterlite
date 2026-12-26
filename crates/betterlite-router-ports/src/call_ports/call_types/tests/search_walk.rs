@@ -79,6 +79,30 @@ fn tool_counts_follow_the_matching_list() {
 }
 
 #[tokio::test]
+async fn search_reports_missing_tool() {
+    let adapter = search_adapter();
+    let router = adapter.walk.source.current().unwrap();
+    install_applied(&router, &[("fallbacks", r#"[{"unknown":["docs"]}]"#)]);
+    let request = GenericRequest {
+        call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
+        args: serde_json::from_str(r#"{"model":"unknown","num_retries":0,"fallbacks":[]}"#)
+            .unwrap(),
+    };
+    let tool = Arc::new(RetryTool::default());
+    let executor = Arc::clone(&tool);
+    let Err(GenericError::Failed(error)) = adapter.search(request, executor).await else {
+        panic!("missing tool should fail without a fallback")
+    };
+    let FailureCause::Class(ErrorClass::Unclassified(context)) = error.cause else {
+        panic!("expected a search tool selection error")
+    };
+    assert!(context.message.contains("Search tool 'unknown' not found"));
+    assert!(tool.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn mock_rate_limit_error_fails_before_the_tool_call() {
     let request = GenericRequest {
         call_type: String::from("asearch"),
