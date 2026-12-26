@@ -21,6 +21,7 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
 use betterlite_core::api::realtime_websocket_route::{Cleanup, Query, Templates};
 use betterlite_core::api::request_body::RequestBodyInput;
@@ -28,6 +29,7 @@ use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -44,6 +46,7 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, accept_async, accept_hdr_async, connect_async,
 };
+use uuid::Uuid;
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const KEY: (&str, &str) = ("authorization", "Bearer sk-test");
@@ -70,6 +73,24 @@ impl server::Callback for CheckQuery<'_> {
     }
 }
 
+fn gateway_config(base: SocketAddr) -> Config {
+    let yaml = format!("general_settings: {{master_key: sk-test}}
+litellm_settings: {{gemini_live_defer_setup: true}}
+model_list:
+  - model_name: live
+    litellm_params: {{model: gemini/gemini-2.5-flash, api_base: 'http://{base}', api_key: sk-studio}}
+  - model_name: realtime-a
+    litellm_params: {{model: openai/realtime-a, api_base: 'http://{base}', api_key: sk-provider}}
+  - model_name: gpt-realtime-whisper
+    litellm_params: {{model: openai/gpt-realtime-whisper, api_base: 'http://{base}', api_key: sk-whisper}}
+");
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap()
+}
+
 struct Gateway {
     addr: SocketAddr,
     provider: TcpListener,
@@ -82,18 +103,7 @@ impl Gateway {
     ) -> Self {
         let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = provider.local_addr().unwrap();
-        let yaml = format!("general_settings: {{master_key: sk-test}}
-model_list:
-  - model_name: realtime-a
-    litellm_params: {{model: openai/realtime-a, api_base: 'http://{base}', api_key: sk-provider}}
-  - model_name: gpt-realtime-whisper
-    litellm_params: {{model: openai/gpt-realtime-whisper, api_base: 'http://{base}', api_key: sk-whisper}}
-");
-        let config = ConfigLoader {
-            lookup: BTreeMap::<String, String>::new(),
-        }
-        .load(&yaml)
-        .unwrap();
+        let config = gateway_config(base);
         let state = state_for(&config);
         let app = if step.is_none() && key.is_none() {
             router(state, Router::new(), Router::new())
@@ -194,6 +204,41 @@ async fn route_aliases(#[case] path: &str) {
     )
     .await
     .unwrap();
+}
+
+#[derive(Deserialize)]
+struct CreatedEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    session: LiveSession,
+}
+
+#[derive(Deserialize)]
+struct LiveSession {
+    id: String,
+}
+
+#[tokio::test]
+async fn deferred_session_trace() {
+    let mut gateway = Gateway::start(None, None).await;
+    let (mut client, _response) = gateway
+        .connect("/v1/realtime?model=live", &[KEY])
+        .await
+        .unwrap();
+    let (stream, _peer) = timeout(LIMIT, gateway.provider.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let _backend = timeout(LIMIT, accept_async(stream)).await.unwrap().unwrap();
+    let created = timeout(LIMIT, client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let event: CreatedEvent = serde_json::from_str(created.to_text().unwrap()).unwrap();
+    assert_eq!(event.kind, "session.created");
+    assert!(!Uuid::parse_str(&event.session.id).unwrap().is_nil());
+    gateway.tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -468,12 +513,18 @@ async fn slot_release() {
 }
 
 #[rstest]
-#[case::unlogged(Cleanup::Unlogged, Decimal::ZERO)]
-#[case::failed(Cleanup::FailureLogged, Decimal::ZERO)]
-#[case::cancelled(Cleanup::Cancelled, Decimal::ONE)]
-#[case::success(Cleanup::SuccessLogged, Decimal::ONE)]
+#[case::unlogged(Cleanup::Unlogged, Decimal::ZERO, Some(Decimal::ZERO))]
+#[case::failed(Cleanup::FailureLogged, Decimal::ZERO, Some(Decimal::ZERO))]
+#[case::cancelled(Cleanup::Cancelled, Decimal::ZERO, Some(Decimal::ONE))]
+#[case::success(Cleanup::SuccessLogged, Decimal::ZERO, Some(Decimal::ONE))]
+// Subtracting MAX from the target adjustment of -1 overflows before the counter write.
+#[case::release_error(Cleanup::Unlogged, Decimal::MAX, None)]
 #[tokio::test]
-async fn reservation_handoff(#[case] cleanup: Cleanup, #[case] remaining: Decimal) {
+async fn reservation_handoff(
+    #[case] cleanup: Cleanup,
+    #[case] applied_adjustment: Decimal,
+    #[case] remaining: Option<Decimal>,
+) {
     let store = cache();
     let config = empty_config();
     let (executor, mut shared) = executor_and_shared(&config);
@@ -490,9 +541,10 @@ async fn reservation_handoff(#[case] cleanup: Cleanup, #[case] remaining: Decima
         entity_type: CounterEntityType::User,
         entity_id: "realtime".to_owned(),
         reserved_cost: Some(Decimal::ONE),
-        applied_adjustment: Decimal::ZERO,
+        applied_adjustment,
     };
     let handle = ReservationHandle::new(Decimal::ONE, vec![entry], Decimal::ZERO);
+    handle.0.lock().unwrap().callback_bound = true;
     let slot = ReservationSlot::default();
     slot.set(handle.clone());
     let (mut parts, ()) = Request::new(()).into_parts();
@@ -506,8 +558,10 @@ async fn reservation_handoff(#[case] cleanup: Cleanup, #[case] remaining: Decima
             resources.finish(cleanup).await
         }
     }
-    assert_eq!(counter(&store, name).await, Some(remaining));
-    assert_eq!(handle.0.lock().unwrap().finalized, remaining.is_zero());
+    assert_eq!(counter(&store, name).await, remaining);
+    let status = handle.0.lock().unwrap();
+    assert_eq!(status.finalized, remaining != Some(Decimal::ONE));
+    assert_eq!(status.callback_bound, remaining == Some(Decimal::ONE));
 }
 
 #[tokio::test]

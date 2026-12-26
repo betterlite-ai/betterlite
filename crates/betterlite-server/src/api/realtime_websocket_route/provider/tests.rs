@@ -1,11 +1,14 @@
 #![cfg(test)]
 
-use super::Chain;
-use crate::routes::tests::{empty_config, state_for};
+use super::{Chain, Provider};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::state::ServerState;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials as _;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn bedrock_credentials() {
@@ -22,4 +25,25 @@ async fn bedrock_credentials() {
         .unwrap();
     assert_eq!(credentials.access_key_id.expose_secret(), "test-id");
     assert_eq!(credentials.secret_access_key.expose_secret(), "test-secret");
+}
+
+#[rstest]
+#[case::literal("true", true)]
+#[case::mixed_case("TrUe", true)]
+#[case::padded(" true ", false)]
+#[case::numeric("1", false)]
+#[case::yes("yes", false)]
+#[case::on("on", false)]
+#[case::empty("", false)]
+#[case::invalid("unexpected", false)]
+#[tokio::test]
+async fn secret_redaction_switch(#[case] raw: &str, #[case] disabled: bool) {
+    let config = empty_config();
+    let (executor, mut shared) = executor_and_shared(&config);
+    shared
+        .environment
+        .insert("LITELLM_DISABLE_REDACT_SECRETS".to_owned(), raw.to_owned());
+    let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let provider = Provider::build(&server).unwrap();
+    assert_eq!(provider.disable_redaction, disabled);
 }

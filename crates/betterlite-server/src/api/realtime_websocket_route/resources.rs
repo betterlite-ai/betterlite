@@ -1,11 +1,11 @@
 use axum::http::request::Parts;
-use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::realtime_contracts::close::CloseFrame;
 use betterlite_core::api::realtime_websocket_route::Cleanup;
+use betterlite_redis::request_batch::lock;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use crate::api::proxy_endpoint_support::release_parallel_slot;
 use crate::state::ServerState;
@@ -24,7 +24,7 @@ impl Resources {
         let reservation = parts
             .extensions
             .get::<ReservationSlot<ReservationHandle>>()
-            .and_then(|slot| slot.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+            .and_then(|slot| lock(&slot.0).take());
         Self {
             key,
             server: Arc::clone(server),
@@ -83,14 +83,13 @@ async fn release(
     cleanup: Cleanup,
 ) {
     let budget = async {
-        if let Some(handle) = reservation {
-            let settlement = server.shared.budget.settlement();
-            if let Err(error) = settlement.release(handle).await {
-                tracing::error!(%error,"Failed to release realtime budget reservation");
-                settlement.invalidate(handle).await?;
-            }
-        }
-        Ok::<(), SettlementError>(())
+        let Some(handle) = reservation else {
+            return Ok(());
+        };
+        // No success callback owns this terminal path. The unbound releaser runs
+        // B3003's release_or_invalidate on the shared handle and finalizes it.
+        lock(&handle.0).callback_bound = false;
+        server.shared.budget.releaser().release(handle).await
     };
     let parallel = async {
         let limiter = server.shared.proxy_logging.parallel_limiter();
@@ -98,6 +97,6 @@ async fn release(
         Ok(())
     };
     if let Err(error) = cleanup.run(budget, parallel).await {
-        tracing::error!(%error,"Failed to invalidate realtime reservation counters");
+        tracing::error!(%error, "Failed to release realtime budget reservation");
     }
 }

@@ -20,7 +20,7 @@ use betterlite_core::api::realtime_session_logging::{
     PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts,
 };
 use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
-use betterlite_env::{EnvError, flag};
+use betterlite_env::EnvError;
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
 use betterlite_http::aws_sources::SourceError;
@@ -109,15 +109,15 @@ impl Provider {
             environment: environment.clone(),
             refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
         };
-        let disabled = environment
+        let disable_redaction = environment
             .get(DISABLE)
-            .map_or(Ok(None), |value| flag(DISABLE, value))?;
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         Ok(Self {
             dispatch,
             settings: settings(server)?,
             lifecycle,
             redactor,
-            disable_redaction: disabled.unwrap_or(false),
+            disable_redaction,
             verification: TlsPolicy::resolve(config, environment, None)?.verification,
             known: config
                 .model_list
@@ -135,13 +135,13 @@ impl Provider {
         call: &RealtimeConnectCall<'_>,
     ) -> Result<(RealtimeLoggingObject, Result<(), RealtimeSessionError>), Error> {
         let connection = self.connect(server, &mut state, call).await?;
-        let session_id = state.litellm_session_id.clone();
+        let trace_id = state.litellm_trace_id.clone();
         let worker = Arc::new(LoggingWorker::start(WorkerSettings::default())?);
         let (logging, ports) = self.log_ports(server, state, &worker);
         let context = Relay {
             server,
             provider: self,
-            session_id: &session_id,
+            session_id: &trace_id,
             credentials: Chain(&server.shared.aws_credentials),
             runtime: SdkRuntime::new(AwsDuplexClient::from_proxied(&server.shared.http)),
         };
