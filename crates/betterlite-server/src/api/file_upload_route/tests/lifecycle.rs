@@ -38,6 +38,7 @@ use crate::proxy_logging::ports::{
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
+use crate::proxy_router::tests::{TEAM_PUBLIC, install_team_deployments};
 
 struct Capture {
     before: OnceCell<Object>,
@@ -241,18 +242,15 @@ async fn metadata_priority() {
 
 const DEPLOYMENTS: &str = "general_settings: {master_key: sk-test}
 model_list:
-  - model_name: vertex
+  - model_name: team-deployment
     litellm_params: {model: vertex_ai/gemini-1.5-pro}
     model_info: {id: vertex_a}
-  - model_name: vertex
-    litellm_params: {model: openai/gpt-4o}
-    model_info: {id: private, team_id: red, team_public_model_name: personal}
   - model_name: 'wild-*'
     litellm_params: {model: 'openai/*'}
     model_info: {id: wildcard}
 router_settings:
   routing_groups:
-    - {group_name: group, models: [vertex], routing_strategy: simple-shuffle}";
+    - {group_name: group, models: [team-deployment], routing_strategy: simple-shuffle}";
 
 #[tokio::test]
 async fn deployment_selection() {
@@ -265,30 +263,28 @@ async fn deployment_selection() {
     let catalog = ConfigCatalog {
         router: state.shared.router.get().unwrap(),
     };
+    // The router reads team ownership and public names from database rows.
+    install_team_deployments(&catalog.router);
     let check = PassthroughUpload {
         purpose: "batch",
         target_model_names: &[],
-        model: Some("vertex"),
+        model: Some("team-deployment"),
         target_storage: None,
         team_id: Some("blue"),
     };
     validate_passthrough_upload(&check, Some(&catalog)).unwrap();
-    let selected = catalog.model_list("vertex", Some("blue")).unwrap();
+    let selected = catalog.model_list("team-deployment", Some("blue")).unwrap();
     assert_eq!(selected.len(), 1);
     let id = selected.first().unwrap().get("id").unwrap();
     assert_eq!(id, &Json::Text("vertex_a".to_owned()));
-    let personal = catalog.model_list("personal", Some("red")).unwrap();
+    let personal = catalog.model_list(TEAM_PUBLIC, Some("team-a")).unwrap();
     assert_eq!(
-        personal.first().unwrap().get("id").unwrap(),
-        &Json::Text("private".to_owned())
+        personal.first().unwrap().get("team_id").unwrap(),
+        &Json::Text("team-a".to_owned())
     );
-    assert!(
-        catalog
-            .model_list("personal", Some("blue"))
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(catalog.model_list("group", None).unwrap().len(), 2);
+    let other_team = catalog.model_list(TEAM_PUBLIC, Some("blue")).unwrap();
+    assert!(other_team.is_empty());
+    assert_eq!(catalog.model_list("group", None).unwrap().len(), 3);
     let matched = catalog.model_list("wild-test", None).unwrap();
     assert_eq!(
         matched.first().unwrap().get("id").unwrap(),
