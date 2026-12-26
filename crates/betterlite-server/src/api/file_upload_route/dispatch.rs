@@ -135,8 +135,9 @@ impl Call<'_> {
         request: RouteRequest<'_, (), ()>,
     ) -> Result<Option<FileObject>, Failure> {
         let (shared, sections) = (&self.server.shared, &self.server.config.sections);
-        let tables = CatalogTables::new(Arc::clone(&shared.model_cost.load().catalog));
-        let context = tables.context();
+        let tables = CatalogTables::new(Arc::clone(&shared.model_cost));
+        let snapshot = tables.model_cost.load();
+        let context = tables.context(&snapshot);
         let write = FileWrite {
             providers: Providers(self.server),
             settings: ResourceSdkSettings::from(&sections.resource_sdk_settings),
