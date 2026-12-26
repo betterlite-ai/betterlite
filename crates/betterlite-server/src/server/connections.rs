@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
-use tokio_util::task::TaskTracker;
+use tokio_util::{either::Either, task::TaskTracker};
 use tower::Layer as _;
 use tower::ServiceExt as _;
 
@@ -124,19 +124,10 @@ pub(super) async fn serve_connection(
     remote: SocketAddr,
     watcher: Watcher,
 ) {
-    let peer = Extension(ConnectInfo(remote)).layer(application);
-    let gated = from_fn_with_state(listening.gate, admit).layer(peer);
-    let service = gated.map_request(|request: Request<_>| request.map(Body::new));
-    let scheme = if listening.tls.is_some() {
-        RequestScheme::Https
-    } else {
-        RequestScheme::Http
-    };
-    let handler = TowerToHyperService::new(Extension(scheme).layer(service));
-    let builder = listening.builder;
-    let served = if let Some(acceptor) = listening.tls {
-        let secured = match timeout(Duration::from_secs(60), acceptor.accept(stream)).await {
-            Ok(Ok(transport)) => transport,
+    // One transport type lets Hyper compile the HTTP service and shutdown watcher once.
+    let (scheme, transport) = if let Some(acceptor) = listening.tls {
+        match timeout(Duration::from_secs(60), acceptor.accept(stream)).await {
+            Ok(Ok(secured)) => (RequestScheme::Https, Either::Right(secured)),
             Ok(Err(error)) => {
                 tracing::debug!(address = ?remote, error = ?error, "TLS handshake failed");
                 return;
@@ -145,14 +136,18 @@ pub(super) async fn serve_connection(
                 tracing::debug!(address = ?remote, error = ?error, "TLS handshake timed out");
                 return;
             }
-        };
-        let connection = builder.serve_connection(TokioIo::new(secured), handler);
-        watcher.watch(connection).await
+        }
     } else {
-        let connection = builder.serve_connection(TokioIo::new(stream), handler);
-        watcher.watch(connection).await
+        (RequestScheme::Http, Either::Left(stream))
     };
-    if let Err(error) = served {
+    let peer = Extension(ConnectInfo(remote)).layer(application);
+    let gated = from_fn_with_state(listening.gate, admit).layer(peer);
+    let service = gated.map_request(|request: Request<_>| request.map(Body::new));
+    let handler = TowerToHyperService::new(Extension(scheme).layer(service));
+    let connection = listening
+        .builder
+        .serve_connection(TokioIo::new(transport), handler);
+    if let Err(error) = watcher.watch(connection).await {
         tracing::debug!(address = ?remote, error = ?error, "HTTP connection stopped");
     }
 }

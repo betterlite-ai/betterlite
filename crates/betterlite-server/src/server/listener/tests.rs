@@ -486,10 +486,13 @@ async fn https_serves_the_pem_files_and_tags_each_request_https() {
         .await
         .unwrap();
     assert!(client.get_ref().1.alpn_protocol().is_none());
-    client.write_all(PLAIN).await.unwrap();
-    let answer = read_response(&mut client).await;
-    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
-    assert!(answer.ends_with("\r\n\r\nhttps"), "{answer}");
+    for _ in 0..2_u8 {
+        client.write_all(PLAIN).await.unwrap();
+        let answer = read_response(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(!answer.contains("\r\nconnection:"), "{answer}");
+        assert!(answer.ends_with("\r\n\r\nhttps"), "{answer}");
+    }
 }
 
 #[tokio::test]
