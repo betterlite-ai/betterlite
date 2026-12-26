@@ -26,7 +26,7 @@ use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use tempfile::{TempDir, tempdir};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinSet, yield_now};
@@ -185,9 +185,19 @@ where
     .unwrap()
 }
 
-async fn exchange(client: &mut TcpStream, request: &[u8]) -> String {
+async fn exchange<Client>(client: &mut Client, request: &[u8]) -> String
+where
+    Client: AsyncRead + AsyncWrite + Unpin + Send,
+{
     client.write_all(request).await.unwrap();
     read_response(client).await
+}
+
+fn assert_kept_alive(response: &str, expected: &str) {
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    assert!(!headers.contains("\r\nconnection:"), "{response}");
+    assert_eq!(body, expected);
 }
 
 // a read that ends or fails means the server closed the connection; one still waiting means it is open
@@ -234,11 +244,8 @@ async fn two_requests_share_one_connection_with_no_connection_header() {
     let mut client = TcpStream::connect(served.address).await.unwrap();
     let first = exchange(&mut client, PLAIN).await;
     let second = exchange(&mut client, PLAIN).await;
-    assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
-    assert!(!first.contains("\r\nconnection:"), "{first}");
-    assert!(second.starts_with("HTTP/1.1 200 OK\r\n"), "{second}");
-    assert!(!second.contains("\r\nconnection:"), "{second}");
-    assert!(second.ends_with("\r\n\r\nok"), "{second}");
+    assert_kept_alive(&first, "ok");
+    assert_kept_alive(&second, "ok");
 }
 
 // real time: a paused clock would advance while the test waits on the socket and fire the idle timer early
@@ -486,13 +493,10 @@ async fn https_serves_the_pem_files_and_tags_each_request_https() {
         .await
         .unwrap();
     assert!(client.get_ref().1.alpn_protocol().is_none());
-    for _ in 0..2_u8 {
-        client.write_all(PLAIN).await.unwrap();
-        let answer = read_response(&mut client).await;
-        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
-        assert!(!answer.contains("\r\nconnection:"), "{answer}");
-        assert!(answer.ends_with("\r\n\r\nhttps"), "{answer}");
-    }
+    let first = exchange(&mut client, PLAIN).await;
+    let second = exchange(&mut client, PLAIN).await;
+    assert_kept_alive(&first, "https");
+    assert_kept_alive(&second, "https");
 }
 
 #[tokio::test]
