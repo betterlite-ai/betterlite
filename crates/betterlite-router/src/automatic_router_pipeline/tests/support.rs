@@ -16,6 +16,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::pre_routing_registry::Request;
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::support::{Offline, load};
+use crate::router_core::pipeline::pre_routing::PreRoutingHook as _;
 use crate::router_predicates::JsonMap;
 use crate::routing_value_store::{RoutingValueStore, StoreSettings};
 use crate::semantic_router::service::AutoRouter;
@@ -111,7 +112,7 @@ pub(super) async fn run(
         specific_deployment: false,
         request: &request,
     };
-    hook.hook(call, arm).await
+    hook.pre_route(call, arm).await
 }
 
 impl Ports {

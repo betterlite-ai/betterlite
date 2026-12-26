@@ -30,7 +30,7 @@ where
 {
     let specific_deployment = request.shift_remove("specific_deployment");
     let deployment = ports
-        .select_deployment(model, messages, specific_deployment.as_ref(), &request)
+        .select_deployment(model, messages, specific_deployment.as_ref(), &mut request)
         .await
         .map_err(PromptFactoryError::Port)?;
     ports.update_with_deployment(&mut request, &deployment);

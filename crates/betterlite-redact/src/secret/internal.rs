@@ -18,6 +18,7 @@ const PY_BOUNDARY_AFTER: &str = r"(?:$|[^\p{L}\p{N}_])";
 const LAN_NET4: &str = "lan_net4";
 const LAN_HOST: &str = "lan_host";
 
+#[derive(Clone)]
 pub(super) struct InternalPatterns {
     whole: Regex,
 }

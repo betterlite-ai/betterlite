@@ -13,6 +13,7 @@ use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::responses_affinity::config::AffinitySettings;
+use crate::router_core::pipeline::pre_routing::PreRoutingHook;
 use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
@@ -140,6 +141,12 @@ pub trait RouteServices: Send + Sync {
     // Router.scheduler, absent on a router that never queues a priority request
     #[must_use]
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
+        None
+    }
+
+    // Router.async_pre_routing_hook, absent on a router that registered no pre-routing strategy
+    #[must_use]
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
         None
     }
 }

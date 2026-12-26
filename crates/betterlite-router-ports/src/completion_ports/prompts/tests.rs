@@ -215,7 +215,7 @@ async fn specific_deployment_is_a_boolean(
             "openai/gpt-4o",
             &messages,
             specific.as_ref(),
-            &JsonObject::new(),
+            &mut JsonObject::new(),
         )
         .await;
     match (picked, expected) {

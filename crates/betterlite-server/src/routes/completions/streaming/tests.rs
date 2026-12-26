@@ -242,6 +242,7 @@ fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
             legacy: None,
             system_messages_first: false,
         },

@@ -8,8 +8,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::responses_affinity::config::{AffinitySettings, ENABLED_FLAG};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::picked::Picked;
 use betterlite_sdk::router_completion::ports::Routing as _;
-use betterlite_sdk::router_completion::types::{Picked, Selection};
+use betterlite_sdk::router_completion::types::Selection;
 
 use super::routes::plain_config;
 use super::support::{text, two_deployments};

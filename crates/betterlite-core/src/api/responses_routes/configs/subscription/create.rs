@@ -1,14 +1,17 @@
-use crate::xai_mistral::oauth::Account;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::hosted_vllm_media::responses::{
     get_complete_url as hosted_vllm_complete_url, validate_environment as hosted_vllm_environment,
 };
+use betterlite_openai::hosted_vllm_media::{
+    API_BASE_ENV as HOSTED_VLLM_API_BASE, API_KEY_ENV as HOSTED_VLLM_API_KEY,
+};
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_openai::xai_responses::restate_reply_usage;
 use betterlite_prompts::arguments::json::Object;
+use secrecy::ExposeSecret;
 
 use crate::api::copilot_responses::stream::StreamItemIds;
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -34,16 +37,21 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
             Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
-                Account::from_env(self.environment, self.subscription)?
+                self.subscription
+                    .xai_account
                     .responses_headers(&self.subscription.client, model, headers, params)
                     .await
             }
-            Kind::OpenAi => Ok(self.openai_environment(headers, params)),
-            Kind::HostedVllm => Ok(hosted_vllm_environment(
-                headers,
-                params.api_key.as_ref(),
-                self.environment,
-            )),
+            Kind::OpenAi => self.openai_environment(headers, params).await,
+            Kind::HostedVllm => {
+                let call_key = params.api_key.as_ref().map(ExposeSecret::expose_secret);
+                let read = self.read_as_map(call_key, HOSTED_VLLM_API_KEY).await?;
+                Ok(hosted_vllm_environment(
+                    headers,
+                    params.api_key.as_ref(),
+                    &read,
+                ))
+            }
             Kind::Chatgpt => chatgpt_env(self.subscription, headers, model, params).await,
             Kind::GithubCopilot => copilot_env(self.subscription, headers, model).await,
         }
@@ -51,14 +59,14 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         if self.provider() == ProviderId::Xai {
-            let account = Account::from_env(self.environment, self.subscription)?;
-            return Ok(account.responses_url(params));
+            return Ok(self.subscription.xai_account.responses_url(params));
         }
         match self.kind {
-            Kind::OpenAi => Ok(self.openai_base(params)),
+            Kind::OpenAi => self.openai_base(params).await,
             Kind::HostedVllm => {
-                hosted_vllm_complete_url(params.api_base.as_deref(), self.environment)
-                    .map_err(ConfigFailure::new)
+                let call_base = params.api_base.as_deref();
+                let read = self.read_as_map(call_base, HOSTED_VLLM_API_BASE).await?;
+                hosted_vllm_complete_url(call_base, &read).map_err(ConfigFailure::new)
             }
             // ChatGPTResponsesAPIConfig.get_complete_url: an explicit base wins over the authenticator's
             Kind::Chatgpt => {

@@ -4,6 +4,7 @@ use betterlite_config::sections::mock_response::selection::MockPlan;
 use betterlite_core::mock::chat::{self, ChatAnswer};
 use betterlite_core::rules::{RuleDecision, RuleError, RuleEvaluator, RulePhase, evaluate};
 use betterlite_openai::chat::mock_failure;
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -110,7 +111,7 @@ fn mock_answer_failure(error: MockError) -> Box<HelperError> {
         Ok(redactor) => redactor,
         Err(redaction) => return failure("Redaction", None, redaction.to_string()),
     };
-    let facts = mock_failure(error).failure(&redactor);
+    let facts = mock_failure(error).failure(&redactor, ErrorBodyKind::Structured);
     failure(
         "MockException",
         Some(facts.status),

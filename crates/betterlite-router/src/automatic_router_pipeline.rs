@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::Message;
 
@@ -6,6 +7,7 @@ use crate::cache_cost_routing::PreRoutingResponse;
 use crate::pre_routing_registry::attempt::{record, stamp};
 use crate::pre_routing_registry::bindings::Bindings;
 use crate::pre_routing_registry::{Request, Snapshot, Strategy};
+use crate::router_core::pipeline::pre_routing::PreRoutingHook;
 use crate::router_predicates::JsonMap;
 use crate::semantic_router::service::RouteEmbedder;
 use crate::tag_routing::request::CONSUMED_REQUEST_TAGS_KEY;
@@ -55,42 +57,6 @@ impl<E> PreRouting<'_, E>
 where
     E: RouteEmbedder + 'static,
 {
-    // Router.async_pre_routing_hook: one strategy routes on the routing messages and the call keeps its own
-    pub async fn hook(
-        &self,
-        mut call: HookCall<'_>,
-        arm: Option<&dyn CompactionArm>,
-    ) -> Result<Option<PreRoutingResponse>, HookError> {
-        let request = call.request;
-        let name = self
-            .snapshot
-            .resolve(call.model, call.request_kwargs, self.bindings, request)
-            .await?;
-        self.ports.run_plugins(&name, &mut call).await?;
-        let Some(choice) = self.snapshot.select(&name, request)? else {
-            return unrouted(call, arm).await;
-        };
-        if let Some(handle) = arm {
-            handle.arm(Some(&name), call.messages).await?;
-        }
-        self.ports
-            .authorize(choice.marker.as_ref(), call.request_kwargs)
-            .await?;
-        let response = self.routed(&name, &choice.strategy, &mut call).await?;
-        let forwarded = record(
-            call.request_kwargs,
-            Some(&choice),
-            response.as_ref(),
-            self.global_redaction,
-        );
-        if !forwarded.0.is_empty() {
-            let keys = forwarded.0.into_iter().map(Json::Text).collect();
-            let field = FORWARDED_PARAMS_KEY.to_owned();
-            call.request_kwargs.insert(field, Json::List(keys));
-        }
-        Ok(response)
-    }
-
     async fn routed(
         &self,
         name: &str,
@@ -129,4 +95,46 @@ async fn unrouted(
         stamp(call.request_kwargs, key, None);
     }
     Ok(None)
+}
+
+#[async_trait]
+impl<E> PreRoutingHook for PreRouting<'_, E>
+where
+    E: RouteEmbedder + 'static,
+{
+    // Router.async_pre_routing_hook: one strategy routes on the routing messages and the call keeps its own
+    async fn pre_route(
+        &self,
+        mut call: HookCall<'_>,
+        arm: Option<&dyn CompactionArm>,
+    ) -> Result<Option<PreRoutingResponse>, HookError> {
+        let request = call.request;
+        let name = self
+            .snapshot
+            .resolve(call.model, call.request_kwargs, self.bindings, request)
+            .await?;
+        self.ports.run_plugins(&name, &mut call).await?;
+        let Some(choice) = self.snapshot.select(&name, request)? else {
+            return unrouted(call, arm).await;
+        };
+        if let Some(handle) = arm {
+            handle.arm(Some(&name), call.messages).await?;
+        }
+        self.ports
+            .authorize(choice.marker.as_ref(), call.request_kwargs)
+            .await?;
+        let response = self.routed(&name, &choice.strategy, &mut call).await?;
+        let forwarded = record(
+            call.request_kwargs,
+            Some(&choice),
+            response.as_ref(),
+            self.global_redaction,
+        );
+        if !forwarded.0.is_empty() {
+            let keys = forwarded.0.into_iter().map(Json::Text).collect();
+            let field = FORWARDED_PARAMS_KEY.to_owned();
+            call.request_kwargs.insert(field, Json::List(keys));
+        }
+        Ok(response)
+    }
 }

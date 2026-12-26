@@ -1,0 +1,28 @@
+kind: http_scenario
+name: reasoning-content
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: magistral
+      litellm_params: {"model": "mistral/magistral-medium-latest", "api_base": "{{upstream}}/v1", "api_key": "oracle-magistral"}
+    - model_name: grok
+      litellm_params: {"model": "xai/grok-3-mini", "api_base": "{{upstream}}/v1", "api_key": "oracle-grok"}
+env: {}
+steps:
+  - name: magistral-thinking-block
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "magistral", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "magistral-medium-latest", "choices": [{"index": 0, "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": [{"type": "text", "text": "The user greets me."}]}, {"type": "text", "text": "Hello."}]}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 6, "total_tokens": 9}}}]
+    compare: {"body": "whole", "headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+  - name: grok-reasoning-content
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixed", "object": "chat.completion", "created": 1700000000, "model": "grok-3-mini", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello.", "reasoning_content": "The user greets me."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 6, "total_tokens": 9}}}]
+    compare: {"body": "whole", "headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}

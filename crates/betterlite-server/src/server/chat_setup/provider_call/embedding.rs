@@ -68,6 +68,7 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
             legacy: None,
             system_messages_first: false,
         },

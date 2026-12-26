@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::try_join;
 
@@ -112,12 +113,13 @@ impl MessagesPipeline {
             Ok(ready) => ready,
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
-        let call_id = output.logging.litellm_call_id;
+        let call_id = output.logging.litellm_call_id.clone();
         let (outcome, data) = match run_call(
             Arc::clone(&self.hooks),
             call.steps,
             caller.clone(),
             output.data,
+            Arc::new(Mutex::new(output.logging)),
         )
         .await
         {
@@ -188,12 +190,13 @@ impl MessagesPipeline {
     }
 }
 
-// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data.
+// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
     hooks: Arc<dyn MessagesHooks>,
     calls: Arc<MessagesCallSteps>,
     key: MessagesKey,
     data: JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
 ) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
     let is_proxy_admin = key.is_proxy_admin;
     let mut during_data = data.clone();
@@ -215,7 +218,7 @@ async fn run_call(
     };
     let call = async move {
         calls
-            .call(data.clone(), is_proxy_admin)
+            .call(data.clone(), is_proxy_admin, Some(&logging))
             .await
             .map_err(|error| MessagesFailure::from_call(error, data))
     };

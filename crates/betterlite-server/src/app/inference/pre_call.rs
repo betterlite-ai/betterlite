@@ -113,11 +113,12 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
             .cloned()
             .unwrap_or_default();
         let router = self.router.current().await;
-        let step = PreCallStep::new(
-            self.ports(&key, &tasks, router),
-            self.settings.clone(),
-            Arc::clone(&self.loggers),
-        );
+        let step = PreCallStep {
+            ports: self.ports(&key, &tasks, router),
+            settings: self.settings.clone(),
+            loggers: Arc::clone(&self.loggers),
+            redactor: Arc::clone(&self.state.redactor),
+        };
         step.pre_call(PreCallInput {
             data: input.data,
             request: input.request,

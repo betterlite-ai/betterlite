@@ -134,8 +134,9 @@ impl AffinityRequest {
     }
 }
 
-// The check only isinstance-probes the messages and never raises on them, so a value that is no message list reads as absent
-fn typed_messages(value: Option<&Json>) -> Option<Vec<Message>> {
+// The affinity check and the pre-routing strategies only isinstance-probe the messages and never raise on them, so a value that is no message list reads as absent
+#[must_use]
+pub fn typed_messages(value: Option<&Json>) -> Option<Vec<Message>> {
     match value {
         None | Some(Json::Null) => None,
         Some(listed) => serde_json::to_value(listed)

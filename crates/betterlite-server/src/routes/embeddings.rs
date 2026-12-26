@@ -196,17 +196,12 @@ fn dispatch_failure(
             deployment,
             None,
         ),
-        DispatchError::DeadlineExpired { .. } => render(
-            route_error(
-                &EmbeddingError::Http {
-                    source: HttpError::Timeout,
-                },
-                redactor,
-            ),
-            call_id,
-            deployment,
-            None,
-        ),
+        DispatchError::DeadlineExpired { .. } => {
+            let timeout = EmbeddingError::Http {
+                source: HttpError::Timeout,
+            };
+            render(route_error(&timeout, redactor), call_id, deployment, None)
+        }
         DispatchError::Rules { source } => {
             internal_message(&source.to_string(), call_id, deployment, redactor)
         }
@@ -215,6 +210,9 @@ fn dispatch_failure(
         }
         DispatchError::Rejected { message, .. } => {
             internal_message(&message, call_id, deployment, redactor)
+        }
+        DispatchError::Native { source, .. } => {
+            internal_message(&source.to_string(), call_id, deployment, redactor)
         }
         DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }

@@ -30,6 +30,7 @@ mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
+pub mod chat_calls;
 pub mod cost_service;
 pub mod credentials;
 pub mod current_spend;
@@ -71,22 +72,25 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::routing_state::RoutingState;
 use crate::routing::{io_token_limits, routing_budgets};
 use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use std::sync::Arc;
-use std::sync::Mutex;
+use betterlite_redact::secret::Redactor;
+use std::sync::{Arc, Mutex};
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
+    pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: Arc<routing_budgets::Slot>,
     pub token_limits: Option<io_token_limits::Runtime>,
@@ -123,6 +127,7 @@ pub struct ServerState {
     pub budget_admission_handoff: budget_admission_handoff::Slot,
     pub callback_loggers: callback_loggers::Slot,
     pub central_auth_checks: central_auth_checks::Slot,
+    pub chat_calls: chat_calls::Slot,
     pub cost_service: cost_service::Slot,
     pub credentials: credentials::Slot,
     pub current_spend: current_spend::Slot,
@@ -173,10 +178,12 @@ impl ServerState {
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
+        let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
             executor,
+            redactor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
@@ -217,6 +224,7 @@ impl ServerState {
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
+            chat_calls: chat_calls::Slot::default(),
             cost_service: cost_service::Slot::new(config, &shared),
             credentials: credentials::Slot::new(config, &shared),
             current_spend: current_spend::Slot::new(config, &shared),
@@ -260,6 +268,18 @@ impl ServerState {
         }
     }
 
+    // built on first use, since a fixture may still take the executor through Arc::get_mut after ServerState::new
+    pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
+        self.chat_calls
+            .cell
+            .get_or_init(|| {
+                ChatCalls::new(&self.config, Arc::clone(&self.executor), self)
+                    .map(Arc::new)
+                    .map_err(Arc::new)
+            })
+            .clone()
+    }
+
     #[must_use]
     pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
         Runtimes {
@@ -268,6 +288,7 @@ impl ServerState {
             self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
             subscription: Some(&self.subscription_runtime),
             azure: &self.azure_runtime.composition,
+            logging: None,
             legacy: Some(&self.shared.legacy_providers),
             system_messages_first: false,
         }

@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -43,6 +44,7 @@ pub(super) async fn cached_dispatch(
     dispatch: &dyn MessagesDispatch,
     data: JsonMap,
     deployment: &ChatDeployment,
+    logging: Option<Arc<Mutex<LoggingState>>>,
 ) -> Result<MessagesOutcome, MessagesCallError> {
     let step = match cache {
         Some(held) => cache_step(&held.slot, &held.server).await,
@@ -57,7 +59,7 @@ pub(super) async fn cached_dispatch(
             logging: None,
         })
     });
-    answered(attempt, dispatch.dispatch(data)).await
+    answered(attempt, dispatch.dispatch(data, logging)).await
 }
 
 // wrapper_async around one call: the lookup first, then the call only on a miss
