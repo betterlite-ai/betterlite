@@ -196,6 +196,10 @@ async fn links() {
     );
     assert!(sources.users.user_teams("missing", true).await.is_err());
     assert!(scope.org_object_permission_link("missing").await.is_err());
+    assert_eq!(
+        scope.agent_object_permission_link("bot").await.unwrap(),
+        None
+    );
 }
 
 const SEED: &str = r#"
@@ -207,7 +211,8 @@ INSERT INTO "LiteLLM_TeamTable" (team_id,members,members_with_roles,metadata,obj
 VALUES ('writing',ARRAY['alice'],'[{"user_id":"alice","role":"user"}]','{"mcp_rpm_limit":{"docs":7}}','team-policy');
 INSERT INTO "LiteLLM_EndUserTable" (user_id,object_permission_id) VALUES ('client','end-policy');
 INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,object_permission_id,created_by,updated_by)
-VALUES ('bot','Bot','{}','agent-policy','alice','alice');
+VALUES ('bot','Bot','{}','agent-policy','alice','alice'),
+       ('unassigned','Unassigned','{}',NULL,'alice','alice');
 "#;
 
 fn autonomous() -> UserAPIKeyAuth {
@@ -269,6 +274,13 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
     assert_eq!(editor.as_deref(), Some("team-policy"));
     let agent = scope.agent_object_permission_link("bot").await.unwrap();
     assert_eq!(agent.as_deref(), Some("agent-policy"));
+    let unassigned = scope
+        .agent_object_permission_link("unassigned")
+        .await
+        .unwrap();
+    assert_eq!(unassigned, None);
+    let absent = scope.agent_object_permission_link("missing").await.unwrap();
+    assert_eq!(absent, None);
     let client = scope.end_user_entitlement("client").await.unwrap().unwrap();
     assert_eq!(client.object_permission_id.as_deref(), Some("end-policy"));
     let member = admitted_subject(

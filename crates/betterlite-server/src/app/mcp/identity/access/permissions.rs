@@ -118,23 +118,21 @@ impl ObjectPermissionReads for Scope<'_> {
             object_permission_id: user.object_permission_id,
         }))
     }
-    async fn user_object_permission_link(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<String>, Self::Error> {
+    async fn user_object_permission_link(&self, id: &str, fresh: bool) -> Result<Link, UnionError> {
         let lookup = self.data.sources.users.user_by_id(id, fresh);
         let user = read(lookup.await.map_err(|_| "MCP user lookup failed"))?;
         Ok(user.and_then(|row| row.object_permission_id))
     }
-    async fn agent_object_permission_link(&self, id: &str) -> Result<Option<String>, Self::Error> {
+    async fn agent_object_permission_link(&self, agent_id: &str) -> Result<Link, UnionError> {
         let Some(stores) = &self.data.sources.access.stores else {
             return Ok(None);
         };
         let client = read(stores.read_target().session().await)?;
         let sql = r#"SELECT object_permission_id FROM "LiteLLM_AgentsTable" WHERE agent_id = $1"#;
-        let row = read(client.query_opt(sql, &[&id]).await)?;
-        read(row.map(|record| record.try_get(0)).transpose()).map(Option::flatten)
+        let Some(row) = read(client.query_opt(sql, &[&agent_id]).await)? else {
+            return Ok(None);
+        };
+        read(row.try_get("object_permission_id"))
     }
     async fn resolve_toolset_grants(
         &self,
@@ -144,3 +142,5 @@ impl ObjectPermissionReads for Scope<'_> {
         union(self).resolve_toolset_permissions(ids, fresh).await
     }
 }
+
+type Link = Option<String>;
