@@ -40,10 +40,16 @@ pub(super) fn for_call(secrets: &LiveSecrets) -> LiveSecrets {
     let Some(writer) = state.writer.clone() else {
         return secrets.clone();
     };
-    let (SecretManagerClient::Vault(reader) | SecretManagerClient::CyberArk(reader)) =
-        &mut Arc::make_mut(&mut state).client
-    else {
-        return secrets.clone();
+    let reader = match &mut Arc::make_mut(&mut state).client {
+        SecretManagerClient::Vault(reader) | SecretManagerClient::CyberArk(reader) => reader,
+        SecretManagerClient::AzureKeyVault(_)
+        | SecretManagerClient::GoogleKms(_)
+        | SecretManagerClient::AwsKms(_)
+        | SecretManagerClient::AwsSecretManager(_)
+        | SecretManagerClient::GoogleSecretManager(_)
+        | SecretManagerClient::Custom(_)
+        | SecretManagerClient::Infisical(_)
+        | SecretManagerClient::Uninitialized => return secrets.clone(),
     };
     *reader = Arc::new(HttpReader(writer));
     let mut live = secrets.clone();
