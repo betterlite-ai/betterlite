@@ -1,7 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use async_trait::async_trait;
+use betterlite_auth::auth_end_users::object::EndUserObjectError;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -23,6 +26,7 @@ use betterlite_core::api::responses_tool_results::caller_store::{
 use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_guardrails::custom_code::runtime::{
     CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
 };
@@ -31,6 +35,10 @@ use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::mcp_end_user_permission::ports::{
+    AccessGroupServers, EndUserPermissions,
+};
+use betterlite_guardrails::mcp_security::ports::RegisteredServers;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
@@ -45,8 +53,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::super::ports::{
-    CallerToolCalls, ClassPortInputs, ClassPorts, CustomCodeHosts, StreamParts, VertexCredentials,
-    load_stream_parts,
+    CallerToolCalls, ClassPortInputs, ClassPorts, CustomCodeHosts, McpPorts, StreamParts,
+    VertexCredentials, load_stream_parts,
 };
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
@@ -292,6 +300,75 @@ pub(in crate::guardrail_dispatch) fn code_hosts(
     (host, hosts)
 }
 
+// the MCP ports' scripted answers, with every end user, access group list and registry read the guardrails asked for
+#[derive(Default)]
+pub(in crate::guardrail_dispatch) struct RecordingMcp {
+    pub(in crate::guardrail_dispatch) end_user: Option<LiteLLMEndUserTable>,
+    pub(in crate::guardrail_dispatch) group_servers: Vec<String>,
+    pub(in crate::guardrail_dispatch) registered: BTreeSet<String>,
+    pub(in crate::guardrail_dispatch) users: Mutex<Vec<String>>,
+    pub(in crate::guardrail_dispatch) groups: Mutex<Vec<Vec<String>>>,
+    pub(in crate::guardrail_dispatch) registry_reads: AtomicUsize,
+}
+
+impl RecordingMcp {
+    pub(in crate::guardrail_dispatch) fn new(
+        end_user: Option<LiteLLMEndUserTable>,
+        group_servers: Vec<String>,
+        registered: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            end_user,
+            group_servers,
+            registered,
+            users: Mutex::default(),
+            groups: Mutex::default(),
+            registry_reads: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl EndUserPermissions for RecordingMcp {
+    async fn end_user(
+        &self,
+        end_user_id: &str,
+    ) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError> {
+        self.users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(end_user_id.to_owned());
+        Ok(self.end_user.clone())
+    }
+}
+
+#[async_trait]
+impl AccessGroupServers for RecordingMcp {
+    async fn servers(&self, access_groups: &[String]) -> Vec<String> {
+        self.groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(access_groups.to_vec());
+        self.group_servers.clone()
+    }
+}
+
+#[async_trait]
+impl RegisteredServers for RecordingMcp {
+    async fn server_ids(&self) -> BTreeSet<String> {
+        self.registry_reads.fetch_add(1, Ordering::Relaxed);
+        self.registered.clone()
+    }
+}
+
+pub(in crate::guardrail_dispatch) fn mcp_ports(fake: &Arc<RecordingMcp>) -> McpPorts {
+    McpPorts {
+        end_users: Arc::<RecordingMcp>::clone(fake),
+        access_groups: Arc::<RecordingMcp>::clone(fake),
+        servers: Arc::<RecordingMcp>::clone(fake),
+    }
+}
+
 pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
     let (client, aws, tls) = outbound();
     ClassPortInputs {
@@ -323,6 +400,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
         custom_code: code_hosts(GuardrailValue::Null).1,
+        mcp: McpPorts::default(),
     }
 }
 

@@ -1,4 +1,5 @@
 pub mod error;
+pub(super) mod mcp_ports;
 mod tests;
 
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use self::error::ClassPortsError;
+use self::mcp_ports::{McpSlot, mcp_ports};
 use super::ports::Env;
 use crate::job_scheduler::SystemClock;
 
@@ -55,6 +57,7 @@ pub(super) struct ClassInputs<'boot> {
     pub(super) worker_prompt: bool,
     pub(super) tool_calls: &'boot Arc<ToolCallStore>,
     pub(super) python_hooks: &'boot Arc<PythonHooks>,
+    pub(super) mcp: &'boot McpSlot,
 }
 
 // boot_guardrails attaches the stream services when it creates the class store.
@@ -90,6 +93,7 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
         custom_code,
+        mcp: mcp_ports(inputs.mcp, inputs.config),
     })
 }
 
