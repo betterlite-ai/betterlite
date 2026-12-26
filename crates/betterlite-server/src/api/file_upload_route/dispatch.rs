@@ -100,7 +100,7 @@ impl Call<'_> {
         request: RouteRequest<'_, (), ()>,
     ) -> Result<Option<FileObject>, Failure> {
         let (shared, sections) = (&self.server.shared, &self.server.config.sections);
-        let tables = CatalogTables::new(Arc::clone(&shared.bundled_catalog));
+        let tables = CatalogTables::new(Arc::clone(&shared.model_cost.load().catalog));
         let context = tables.context();
         let write = FileWrite {
             providers: Providers(shared.client.clone()),
