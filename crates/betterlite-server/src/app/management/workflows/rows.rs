@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::auxiliary_repository::bindings::{WorkflowEvent, WorkflowMessage};
 use betterlite_db::auxiliary_repository::repository::{
     PrismaTableRepository, TableAccess, TableBinding, TableError,
 };
@@ -11,6 +12,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use super::error::WorkflowTableError;
+use crate::workflow_runs::models::{WorkflowEventRow, WorkflowMessageRow};
 use crate::workflow_runs::store::StoreError;
 
 // Prisma writes DateTime columns as UTC wall time, so each one reads back with its UTC offset
@@ -19,6 +21,21 @@ pub(super) const RUN_OBJECT: &str = r#"jsonb_build_object('run_id', r."run_id", 
 pub(super) const EVENT_OBJECT: &str = r#"jsonb_build_object('event_id', entry."event_id", 'run_id', entry."run_id", 'event_type', entry."event_type", 'step_name', entry."step_name", 'sequence_number', entry."sequence_number", 'data', entry."data", 'created_at', entry."created_at" AT TIME ZONE 'UTC')"#;
 
 pub(super) const MESSAGE_OBJECT: &str = r#"jsonb_build_object('message_id', entry."message_id", 'run_id', entry."run_id", 'role', entry."role", 'content', entry."content", 'sequence_number', entry."sequence_number", 'session_id', entry."session_id", 'created_at', entry."created_at" AT TIME ZONE 'UTC')"#;
+
+pub(super) trait HistoryTable: TableBinding {
+    type Row: DeserializeOwned;
+    const OBJECT: &'static str;
+}
+
+impl HistoryTable for WorkflowEvent {
+    type Row = WorkflowEventRow;
+    const OBJECT: &'static str = EVENT_OBJECT;
+}
+
+impl HistoryTable for WorkflowMessage {
+    type Row = WorkflowMessageRow;
+    const OBJECT: &'static str = MESSAGE_OBJECT;
+}
 
 pub(super) struct PostgresWorkflows {
     pub(super) stores: RoutedStores,
@@ -35,15 +52,15 @@ impl PostgresWorkflows {
             .map_err(WorkflowTableError::Database)
     }
 
-    pub(super) async fn run_rows<Table: TableBinding, Decoded: DeserializeOwned>(
+    pub(super) async fn run_rows<Table: HistoryTable>(
         &self,
         table: Table,
-        object: &str,
         run_id: &str,
         take: u16,
-    ) -> Result<Vec<Decoded>, StoreError> {
+    ) -> Result<Vec<Table::Row>, StoreError> {
         let limit = i64::from(take);
         let name = Table::TABLE;
+        let object = Table::OBJECT;
         let sql = format!(
             r#"SELECT {object}::text FROM "{name}" AS entry WHERE entry.run_id = $1 ORDER BY entry.sequence_number ASC LIMIT $2"#
         );

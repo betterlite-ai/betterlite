@@ -113,8 +113,7 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowEventRow>, StoreError> {
-        self.run_rows(WorkflowEvent, EVENT_OBJECT, run_id, take)
-            .await
+        self.run_rows(WorkflowEvent, run_id, take).await
     }
 
     async fn messages_for_run(
@@ -122,7 +121,6 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowMessageRow>, StoreError> {
-        self.run_rows(WorkflowMessage, MESSAGE_OBJECT, run_id, take)
-            .await
+        self.run_rows(WorkflowMessage, run_id, take).await
     }
 }
