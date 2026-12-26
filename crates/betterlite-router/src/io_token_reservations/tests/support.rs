@@ -16,8 +16,9 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings as TokenizerSettings;
 use betterlite_tokenizer::engine::Engine;
@@ -194,10 +195,6 @@ pub(crate) fn clock() -> IoClock {
     Arc::new(now)
 }
 
-pub(crate) fn catalog() -> Arc<ModelCatalog> {
-    BundledCatalog::default().get()
-}
-
 pub(crate) fn service<T>(counter: Arc<T>, estimate: Option<i64>) -> IoTokenReservations
 where
     T: IoCounter + 'static,
@@ -205,7 +202,7 @@ where
     IoTokenReservations {
         counter,
         estimator: Arc::new(FixedEstimator { estimate }),
-        catalog: catalog(),
+        model_cost: Arc::new(CatalogStore::bundled()),
         clock: clock(),
     }
 }
