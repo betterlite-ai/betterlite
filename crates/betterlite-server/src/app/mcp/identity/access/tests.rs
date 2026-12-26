@@ -40,6 +40,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::access::{AccessScope, RegistryReads};
 use betterlite_mcp::allowed_union::GrantSource as _;
+use betterlite_mcp::auth::object_permission_hydration::principal::user_object_permission_id;
 use betterlite_mcp::auth::object_permission_hydration::reads::{
     CachedLink, ObjectPermissionReads as _,
 };
@@ -164,6 +165,51 @@ async fn cached_links(#[case] value: &str, #[case] expected: CachedLink) {
         .await
         .unwrap();
     assert_eq!(scope.cached_link("mcp-link").await.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn submitted_servers_cache() {
+    let state = state_for(&empty_config());
+    let cache = AuthToolsetCache {
+        cache: Arc::clone(&state.shared.auth_cache),
+    };
+    let key = "byom_submitted_servers:alice";
+    assert_eq!(cache.get(key).await.unwrap(), None);
+    for ids in [vec!["docs".to_owned(), "search".to_owned()], Vec::new()] {
+        let value = CacheValue::Submitted(ids);
+        cache.set(key, value.clone(), 60).await.unwrap();
+        assert_eq!(cache.get(key).await.unwrap(), Some(value));
+    }
+}
+
+#[tokio::test]
+async fn permission_link_shapes() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    let key = "user_object_permission_id:alice";
+    let cache = &sources.access.cache;
+    assert_eq!(
+        scope.cached_link(key).await.unwrap(),
+        CachedLink::NoUsableLink
+    );
+    cache
+        .set(key, CacheValue::Submitted(Vec::new()), 60)
+        .await
+        .unwrap();
+    assert_eq!(
+        scope.cached_link(key).await.unwrap(),
+        CachedLink::NoUsableLink
+    );
+    scope.store_link(key, "docs-policy", 60.0).await.unwrap();
+    assert_eq!(cache.get(key).await.unwrap(), None);
+    let linked = user_object_permission_id(&scope, "alice", false)
+        .await
+        .unwrap();
+    assert_eq!(linked.as_deref(), Some("docs-policy"));
 }
 
 #[tokio::test]

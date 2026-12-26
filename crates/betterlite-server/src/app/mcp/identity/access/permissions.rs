@@ -17,10 +17,16 @@ use betterlite_mcp::auth::object_permission_hydration::{
     record::AGENT_NO_PERMISSION_SENTINEL,
 };
 use betterlite_mcp::server_grants::ToolGrants;
+use betterlite_models::decisions::Json;
 use std::time::Duration;
 impl ToolsetCache for AuthToolsetCache {
     async fn get(&self, key: &str) -> Result<Option<CacheValue>, UnionError> {
-        read(self.cache.async_get_typed(key, false).await)
+        // The model decoder accepts only objects, but submitted server IDs are stored as lists.
+        let Some(cached) = self.cache.async_get(key, false).await else {
+            return Ok(None);
+        };
+        let value = read(serde_json::to_value(cached))?;
+        Ok(serde_json::from_value(value).ok())
     }
     async fn set(&self, key: &str, value: CacheValue, ttl_secs: u64) -> Result<(), UnionError> {
         let seconds = Duration::from_secs(ttl_secs).as_secs_f64();
@@ -45,7 +51,7 @@ impl ObjectPermissionReads for &View<'_> {
     }
     async fn cached_link(&self, key: &str) -> Result<CachedLink, Self::Error> {
         let cache = &self.data.sources.access.cache.cache;
-        let Ok(Some(value)) = cache.async_get_typed::<String>(key, false).await else {
+        let Some(Json::Text(value)) = cache.async_get(key, false).await else {
             return Ok(CachedLink::NoUsableLink);
         };
         Ok(match value.as_str() {
