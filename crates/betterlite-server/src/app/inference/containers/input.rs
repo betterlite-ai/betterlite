@@ -25,7 +25,7 @@ pub(super) fn fields(data: &ContainerRequestData) -> Result<Object, PreCallFailu
             let mut fields = Object::new();
             for (name, value) in form {
                 match value {
-                    ContainerFormValue::Single(_) if name == "file" => continue,
+                    ContainerFormValue::Single(_) if name == "file" => {}
                     ContainerFormValue::Field(field) => {
                         fields.insert(
                             name.clone(),

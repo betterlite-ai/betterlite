@@ -83,14 +83,14 @@ impl ContainerObjectTable for Rows {
 
     async fn find_row(
         &self,
-        id: &str,
-        purpose: Option<&str>,
+        model_object_id: &str,
+        file_purpose: Option<&str>,
     ) -> Result<Option<ContainerOwnerRow>, TableError> {
-        self.table().find_row(id, purpose).await
+        self.table().find_row(model_object_id, file_purpose).await
     }
 
-    async fn find_owned(&self, scopes: Vec<String>) -> Result<Vec<String>, TableError> {
-        self.table().find_owned(scopes).await
+    async fn find_owned(&self, owner_scopes: Vec<String>) -> Result<Vec<String>, TableError> {
+        self.table().find_owned(owner_scopes).await
     }
 
     async fn create(&self, write: ContainerOwnerWrite) -> Result<(), TableError> {

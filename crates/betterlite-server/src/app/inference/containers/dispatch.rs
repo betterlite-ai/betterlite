@@ -84,7 +84,7 @@ impl Dispatch {
     }
 }
 
-// The shared router's startup table omits containers. Supply its executor directly to the same fallback walk.
+// Use the gateway executor for the fallback walk so create retains the provider's hidden cost headers.
 struct Routed {
     router: Arc<RouterGeneric>,
     executors: GenericExecutors,
@@ -95,17 +95,17 @@ impl GenericDispatch for Routed {
     async fn dispatch(
         &self,
         call_type: &str,
-        args: RequestMap,
+        request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
         let executor = self.executors.executor(call_type)?;
-        let request = GenericRequest {
+        let generic = GenericRequest {
             call_type: call_type.to_owned(),
-            args,
+            args: request,
             logging: None,
             caller: None,
         };
         self.router
-            .generic_call_with_fallbacks(executor, None, request)
+            .generic_call_with_fallbacks(executor, None, generic)
             .await
     }
 }

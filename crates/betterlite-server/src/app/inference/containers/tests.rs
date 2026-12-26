@@ -42,6 +42,7 @@ use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::tests::{executor_and_shared, router};
 use crate::state::ServerState;
 
+const REPLY_LIMIT: usize = 0x0001_0000;
 const CONFIG: &str = "model_list: []\ngeneral_settings: {master_key: sk-test}\n";
 const CREATED: &str =
     r#"{"id":"cntr_test","object":"container","created_at":123,"status":"running","name":"box"}"#;
@@ -81,7 +82,7 @@ async fn dispatch_failure_runs_hook_once() {
     let (app, observed) = mounted("http://127.0.0.1:1/v1");
     let response = app.oneshot(create("{}")).await.unwrap();
     let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 65_536).await.unwrap();
+    let bytes = to_bytes(body, REPLY_LIMIT).await.unwrap();
     let answer: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(parts.status, StatusCode::BAD_REQUEST, "{answer}");
     assert!(
@@ -102,7 +103,7 @@ async fn empty_router_creates_container() {
     let (app, observed) = mounted(&base);
     let response = app.oneshot(create(r#"{"name":"box"}"#)).await.unwrap();
     let (parts, stream) = response.into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, REPLY_LIMIT).await.unwrap();
     assert_eq!(parts.status, StatusCode::OK, "{bytes:?}");
     let answer: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(answer["id"], "cntr_test");
@@ -152,7 +153,7 @@ async fn client_cannot_redirect_create() {
     let request = create(r#"{"name":"box","api_base":"http://127.0.0.1:2/v1"}"#);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), REPLY_LIMIT).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         body["detail"],
@@ -200,7 +201,7 @@ async fn mounted_provider_calls(
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let (parts, stream) = response.into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, REPLY_LIMIT).await.unwrap();
     assert_eq!(parts.status, StatusCode::OK, "{bytes:?}");
     let answer: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(answer["object"], object);
@@ -289,7 +290,7 @@ async fn finished_json_response(#[case] limit: &str, #[case] status: StatusCode)
         .await
         .unwrap()
         .into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, REPLY_LIMIT).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(parts.status, status, "{body}");
     assert_eq!(observed.hooks.calls().headers, 1);
