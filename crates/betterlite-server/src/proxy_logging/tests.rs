@@ -39,6 +39,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
+use betterlite_models::source::CatalogStore;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -100,6 +101,7 @@ fn default_parts() -> ProxyLoggingParts {
         proxied_client(),
         fixed_clock(),
         TaskTracker::new(),
+        Arc::new(CatalogStore::bundled()),
     )
 }
 
@@ -667,7 +669,11 @@ fn prometheus_logger() -> PrometheusHooks {
     PrometheusHooks::new(
         collectors,
         settings,
-        PrometheusHookPorts::default(),
+        PrometheusHookPorts {
+            router_usage: None,
+            requested_models: None,
+            model_cost: Arc::new(CatalogStore::bundled()),
+        },
         budget,
         port,
     )

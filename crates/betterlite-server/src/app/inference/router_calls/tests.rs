@@ -3,6 +3,7 @@
 mod batch;
 mod call_types_vector;
 mod compaction;
+mod containers;
 
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -364,12 +365,10 @@ async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
 }
 
 #[rstest]
-#[case::container("acreate_container")]
-#[case::container_files("alist_container_files")]
 #[case::video("avideo_generation")]
 #[case::video_status("avideo_status")]
 #[tokio::test]
-async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
+async fn video_call_types_are_unknown(#[case] call_type: &str) {
     let state = installed(EMBED_CONFIG);
     let calls = router_calls(&state).unwrap();
     let answer = calls
