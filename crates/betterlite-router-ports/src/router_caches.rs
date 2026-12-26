@@ -1,3 +1,4 @@
+pub mod attempts;
 pub mod reads;
 pub mod scheduler;
 
