@@ -68,9 +68,7 @@ pub(super) async fn rotation_once(
     let job_settings = server.key_rotation.settings.clone();
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
-    let due = PostgresRotationStore {
-        store: &stores.writer,
-    };
+    let due = PostgresRotationStore { stores: &stores };
     let installed = server.spend_runtime.runtime.get().map(Arc::clone);
     let lock: Option<&dyn RotationLock> = installed
         .as_ref()

@@ -116,7 +116,7 @@ fn config(database: Option<&SecretString>) -> Config {
 fn state_over(config: &Config, store: Arc<PostgresStore>) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -55,7 +55,7 @@ fn attachment_impact(
     state: &ServerState,
     routes: &GuardrailRouteState,
 ) -> Option<AttachmentImpact> {
-    let store = &routes.policies.as_ref()?.client.store;
+    let store = &routes.policies.as_ref()?.client.stores.writer;
     let pool = store.pool.as_ref()?;
     let configured = state.shared.environment.get(ROW_LIMIT).map(String::as_str);
     let row_limit = row_limit_from_env(configured)

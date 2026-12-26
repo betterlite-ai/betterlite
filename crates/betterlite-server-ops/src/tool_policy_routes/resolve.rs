@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -29,18 +28,12 @@ pub enum Scoped<'scope> {
 }
 
 pub async fn object_permission_id(
-    database: &PostgresStore,
+    stores: &RoutedStores,
     scope: Scoped<'_>,
 ) -> Result<Option<String>, ToolPolicyError> {
     match scope {
         Scoped::Team(team_id) => {
-            scoped_permission_id(
-                database,
-                TEAM_PERMISSION_SQL,
-                TEAM_ATTACH_SQL,
-                team_id.trim(),
-            )
-            .await
+            scoped_permission_id(stores, TEAM_PERMISSION_SQL, TEAM_ATTACH_SQL, team_id.trim()).await
         }
         Scoped::Key(key) => {
             let hashed = if key.contains("sk-") {
@@ -48,14 +41,14 @@ pub async fn object_permission_id(
             } else {
                 key.to_owned()
             };
-            scoped_permission_id(database, TOKEN_PERMISSION_SQL, TOKEN_ATTACH_SQL, &hashed).await
+            scoped_permission_id(stores, TOKEN_PERMISSION_SQL, TOKEN_ATTACH_SQL, &hashed).await
         }
     }
 }
 
 // The key and team resolvers differ only in the owner row they read and the value they normalize.
 async fn scoped_permission_id(
-    database: &PostgresStore,
+    stores: &RoutedStores,
     find_sql: &str,
     attach_sql: &str,
     scope_key: &str,
@@ -63,30 +56,32 @@ async fn scoped_permission_id(
     if scope_key.is_empty() {
         return Ok(None);
     }
-    let Some(stored) = find_permission(database, find_sql, scope_key).await? else {
+    // the owner rows come through the routed VerificationTokenRepository and TeamRepository, so both finds read the reader
+    let Some(row_permission) = find_permission(stores.read_target(), find_sql, scope_key).await?
+    else {
         return Ok(None);
     };
-    if let Some(existing) = stored.filter(|text| !text.is_empty()) {
+    if let Some(existing) = row_permission.filter(|text| !text.is_empty()) {
         return Ok(Some(existing));
     }
-    if let Some(created) = attach_permission(database, attach_sql, scope_key).await? {
+    if let Some(created) = attach_permission(stores, attach_sql, scope_key).await? {
         return Ok(Some(created));
     }
-    let reloaded = find_permission(database, find_sql, scope_key).await?;
+    let reloaded = find_permission(stores.read_target(), find_sql, scope_key).await?;
     Ok(reloaded.flatten())
 }
 
 // LiteLLM allocates the permission before the conditional attach and deletes the loser.
 async fn attach_permission(
-    database: &PostgresStore,
+    stores: &RoutedStores,
     attach_sql: &str,
     key: &str,
 ) -> Result<Option<String>, ToolPolicyError> {
-    let created = create_permission(database).await?;
-    if attach(database, attach_sql, key, &created).await? {
+    let created = create_permission(stores).await?;
+    if attach(&stores.writer, attach_sql, key, &created).await? {
         return Ok(Some(created));
     }
-    delete_permission(database, &created).await?;
+    delete_permission(stores, &created).await?;
     Ok(None)
 }
 
@@ -110,36 +105,24 @@ async fn find_permission(
     Ok(Some(stored))
 }
 
-async fn create_permission(database: &PostgresStore) -> Result<String, ToolPolicyError> {
+async fn create_permission(stores: &RoutedStores) -> Result<String, ToolPolicyError> {
     let permission_id = Uuid::new_v4().to_string();
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: database,
-        reader: database,
-        availability: &availability,
-    };
     let mut fields = BTreeMap::new();
     fields.insert(
         String::from("object_permission_id"),
         JsonData::String(permission_id.clone()),
     );
     fields.insert(String::from("blocked_tools"), JsonData::Array(Vec::new()));
-    let table = ObjectPermissionRepository::new(Some(prisma), true).table()?;
+    let table = ObjectPermissionRepository::new(Some(stores.client()), true).table()?;
     table.create(RowWrite(fields)).await?;
     Ok(permission_id)
 }
 
 async fn delete_permission(
-    database: &PostgresStore,
+    stores: &RoutedStores,
     permission_id: &str,
 ) -> Result<(), ToolPolicyError> {
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: database,
-        reader: database,
-        availability: &availability,
-    };
-    let table = ObjectPermissionRepository::new(Some(prisma), true).table()?;
+    let table = ObjectPermissionRepository::new(Some(stores.client()), true).table()?;
     table.delete(permission_id.to_owned()).await?;
     Ok(())
 }

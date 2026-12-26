@@ -1,8 +1,7 @@
 use betterlite_core::api::batch_provider_cancel::BatchProviderCancelError;
+use betterlite_core::api::batch_provider_cancel::http::{DispatchFailure, ErrorBody};
 use betterlite_core::api::batch_provider_list::error::BatchProviderListError;
 use serde::Serialize;
-
-use super::error::{DispatchFailure, ErrorBody};
 
 // What _completion/errors.py builds a LiteLLM exception from: the class name, the message, the status and the SDK's error body.
 #[derive(Debug, PartialEq, Eq, Serialize)]

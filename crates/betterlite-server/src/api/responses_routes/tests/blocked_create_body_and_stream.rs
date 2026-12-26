@@ -1,6 +1,6 @@
 use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
 use crate::api::responses_routes::{
-    blocked::{CreateGuardrail, FailureDispatch},
+    blocked::{BlockedRequest, CreateGuardrail, FailureDispatch},
     handler::{CreateState, create},
 };
 use crate::app::inference::route_ports::responses::ResponsesGenerator;
@@ -14,7 +14,6 @@ use axum::{
     http::Request,
     routing::post,
 };
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
@@ -45,6 +44,7 @@ pub(super) fn services(config: &Config) -> CreateState {
         failure: None,
         chat,
         cache: Arc::new(OnceCell::new()),
+        failures: Arc::new(OnceCell::new()),
     }
 }
 
@@ -77,7 +77,7 @@ impl FailureDispatch for Failure {
     async fn report(
         &self,
         error: &ModifyResponseFailure,
-        _auth: &UserAPIKeyAuth,
+        _request: BlockedRequest<'_>,
     ) -> Result<(), ProviderFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         *self.data.lock().unwrap() = Some(

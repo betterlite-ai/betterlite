@@ -16,6 +16,7 @@ use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
@@ -743,7 +744,7 @@ impl TestApp {
             source
         });
         let state = Arc::new(OrganizationUpdateState {
-            database: state_database,
+            database: state_database.map(RoutedStores::writer_only),
             access,
             nested_budget: flatten_calls,
             budget: spend_writes,
