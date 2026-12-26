@@ -108,7 +108,36 @@ fn groq_checks_supported_names_before_mapping_formats(#[case] drop_params: bool)
     });
 }
 
-// The proxy accepts OpenAI credentials because deployments can use OPENAI_API_KEY as their proxy master key.
+#[test]
+fn groq_forwards_provider_fields_alongside_mapped_options() {
+    runtime().block_on(async {
+        let harness = Harness::new();
+        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
+        let mut request = request_for("groq/whisper-large-v3");
+        request.language = Some(String::from("en"));
+        request.response_format = Some(String::from("verbose_json"));
+        request.params = params(
+            r#"{"keywords":["betterlite"],"extra_body":{"language":"fr","custom_field":"sample"}}"#,
+        );
+        harness
+            .service()
+            .transcription(&request, AudioFile::Bytes(&wav(1)))
+            .await
+            .expect("Groq accepts provider options");
+        let target = harness.dispatch.last();
+        assert_eq!(target.kind, TargetKind::OpenAi);
+        let options = &target.optional_params;
+        assert_eq!(options.get("keywords"), Some(&value(r#"["betterlite"]"#)));
+        assert_eq!(options.get("language"), Some(&value(r#""fr""#)));
+        assert_eq!(options.get("custom_field"), Some(&value(r#""sample""#)));
+        assert_eq!(
+            options.get("response_format"),
+            Some(&value(r#""verbose_json""#))
+        );
+        assert!(!options.contains_key("extra_body"));
+    });
+}
+
 #[rstest]
 #[case::groq_takes_litellm_api_key(
     "groq/whisper-large-v3",

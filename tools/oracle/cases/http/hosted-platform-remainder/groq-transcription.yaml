@@ -27,6 +27,7 @@ steps:
         parts:
           - {name: model, text: groq-whisper}
           - {name: language, text: en}
+          - {name: "keywords[]", text: betterlite}
           - {name: response_format, text: verbose_json}
           - {name: file, filename: sample.wav, content_type: audio/wav, fixture: hosted-platform-remainder/sample.wav}
     upstream:
