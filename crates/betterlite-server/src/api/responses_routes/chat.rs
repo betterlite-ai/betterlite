@@ -177,8 +177,8 @@ impl CompletionClient for Provider {
         }
         // the Responses pre-call writes the proxy's call id into the body; LiteLLM's own kwargs stay out of it
         fields.retain(|name, _value| !is_litellm_owned_kwarg(name));
-        // Session replay represents stored assistant messages as tool-repair instances.
-        // Their attributes carry the repaired calls and the role ChatRequest requires.
+
+        // Replayed assistant messages keep their role and repaired tool calls in the instance attributes.
         if let Some(messages) = fields.get_mut("messages")
             && let Some(entries) = messages.as_array_mut()
         {
