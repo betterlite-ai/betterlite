@@ -114,11 +114,13 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
         .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let dependencies = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        environment,
+        environment.clone(),
     )
     .unwrap();
+    // the Watsonx transcription reads its names from the live map, which the test state leaves empty
+    *dependencies.live_secrets.environment.try_lock().unwrap() = environment;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),

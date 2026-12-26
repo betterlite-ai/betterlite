@@ -5,6 +5,7 @@ use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
@@ -198,7 +199,7 @@ fn environment(values: &[(&str, &str)]) -> BTreeMap<String, String> {
 fn emailer<'deps>(
     alerting: Option<&'deps [AlertDestination]>,
     environment: &'deps BTreeMap<String, String>,
-    database: Option<&'deps PostgresStore>,
+    database: Option<&'deps RoutedStores>,
     sender: &'deps RecordingSender,
     invitation_creator: &'deps FakeCreator,
 ) -> KeyInvitationEmailer<'deps, FakeCreator> {
@@ -328,10 +329,10 @@ async fn seed(pool: &Pool, sql: &str) {
     drop(client);
 }
 
-fn database_store(pool: &Pool) -> PostgresStore {
-    PostgresStore {
+fn database_store(pool: &Pool) -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    }
+    }))
 }
 
 async fn close(pool: &Pool, fixture: PostgresFixture) {
@@ -806,9 +807,13 @@ async fn link_without_a_user_id_returns_the_base_url() {
     let (fixture, pool) = database().await;
     let store = database_store(&pool);
     let creator = creating_creator();
-    let link =
-        construct_user_invitation_link(None, "https://proxy.example/", Some(&store), &creator)
-            .await;
+    let link = construct_user_invitation_link(
+        None,
+        "https://proxy.example/",
+        Some(store.writer.as_ref()),
+        &creator,
+    )
+    .await;
     assert_eq!(link, "https://proxy.example/");
     assert!(creator.calls().is_empty());
     close(&pool, fixture).await;
@@ -845,7 +850,7 @@ async fn link_uses_the_newest_invitation() {
     let link = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example/",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -865,7 +870,7 @@ async fn link_creates_an_invitation_only_when_none_exists() {
     let link = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -886,7 +891,7 @@ async fn link_returns_the_base_url_when_creation_fails() {
     let link = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -909,7 +914,7 @@ async fn link_returns_the_base_url_when_the_lookup_fails() {
     let link = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -932,7 +937,7 @@ async fn link_trims_every_trailing_slash() {
     let plain = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -940,7 +945,7 @@ async fn link_trims_every_trailing_slash() {
     let with_slash = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example/",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;
@@ -948,7 +953,7 @@ async fn link_trims_every_trailing_slash() {
     let with_slashes = construct_user_invitation_link(
         Some("user-1"),
         "https://proxy.example///",
-        Some(&store),
+        Some(store.writer.as_ref()),
         &creator,
     )
     .await;

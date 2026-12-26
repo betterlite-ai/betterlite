@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
@@ -16,6 +17,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
+use serde::Serialize;
 use serde_json::Number;
 
 use super::{ARERANK, HIDDEN_PARAMS};
@@ -31,7 +33,9 @@ use crate::messages_call::outcome::MessagesRouting;
 use crate::messages_call::plan::{
     MessagesRoute, MessagesRouteInput, plan_messages_route, route_input,
 };
+use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides, team_model};
+use crate::route_read_through::ModelReadThrough;
 use crate::state::ServerState;
 
 const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
@@ -40,6 +44,9 @@ const SPECIFIC_DEPLOYMENT: &str = "specific_deployment";
 pub(crate) struct RouterRerank {
     calls: Result<RerankCalls, Arc<RouterCallsError>>,
     direct: DirectRerank,
+    // model_registry_read_through, which route_request asks once for a model no branch takes
+    read_through: Option<Arc<dyn ModelReadThrough>>,
+    mock_allowed: bool,
 }
 
 // Router.arerank and the router facts route_request plans on; arerank is no generic call, so the facts' own route_call stays unused
@@ -58,6 +65,8 @@ pub(crate) fn rerank_router(state: &Arc<ServerState>) -> Arc<dyn RerankRouting> 
     Arc::new(RouterRerank {
         calls,
         direct: DirectRerank::from_server(state),
+        read_through: state.model_read_through.read_through.clone(),
+        mock_allowed: state.config.sections.mock_testing_params.allowed,
     })
 }
 
@@ -71,20 +80,49 @@ impl RerankRouting for RouterRerank {
         let calls = self.calls.as_ref().map_err(RerankFailure::internal)?;
         let mut data: JsonMap = converted(router_request(args.clone())).map_err(class_failure)?;
         data.insert(String::from("model"), JsonValue::String(args.model.clone()));
+        mock_params_disallowed(&data, self.mock_allowed).map_err(|error| {
+            // MockTestingParamsDisabledError is a 400 HTTPException whose detail holds the message under "error"
+            let detail = BTreeMap::from([("error", error.to_string())]);
+            http_detail(StatusCode::BAD_REQUEST.as_u16(), &detail)
+        })?;
         data.remove("enable_tag_filtering");
         let input = route_input(ARERANK, &data, is_proxy_admin, None);
-        match plan_messages_route(&input, Some(calls.routing.as_ref())) {
+        if let Some(outcome) = self.attempt(calls, data.clone(), &input, &args).await {
+            return outcome;
+        }
+        let Some(read_through) = self.read_through.as_deref() else {
+            return Err(not_found(&args.model));
+        };
+        // the read-through may change the router's models, so the second attempt plans again
+        if args.model.is_empty() || !read_through.attempt_model(&args.model).await {
+            return Err(not_found(&args.model));
+        }
+        let retried = self.attempt(calls, data, &input, &args).await;
+        retried.unwrap_or_else(|| Err(not_found(&args.model)))
+    }
+}
+
+impl RouterRerank {
+    // _route_request_single_attempt; None is the ProxyModelNotFoundError it raises when no branch takes the model
+    async fn attempt(
+        &self,
+        calls: &RerankCalls,
+        mut data: JsonMap,
+        input: &MessagesRouteInput,
+        args: &AsyncRerankArgs,
+    ) -> Option<Result<RerankResponse, RerankFailure>> {
+        let outcome = match plan_messages_route(input, Some(calls.routing.as_ref())) {
             MessagesRoute::Router {
                 specific_deployment,
             } => {
                 if input.has_override.0 && !input.has_api_key_or_base.0 {
                     merge_overrides(&mut data);
                 }
-                routed(calls, data, &input, specific_deployment).await
+                routed(calls, data, input, specific_deployment).await
             }
             MessagesRoute::Direct => self
                 .direct
-                .arerank(args)
+                .arerank(args.clone())
                 .await
                 .map_err(RerankFailure::from_exception),
             MessagesRoute::Blocked => Err(blocked(&args.model)),
@@ -94,9 +132,10 @@ impl RerankRouting for RouterRerank {
             MessagesRoute::UserConfig => Err(RerankFailure::internal(
                 "user_config is not supported on /rerank",
             )),
-            // B4788 builds the agent registry; until then every a2a/ model is the absent agent LiteLLM answers not found for
-            MessagesRoute::A2aAgent | MessagesRoute::NotFound => Err(not_found(&args.model)),
-        }
+            // B4788 builds the agent registry; until then every a2a/ model is the absent agent LiteLLM falls through to not found for
+            MessagesRoute::A2aAgent | MessagesRoute::NotFound => return None,
+        };
+        Some(outcome)
     }
 }
 
@@ -177,14 +216,21 @@ fn blocked(model: &str) -> RerankFailure {
     class_failure(ErrorClass::PermissionDenied(Box::new(details)))
 }
 
-// ProxyModelNotFoundError is an HTTPException, so the route answers str(e): its status, then the detail dict's repr
+// ProxyModelNotFoundError, the 400 HTTPException route_request raises when no branch takes the model
 fn not_found(model: &str) -> RerankFailure {
     let route = route_endpoint(ARERANK).unwrap_or(ARERANK);
     let error = ProxyModelNotFoundError::new(route, model, true);
-    let status = ProxyModelNotFoundError::STATUS.as_u16();
-    repr(&error.detail).map_or_else(
+    http_detail(ProxyModelNotFoundError::STATUS.as_u16(), &error.detail)
+}
+
+// an HTTPException the route answers as str(e): its status, then the repr of its detail dict
+fn http_detail<Detail>(status: u16, detail: &Detail) -> RerankFailure
+where
+    Detail: Serialize,
+{
+    repr(detail).map_or_else(
         |failure| RerankFailure::internal(&failure),
-        |detail| RerankFailure::http_exception(status, &detail),
+        |text| RerankFailure::http_exception(status, &text),
     )
 }
 

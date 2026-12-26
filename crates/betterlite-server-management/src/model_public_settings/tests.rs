@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use indexmap::IndexMap;
 
@@ -422,8 +422,7 @@ async fn disconnected_store_reports_its_error() {
 #[tokio::test]
 async fn database_store_reports_a_pool_less_error() {
     let store = DatabaseSettingsStore {
-        store: Arc::new(PostgresStore { pool: None }),
-        availability: Availability::default(),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let read = store
         .litellm_settings()

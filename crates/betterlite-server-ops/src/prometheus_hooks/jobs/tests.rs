@@ -1,8 +1,11 @@
 #![cfg(test)]
 
 use std::io::{Result as IoResult, Write};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
@@ -30,6 +33,7 @@ use crate::prometheus_hooks::tests::support::{KEY_BUDGET, dec, fixture, series, 
 
 const CAPTURE_RATE: &str = "litellm_spend_capture_rate";
 const KEY_MAX_BUDGET: &str = "litellm_api_key_max_budget_metric";
+const BUDGETED_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, spend, max_budget, team_id) VALUES ('hashed-key', 'budgeted', 4, 10, 'team-a');"#;
 
 #[derive(Parser)]
 struct Environment {
@@ -148,17 +152,15 @@ fn prometheus_jobs_set_the_capture_rate_per_provider(
 
 #[tokio::test]
 async fn prometheus_jobs_refresh_sets_a_key_budget_from_the_database() {
-    let database = Database::seeded(
-        r#"INSERT INTO "LiteLLM_VerificationToken" (token, key_alias, spend, max_budget, team_id) VALUES ('hashed-key', 'budgeted', 4, 10, 'team-a');"#,
-    )
-    .await;
+    let database = Database::seeded(BUDGETED_KEY).await;
+    let stores = RoutedStores::writer_only(Arc::new(database.store.clone()));
     let fixture = fixture();
     let lock = lockless_manager();
 
     fixture
         .hooks
         .refresh_budget_metrics(BudgetRefreshTarget {
-            store: &database.store,
+            stores: &stores,
             lock: Some(&lock),
             default_budget_id: None,
         })
@@ -169,16 +171,52 @@ async fn prometheus_jobs_refresh_sets_a_key_budget_from_the_database() {
     database.close().await;
 }
 
+// the refresh reads prisma_client.db, so a key only the replica holds sets its gauge until the reader is marked unavailable
+#[rstest]
+#[case::reader_available(false, vec![dec("6")])]
+#[case::reader_unavailable(true, Vec::new())]
 #[tokio::test]
-async fn prometheus_jobs_refresh_without_a_pool_skips_every_entity() {
-    let (logs, _guard) = capture_logs();
+async fn prometheus_jobs_refresh_reads_the_replica(
+    #[case] unavailable: bool,
+    #[case] expected: Vec<Decimal>,
+) {
+    let writer = Database::seeded("SELECT 1;").await;
+    let reader = Database::seeded(BUDGETED_KEY).await;
+    let stores = RoutedStores {
+        writer: Arc::new(writer.store.clone()),
+        reader: Arc::new(reader.store.clone()),
+        availability: Arc::new(Availability {
+            reader_unavailable: AtomicBool::new(unavailable),
+            writer_unavailable: AtomicBool::new(false),
+        }),
+    };
     let fixture = fixture();
-    let store = PostgresStore { pool: None };
+    let lock = lockless_manager();
 
     fixture
         .hooks
         .refresh_budget_metrics(BudgetRefreshTarget {
-            store: &store,
+            stores: &stores,
+            lock: Some(&lock),
+            default_budget_id: None,
+        })
+        .await;
+
+    assert_eq!(totals(&fixture.registry, KEY_BUDGET), expected);
+    writer.close().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn prometheus_jobs_refresh_without_a_pool_skips_every_entity() {
+    let (logs, _guard) = capture_logs();
+    let fixture = fixture();
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+
+    fixture
+        .hooks
+        .refresh_budget_metrics(BudgetRefreshTarget {
+            stores: &stores,
             lock: None,
             default_budget_id: None,
         })

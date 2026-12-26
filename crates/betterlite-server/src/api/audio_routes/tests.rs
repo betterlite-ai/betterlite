@@ -8,6 +8,7 @@ mod handler_hooks;
 mod media;
 mod models;
 pub(crate) mod support;
+mod watsonx_reads;
 
 use std::fs;
 use std::path::PathBuf;

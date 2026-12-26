@@ -5,6 +5,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::queues::pod_lock::owner::PodId;
@@ -83,7 +84,7 @@ impl PrometheusJobs for RecordingJobs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Refresh {
-                store: address(target.store),
+                store: address(target.stores.writer.as_ref()),
                 lock: target.lock.map(address),
                 default_budget_id: target.default_budget_id.map(str::to_owned),
             });
@@ -127,14 +128,14 @@ fn register(
 
 struct BudgetParts {
     callbacks: Arc<RwLock<CallbackRegistry>>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     lock: Arc<PodLockManager<RedisLockCache>>,
 }
 
 fn budget_parts() -> BudgetParts {
     BudgetParts {
         callbacks: registry(),
-        store: Arc::new(PostgresStore { pool: None }),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
         lock: Arc::new(PodLockManager::new(
             None,
             60_i64,
@@ -200,7 +201,7 @@ fn prometheus_loggers_the_flag_off_schedules_no_budget_job() {
         callbacks: parts.callbacks,
     });
 
-    let budget = prometheus_budget(settings(false), loggers, parts.store, parts.lock, None);
+    let budget = prometheus_budget(settings(false), loggers, parts.stores, parts.lock, None);
 
     assert!(budget.refresh.is_none());
     assert_eq!(budget.settings, settings(false));
@@ -219,7 +220,7 @@ async fn prometheus_loggers_a_run_without_a_prometheus_logger_does_nothing() {
     let loggers = Arc::new(PrometheusLoggers {
         callbacks: Arc::clone(&parts.callbacks),
     });
-    let budget = prometheus_budget(settings(true), loggers, parts.store, parts.lock, None);
+    let budget = prometheus_budget(settings(true), loggers, parts.stores, parts.lock, None);
 
     let run = budget.refresh.unwrap();
     run().await;
@@ -236,14 +237,14 @@ async fn prometheus_loggers_a_run_refreshes_the_first_prometheus_logger() {
         callbacks: Arc::clone(&parts.callbacks),
     });
     let expected = Refresh {
-        store: address(parts.store.as_ref()),
+        store: address(parts.stores.writer.as_ref()),
         lock: Some(address(parts.lock.as_ref())),
         default_budget_id: Some(DEFAULT_BUDGET.to_owned()),
     };
     let budget = prometheus_budget(
         settings(true),
         loggers,
-        parts.store,
+        parts.stores,
         parts.lock,
         Some(DEFAULT_BUDGET.to_owned()),
     );
