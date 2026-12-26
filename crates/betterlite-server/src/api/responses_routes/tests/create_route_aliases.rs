@@ -1,7 +1,10 @@
 use super::{MOCK_KEY, master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::app::inference::response_cache::{facade::SlotBackend, tests::chat_dict};
 use crate::auth_context::testing::caller_through_key_stage;
+use crate::cache_settings_update::manager::CacheParams;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::tests::{router, state_for};
 use axum::{
@@ -9,14 +12,16 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use betterlite_cache::backend::CacheBackend as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::agentic_loop_plan::FollowupMessage;
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_core::api::responses_agentic_execution::executor::{
     ContinuationExecutor as _, ResponsesContinuation,
 };
 use betterlite_http_fixture::{
     reply::reply,
-    server::{Serving, serve},
+    server::{serve, serve_each},
 };
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -37,7 +42,7 @@ async fn create_route_aliases(#[case] path: &str) {
 #[case::stream(true)]
 #[tokio::test]
 async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
-    let upstream = chat_fixture(streaming);
+    let upstream = serve(chat_reply(streaming), Duration::ZERO).unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
@@ -47,6 +52,54 @@ async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(captured.body.contains("hello"));
     assert!(!captured.body.contains("_skip_responses_api_bridge"));
+}
+
+#[rstest]
+#[case::empty(None)]
+#[case::shared_key(Some(chat_dict("cached chat")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_bridge_skips_store(#[case] existing: Option<CacheValue>) {
+    let upstream = serve_each(vec![chat_reply(true), chat_reply(true)]).unwrap();
+    let (app, state, _hooks) = hooked_app("openai/gpt-4o", upstream.address, "").await;
+    let params: CacheParams =
+        serde_json::from_str(r#"{"type":"local","supported_call_types":["responses"]}"#).unwrap();
+    let opened = state.shared.cache_reinit.init_cache_usage(&params).unwrap();
+    assert!(opened.is_none());
+    let storage = SlotBackend {
+        cache: state.shared.response_cache.get().unwrap(),
+    };
+    if let Some(chat) = &existing {
+        storage.set_cache("bridged", chat.clone(), None).unwrap();
+    }
+
+    // Let the first write settle before repeating the request under the same key.
+    assert_live_bridge(app.clone()).await;
+    state.shared.cache_writes.wait_idle().await;
+    assert_eq!(storage.get_cache("bridged").unwrap(), existing);
+    assert_live_bridge(app).await;
+    drain_tasks(&state).await;
+    state.shared.cache_writes.wait_idle().await;
+    assert_eq!(storage.get_cache("bridged").unwrap(), existing);
+    let calls = upstream.finish().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|sent| sent.line == "POST /v1/chat/completions HTTP/1.1"
+                && !sent.body.contains("cache_key")
+                && !sent.body.contains("caching"))
+    );
+}
+
+async fn assert_live_bridge(app: Router) {
+    let request = r#"{"model":"routed","input":"hello","use_chat_completions_api":true,"stream":true,"cache_key":"bridged","caching":true}"#;
+    let response = app.oneshot(posted("/v1/responses", request)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-litellm-cache-key"));
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(body.contains("bridged"), "{body}");
 }
 
 #[tokio::test]
@@ -181,7 +234,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     }
 }
 
-fn chat_fixture(streaming: bool) -> Serving {
+fn chat_reply(streaming: bool) -> Vec<u8> {
     let completion = r#"{"id":"chat_a","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
     let chunks = concat!(
         "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
@@ -193,11 +246,7 @@ fn chat_fixture(streaming: bool) -> Serving {
     } else {
         ("application/json", completion)
     };
-    serve(
-        reply("200 OK", &[("content-type", content_type)], body),
-        Duration::ZERO,
-    )
-    .unwrap()
+    reply("200 OK", &[("content-type", content_type)], body)
 }
 
 async fn assert_chat_exchange(app: Router, streaming: bool) {

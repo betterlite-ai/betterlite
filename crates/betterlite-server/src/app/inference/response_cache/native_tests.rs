@@ -32,7 +32,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::facade::SlotBackend;
-use super::tests::{cache_over, chat_dict, memory_cache};
+use super::tests::{cache_over, memory_cache};
 use crate::cache_routes::live::LiveCache;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{router, state_for};
@@ -223,38 +223,6 @@ async fn responses_store_provider_id() {
     let response: ResponsesApiResponse = serde_json::from_str(payload).unwrap();
     assert_eq!(decode_previous_response_id(&response.id), "resp_first");
     server.finish(1, 2, &["own-response"]).await;
-}
-
-#[rstest]
-#[case::empty(None)]
-#[case::shared_key(Some(chat_dict("cached chat")))]
-#[tokio::test]
-async fn responses_bridge_skips_store(#[case] existing: Option<CacheValue>) {
-    // Only Responses and Messages are cacheable here. A chat stream has no outer Responses write.
-    let chunks = concat!(
-        r#"data: {"id":"chat_a","object":"chat.completion.chunk","created":1741476542,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"bridged"},"finish_reason":null}]}"#,
-        "\n\n",
-        r#"data: {"id":"chat_a","object":"chat.completion.chunk","created":1741476542,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
-        "\n\ndata: [DONE]\n\n",
-    );
-    let server = gateway(OPENAI, SSE, chunks.to_owned()).await;
-    if let Some(chat) = &existing {
-        server
-            .cache
-            .memory
-            .set_cache("bridged", chat.clone(), None)
-            .unwrap();
-    }
-    let request = r#"{"model":"native","input":"hello","use_chat_completions_api":true,"stream":true,"cache_key":"bridged","caching":true}"#;
-    for _ in 0_u8..2 {
-        let (headers, body) = server.call("/v1/responses", request).await;
-        assert!(!headers.contains_key(KEY));
-        assert!(body.contains("response.completed"), "{body}");
-        assert!(body.contains("bridged"), "{body}");
-        server.state.shared.cache_writes.wait_idle().await;
-        assert_eq!(server.cache.memory.get_cache("bridged").unwrap(), existing);
-    }
-    server.finish(2, 2, &[]).await;
 }
 
 #[tokio::test]
