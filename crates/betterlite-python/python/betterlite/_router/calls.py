@@ -25,7 +25,6 @@ from betterlite._native import (
     NativeRouterChatStream,
     NativeRouterMessagesStream,
 )
-from betterlite.exceptions._openai_base import OpenAIError
 from betterlite.exceptions._text import RetryText
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 
@@ -123,8 +122,14 @@ class RouterStream(CustomStreamWrapper):
             return await super().__anext__()
 
 
+class MessagesSource(Protocol):
+    def anext_chunk(self) -> Awaitable[bytes | None]: ...
+    def aclose(self) -> Awaitable[None]: ...
+    def hidden_params(self) -> str: ...
+
+
 class MessagesStream(AsyncIterator[bytes]):
-    def __init__(self, source: NativeRouterMessagesStream) -> None:
+    def __init__(self, source: MessagesSource) -> None:
         self._source = source
 
     @property
@@ -162,11 +167,8 @@ def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterS
 
 async def dispatch_chat(
     call: Callable[[str], Awaitable[str | NativeRouterChatStream]],
-    model: str,
-    messages: Messages,
-    kwargs: dict[str, CallValue],
+    request: str,
 ) -> ModelResponse | RouterStream:
-    request = request_text(model, messages_value(list(messages)), kwargs)
     with native_errors():
         return chat_result(await call(request))
 
@@ -196,7 +198,8 @@ class RouterCalls:
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        return await dispatch_chat(self._native_router.acompletion, model, messages, kwargs)
+        request = request_text(model, messages_value(list(messages)), kwargs)
+        return await dispatch_chat(self._native_router.acompletion, request)
 
     async def anthropic_messages(
         self, model: str, messages: Messages, **kwargs: CallValue
@@ -218,8 +221,7 @@ class RouterCalls:
         batches = [messages_value(list(batch)) for batch in messages]
         try:
             request = request_text(model, batches, kwargs)
-        except OpenAIError as failure:
-            # A mock exception fails each call before it can reach the native batch.
+        except Exception as failure:  # noqa: BLE001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4275-L4278
             return [failure for _batch in batches]
         with native_errors():
             answer = await self._native_router.batch_one_model_multiple_requests(request)
@@ -250,6 +252,8 @@ class RouterCalls:
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        return await dispatch_chat(
-            self._native_router.batch_fastest_response, model_groups(model), messages, kwargs
-        )
+        try:
+            request = request_text(model_groups(model), messages_value(list(messages)), kwargs)
+        except Exception as failure:
+            raise Exception("All tasks failed") from failure  # noqa: TRY002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4375
+        return await dispatch_chat(self._native_router.batch_fastest_response, request)

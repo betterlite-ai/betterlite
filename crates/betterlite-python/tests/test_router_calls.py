@@ -8,7 +8,7 @@ from typing import Final, NamedTuple, TypeVar
 
 import httpx
 import pytest
-from completion_server import STREAM_PARTS, stream_payload
+from completion_server import OPENAI, STREAM_PARTS, stream_payload
 from messages_server import BAD_KEY, METADATA, RESPONSE, STREAM_BYTES, MessagesServer
 from pydantic import BaseModel, JsonValue, ValidationError
 from test_native_router_call import RouterServer, prepare_env, router_for
@@ -19,6 +19,7 @@ from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._native import NativeError
 from betterlite._router.calls import (
     ChatSource,
+    MessagesSource,
     MessagesStream,
     RouterCalls,
     RouterStream,
@@ -221,7 +222,7 @@ def test_streams_fallback() -> None:
     assert source.closed
 
 
-async def follow_fallback(stream: RouterStream) -> list[JsonValue]:
+async def follow_fallback(stream: RouterStream | MessagesStream) -> list[JsonValue]:
     async with aclosing(stream):
         return [hidden(stream, "model_id") async for _chunk in stream]
 
@@ -274,6 +275,42 @@ def test_messages_errors(live: Live) -> None:
     assert type(failure.value.__cause__).__name__ == "NativeError"
 
 
+class MessageEvents(MessagesSource):
+    def __init__(self, events: list[tuple[str, bytes] | NativeError]) -> None:
+        self.events = iter(events)
+        self.params: dict[str, str] = {"model_id": "initial"}
+        self.closed = False
+
+    @override
+    def hidden_params(self) -> str:
+        return json.dumps(self.params)
+
+    @override
+    async def anext_chunk(self) -> bytes | None:
+        event = next(self.events, None)
+        match event:
+            case None:
+                return None
+            case NativeError():
+                raise event
+            case tuple():
+                model, chunk = event
+                self.params["model_id"] = model
+                return chunk
+
+    @override
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_messages_streams_fallback() -> None:
+    source = MessageEvents([("primary", b"first"), ("backup", b"second")])
+    stream = MessagesStream(source)
+    assert hidden(stream, "model_id") == "initial"
+    assert asyncio.run(follow_fallback(stream)) == ["primary", "backup"]
+    assert source.closed
+
+
 def test_errors_provider(live: Live) -> None:
     with pytest.raises(BadRequestError) as sync:
         live.router.completion(CHAT, FAIL)
@@ -318,6 +355,23 @@ def test_errors_batch_mock(live: Live) -> None:
     assert names == ["InternalServerError", "InternalServerError"]
 
 
+def test_errors_batch_openai(live: Live) -> None:
+    batch = live.router.abatch_completion_one_model_multiple_requests
+    supplied = OPENAI.APIError("boom", None, body=None)
+    first, second = asyncio.run(batch(CHAT, [PROMPT, FAIL], mock_response=supplied))
+    assert first is supplied
+    assert second is supplied
+
+
+def test_errors_batch_arguments(live: Live) -> None:
+    batch = live.router.abatch_completion_one_model_multiple_requests
+    invalid = asyncio.run(batch(CHAT, [PROMPT, FAIL], unsupported=print))
+    assert [type(item) for item in invalid] == [ValidationError, ValidationError]
+    client = asyncio.run(batch(CHAT, [PROMPT], client=live.messages))
+    assert [type(item) for item in client] == [UnsupportedCallArgument]
+    assert asyncio.run(batch(CHAT, [], shared_session=live.messages)) == []
+
+
 def test_calls_fastest(live: Live) -> None:
     winner = asyncio.run(
         live.router.abatch_completion_fastest_response(f"missing, {CHAT}", PROMPT)
@@ -345,19 +399,45 @@ def test_errors_fastest(live: Live) -> None:
     assert raised.type is Exception
 
 
+def test_errors_fastest_mock(live: Live) -> None:
+    with pytest.raises(Exception, match=r"^All tasks failed$") as caught:
+        asyncio.run(
+            live.router.abatch_completion_fastest_response(
+                [CHAT, "gpt-group"], PROMPT, mock_response=ValueError("mock failure")
+            )
+        )
+    assert caught.type is Exception
+    assert type(caught.value.__cause__).__name__ == "InternalServerError"
+
+
+def rate_limit_error(model: str) -> NativeError:
+    payload: dict[str, JsonValue] = {
+        "type": "RateLimitError",
+        "message": "slow down",
+        "model": model,
+        "status_code": HTTPStatus.TOO_MANY_REQUESTS,
+        "num_retries": RETRIES,
+        "max_retries": LIMIT,
+    }
+    return NativeError(json.dumps(payload))
+
+
+def test_messages_streams_errors() -> None:
+    failure = rate_limit_error(CLAUDE)
+    source = MessageEvents([("primary", b"first"), failure])
+    with pytest.raises(RateLimitError, match="slow down") as caught:
+        asyncio.run(follow_fallback(MessagesStream(source)))
+    assert caught.value.__cause__ is failure
+    assert caught.value.model == CLAUDE
+    assert caught.value.num_retries == RETRIES
+    assert caught.value.max_retries == LIMIT
+    assert source.closed
+
+
 class BrokenSource(SwitchingSource):
     @override
     def next_chunk(self) -> str | None:
-        payload: dict[str, JsonValue] = {
-            "type": "RateLimitError",
-            "message": "slow down",
-            "model": CHAT,
-            "llm_provider": "openai",
-            "status_code": HTTPStatus.TOO_MANY_REQUESTS,
-            "num_retries": RETRIES,
-            "max_retries": LIMIT,
-        }
-        raise NativeError(json.dumps(payload))
+        raise rate_limit_error(CHAT)
 
 
 def test_errors_streams() -> None:
