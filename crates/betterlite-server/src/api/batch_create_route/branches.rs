@@ -111,11 +111,11 @@ async fn managed(
     let Some(catalog) = installed.filter(|_catalog| routed) else {
         return Err(detail_error(500, &RouterCreateError::Missing));
     };
-    let context = route.provider.tables.context();
     let probe = &route.probe;
-    let executed = resolve_executed_provider(&*catalog, model, team_id(call.key), probe, &context)
-        .await
-        .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
+    let executed =
+        resolve_executed_provider(&*catalog, model, team_id(call.key), probe, call.resolution)
+            .await
+            .map_err(|exception| TuningError::Proxy(Box::new(exception)))?;
     let input = match executed {
         Some(_provider) => BatchRouteSupportInput::ExecutedBatchRunner,
         None => managed_create(&data, files)?,
@@ -187,7 +187,7 @@ async fn by_provider(
         text_of(&data, "input_file_id").unwrap_or_default()
     );
     route.access.unservable(&data, requested, &message)?;
-    let created = Box::pin(route.provider.create(&data, provider)).await;
+    let created = Box::pin(route.provider.create(&data, provider, call.resolution)).await;
     created.map_err(|error| raised(&error, Some(error.status())))
 }
 
@@ -200,7 +200,12 @@ async fn create_with(
     let provider =
         text_of(credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
     let _snapshot = prepare_data_with_credentials(&mut data, credentials, None, false);
-    let created = Box::pin(call.route.provider.create(&data, &provider)).await;
+    let created = Box::pin(
+        call.route
+            .provider
+            .create(&data, &provider, call.resolution),
+    )
+    .await;
     created.map_err(|error| raised(&error, Some(error.status())))
 }
 
@@ -213,13 +218,12 @@ async fn run_support(
     let port = RouterCreate {
         router: route.router.as_ref(),
     };
-    let resolution = route.provider.tables.context();
     let support = BatchRouteSupport {
         settings: &route.server.config.sections.batch_route_support,
         provider: &port,
         files: None,
         probe: &route.probe,
-        resolution: &resolution,
+        resolution: call.resolution,
         clock: &route.clock,
         limits: route.provider.limits,
         deadline: PORT_DEADLINE,

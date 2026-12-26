@@ -17,7 +17,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_models::resolution::{CatalogTables, ResolutionContext};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -77,13 +77,13 @@ impl ProviderCreate {
         &self,
         data: &JsonObject,
         provider: &str,
+        resolution: &ResolutionContext<'_>,
     ) -> Result<BatchObject, CreateError> {
         let input =
             create_input(data, provider).map_err(|error| CreateError::Input(Box::new(error)))?;
-        let resolution = self.tables.context();
         let service = BatchProviderCreate {
             settings: self.settings.clone(),
-            resolution: &resolution,
+            resolution,
             transport: self.transport.clone(),
             limits: self.limits,
             secrets: self.secrets.clone(),
@@ -117,7 +117,9 @@ impl ProviderBatchCall for ProviderCreate {
         data: &JsonObject,
         provider: &str,
     ) -> Result<BatchObject, CreateError> {
-        Box::pin(self.create(data, provider)).await
+        let snapshot = self.tables.model_cost.load();
+        let resolution = self.tables.context(&snapshot);
+        Box::pin(self.create(data, provider, &resolution)).await
     }
 
     fn failure_status(error: &CreateError) -> u16 {
