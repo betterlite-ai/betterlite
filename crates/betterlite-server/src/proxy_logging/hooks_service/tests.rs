@@ -261,8 +261,9 @@ async fn hooks_service_pre_call_blocks_the_guardrail_s_word() {
 async fn hooks_service_pre_call_records_the_applied_guardrail() {
     let state = serving().await;
     let answered = pre_call(&state, PLAIN_KEY, ALLOWED).await.unwrap().unwrap();
+    // the unified guardrail opens litellm_metadata from the key first (_ensure_litellm_metadata), so the name lands there
     let applied = answered
-        .get("metadata")
+        .get("litellm_metadata")
         .and_then(|metadata| metadata.get("applied_guardrails"));
     let expected = JsonValue::Array(vec![JsonValue::String("filter".to_owned())]);
     assert_eq!(applied, Some(&expected));

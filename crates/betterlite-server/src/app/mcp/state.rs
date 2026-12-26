@@ -2,9 +2,11 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_mcp::config_loader::ports::InstructionsCache;
 use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 
 use crate::app::mcp::core::McpCore;
+use crate::app::mcp::core::health::McpHealth;
 use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
@@ -25,6 +27,10 @@ impl McpState {
 
     fn build(state: &Arc<ServerState>) -> Self {
         let core = McpCore::build(&state.config, &state.shared);
+        let instructions: Arc<dyn InstructionsCache> = Arc::<McpHealth>::clone(&core.health);
+        if let Err(error) = core.registry.instructions.cache.set(instructions) {
+            tracing::error!(%error, "MCP registry already has an instructions cache");
+        }
         // LiteLLM probes the separator at import time, so an invalid one warns once per process
         check_separator(&core.settings.prefix_separator);
         Self { core }
