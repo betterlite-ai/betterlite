@@ -1,5 +1,5 @@
 use super::error::HostedChatOptionsError;
-use super::resolved_identity;
+use crate::host_model_identity::defaults::HostDefaults;
 use crate::openai_base_config::Headers;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -83,13 +83,7 @@ pub fn validate_environment(
     validated.insert("Content-Type".to_owned(), "application/json".to_owned());
     Ok(validated)
 }
-#[must_use]
-pub fn chat_identity(
-    api_base: Option<&str>,
-    api_key: Option<&SecretString>,
-) -> (String, Option<SecretString>) {
-    let base = api_base
-        .filter(|value| !value.is_empty())
-        .unwrap_or("https://api.featherless.ai/v1");
-    resolved_identity(base, api_key)
-}
+pub const CHAT_DEFAULTS: HostDefaults = HostDefaults {
+    base: "https://api.featherless.ai/v1",
+    key: None,
+};

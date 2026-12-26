@@ -1,41 +1,42 @@
+use betterlite_config::sections::compatible_provider_settings::DEFAULT_COMPACTIFAI_API_BASE;
 use secrecy::{ExposeSecret as _, SecretString};
 
-const CLARIFAI_BASE: &str = "https://api.clarifai.com/v2/ext/openai/v1";
-const COMPACTIFAI_BASE: &str = "https://api.compactif.ai/v1";
-const DATAROBOT_BASE: &str = "https://app.datarobot.com";
-const FAKE_KEY: &str = "fake-api-key";
-
-#[must_use]
-pub fn resolve_clarifai(base: Option<&str>, key: Option<&SecretString>) -> (String, SecretString) {
-    (
-        resolved_base(base, CLARIFAI_BASE),
-        key.cloned().unwrap_or_default(),
-    )
+// the public base and key a get_llm_provider arm ends its `or` chain with
+#[derive(Debug, Clone, Copy)]
+pub struct HostDefaults {
+    pub base: &'static str,
+    pub key: Option<&'static str>,
 }
 
-#[must_use]
-pub fn resolve_compactifai(
-    base: Option<&str>,
-    key: Option<&SecretString>,
-) -> (String, SecretString) {
-    (
-        resolved_base(base, COMPACTIFAI_BASE),
-        key.cloned().unwrap_or_default(),
-    )
-}
+pub const CLARIFAI: HostDefaults = HostDefaults {
+    base: "https://api.clarifai.com/v2/ext/openai/v1",
+    key: Some(""),
+};
 
-#[must_use]
-pub fn resolve_datarobot(base: Option<&str>, key: Option<&SecretString>) -> (String, SecretString) {
-    let token = match key {
-        Some(value) if !value.expose_secret().is_empty() => value.clone(),
-        Some(_) | None => SecretString::from(FAKE_KEY),
-    };
-    (resolved_base(base, DATAROBOT_BASE), token)
-}
+pub const COMPACTIFAI: HostDefaults = HostDefaults {
+    base: DEFAULT_COMPACTIFAI_API_BASE,
+    key: Some(""),
+};
 
-fn resolved_base(explicit: Option<&str>, default: &str) -> String {
-    explicit
-        .filter(|base| !base.is_empty())
-        .unwrap_or(default)
-        .to_owned()
+pub const DATAROBOT: HostDefaults = HostDefaults {
+    base: "https://app.datarobot.com",
+    key: Some("fake-api-key"),
+};
+
+// the router attempt already read the provider's variables, so this rerun keeps a passed value and skips an empty one as `or` does
+#[must_use]
+pub fn resolve(
+    api_base: Option<&str>,
+    api_key: Option<&SecretString>,
+    defaults: HostDefaults,
+) -> (String, Option<SecretString>) {
+    let base = api_base
+        .filter(|value| !value.is_empty())
+        .unwrap_or(defaults.base)
+        .to_owned();
+    let key = api_key
+        .filter(|value| !value.expose_secret().is_empty())
+        .cloned()
+        .or_else(|| defaults.key.map(|text| SecretString::from(text.to_owned())));
+    (base, key)
 }

@@ -16,13 +16,14 @@ use tracing::subscriber::with_default;
 
 use super::cost::GenericPricing;
 use super::history::{fill_reasoning_content, thinking_active};
-use super::identity::{complete_url, resolve};
+use super::identity::{DEFAULTS, complete_url};
 use super::messages::forward_or_collapse;
 use super::options::{map_openai_params, supported_openai_params};
 use super::request::{RequestInput, transform_request};
 use super::tools::drop_unsupported_tools;
 use crate::chat::ChatMessage;
 use crate::chat_content::Mode;
+use crate::host_model_identity::defaults::resolve;
 use crate::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
@@ -958,7 +959,7 @@ fn deepseek_chat_identity(
     #[case] expected_key: Option<&str>,
 ) {
     let explicit = key.map(SecretString::from);
-    let (url, credential) = resolve(base, explicit.as_ref());
+    let (url, credential) = resolve(base, explicit.as_ref(), DEFAULTS);
     assert_eq!(url, expected_base);
     assert_eq!(
         credential.as_ref().map(SecretString::expose_secret),

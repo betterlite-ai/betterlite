@@ -79,7 +79,7 @@ fn sail_keeps_a_base_that_names_the_chat_endpoint() {
     let selected = deployment(
         "",
         &[],
-        r#"{"model":"sail-model","api_base":"https://sail.test/v1/chat/completions","api_key":"environment-key"}"#,
+        r#"{"model":"sail-model","api_key":"environment-key","api_base":"https://sail.test/v1/chat/completions"}"#,
     );
     let prepared = chat(
         "sail",
@@ -179,11 +179,11 @@ fn ovhcloud_omits_global_headers_without_context() {
 }
 
 #[test]
-fn wandb_chat_uses_the_resolved_base_and_key() {
+fn wandb_chat_sends_the_key_and_base_its_attempt_resolved() {
     let selected = deployment(
         "",
         &[],
-        r#"{"model":"wandb-model","api_base":"https://wandb.test/v1","api_key":"wandb-key"}"#,
+        r#"{"model":"wandb-model","api_key":"wandb-key","api_base":"https://wandb.test/v1"}"#,
     );
     let prepared = chat(
         "wandb",

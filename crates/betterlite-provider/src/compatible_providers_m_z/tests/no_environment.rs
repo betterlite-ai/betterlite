@@ -18,12 +18,14 @@ fn no_environment_missing_key(#[case] slug: &str, #[case] variable: &str) {
     assert!(matches!(result, Err(OperationError::MissingApiKey)));
 }
 
-#[test]
-fn no_environment_global_key() {
+#[rstest]
+#[case::default_base(r#"{"model":"kimi"}"#)]
+#[case::explicit_base(r#"{"model":"kimi-k2","api_base":"https://moonshot.test/v1"}"#)]
+fn no_environment_global_key(#[case] params: &str) {
     let call = deployment(
         "litellm_settings: {api_key: shared}",
         &[("MOONSHOT_API_KEY", "stale")],
-        r#"{"model":"kimi"}"#,
+        params,
     );
     let provider = Provider::Compatible(Compatible::from_slug("moonshot").unwrap());
     let prepared = provider

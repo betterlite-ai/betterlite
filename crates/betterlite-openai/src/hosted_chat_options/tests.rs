@@ -10,7 +10,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
 use super::CompatibleChatAlias;
-use super::aiml;
 use super::baseten::{self, BasetenSettings};
 use super::cerebras::{self, CerebrasSettings};
 use super::error::HostedChatOptionsError;
@@ -18,8 +17,6 @@ use super::featherless::{self, DropParams, FeatherlessSettings};
 use super::map_renaming_token_limit;
 use crate::base_helpers::provider_config;
 use crate::openai_base_config::Headers;
-
-type ChatIdentity = fn(Option<&str>, Option<&SecretString>) -> (String, Option<SecretString>);
 
 fn loaded(entries: &[(&str, &str)]) -> Box<Sections> {
     let lookup: BTreeMap<String, String> = entries
@@ -423,29 +420,6 @@ fn featherless_validation_creates_headers_when_none_are_given() {
         Some("application/json")
     );
     assert_eq!(validated.len(), 2);
-}
-
-#[rstest]
-#[case::featherless_defaults(featherless::chat_identity, None, None, (None, "https://api.featherless.ai/v1"))]
-#[case::featherless_empty(featherless::chat_identity, Some(""), Some(""), (None, "https://api.featherless.ai/v1"))]
-#[case::featherless_explicit(featherless::chat_identity, Some("https://explicit.example"), Some("sk-explicit"), (Some("sk-explicit"), "https://explicit.example"))]
-#[case::aiml_defaults(aiml::chat_identity, None, None, (None, "https://api.aimlapi.com/v1"))]
-#[case::aiml_empty(aiml::chat_identity, Some(""), Some(""), (None, "https://api.aimlapi.com/v1"))]
-#[case::aiml_explicit(aiml::chat_identity, Some("https://explicit.example/v1"), Some("sk-explicit"), (Some("sk-explicit"), "https://explicit.example/v1"))]
-fn chat_identity_resolves_its_chain(
-    #[case] chat_identity: ChatIdentity,
-    #[case] explicit_base: Option<&str>,
-    #[case] explicit_key: Option<&str>,
-    #[case] expected: (Option<&str>, &str),
-) {
-    let (expected_key, expected_base) = expected;
-    let key_override = explicit_key.map(secret);
-    let (base, key) = chat_identity(explicit_base, key_override.as_ref());
-    assert_eq!(base, expected_base);
-    assert_eq!(
-        key.as_ref().map(|secret| secret.expose_secret().to_owned()),
-        expected_key.map(str::to_owned)
-    );
 }
 
 #[rstest]

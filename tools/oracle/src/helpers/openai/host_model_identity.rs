@@ -1,25 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::{
-    model::{DefaultsProvider, ProviderDefaultsRequest},
-    policies::ProviderPolicies,
-    resolve::resolve_provider_defaults,
-};
-use betterlite_models::provider_defaults_b::{
-    globals::GlobalCredentials, model::ProviderDefaultsRequest as OtherRequest,
-    resolve::resolve_provider_defaults as resolve_other,
-};
-use betterlite_openai::host_model_identity::defaults::{
-    resolve_clarifai, resolve_compactifai, resolve_datarobot,
-};
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::{self, ResolutionContext, ResolutionRequest};
+use betterlite_openai::host_model_identity::defaults::{CLARIFAI, COMPACTIFAI, DATAROBOT, resolve};
 use betterlite_openai::host_model_identity::{
     SUPPORTED_OPENAI_PARAMS, clarifai_base_model, clarifai_request_model,
 };
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -61,7 +53,7 @@ enum IdentityHost {
 struct IdentityAnswer<'call> {
     host: &'call IdentityHost,
     api_base: String,
-    api_key: &'call str,
+    api_key: Option<&'call str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     supported: Option<&'static [&'static str]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,18 +118,13 @@ fn identity(
     env: &BTreeMap<String, String>,
     models: &[Option<String>],
 ) -> Result<Value, Box<HelperError>> {
-    let base = api_base
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let explicit = api_key
-        .filter(|value| !value.is_empty())
-        .map(SecretString::from);
-    let (resolved, key) = staged_identity(host, base, explicit, env)?;
+    let explicit = api_key.filter(|text| !text.is_empty());
+    let (resolved, key) = attempt(host, api_base, explicit, env)?;
     let clarifai = matches!(host, IdentityHost::Clarifai);
     let answer = IdentityAnswer {
         host,
         api_base: resolved,
-        api_key: key.expose_secret(),
+        api_key: key.as_ref().map(ExposeSecret::expose_secret),
         supported: clarifai.then_some(SUPPORTED_OPENAI_PARAMS),
         models: clarifai.then(|| {
             models
@@ -151,52 +138,58 @@ fn identity(
     Ok(serde_json::to_value(answer)?)
 }
 
-fn staged_identity(
+// the router attempt answers the case env through get_llm_provider's provider defaults before prepare reruns them over none
+fn attempt(
     host: &IdentityHost,
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
+    api_base: Option<&str>,
+    api_key: Option<&str>,
     env: &BTreeMap<String, String>,
-) -> Result<(String, SecretString), Box<HelperError>> {
-    Ok(match host {
-        IdentityHost::Clarifai => {
-            let staged = resolve_other(
-                OtherRequest {
-                    provider: ProviderId::Clarifai,
-                    model: String::new(),
-                    api_base,
-                    api_key,
-                },
-                &GlobalCredentials::default(),
-                env,
-            )
-            .map_err(|error| invalid(error.to_string()))?;
-            resolve_clarifai(staged.api_base.as_deref(), staged.api_key.as_ref())
-        }
-        IdentityHost::Datarobot => {
-            let staged = resolve_provider_defaults(
-                ProviderDefaultsRequest {
-                    provider: DefaultsProvider::Known(ProviderId::Datarobot),
-                    model: String::new(),
-                    api_base,
-                    api_key,
-                },
-                env,
-                &JSONProviderRegistry::load(),
-                &ProviderPolicies::default(),
-            )
-            .map_err(|error| invalid(error.to_string()))?;
-            // Provider defaults already applied the one-pass DataRobot path rewrite.
-            resolve_datarobot(staged.api_base.as_deref(), staged.api_key.as_ref())
-        }
+) -> Result<(String, Option<SecretString>), Box<HelperError>> {
+    let (provider, defaults) = match host {
+        IdentityHost::Clarifai => ("clarifai", CLARIFAI),
+        IdentityHost::Datarobot => ("datarobot", DATAROBOT),
         IdentityHost::Compactifai => {
-            let staged = api_key.or_else(|| {
-                env.get("COMPACTIFAI_API_KEY")
-                    .filter(|value| !value.is_empty())
-                    .map(|value| SecretString::from(value.as_str()))
-            });
-            resolve_compactifai(api_base.as_deref(), staged.as_ref())
+            let staged = staged_compactifai_key(api_key, env);
+            return Ok(resolve(api_base, staged.as_ref(), COMPACTIFAI));
         }
-    })
+    };
+    let catalog = ModelCatalog::default();
+    let names = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: env,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    let key = api_key.map(SecretString::from);
+    let request = ResolutionRequest {
+        model: &format!("{provider}/model"),
+        custom_llm_provider: None,
+        api_base: api_base.filter(|text| !text.is_empty()),
+        api_key: key.as_ref(),
+    };
+    let resolved =
+        resolution::resolve(&request, &context).map_err(|error| invalid(error.to_string()))?;
+    Ok(resolve(
+        resolved.api_base.as_deref(),
+        resolved.api_key.as_ref(),
+        defaults,
+    ))
+}
+
+// the case's env stands in for the credential stage's COMPACTIFAI_API_KEY read, reached only when the call's key is unset or empty
+fn staged_compactifai_key(
+    api_key: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Option<SecretString> {
+    let environment_key = env
+        .get("COMPACTIFAI_API_KEY")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    api_key.or(environment_key).map(SecretString::from)
 }
 
 fn clarifai_model(model: Option<&str>) -> ClarifaiModel<'_> {

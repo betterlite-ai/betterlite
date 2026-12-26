@@ -6,7 +6,7 @@ pub mod featherless;
 mod tests;
 use betterlite_config::sections::openai_like_settings::Settings as OpenAiLikeSettings;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde_json::Value;
 // each class is an empty OpenAILikeChatConfig subclass, so B1425's compatible chat policy is all of its behavior
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -45,13 +45,4 @@ pub fn map_renaming_token_limit(
             _ => None,
         };
     }
-}
-pub(crate) fn resolved_identity(
-    base: &str,
-    api_key: Option<&SecretString>,
-) -> (String, Option<SecretString>) {
-    let key = api_key
-        .filter(|key| !key.expose_secret().is_empty())
-        .cloned();
-    (base.to_owned(), key)
 }

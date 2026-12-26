@@ -328,11 +328,11 @@ fn maritalk_runs_the_openai_like_transform_and_forwards_params() {
 }
 
 #[test]
-fn sail_uses_the_resolved_descriptor_values() {
+fn sail_sends_the_key_and_base_its_attempt_resolved() {
     let selected = deployment(
         "",
         &[],
-        r#"{"model":"sail-model","api_base":"https://sail.test/v1","api_key":"environment-key"}"#,
+        r#"{"model":"sail-model","api_key":"environment-key","api_base":"https://sail.test/v1"}"#,
     );
     let prepared = chat(
         "sail",
@@ -489,7 +489,7 @@ fn sambanova_flattens_message_content_lists() {
     let selected = deployment(
         "",
         &[],
-        r#"{"model":"llama","api_base":"https://samba.test/v1","api_key":"samba-key"}"#,
+        r#"{"model":"llama","api_key":"samba-key","api_base":"https://samba.test/v1"}"#,
     );
     let prepared = chat(
         "sambanova",

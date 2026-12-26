@@ -50,25 +50,35 @@ pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &st
     resolved
 }
 
-pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+// the host's adapter and its chat operation, built outside the Result helper below
+fn chat_call(slug: &str, deployment: &Deployment, body: &str) -> (Compatible, OperationRequest) {
     let request = serde_json::from_str(body).unwrap();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: deployment.model.clone(),
         request,
         control: ControlOptions::default(),
     }));
-    let prepared = Compatible::from_slug(slug)
-        .unwrap()
-        .prepare(
-            &operation,
-            deployment,
-            &CatalogCapabilities {
-                chat_models: BTreeSet::new(),
-                text_models: BTreeSet::new(),
-            },
-        )
-        .unwrap();
-    let PreparedRequest::Compatible(binding) = prepared else {
+    (Compatible::from_slug(slug).unwrap(), operation)
+}
+
+pub(super) fn prepared(
+    slug: &str,
+    deployment: &Deployment,
+    body: &str,
+) -> Result<PreparedRequest, OperationError> {
+    let (adapter, operation) = chat_call(slug, deployment, body);
+    adapter.prepare(
+        &operation,
+        deployment,
+        &CatalogCapabilities {
+            chat_models: BTreeSet::new(),
+            text_models: BTreeSet::new(),
+        },
+    )
+}
+
+pub(super) fn prepare(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
+    let PreparedRequest::Compatible(binding) = prepared(slug, deployment, body).unwrap() else {
         panic!("compatible request")
     };
     let PreparedRequest::Chat(chat) = *binding.inner else {
@@ -171,6 +181,7 @@ async fn gradient_binding_prefers_global_base() {
     );
 }
 
+// the router attempt answers the provider's variables and hands prepare the deployment with them
 #[rstest]
 #[case::deepseek("deepseek", "DEEPSEEK_API_KEY", "DEEPSEEK_API_BASE")]
 #[case::featherless("featherless_ai", "FEATHERLESS_AI_API_KEY", "FEATHERLESS_AI_API_BASE")]
@@ -534,18 +545,10 @@ async fn generic_chat_without_a_base_rejects_the_placeholder_endpoint() {
 async fn gradient_missing_key_is_refused_before_transport() {
     let mut selected = chat_deployment("gradient_ai", &[], Some("fixture-secret"));
     selected.api_key = None;
-    let operation = OperationRequest::Chat(Box::new(ChatOperation {
-        model: selected.model.clone(),
-        request: serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap(),
-        control: ControlOptions::default(),
-    }));
-    let result = Compatible::from_slug("gradient_ai").unwrap().prepare(
-        &operation,
+    let result = prepared(
+        "gradient_ai",
         &selected,
-        &CatalogCapabilities {
-            chat_models: BTreeSet::new(),
-            text_models: BTreeSet::new(),
-        },
+        r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     );
     assert!(matches!(result, Err(OperationError::MissingApiKey)));
 }

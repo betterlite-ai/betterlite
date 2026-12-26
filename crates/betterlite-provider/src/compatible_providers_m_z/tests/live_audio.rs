@@ -1,110 +1,121 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
-use std::time::Duration;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag as Tag;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use rstest::rstest;
+use secrecy::SecretString;
 
 use super::audio::{Recorder, clip, input};
 use super::deployment;
-use crate::compatible_providers::tests::live_credentials::{config, entry};
+use crate::compatible_providers::tests::live_credentials::config;
 use crate::compatible_providers_m_z::audio::{AudioError, exception, transcribe};
 use crate::prepared::deployment::Deployment;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, live_runtime, manager};
 
 const OVH: &str = "OVHCLOUD_API_KEY";
 const SCW: &str = "SCW_SECRET_KEY";
 
-async fn upload(tag: Tag, call: &Deployment, authorization: &'static str) {
+const NO_SETTINGS: &str = "model_list: []\n";
+const KEYLESS: &str = r#"{"model":"whisper","api_base":"https://audio.test/v1/","timeout":8}"#;
+const KEYED: &str = r#"{"model":"whisper","api_key":"sk-deployment","api_base":"https://audio.test/v1/","timeout":8}"#;
+
+fn audio_entry(params: &str, runtime: &Arc<RegionalRuntime>) -> Deployment {
+    let mut entry = Deployment::from_params(serde_json::from_str(params).expect("the params"))
+        .expect("the deployment");
+    entry.regional = Some(Arc::clone(runtime));
+    entry
+}
+
+// one transcription over the local transport, which asserts the Authorization header it receives
+async fn transcribed(tag: Tag, entry: &Deployment, authorization: &'static str) {
     let transport = Recorder {
         status: 200,
         authorization,
     };
-    transcribe(tag, call, &input(&clip()), &transport)
+    transcribe(tag, entry, &input(&clip()), &transport)
         .await
-        .unwrap();
+        .expect("the transcription");
 }
 
 #[tokio::test]
-async fn live_audio_ovh_rotation() {
-    let reader = manager(&[(OVH, "first")]);
-    let environment = BTreeMap::from([(OVH.to_owned(), String::from("stale"))]);
+async fn live_audio_ovhcloud_sends_the_manager_key_and_a_rotated_one_reaches_the_next_call() {
+    let reader = manager(&[(OVH, "vault-one")]);
     let runtime = live_runtime(
-        &config(""),
+        &config(NO_SETTINGS),
         &reader,
         Some(vec![OVH.to_owned()]),
-        environment,
+        BTreeMap::from([(OVH.to_owned(), String::from("stale"))]),
     );
-    let mut call = entry("whisper", None, &runtime);
-    call.api_base = String::from("https://audio.test/v1");
-    call.timeout = Duration::from_secs(8);
-    upload(Tag::OVHCloud, &call, "Bearer first").await;
+    let entry = audio_entry(KEYLESS, &runtime);
+
+    transcribed(Tag::OVHCloud, &entry, "Bearer vault-one").await;
     reader
         .answers
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(OVH.to_owned(), String::from("second"));
-    upload(Tag::OVHCloud, &call, "Bearer second").await;
+        .insert(OVH.to_owned(), String::from("vault-two"));
+    transcribed(Tag::OVHCloud, &entry, "Bearer vault-two").await;
+
     reader
         .answers
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
-    upload(Tag::OVHCloud, &call, "Bearer None").await;
+    transcribed(Tag::OVHCloud, &entry, "Bearer None").await;
     assert_eq!(asked(&reader), [OVH, OVH, OVH]);
 }
 
-#[rstest]
-#[case::key("passed", "Bearer passed")]
-#[case::empty("", "Bearer ")]
 #[tokio::test]
-async fn live_audio_ovh_passed(#[case] key: &str, #[case] expected: &'static str) {
-    let reader = manager(&[(OVH, "unused")]);
+async fn live_audio_a_deployment_key_leaves_the_ovhcloud_variable_unasked() {
+    let reader = manager(&[(OVH, "vault-one")]);
     let runtime = live_runtime(
-        &config(""),
+        &config(NO_SETTINGS),
         &reader,
         Some(vec![OVH.to_owned()]),
         BTreeMap::new(),
     );
-    let mut call = entry("whisper", Some(key), &runtime);
-    call.api_base = String::from("https://audio.test/v1");
-    call.timeout = Duration::from_secs(8);
-    upload(Tag::OVHCloud, &call, expected).await;
+
+    let mut entry = audio_entry(KEYED, &runtime);
+    transcribed(Tag::OVHCloud, &entry, "Bearer sk-deployment").await;
+    entry.api_key = Some(SecretString::from(""));
+    transcribed(Tag::OVHCloud, &entry, "Bearer ").await;
+
     assert!(asked(&reader).is_empty());
 }
 
 #[tokio::test]
-async fn live_audio_scaleway_map() {
-    let reader = manager(&[(SCW, "unused")]);
-    let environment = BTreeMap::from([(SCW.to_owned(), String::from("first"))]);
+async fn live_audio_scaleway_reads_the_live_map_on_every_call() {
+    let reader = manager(&[(SCW, "vault-scaleway")]);
+    let environment = BTreeMap::from([(SCW.to_owned(), String::from("map-one"))]);
     let runtime = live_runtime(
-        &config(""),
+        &config(NO_SETTINGS),
         &reader,
         Some(vec![OVH.to_owned()]),
         environment,
     );
-    let mut call = entry("whisper", None, &runtime);
-    call.api_base = String::from("https://audio.test/v1");
-    call.timeout = Duration::from_secs(8);
-    upload(Tag::Scaleway, &call, "Bearer first").await;
+    let entry = audio_entry(KEYLESS, &runtime);
+
+    transcribed(Tag::Scaleway, &entry, "Bearer map-one").await;
     runtime
         .secrets
         .environment
         .lock()
         .await
-        .insert(SCW.to_owned(), String::from("second"));
-    upload(Tag::Scaleway, &call, "Bearer second").await;
+        .insert(SCW.to_owned(), String::from("map-two"));
+    transcribed(Tag::Scaleway, &entry, "Bearer map-two").await;
+
     assert!(asked(&reader).is_empty());
 }
 
 #[tokio::test]
 async fn live_audio_scaleway_empty() {
     let reader = manager(&[(SCW, "unused")]);
-    let runtime = live_runtime(&config(""), &reader, None, BTreeMap::new());
-    let call = entry("whisper", Some(""), &runtime);
+    let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
+    let mut call = audio_entry(KEYLESS, &runtime);
+    call.api_key = Some(SecretString::from(""));
     let transport = Recorder {
         status: 200,
         authorization: "unused",
@@ -134,11 +145,7 @@ fn live_audio_lookup_error() {
 
 #[tokio::test]
 async fn live_audio_without_runtime() {
-    let mut call = deployment(
-        "",
-        &[(OVH, "stale")],
-        r#"{"model":"whisper","api_base":"https://audio.test/v1","timeout":8}"#,
-    );
+    let mut call = deployment("", &[(OVH, "stale")], KEYLESS);
     call.regional = None;
-    upload(Tag::OVHCloud, &call, "Bearer None").await;
+    transcribed(Tag::OVHCloud, &call, "Bearer None").await;
 }

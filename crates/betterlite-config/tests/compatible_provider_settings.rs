@@ -107,7 +107,7 @@ fn gdc_reads_the_project_settings_of_its_own_section() {
 }
 
 #[test]
-fn keeps_gdc_base() {
+fn keeps_the_gdc_base() {
     let loaded = settings("litellm_settings:\n  gdc_api_base: https://gdc.test\n", &[]);
     assert_eq!(loaded.gdc_api_base.as_deref(), Some("https://gdc.test"));
 }

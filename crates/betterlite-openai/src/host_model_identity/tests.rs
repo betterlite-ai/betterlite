@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::defaults::{resolve_clarifai, resolve_compactifai, resolve_datarobot};
 use betterlite_logging::logging_pre_post::args::RawBody;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
@@ -21,10 +20,11 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::defaults::{self, CLARIFAI, COMPACTIFAI, DATAROBOT, HostDefaults};
 use super::error::HostModelIdentityError;
 use super::{
     HostReply, HostReplyMode, MAX_REPLY_BYTES, ReplyDefaults, SUPPORTED_OPENAI_PARAMS,
@@ -33,6 +33,8 @@ use super::{
 };
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::compatible_wire::LogInput;
+use crate::deepseek_chat::identity::DEFAULTS as DEEPSEEK;
+use crate::hosted_chat_options::{aiml, featherless};
 use crate::openai_base_config::Headers;
 
 const INIT: &str = r#"{"model":"gpt-4o","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
@@ -619,27 +621,37 @@ fn replays_host_named_reply_corpus(#[files("fuzz/corpus/host_named_reply/*")] pa
     let _decoded = decode_host_named_reply(body, mode, DEFAULTS);
 }
 
-type HostResolver = fn(Option<&str>, Option<&SecretString>) -> (String, SecretString);
+const CLARIFAI_DEFAULT: &str = "https://api.clarifai.com/v2/ext/openai/v1";
+const COMPACTIFAI_DEFAULT: &str = "https://api.compactif.ai/v1";
+const DATAROBOT_DEFAULT: &str = "https://app.datarobot.com";
 
 #[rstest]
-#[case::clarifai(resolve_clarifai, "https://api.clarifai.com/v2/ext/openai/v1", "")]
-#[case::compactifai(resolve_compactifai, "https://api.compactif.ai/v1", "")]
-#[case::datarobot(resolve_datarobot, "https://app.datarobot.com", "fake-api-key")]
-fn host_defaults_and_overrides(
-    #[case] resolve: HostResolver,
-    #[case] base: &str,
-    #[case] key: &str,
+#[case::clarifai_explicit_wins(CLARIFAI, Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", Some("explicit-key")))]
+#[case::clarifai_nothing_given(CLARIFAI, None, None, (CLARIFAI_DEFAULT, Some("")))]
+#[case::clarifai_empty_falls_through(CLARIFAI, Some(""), Some(""), (CLARIFAI_DEFAULT, Some("")))]
+#[case::compactifai_explicit_wins(COMPACTIFAI, Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", Some("explicit-key")))]
+#[case::compactifai_nothing_given(COMPACTIFAI, None, None, (COMPACTIFAI_DEFAULT, Some("")))]
+#[case::compactifai_empty_falls_through(COMPACTIFAI, Some(""), Some(""), (COMPACTIFAI_DEFAULT, Some("")))]
+#[case::datarobot_nothing_given(DATAROBOT, None, None, (DATAROBOT_DEFAULT, Some("fake-api-key")))]
+#[case::datarobot_explicit_values(DATAROBOT, Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", Some("explicit-key")))]
+#[case::datarobot_empty_keeps_the_fake_key(DATAROBOT, Some(""), Some(""), (DATAROBOT_DEFAULT, Some("fake-api-key")))]
+#[case::deepseek_nothing_given(DEEPSEEK, None, None, ("https://api.deepseek.com/beta", None))]
+#[case::deepseek_empty_falls_through(DEEPSEEK, Some(""), Some(""), ("https://api.deepseek.com/beta", None))]
+#[case::deepseek_explicit_wins(DEEPSEEK, Some("https://explicit.example"), Some("explicit-key"), ("https://explicit.example", Some("explicit-key")))]
+#[case::aiml_nothing_given(aiml::CHAT_DEFAULTS, None, None, ("https://api.aimlapi.com/v1", None))]
+#[case::aiml_explicit_wins(aiml::CHAT_DEFAULTS, Some("https://explicit.example/v1"), Some("sk-explicit"), ("https://explicit.example/v1", Some("sk-explicit")))]
+#[case::featherless_nothing_given(featherless::CHAT_DEFAULTS, None, None, ("https://api.featherless.ai/v1", None))]
+#[case::featherless_empty_falls_through(featherless::CHAT_DEFAULTS, Some(""), Some(""), ("https://api.featherless.ai/v1", None))]
+#[case::featherless_explicit(featherless::CHAT_DEFAULTS, Some("https://explicit.example"), Some("sk-explicit"), ("https://explicit.example", Some("sk-explicit")))]
+#[case::aiml_empty(aiml::CHAT_DEFAULTS, Some(""), Some(""), ("https://api.aimlapi.com/v1", None))]
+fn resolve_reads_only_the_passed_values_and_the_defaults(
+    #[case] host: HostDefaults,
+    #[case] api_base: Option<&str>,
+    #[case] api_key: Option<&str>,
+    #[case] expected: (&str, Option<&str>),
 ) {
-    let (absent_base, absent_key) = resolve(None, None);
-    assert_eq!(absent_base, base);
-    assert_eq!(absent_key.expose_secret(), key);
-    let (empty_base, empty_key) = resolve(Some(""), Some(&SecretString::from("")));
-    assert_eq!(empty_base, base);
-    assert_eq!(empty_key.expose_secret(), key);
-    let (passed_base, passed_key) = resolve(
-        Some("https://explicit.example"),
-        Some(&SecretString::from("explicit-key")),
-    );
-    assert_eq!(passed_base, "https://explicit.example");
-    assert_eq!(passed_key.expose_secret(), "explicit-key");
+    let passed = api_key.map(|text| SecretString::from(text.to_owned()));
+    let (base, key) = defaults::resolve(api_base, passed.as_ref(), host);
+    assert_eq!(base, expected.0);
+    assert_eq!(key.as_ref().map(ExposeSecret::expose_secret), expected.1);
 }

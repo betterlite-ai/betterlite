@@ -124,27 +124,16 @@ fn standard_resolution(
     let model = deployment.model.clone();
     let api_base = explicit.map(str::to_owned);
     let api_key = deployment.api_key.clone();
-    // The router attempt already resolved the provider variables for this row.
-    let environment = BTreeMap::new();
+    // the router attempt already resolved the row through the live secrets, so the rerun reads no variable
+    let environment = BTreeMap::<String, String>::new();
     let outcome = if is_other_defaults(provider) {
-        resolve_other(
-            OtherRequest {
-                provider,
-                model,
-                api_base,
-                api_key,
-            },
-            &GlobalCredentials {
-                api_key: settings.common.api_key.clone(),
-                api_base: settings.common.api_base.clone(),
-                xai_key: None,
-                inception_key: None,
-                lemonade_key: None,
-            },
-            &environment,
-        )
-        .ok()
-        .map(|value| (value.api_base, value.api_key))
+        let request = OtherRequest {
+            provider,
+            model,
+            api_base,
+            api_key,
+        };
+        other_resolution(request, settings, &environment)
     } else {
         resolve_provider_defaults(
             ProviderDefaultsRequest {
@@ -162,6 +151,23 @@ fn standard_resolution(
     };
     let (base, key) = outcome.unwrap_or_default();
     (base, key.or_else(|| fallback_key(settings)))
+}
+
+fn other_resolution(
+    request: OtherRequest,
+    settings: &Settings,
+    environment: &BTreeMap<String, String>,
+) -> Option<Credentials> {
+    let globals = GlobalCredentials {
+        api_key: settings.common.api_key.clone(),
+        api_base: settings.common.api_base.clone(),
+        xai_key: None,
+        inception_key: None,
+        lemonade_key: None,
+    };
+    resolve_other(request, &globals, environment)
+        .ok()
+        .map(|value| (value.api_base, value.api_key))
 }
 
 fn fallback_key(settings: &Settings) -> Option<SecretString> {

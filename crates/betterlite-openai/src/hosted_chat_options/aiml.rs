@@ -1,12 +1,6 @@
-use super::resolved_identity;
-use secrecy::SecretString;
-#[must_use]
-pub fn chat_identity(
-    api_base: Option<&str>,
-    api_key: Option<&SecretString>,
-) -> (String, Option<SecretString>) {
-    let base = api_base
-        .filter(|value| !value.is_empty())
-        .unwrap_or("https://api.aimlapi.com/v1");
-    resolved_identity(base, api_key)
-}
+use crate::host_model_identity::defaults::HostDefaults;
+// AIML's chat arm has no default key, and the router attempt reads only AIML_API_KEY, never the image-side AIMLAPI_KEY
+pub const CHAT_DEFAULTS: HostDefaults = HostDefaults {
+    base: "https://api.aimlapi.com/v1",
+    key: None,
+};

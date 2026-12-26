@@ -13,11 +13,14 @@ use betterlite_models::provider_defaults_b::{
     resolve::resolve_provider_defaults as resolve_other,
 };
 use betterlite_openai::agent_and_diffusion_hosts::AgentHost;
-use betterlite_openai::deepseek_chat::identity as deepseek;
-use betterlite_openai::host_model_identity::defaults::{resolve_clarifai, resolve_datarobot};
+use betterlite_openai::deepseek_chat::identity::DEFAULTS as DEEPSEEK;
+use betterlite_openai::host_model_identity::defaults::{
+    CLARIFAI, DATAROBOT, HostDefaults, resolve,
+};
 use betterlite_openai::hosted_chat_options::{aiml, featherless};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 use url::Url;
 
 use super::Compatible;
@@ -28,7 +31,6 @@ use crate::prepared::PreparedRequest;
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
-use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
 // a deployment with no configured base holds this one, and the compatible hosts treat it as unset
@@ -128,44 +130,36 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
     }
     let registry = JSONProviderRegistry::load();
     if let Some(descriptor) = registry.providers.get(&provider) {
-        let url = base.unwrap_or(&descriptor.config.base_url);
-        return (Some(url.to_owned()), key.cloned());
+        // the attempt already read api_base_env and api_key_env, so only the descriptor's public base is left
+        let api_key = key.filter(|secret| !secret.expose_secret().is_empty());
+        let api_base = base.unwrap_or(&descriptor.config.base_url);
+        return (Some(api_base.to_owned()), api_key.cloned());
     }
-    native_identity(provider, base, key).map_or_else(
-        || default_identity(request, settings),
-        |(resolved_base, resolved_key)| (Some(resolved_base), resolved_key),
-    )
+    let Some(defaults) = native_defaults(provider) else {
+        return default_identity(request, settings);
+    };
+    let (resolved_base, resolved_key) = resolve(base, key, defaults);
+    (Some(resolved_base), resolved_key)
 }
 
-fn native_identity(
-    provider: ProviderId,
-    base: Option<&str>,
-    key: Option<&SecretString>,
-) -> Option<(String, Option<SecretString>)> {
-    let resolved = if provider == ProviderId::Deepseek {
-        deepseek::resolve(base, key)
-    } else if provider == ProviderId::Datarobot {
-        let (url, credential) = resolve_datarobot(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Clarifai {
-        let (url, credential) = resolve_clarifai(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Aiml {
-        aiml::chat_identity(base, key)
-    } else if provider == ProviderId::FeatherlessAi {
-        featherless::chat_identity(base, key)
-    } else {
-        return None;
-    };
-    Some(resolved)
+fn native_defaults(provider: ProviderId) -> Option<HostDefaults> {
+    [
+        (ProviderId::Deepseek, DEEPSEEK),
+        (ProviderId::Datarobot, DATAROBOT),
+        (ProviderId::Clarifai, CLARIFAI),
+        (ProviderId::Aiml, aiml::CHAT_DEFAULTS),
+        (ProviderId::FeatherlessAi, featherless::CHAT_DEFAULTS),
+    ]
+    .into_iter()
+    .find_map(|(id, defaults)| (id == provider).then_some(defaults))
 }
 
 fn default_identity(
     request: OtherRequest,
     settings: &Settings,
 ) -> (Option<String>, Option<SecretString>) {
-    // The router attempt already resolved the provider variables for this row.
-    let environment = BTreeMap::new();
+    // the router attempt already resolved the row through the live secrets, so the rerun reads no variable
+    let environment = BTreeMap::<String, String>::new();
     let resolved = if matches!(
         request.provider,
         ProviderId::Friendliai | ProviderId::Galadriel

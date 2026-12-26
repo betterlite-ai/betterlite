@@ -11,6 +11,7 @@ use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
@@ -50,14 +51,14 @@ pub enum AudioError {
     Ovhcloud(#[from] OvhCloudError),
     #[error(transparent)]
     Scaleway(#[from] ScalewayAudioError),
-    #[error("could not read transcription credential {name}")]
+    #[error("invalid transcription URL")]
+    Url(#[from] url::ParseError),
+    #[error("reading the {name} variable failed")]
     Secret {
         name: &'static str,
         #[source]
         source: SecretLookupError,
     },
-    #[error("invalid transcription URL")]
-    Url(#[from] url::ParseError),
 }
 
 pub async fn transcribe<Transport>(
@@ -69,17 +70,14 @@ pub async fn transcribe<Transport>(
 where
     Transport: TranscriptionTransport,
 {
-    let fallback = transcription_key(tag, deployment).await?;
-    let (url, auth, parts) = form(tag, deployment, call, fallback.as_ref())?;
+    let variable = variable_key(tag, deployment).await?;
+    let (url, auth, body) = form(tag, deployment, call, variable.as_ref())?;
     let request = OutboundRequest {
         method: Method::POST,
         url: Url::parse(&url)?,
         query: Vec::new(),
         headers: sensitive(&auth)?,
-        body: RequestBody::Multipart {
-            boundary: call.boundary.simple().to_string(),
-            parts,
-        },
+        body,
         deadline: deployment.timeout,
     };
 
@@ -87,7 +85,10 @@ where
         .send(request)
         .await
         .map_err(|source| OperationError::Http { source })?;
-    let answer = success(sent)?;
+    decode(tag, &success(sent)?)
+}
+
+fn decode(tag: Tag, answer: &UpstreamResponse) -> Result<(TranscriptionReply, Object), AudioError> {
     let flat = flatten_headers(&answer.headers);
     let provider_headers = set_provider_response_headers(&AdditionalHeaders::new(), &flat);
     let headers = flat.into_iter().collect();
@@ -108,7 +109,8 @@ where
     ))
 }
 
-async fn transcription_key(
+// the OVHCloud and Scaleway configs read their variable through get_secret_str only when the call passed no key, so an empty one asks nothing
+async fn variable_key(
     tag: Tag,
     deployment: &Deployment,
 ) -> Result<Option<SecretString>, AudioError> {
@@ -117,11 +119,14 @@ async fn transcription_key(
     } else if tag == Tag::Scaleway {
         "SCW_SECRET_KEY"
     } else {
-        return Err(AudioError::Unsupported);
-    };
-    let (None, Some(runtime)) = (&deployment.api_key, &deployment.regional) else {
         return Ok(None);
     };
+    let Some(runtime) = deployment.regional.as_deref() else {
+        return Ok(None);
+    };
+    if deployment.api_key.is_some() {
+        return Ok(None);
+    }
     runtime
         .secrets
         .secret_str(name)
@@ -133,19 +138,21 @@ fn form(
     tag: Tag,
     deployment: &Deployment,
     call: &AudioCall<'_>,
-    fallback: Option<&SecretString>,
-) -> Result<(String, Headers, Vec<MultipartPart>), AudioError> {
+    variable: Option<&SecretString>,
+) -> Result<(String, Headers, RequestBody), AudioError> {
     let key = deployment.api_key.as_ref();
     let base = explicit_base(deployment);
     let empty = Headers::new();
     let (url, auth, fields, file) = if tag == Tag::OVHCloud {
-        let auth = ovh::validate_environment(&empty, key, fallback);
+        let auth = ovh::validate_environment(&empty, key, variable);
         let body = ovh::transcription_request(&deployment.model, call.file, &call.params);
         (ovh::complete_url(base), auth, body.fields, body.file)
-    } else {
-        let auth = scaleway::validate_environment(&empty, key, fallback)?;
+    } else if tag == Tag::Scaleway {
+        let auth = scaleway::validate_environment(&empty, key, variable)?;
         let body = scaleway::transcription_request(&deployment.model, call.file, &call.params);
         (scaleway::complete_url(base), auth, body.fields, body.file)
+    } else {
+        return Err(AudioError::Unsupported);
     };
     let mut parts = Vec::new();
     for (name, value) in fields {
@@ -164,13 +171,24 @@ fn form(
             });
         }
     }
+    Ok((url, auth, multipart(call.boundary, parts, file)))
+}
+
+fn multipart(
+    boundary: Uuid,
+    mut parts: Vec<MultipartPart>,
+    file: ProcessedAudioFile,
+) -> RequestBody {
     parts.push(MultipartPart {
         name: String::from("file"),
         file_name: Some(file.filename),
         content_type: Some(file.content_type),
         data: file.file_content,
     });
-    Ok((url, auth, parts))
+    RequestBody::Multipart {
+        boundary: boundary.simple().to_string(),
+        parts,
+    }
 }
 
 #[must_use]
@@ -215,9 +233,9 @@ pub(super) fn exception(error: &AudioError) -> Box<ProxyException> {
         AudioError::Scaleway(source) => Some(source.status_code),
         AudioError::Ovhcloud(source) => source.status_code,
         AudioError::Operation(_)
-        | AudioError::Secret { .. }
         | AudioError::Url(_)
-        | AudioError::Unsupported => None,
+        | AudioError::Unsupported
+        | AudioError::Secret { .. } => None,
     };
 
     // Decode failures below 400 map to APIConnectionError, whose empty type renders as null.
