@@ -58,6 +58,7 @@ pub(super) async fn failed(request: Call<'_>, error: LlmApiFailure) -> Response 
         redactor: &request.server.executor.redactor,
         notices,
         timing: sections.detailed_timing,
+        logging: None,
     };
     let answer = handle_llm_api_exception(error, call, &request.server.shared.proxy_logging).await;
     match answer {

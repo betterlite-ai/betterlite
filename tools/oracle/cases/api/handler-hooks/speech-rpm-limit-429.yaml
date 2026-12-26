@@ -1,0 +1,31 @@
+name: handler-hooks-speech-rpm-limit-429
+config: |
+  model_list:
+    - model_name: tts-limited
+      litellm_params:
+        model: openai/tts-1
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+        default_api_key_rpm_limit: 0
+env: {}
+request:
+  method: POST
+  path: /v1/audio/speech
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: tts-limited
+    input: hello
+    voice: alloy
+upstream:
+  - status: 200
+    headers: {content-type: audio/mpeg}
+    body: "000102"
+compare:
+  headers: [content-type, rate_limit_type, retry-after]
+  headers_present: [reset_at, x-litellm-call-id]
+  upstream_headers: []
+  ignore:
+    - pointer: /detail
+      why: the speech handler re-raises the limiter's HTTPException, so its detail repeats the wall-clock reset time and every run prints a fresh value
