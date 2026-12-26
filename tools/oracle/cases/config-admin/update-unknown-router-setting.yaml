@@ -1,0 +1,20 @@
+# The router_settings names are checked against the runtime updatable set and Router's own arguments before the
+# database check, so an unknown name is a 400 that lists it even with no database connected.
+name: config-admin-update-unknown-router-setting
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /config/update
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {"router_settings": {"not_a_setting": 1}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

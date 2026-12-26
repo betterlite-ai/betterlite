@@ -1,0 +1,35 @@
+# PATCH /update/user_banner replaces the whole banner despite its verb: a body with only a message saves enabled false
+# and severity info from the update model's defaults, and an empty body saves every default.
+name: user-banner-partial-body-replaces-with-defaults
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}]
+    keys: [{token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: PATCH
+      path: /update/user_banner
+      headers: &admin {authorization: Bearer sk-banner-admin, content-type: application/json}
+      body: {enabled: true, message: "Planned upgrade at 22:00 UTC.", severity: error}
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /banner/revision, why: each gateway stamps its own random uuid hex on every save}]
+  - request: {method: PATCH, path: /update/user_banner, headers: *admin, body: {message: "Only the text changes."}}
+    compare: *saved
+  - request: &read {method: GET, path: /get/user_banner, headers: *admin, body: null}
+    compare: &read_back
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /revision, why: the stored revision is the random value the last save stamped}]
+  - request: {method: PATCH, path: /update/user_banner, headers: *admin, body: {}}
+    compare: *saved
+  - request: *read
+    compare: *read_back

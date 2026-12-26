@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::types::{Config, LiteLlmParams};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -17,10 +19,10 @@ use serde_json::value::RawValue;
 use super::decode;
 
 // The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router's cost map and the live cost map
-pub(super) struct MetadataState {
+pub(crate) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
     // litellm.model_cost: the installed router's registered map, or the live cost map with no router
-    pub(super) cost_map: Arc<ModelCostMap>,
+    pub(crate) cost_map: Arc<ModelCostMap>,
     // the router's read caches, loaded before its map so a record cached there was built over this map or a newer one
     pub(super) live: Option<Arc<LiveCostSnapshot>>,
     pub(super) environment: BTreeMap<String, String>,
@@ -34,7 +36,7 @@ pub(super) struct MetadataState {
 impl MetadataState {
     // the request's one load of the store, so a swapped map reaches the next request without parsing the asset
     #[must_use]
-    pub(super) fn build(
+    pub(crate) fn build(
         config: &Config,
         snapshot: &CatalogSnapshot,
         router: Option<&ProxyRouter>,
@@ -62,7 +64,7 @@ impl MetadataState {
     }
 
     #[must_use]
-    pub(super) fn resolution(&self) -> ResolutionContext<'_> {
+    pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
             known_model_names: &self.known_model_names,
@@ -71,6 +73,21 @@ impl MetadataState {
             registry: self.registry.clone(),
             policies: self.policies.clone(),
             globals: self.globals.clone(),
+        }
+    }
+
+    // the cost map, generalizations and resolver get_model_info reads, with the Bedrock name normalizers
+    #[must_use]
+    pub(crate) fn environment<'state>(
+        &'state self,
+        resolution: &'state ResolutionContext<'state>,
+    ) -> MetadataEnvironment<'state> {
+        MetadataEnvironment {
+            model_cost: &self.cost_map.entries,
+            vertex: &self.cost_map.vertex,
+            generalizations: &self.catalog.generalizations,
+            resolution,
+            normalizers: name_normalizers(),
         }
     }
 
