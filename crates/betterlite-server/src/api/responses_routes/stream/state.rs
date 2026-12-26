@@ -17,6 +17,8 @@ use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
 use tokio_util::task::TaskTracker;
 
+use crate::api::responses_routes::cached::CACHED_PROVIDER;
+
 // The create stream's own accumulation state: it feeds the terminal estimate and the terminal success log.
 pub(super) fn stream_state(setup: &StreamSetup, tracker: TaskTracker) -> ResponsesStreamBaseState {
     let base = StreamBase::default();
@@ -57,6 +59,8 @@ pub(super) fn stream_state(setup: &StreamSetup, tracker: TaskTracker) -> Respons
     });
     // the server's tracker, so shutdown drains the logging tasks the stream spawns
     state.pending_tasks = tracker;
+    state.completed_response_cache_hit =
+        (setup.custom_llm_provider == CACHED_PROVIDER).then_some(true);
     state
 }
 

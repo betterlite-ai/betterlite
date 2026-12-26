@@ -21,6 +21,7 @@ use betterlite_core::api::responses_id_security::{
 };
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::source::SourceFailure;
+use betterlite_core::api::responses_stream_events::ResponsesStreamBaseState;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
@@ -32,6 +33,7 @@ use betterlite_openai::response_events::event_decode::{
 use betterlite_openai::volcengine_responses::error::VolcengineResponsesError;
 use betterlite_openai::volcengine_responses::stream::decode_stream_event;
 use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
+use betterlite_redact::secret::Redactor;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -127,10 +129,6 @@ fn events(
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup, server.shared.http.tracker.clone());
-        let failure = |message| StreamFailure {
-            message, error_type: FailureType::Missing, param: FailureParam::Null,
-            status_code: Some(500), code: None, body: None, kind: FailureKind::Other,
-        };
         let cipher = stored_cipher(server.config.general_settings.cipher.clone());
         let policy = ResponsesIdSecurity { settings: &server.config.sections.responses_id_security, cipher: &cipher, limits: ApiLimits::default() };
         let mut rewritten = BTreeMap::new();
@@ -143,24 +141,44 @@ fn events(
                 Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
-            match event(&bytes, &setup.custom_llm_provider, &policy, context.as_ref(), &mut rewritten) {
-                Ok(mut body) => {
-                    let event_terminal = restates_terminal_event(body.get("type"));
-                    terminal |= event_terminal;
-                    if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
-                        broken = Some(error.to_string());
-                        break;
-                    }
-                    if let Some(completed) = cost.stamp(&mut body, &mut state).await { log_terminal(&log, &mut state, completed, &server.executor.redactor).await; }
-                    yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
-                }
+            let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
+                Ok(decoded) => decoded,
                 Err(error) => { broken = Some(error.to_string()); break; }
+            };
+            terminal |= event_terminal;
+            // The cache needs the provider's ID, before this caller's response ID policy runs.
+            let completed = cost.stamp(&mut fields, &mut state).await;
+            let body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
+                Ok(body) => body,
+                Err(error) => { broken = Some(error.to_string()); break; }
+            };
+            if let Some(event) = completed {
+                log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
             }
+            yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
         }
         if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
         // _handle_failure runs on any error the iterator raises, after the terminal event too
-        if let Some(message) = broken { log_failure(&log, &mut state, &message, &server.executor.redactor).await; yield Err(failure(message)); }
+        if let Some(message) = broken { yield Err(logged_failure(&log, &mut state, message, &server.executor.redactor).await); }
     }.boxed()
+}
+
+async fn logged_failure(
+    log: &RequestLog,
+    state: &mut ResponsesStreamBaseState,
+    message: String,
+    redactor: &Redactor,
+) -> StreamFailure {
+    log_failure(log, state, &message, redactor).await;
+    StreamFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -177,9 +195,8 @@ enum EventError {
     Volcengine(#[from] VolcengineResponsesError),
 }
 
-fn event<N, D>(
-    bytes: &[u8],
-    provider: &str,
+fn protect<N, D>(
+    mut body: IndexMap<String, Json>,
     policy: &ResponsesIdSecurity<'_, N, D>,
     context: Option<&AuthContext>,
     rewritten: &mut BTreeMap<String, String>,
@@ -188,7 +205,6 @@ where
     N: NonceSource,
     D: SecretDiagnostics,
 {
-    let mut body = provider_event(bytes, provider)?;
     if let Some(auth) = context {
         let kind = match body.shift_remove("type") {
             Some(Json::Text(name)) => name,
@@ -229,7 +245,10 @@ pub(super) async fn synthetic(
 }
 
 // Volcengine's config decodes its own events and fills the fields one omits, so its record is what LiteLLM sends
-fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>, EventError> {
+fn provider_event(
+    bytes: &[u8],
+    provider: &str,
+) -> Result<(IndexMap<String, Json>, bool), EventError> {
     let volcengine = provider == "volcengine";
     let decoded = if volcengine {
         decode_stream_event(bytes)?
@@ -238,7 +257,7 @@ fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>
     };
     let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
     // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
-    let body = match decoded {
+    let mut body = match decoded {
         DecodedStreamResponse::Known { record, .. } if error_event || volcengine => {
             transcode(&record)?
         }
@@ -248,5 +267,7 @@ fn provider_event(bytes: &[u8], provider: &str) -> Result<IndexMap<String, Json>
         DecodedStreamResponse::Generic(record) => transcode(&record)?,
         DecodedStreamResponse::Lax { fields, .. } => fields,
     };
-    Ok(body)
+    let terminal = restates_terminal_event(body.get("type"));
+    restate_stream_event(provider, terminal, &mut body)?;
+    Ok((body, terminal))
 }

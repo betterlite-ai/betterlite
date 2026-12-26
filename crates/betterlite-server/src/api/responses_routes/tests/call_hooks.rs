@@ -1,19 +1,27 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::RESPONSE;
 use crate::app::inference::success_logging::tests::guarded::guard_post_call;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::inference::success_logging::tests::scripted::ScriptedHooks;
+use crate::cache_settings_update::manager::CacheParams;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
@@ -23,6 +31,54 @@ const MODEL: &str = "openai/gpt-4o";
 const ASKED: &str = r#"{"model":"routed","input":"hello"}"#;
 const ASKED_STREAM: &str = r#"{"model":"routed","input":"hello","stream":true}"#;
 const DURING_DELAY_MILLIS: u64 = 300;
+
+#[derive(Default)]
+struct HitCount(AtomicUsize);
+
+#[async_trait]
+impl CallbackLogger for HitCount {
+    fn callback_name(&self) -> &'static str {
+        "response_hits"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        if event.payload.cache_hit == Some(true) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+#[rstest]
+#[case::full(false, "output_text")]
+#[case::stream(true, "response.completed")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_log_one_hit(#[case] stream: bool, #[case] expected: &str) {
+    let upstream = provider(false);
+    let (app, state, _hooks) = hooked_app(MODEL, upstream.address, "").await;
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    let opened = state.shared.cache_reinit.init_cache_usage(&params).unwrap();
+    assert!(opened.is_none());
+    let seen = Arc::new(HitCount::default());
+    record_successes(&state, &seen);
+    let request = |streaming: bool| {
+        let body = format!(
+            r#"{{"model":"routed","input":"hello","stream":{streaming},"cache_key":"same","caching":true}}"#
+        );
+        posted("/v1/responses", &body)
+    };
+    let first = exchanged(app.clone(), request(false), upstream).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    state.shared.cache_writes.wait_idle().await;
+    let second = app.oneshot(request(stream)).await.unwrap();
+    assert_eq!(second.headers()["x-litellm-cache-key"], "same");
+    let bytes = to_bytes(second.into_body(), 0x0001_0000).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(body.contains(expected), "{body}");
+    assert!(!body.contains("_hidden_params"), "{body}");
+    drain_tasks(&state).await;
+    assert_eq!(seen.0.load(Ordering::SeqCst), 1);
+}
 
 // one canned provider answer: the Responses body, or a stream that ends on its completed event
 fn provider(streaming: bool) -> Serving {

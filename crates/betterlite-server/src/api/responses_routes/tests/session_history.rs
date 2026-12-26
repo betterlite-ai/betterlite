@@ -28,6 +28,7 @@ use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
@@ -37,7 +38,9 @@ use crate::state::ServerState;
 
 const CHAT_ANSWER: &str = r#"{"id":"chat_next","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"6"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}"#;
 
-const STORED_ANSWER: &str = r#"{"id":"chat_turn","object":"chat.completion","created":1741476541,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"4"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}"#;
+const STORED_ANSWER: &str = r#"{"id":"chat_turn","object":"chat.completion","created":1741476541,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"4","refusal":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}"#;
+
+const STORED_TOOL: &str = r#"{"id":"chat_tool","object":"chat.completion","created":1741476541,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_weather","type":"function","index":0,"provider_specific_fields":null,"function":{"name":"weather","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
 
 const COLD_KEY: &str = "2026-06-01/time-10-00-01-000000_resp_cold_1.json";
 
@@ -48,8 +51,8 @@ struct Environment {
 }
 
 #[derive(Deserialize)]
-struct SentChat {
-    messages: Vec<SentMessage>,
+struct SentChat<Message> {
+    messages: Vec<Message>,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +121,13 @@ fn chat_upstream() -> Serving {
 }
 
 // the pinned schema with one stored aresponses turn, behind a server whose prisma_client is that database
-async fn stored_turn(settings: &str, request_id: &str, request: &str, metadata: &str) -> Seeded {
+async fn stored_turn(
+    settings: &str,
+    request_id: &str,
+    request: &str,
+    metadata: &str,
+    answer: &str,
+) -> Seeded {
     let upstream = chat_upstream();
     let url = Environment::parse_from(["responses-session-history"])
         .url
@@ -133,7 +142,7 @@ async fn stored_turn(settings: &str, request_id: &str, request: &str, metadata: 
         .build()
         .unwrap();
     let row = format!(
-        r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, "startTime", "endTime", session_id, proxy_server_request, metadata, response) VALUES ('{request_id}', 'aresponses', '2026-06-01 10:00:00', '2026-06-01 10:00:01', 'sess-{request_id}', '{request}', '{metadata}', '{STORED_ANSWER}');"#
+        r#"INSERT INTO "LiteLLM_SpendLogs" (request_id, call_type, "startTime", "endTime", session_id, proxy_server_request, metadata, response) VALUES ('{request_id}', 'aresponses', '2026-06-01 10:00:00', '2026-06-01 10:00:01', 'sess-{request_id}', '{request}', '{metadata}', '{answer}');"#
     );
     pool.get().await.unwrap().batch_execute(&row).await.unwrap();
     let loaded = config(&upstream, settings);
@@ -167,12 +176,18 @@ async fn create(state: Arc<ServerState>, body: &'static str) -> Response {
 }
 
 // the create answered and the provider got one chat request, whose messages come back once the database is gone
-async fn sent_messages(seeded: Seeded, response: Response) -> Vec<SentMessage> {
-    assert_eq!(response.status(), StatusCode::OK);
+async fn sent_messages<Message>(seeded: Seeded, response: Response) -> Vec<Message>
+where
+    Message: DeserializeOwned,
+{
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body:?}");
     let captured = seeded.upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(!captured.body.contains("__object__"), "{}", captured.body);
     seeded.fixture.close_async().await.unwrap();
-    let sent: SentChat = serde_json::from_str(&captured.body).unwrap();
+    let sent: SentChat<Message> = serde_json::from_str(&captured.body).unwrap();
     sent.messages
 }
 
@@ -191,6 +206,7 @@ async fn session_history_replays_the_stored_turn() {
         "resp_turn_1",
         r#"{"model":"gpt-4o","input":"What is 2+2?"}"#,
         "{}",
+        STORED_ANSWER,
     )
     .await;
     let response = create(
@@ -198,24 +214,33 @@ async fn session_history_replays_the_stored_turn() {
         r#"{"model":"gpt-4o","input":"And 3+3?","previous_response_id":"resp_turn_1","use_chat_completions_api":true}"#,
     )
     .await;
-    let messages = sent_messages(seeded, response).await;
-    let roles: Vec<&str> = messages
-        .iter()
-        .map(|message| message.role.as_str())
-        .collect();
-    assert_eq!(roles, ["user", "assistant", "user"]);
-    let contents: Vec<Option<Json>> = messages
-        .into_iter()
-        .map(|message| message.content)
-        .collect();
-    assert_eq!(
-        contents,
-        [
-            Some(Json::Text(String::from("What is 2+2?"))),
-            Some(Json::Text(String::from("4"))),
-            Some(Json::Text(String::from("And 3+3?"))),
-        ]
-    );
+    let messages: Vec<Json> = sent_messages(seeded, response).await;
+    let expected: Vec<Json> = serde_json::from_str(
+        r#"[{"role":"user","content":"What is 2+2?"},{"role":"assistant","content":"4"},{"role":"user","content":"And 3+3?"}]"#,
+    ).unwrap();
+    assert_eq!(messages, expected);
+}
+
+#[tokio::test]
+async fn replay_omits_null_tool_fields() {
+    let seeded = stored_turn(
+        "",
+        "resp_weather",
+        r#"{"model":"gpt-4o","input":"Weather?"}"#,
+        "{}",
+        STORED_TOOL,
+    )
+    .await;
+    let response = create(
+        Arc::clone(&seeded.state),
+        r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_weather","output":"sunny"}],"previous_response_id":"resp_weather","use_chat_completions_api":true}"#,
+    )
+    .await;
+    let messages: Vec<Json> = sent_messages(seeded, response).await;
+    let expected: Json = serde_json::from_str(
+        r#"{"role":"assistant","tool_calls":[{"id":"call_weather","type":"function","index":0,"function":{"name":"weather","arguments":"{}"}}]}"#,
+    ).unwrap();
+    assert_eq!(messages[1], expected);
 }
 
 #[tokio::test]
@@ -225,6 +250,7 @@ async fn session_history_reads_a_truncated_turn_from_cold_storage() {
         "resp_cold_1",
         r#"{"model":"gpt-4o","input":"What is (litellm_truncated)"}"#,
         &format!(r#"{{"cold_storage_object_key":"{COLD_KEY}"}}"#),
+        STORED_ANSWER,
     )
     .await;
     let identity = CallbackIdentity {
@@ -248,8 +274,10 @@ async fn session_history_reads_a_truncated_turn_from_cold_storage() {
         r#"{"model":"gpt-4o","input":"And 3+3?","previous_response_id":"resp_cold_1","use_chat_completions_api":true}"#,
     )
     .await;
-    let messages = sent_messages(seeded, response).await;
+    let messages: Vec<SentMessage> = sent_messages(seeded, response).await;
     assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].content, Some(Json::Text(String::from("4"))));
     assert_eq!(
         messages[0].content,
         Some(Json::Text(String::from("What is 2+2?")))
@@ -287,6 +315,7 @@ async fn tool_turn_exchange(seed_master: bool) -> bool {
         "resp_tool_1",
         r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"sunny"}]}"#,
         "{}",
+        STORED_ANSWER,
     )
     .await;
     let view = if seed_master {
