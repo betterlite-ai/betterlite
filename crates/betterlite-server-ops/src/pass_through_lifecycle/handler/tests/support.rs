@@ -113,16 +113,10 @@ pub(super) fn settings() -> HandlerSettings {
 }
 
 pub(super) fn settings_with_ping(seconds: f64) -> HandlerSettings {
-    HandlerSettings {
-        keepalive: assistant_keepalive::Settings {
-            sse_keepalive_ping_interval_seconds: Some(assistant_keepalive::PingSetting::Seconds(
-                seconds,
-            )),
-            deployments: Vec::new(),
-        },
-        error_body_call_id: error_body_call_id::Settings::default(),
-        logging_privacy: logging_privacy::Settings::default(),
-    }
+    let mut configured = settings();
+    configured.keepalive.sse_keepalive_ping_interval_seconds =
+        Some(assistant_keepalive::PingSetting::Seconds(seconds));
+    configured
 }
 
 pub(super) fn settings_with_error_call_id() -> HandlerSettings {
