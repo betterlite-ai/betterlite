@@ -18,7 +18,6 @@ use crate::db_config_overlay::state::RuntimeEffect;
 
 #[tokio::test]
 async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
-    let (logs, _guard) = capture_logs();
     let fixture = fixture(&general_settings("{}"));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(
@@ -29,6 +28,9 @@ async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
             "attachments",
             "vector_stores",
             "vector_store_indexes",
+            "mcp_flows",
+            "mcp_issuers",
+            "mcp_rows",
             "agents",
             "pass_through",
             "prompts",
@@ -47,10 +49,6 @@ async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
     assert_eq!(
         fixture.store.param_names(),
         vec![String::from("litellm_settings")]
-    );
-    assert!(
-        logs.contents()
-            .contains("MCP module not available, skipping MCP server initialization")
     );
 }
 
@@ -230,34 +228,74 @@ async fn a_failing_litellm_settings_read_is_logged_and_keeps_the_stored_settings
 }
 
 #[tokio::test]
-async fn unbuilt_mcp_init_logs_the_missing_module_when_the_gate_is_open() {
+async fn mcp_db_init_backfills_before_reading_rows() {
+    let fixture = fixture(&general_settings(r#"{"supported_db_objects": ["mcp"]}"#));
+    fixture.sync.init_mcp_servers_from_db().await;
+    assert_eq!(fixture.calls(), ["mcp_flows", "mcp_issuers", "mcp_rows"]);
+}
+
+#[tokio::test]
+async fn mcp_db_failures_are_independent() {
     let (logs, _guard) = capture_logs();
     let fixture = fixture(&general_settings("{}"));
+    fixture.store.fail("mcp_flows");
+    fixture.store.fail("mcp_issuers");
+    fixture.store.fail("mcp_rows");
     fixture.sync.init_mcp_servers_from_db().await;
-    assert!(
-        logs.contents()
-            .contains("MCP module not available, skipping MCP server initialization")
+    assert_eq!(fixture.calls(), ["mcp_flows", "mcp_issuers", "mcp_rows"]);
+    let text = logs.contents();
+    assert!(text.contains("litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db backfill - mcp_flows failed"));
+    assert!(text.contains("litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db issuer stamp backfill - mcp_issuers failed"));
+    assert!(text.contains(
+        "litellm.proxy.proxy_server.py::ProxyConfig:_init_mcp_servers_in_db - mcp_rows failed"
+    ));
+}
+
+#[tokio::test]
+async fn mcp_db_periodic_retries_only_the_read() {
+    let (logs, _guard) = capture_logs();
+    let fixture = fixture(&general_settings("{}"));
+    fixture.store.fail("mcp_rows");
+    fixture.sync.reload_mcp_servers_from_db().await;
+    assert_eq!(fixture.calls(), ["mcp_rows"]);
+    assert!(logs.contents().contains(
+        "litellm.proxy.proxy_server.py::ProxyConfig:reload_mcp_servers_from_db - mcp_rows failed"
+    ));
+}
+
+#[tokio::test]
+async fn mcp_db_closed_gate_skips_both_jobs() {
+    let fixture = fixture(&general_settings(r#"{"supported_db_objects": ["agents"]}"#));
+    fixture.sync.init_mcp_servers_from_db().await;
+    fixture.sync.reload_mcp_servers_from_db().await;
+    assert!(fixture.calls().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_db_gate_is_independent_of_search_tools() {
+    let fixture = fixture(&general_settings(
+        r#"{"supported_db_objects": ["search_tools"]}"#,
+    ));
+    fixture.sync.init_mcp_servers_from_db().await;
+    fixture.sync.reload_mcp_servers_from_db().await;
+    fixture.sync.reload_search_tools_from_db().await;
+    assert_eq!(fixture.calls(), ["search_tools"]);
+}
+
+#[tokio::test]
+async fn mcp_db_sync_uses_its_database_argument() {
+    let fixture =
+        fixture_without_database(&general_settings(r#"{"supported_db_objects": ["mcp"]}"#));
+    let (logs, _guard) = capture_logs();
+    fixture.sync.init_mcp_servers_from_db().await;
+    fixture.sync.reload_mcp_servers_from_db().await;
+    assert!(fixture.calls().is_empty());
+    assert_eq!(logs.contents(), "");
+    fixture.sync.sync_non_llm_objects(&fixture.store).await;
+    assert_eq!(
+        fixture.calls(),
+        ["mcp_flows", "mcp_issuers", "mcp_rows", "config_param"]
     );
-}
-
-#[tokio::test]
-async fn unbuilt_mcp_init_stays_silent_when_the_gate_is_closed() {
-    let (logs, _guard) = capture_logs();
-    let fixture = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
-    fixture.sync.init_mcp_servers_from_db().await;
-    assert_eq!(logs.contents(), "");
-}
-
-#[tokio::test]
-async fn unbuilt_mcp_reload_loads_nothing_in_either_gate_state() {
-    let (logs, _guard) = capture_logs();
-    let open = fixture(&general_settings("{}"));
-    open.sync.reload_mcp_servers_from_db().await;
-    let closed = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
-    closed.sync.reload_mcp_servers_from_db().await;
-    assert_eq!(logs.contents(), "");
-    assert!(open.calls().is_empty());
-    assert!(closed.calls().is_empty());
 }
 
 #[tokio::test]
@@ -309,8 +347,8 @@ async fn reload_search_tools_skips_when_the_gate_is_closed() {
 
 #[tokio::test]
 async fn reload_search_tools_without_a_database_reads_nothing() {
-    let (logs, _guard) = capture_logs();
     let fixture = fixture_without_database(&general_settings("{}"));
+    let (logs, _guard) = capture_logs();
     fixture.sync.reload_search_tools_from_db().await;
     assert!(fixture.router_names().is_empty());
     assert_eq!(logs.contents(), "");

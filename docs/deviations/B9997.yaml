@@ -1,0 +1,12 @@
+task: B9997
+deviations:
+  - what: Production database loaders always have MCP support and do not probe for a Python module.
+    why: MCP is compiled into betterlite, as B6594 decided. The supported_db_objects gate still controls both jobs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8915-L8920
+  - what: Without a database the two job entry points return without attempting a reload.
+    why: The scheduler requires a database. Direct calls without one leave config servers in place and avoid logging an expected missing database as a reload error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6764
+  - what: An issuer backfill only clears rows whose last writer is still MCP discovery.
+    why: A concurrent administrator edit between the candidate read and the update must not lose a newly pinned issuer. The failed update takes the backfill's per-row warning path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_issuer_stamp_backfill.py#L122
+kept_bugs: []
