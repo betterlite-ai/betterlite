@@ -20,8 +20,8 @@ use betterlite_openai::host_model_identity::{
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use self::reply::ReplyCall;
 
@@ -49,12 +49,39 @@ enum Call {
     Reply(ReplyCall),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum IdentityHost {
     Clarifai,
     Compactifai,
     Datarobot,
+}
+
+#[derive(Serialize)]
+struct IdentityAnswer<'call> {
+    host: &'call IdentityHost,
+    api_base: String,
+    api_key: &'call str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supported: Option<&'static [&'static str]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<ClarifaiModel<'call>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    complete_url: Option<&'call str>,
+}
+
+#[derive(Serialize)]
+struct ClarifaiModel<'call> {
+    model: Option<&'call str>,
+    ok: bool,
+    #[serde(flatten)]
+    resolved: Option<ResolvedModel>,
+}
+
+#[derive(Serialize)]
+struct ResolvedModel {
+    base_model: Option<String>,
+    request_model: Option<String>,
 }
 
 pub(crate) struct Op;
@@ -106,29 +133,22 @@ fn identity(
         .filter(|value| !value.is_empty())
         .map(SecretString::from);
     let (resolved, key) = staged_identity(host, base, explicit, env)?;
-    Ok(match host {
-        IdentityHost::Clarifai => {
-            json!({
-                "host": "clarifai",
-                "api_base": resolved,
-                "api_key": key.expose_secret(),
-                "supported": SUPPORTED_OPENAI_PARAMS,
-                "models": models.iter().map(|model| clarifai_model(model.as_deref())).collect::<Vec<Value>>(),
-            })
-        }
-        IdentityHost::Compactifai => {
-            json!({"host": "compactifai", "api_base": resolved, "api_key": key.expose_secret()})
-        }
-        IdentityHost::Datarobot => {
-            json!({
-                "host": "datarobot",
-                "api_base": resolved,
-                "api_key": key.expose_secret(),
-                // DataRobotConfig.get_complete_url is str(api_base), including the text form of None
-                "complete_url": api_base.unwrap_or("None"),
-            })
-        }
-    })
+    let clarifai = matches!(host, IdentityHost::Clarifai);
+    let answer = IdentityAnswer {
+        host,
+        api_base: resolved,
+        api_key: key.expose_secret(),
+        supported: clarifai.then_some(SUPPORTED_OPENAI_PARAMS),
+        models: clarifai.then(|| {
+            models
+                .iter()
+                .map(|model| clarifai_model(model.as_deref()))
+                .collect()
+        }),
+        // DataRobotConfig.get_complete_url uses the original base, including the text form of None.
+        complete_url: matches!(host, IdentityHost::Datarobot).then_some(api_base.unwrap_or("None")),
+    };
+    Ok(serde_json::to_value(answer)?)
 }
 
 fn staged_identity(
@@ -179,14 +199,17 @@ fn staged_identity(
     })
 }
 
-fn clarifai_model(model: Option<&str>) -> Value {
-    match (clarifai_base_model(model), clarifai_request_model(model)) {
-        (Ok(base), Ok(request_model)) => json!({
-            "model": model,
-            "ok": true,
-            "base_model": base,
-            "request_model": request_model,
+fn clarifai_model(model: Option<&str>) -> ClarifaiModel<'_> {
+    let resolved = match (clarifai_base_model(model), clarifai_request_model(model)) {
+        (Ok(base_model), Ok(request_model)) => Some(ResolvedModel {
+            base_model,
+            request_model,
         }),
-        _ => json!({"model": model, "ok": false}),
+        _ => None,
+    };
+    ClarifaiModel {
+        model,
+        ok: resolved.is_some(),
+        resolved,
     }
 }
