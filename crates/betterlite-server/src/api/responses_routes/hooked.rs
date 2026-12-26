@@ -6,7 +6,6 @@ use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteEr
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_error::envelope::WireField;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
@@ -17,6 +16,7 @@ use super::answer::{CalledRequest, RequestLog};
 use super::blocked::hook_answer;
 use super::cached::{self, Lookup, StreamCache};
 use super::dispatch::Dispatched;
+use super::failed::{CreateExit, FailedCreate};
 use super::handler::{Planned, placed, projected};
 use super::provider::Provider;
 use crate::api::responses_read_routes::error::{failure_response, internal};
@@ -25,6 +25,15 @@ use crate::app::inference::response_cache::step::ResponseCacheStep;
 use crate::app::inference::sdk_hooks::responses::CALL_TYPE;
 use crate::pre_call::step_port::PreCallOutput;
 use crate::routes::chat::call_hooks::{CallFailure, Hooked, RouteHooks};
+
+// the request's state is back in the route's hands with the hooks, the data and the id the success or failure exits read
+struct Ended {
+    log: Option<RequestLog>,
+    hooks: RouteHooks,
+    data: Object,
+    call_id: String,
+    stream_cache: StreamCache,
+}
 
 // _process_llm_request around one create: the deferral flag, during_call_hook beside the call, then the success status
 pub(super) async fn call(
@@ -37,6 +46,7 @@ pub(super) async fn call(
         provider,
         exit,
         hooks,
+        failure,
     } = planned;
     let (create, request, hooked_data) =
         deployment_hooked(&provider, &prepared.data, projected_call).await?;
@@ -60,15 +70,36 @@ pub(super) async fn call(
         answer.map(|created| (created, Utc::now().fixed_offset()))
     };
     let result = hooks.during(&mut prepared.data, &call_id, stamped).await;
-    // the request's state is back in the route's hands, shared with the exit that logs its success
-    let log = dispatched.logged(exit);
-    let (created, answered_at) = match result {
-        Ok(answered) => answered,
-        Err(CallFailure::Hook(error)) => return Err(Box::new(hook_answer(error, streaming))),
-        Err(CallFailure::Call(error)) => return Err(Box::new(dispatch_failure(error, &call_id))),
+    let ended = Ended {
+        log: dispatched.logged(exit, Arc::clone(&failure.exit)),
+        hooks,
+        data: prepared.data,
+        call_id,
+        stream_cache,
     };
-    let called = served(log, hooks, prepared.data, answered_at, stream_cache)?;
-    Ok((created, called))
+    Box::pin(settle(result, ended, &failure, streaming)).await
+}
+
+// a served call goes on to its answer; a failed one answers here, as the create handler's except branches do
+async fn settle(
+    result: Result<(ResponsesResult, DateTime<FixedOffset>), CallFailure<DispatchError>>,
+    ended: Ended,
+    failure: &CreateExit,
+    streaming: bool,
+) -> Result<(ResponsesResult, CalledRequest), Box<Response>> {
+    match result {
+        Ok((created, answered_at)) => Ok((created, served(ended, answered_at)?)),
+        Err(CallFailure::Hook(error)) => Err(Box::new(hook_answer(error, streaming))),
+        Err(CallFailure::Call(error)) => {
+            let failed = FailedCreate {
+                logging: ended.log.as_ref().map(|kept| &kept.state),
+                key: &ended.hooks.key,
+                data: &ended.data,
+                call_id: &ended.call_id,
+            };
+            Err(Box::new(Box::pin(failure.call_failed(error, failed)).await))
+        }
+    }
 }
 
 // litellm.aresponses' wrapper before the lookup and the send: the hooks see the request with the deployment merged, the call sends what they leave, and the lookup keys on it once they ran
@@ -106,53 +137,24 @@ async fn deployment_hooked(
 
 // a served call hands the answer its success log with a stream miss's cache write, the hooks over the request data, and a cache hit's key
 fn served(
-    kept_log: Option<RequestLog>,
-    hooks: RouteHooks,
-    data: Object,
+    ended: Ended,
     answered_at: DateTime<FixedOffset>,
-    stream_cache: StreamCache,
 ) -> Result<CalledRequest, Box<Response>> {
-    let Some(mut log) = kept_log else {
+    let Some(mut log) = ended.log else {
         let kept = internal("the Responses call kept its logging state");
         return Err(Box::new(kept));
     };
     let hooked = Hooked {
-        hooks,
-        data,
+        hooks: ended.hooks,
+        data: ended.data,
         logging: Arc::clone(&log.state),
         answered_at,
     };
-    log.cache = stream_cache.write;
+    log.cache = ended.stream_cache.write;
     Ok(CalledRequest {
         log,
         hooked,
         headers: HeaderMap::new(),
-        cache_key: stream_cache.key,
+        cache_key: ended.stream_cache.key,
     })
-}
-
-fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {
-    let failure = if let DispatchError::Rejected {
-        status,
-        error_type,
-        param,
-        code,
-        message,
-    } = error
-    {
-        ProviderFailure {
-            status,
-            message,
-            error_type: if error_type.is_empty() {
-                ProviderFailure::status(status, String::new()).error_type
-            } else {
-                WireField::Text(error_type)
-            },
-            param: param.map_or(WireField::Null, WireField::Text),
-            code: WireField::Text(code),
-        }
-    } else {
-        ProviderFailure::status(500, error.to_string())
-    };
-    failure_response(&failure, Some(call_id))
 }
