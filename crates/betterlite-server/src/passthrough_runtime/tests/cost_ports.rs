@@ -13,6 +13,7 @@ use betterlite_core::cost::call_price::policy::{
     ProviderPricePolicy, TokenPriceRequest, VertexRoute,
 };
 use betterlite_core::cost::prepare::TypedResponse;
+use betterlite_core::cost::recording::success::success_response;
 use betterlite_core::cost::recording::{RecordInput, RecordResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::openai_pricing::{
@@ -22,6 +23,7 @@ use betterlite_core::openai_pricing::{
 use betterlite_core::routes::CallType;
 use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::fields::usage::Usage;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
@@ -348,17 +350,22 @@ fn the_stream_fallback_prices_a_frame_by_its_model_name(
     );
 }
 
-// B1717's recorder over the same service prices a frame's chat record under the logged model.
-#[test]
-fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
-    let costs = costs();
-    let recorder = ServiceRecorder {
-        service: Arc::clone(&costs.service),
-        counter: Arc::clone(&costs.counter),
+// B1717's recorder over the same service, with no Vertex, Mantle or PTU settings.
+fn service_recorder() -> ServiceRecorder {
+    let B068Costs { service, counter } = costs();
+    ServiceRecorder {
+        service,
+        counter,
         vertex: VertexSettings::default(),
         mantle: MantleGlobals::default(),
         ptu_cost_attribution: false,
-    };
+    }
+}
+
+// B1717's recorder over the same service prices a frame's chat record under the logged model.
+#[test]
+fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
+    let recorder = service_recorder();
     let mut log = logging_state().expect("the logging state builds");
     log.model = "gpt-4o".to_owned();
     let usage = frame_usage();
@@ -381,4 +388,36 @@ fn the_service_recorder_prices_a_chat_record_under_the_logged_model() {
         .response_cost(&mut log, input)
         .expect("a chat record with tokens prices");
     assert!(cost > Decimal::ZERO, "charged: {cost}");
+}
+
+const TYPED_IMAGE_MODEL: &str = "azure/standard/1024-x-1024/dall-e-3";
+const TYPED_IMAGE_ANSWER: &str = r#"{"created":1700000000,"data":[{"url":"https://example.invalid/1.png"}],"size":"1024x1024","quality":"standard","_hidden_params":{}}"#;
+
+// The success bodies' _response_cost_calculator(result=...) over the server's recorder, for an aimage_generation log.
+fn typed_image_cost(result: &SuccessResult) -> Option<Decimal> {
+    let mut log = logging_state()?;
+    log.model = TYPED_IMAGE_MODEL.to_owned();
+    log.call_type = "aimage_generation".to_owned();
+    log.model_call_details.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("azure".to_owned()),
+    );
+    let input = RecordInput {
+        response: success_response(&log.call_type, result),
+        cache_hit: None,
+        litellm_model_name: None,
+        router_model_id: None,
+    };
+    service_recorder().response_cost(&mut log, input)
+}
+
+// B10578: a Typed image answer is priced by the log's call type through the image branch; as Other it reads as a mapping.
+#[test]
+fn typed_image_answer_is_priced_by_the_image_branch_and_other_is_not() {
+    let answer: Json = serde_json::from_str(TYPED_IMAGE_ANSWER).expect("the answer is JSON");
+    let typed = typed_image_cost(&SuccessResult::Typed(answer.clone()));
+    let other = typed_image_cost(&SuccessResult::Other(answer));
+    let charged = typed.expect("the typed image answer is priced");
+    assert!(charged > Decimal::ZERO, "charged: {charged}");
+    assert_ne!(other, typed);
 }

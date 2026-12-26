@@ -111,10 +111,7 @@ pub(super) async fn resolve(
         lookup: Arc::clone(&secrets),
         environment: Arc::clone(&environment),
     };
-    let client = executor.chat.client.clone();
-    let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
-            .await?;
+    let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
     Ok(Resolved {
         secrets,
         environment,
@@ -122,7 +119,7 @@ pub(super) async fn resolve(
         references,
         chat: executor.chat,
         legacy_providers: executor.legacy_providers,
-        redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
+        redis_factory,
         aws: executor.aws,
         cost_map: executor.cost_map,
         fetch: executor.fetch,
@@ -178,6 +175,19 @@ async fn seeded_executor(
         fetch,
         router,
     })
+}
+
+// the Redis client factory over the cloud credential source, read through get_secret over the executor's client
+async fn cloud_redis_factory(
+    inputs: &LifespanInputs,
+    live_secrets: &LiveSecrets,
+    chat: &ChatExecutor,
+) -> Result<Arc<LiveClientFactory>, LifespanError> {
+    let client = chat.client.clone();
+    let redis_auth =
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, live_secrets, client)
+            .await?;
+    Ok(Arc::new(LiveClientFactory::new(redis_auth)))
 }
 
 pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
