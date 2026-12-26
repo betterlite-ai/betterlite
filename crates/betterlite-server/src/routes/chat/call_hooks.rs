@@ -233,10 +233,30 @@ impl RouteHooks {
     pub(crate) async fn answer(
         &self,
         data: &mut JsonMap,
-        body: JsonValue,
+        mut body: JsonValue,
         headers: &mut HeaderMap,
     ) -> Result<JsonValue, ProxyHookError> {
-        let answered = post_call_success_hook(&self.logging, data, &self.key, body).await?;
+        const HIDDEN: &str = "_hidden_params";
+        // Only the route can supply the deployment id. Discard any provider-supplied hidden headers.
+        if let JsonValue::Object(fields) = &mut body {
+            let model = headers.get("x-litellm-model-id");
+            let id = model.and_then(|value| value.to_str().ok());
+            fields.insert(HIDDEN.to_owned(), JsonValue::from_iter([("model_id", id)]));
+        }
+        let mut answered = post_call_success_hook(&self.logging, data, &self.key, body).await?;
+        let hidden = answered.as_object_mut().and_then(|map| map.remove(HIDDEN));
+        if let Some(JsonValue::Object(extra)) =
+            hidden.and_then(|mut params| params.as_object_mut()?.remove("additional_headers"))
+        {
+            let hook_headers = extra.into_iter().filter_map(|(name, value)| {
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_number().map(ToString::to_string))?;
+                Some((name, text))
+            });
+            overlay(headers, hook_headers.collect());
+        }
         guardrail_headers(headers, &*data);
         let request_headers = Some(&self.request_headers);
         let added = headers_hook(&self.logging, data, &self.key, &answered, request_headers);
@@ -266,19 +286,12 @@ pub(crate) fn header_texts(headers: &HeaderMap) -> BTreeMap<String, String> {
 
 pub(crate) fn overlay(headers: &mut HeaderMap, added: BTreeMap<String, String>) {
     for (name, text) in added {
-        match (
-            HeaderName::try_from(name.as_str()),
-            HeaderValue::try_from(text),
-        ) {
+        match (name.parse::<HeaderName>(), HeaderValue::try_from(text)) {
             (Ok(header), Ok(value)) => {
                 headers.insert(header, value);
             }
-            (Err(error), _) => {
-                tracing::warn!(header = %name, %error, "an added header name is not valid");
-            }
-            (Ok(_), Err(error)) => {
-                tracing::warn!(header = %name, %error, "an added header value is not valid");
-            }
+            (Err(error), _) => tracing::warn!(header = %name, %error, "invalid header name"),
+            (Ok(_), Err(error)) => tracing::warn!(header = %name, %error, "invalid header value"),
         }
     }
 }

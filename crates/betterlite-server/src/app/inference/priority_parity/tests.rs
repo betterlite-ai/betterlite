@@ -7,13 +7,15 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
+use betterlite_core::routes::CallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::MinuteCounter;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
@@ -36,7 +38,9 @@ use crate::app::inference::tests::booted_proxy::{
 use crate::app::start;
 use crate::proxy_logging::startup::startup_event;
 use crate::proxy_logging::state::callbacks::callbacks;
+use crate::proxy_logging::testing::proxy_logging;
 use crate::proxy_logging::v3_limiter::tests::support::redis_cache;
+use crate::routes::chat::call_hooks::RouteHooks;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
@@ -53,6 +57,45 @@ const MODEL_TOKENS: &str = "{model_saturation_check:limited-chat}:tokens";
 const DEFAULT_TOKENS: &str = "{priority_model:limited-chat:default_pool}:tokens";
 const PRIORITY: &str = "x-litellm-priority";
 const VERSION: &str = "x-litellm-rate-limiter-version";
+
+#[tokio::test]
+async fn only_hook_metadata_supplies_headers() {
+    let test = proxy_logging().unwrap();
+    let hooks = RouteHooks {
+        logging: test.logging,
+        key: key("{}"),
+        call_type: CallType::Acompletion,
+        tasks: TaskTracker::new(),
+        request_headers: BTreeMap::new(),
+    };
+    let provider = serde_json::from_str(
+        r#"{"id":"chat","_hidden_params":{"additional_headers":{"x-fake":"forged"}}}"#,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    let clean = hooks
+        .answer(&mut JsonMap::new(), provider, &mut headers)
+        .await
+        .unwrap();
+    assert!(clean.get("_hidden_params").is_none());
+    assert!(!headers.contains_key("x-fake"));
+    let replacement = serde_json::from_str(
+        r#"{"id":"chat","_hidden_params":{"additional_headers":{"x-count":0,"x-label":"low","x-unused":null,"x-bad":"a\nb"}}}"#,
+    )
+    .unwrap();
+    test.hooks.set_success(Ok(replacement));
+    test.hooks
+        .set_headers(BTreeMap::from([("x-label".to_owned(), "high".to_owned())]));
+    let answer = hooks
+        .answer(&mut JsonMap::new(), clean.clone(), &mut headers)
+        .await
+        .unwrap();
+    assert_eq!(answer, clean);
+    assert_eq!(headers["x-count"], "0");
+    assert_eq!(headers["x-label"], "high");
+    assert!(!headers.contains_key("x-unused"));
+    assert!(!headers.contains_key("x-bad"));
+}
 
 // precise_minute as the legacy handler formats it, from a moment with at least 15 seconds left in the minute
 async fn roomy_minute() -> String {
@@ -87,12 +130,19 @@ async fn legacy_time_header() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_completion_releases() {
-    let auth = key(r#"{"max_parallel_requests":1}"#);
+    let auth = key(r#"{"max_parallel_requests":1,"rpm_limit":2,"tpm_limit":100}"#);
     let hash = hashed(&auth);
     let proxy = Box::pin(boot(CONFIG, LEGACY, auth, answering(ANSWER))).await;
     let counter = format!("{hash}::{}::request_count", roomy_minute().await);
     let first = chat(&proxy, HELLO).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
+    assert_eq!(
+        header_text(&first, "x-ratelimit-remaining-requests"),
+        Some("1")
+    );
+    assert_eq!(header_text(&first, "x-ratelimit-limit-requests"), Some("2"));
+    assert_eq!(header_text(&first, "x-ratelimit-limit-tokens"), Some("100"));
+    assert!(!first.text.contains("_hidden_params"), "{}", first.text);
     // the success logger gives the slot back and charges the 7 tokens; the post-call header hook releases nothing
     let released = MinuteCounter {
         current_requests: 0_i64,
@@ -102,6 +152,10 @@ async fn legacy_completion_releases() {
     settles_to(&proxy, &counter, Stored::Minute(released)).await;
     let next = chat(&proxy, HELLO).await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.text);
+    assert_eq!(
+        header_text(&next, "x-ratelimit-remaining-requests"),
+        Some("0")
+    );
     let twice = MinuteCounter {
         current_requests: 0,
         current_tpm: 14,
@@ -120,6 +174,25 @@ fn install_model_router(state: &ServerState) {
         .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     assert!(installed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_legacy_uses_the_served_deployment() {
+    let config = include_str!("fixtures/zero.yaml")
+        .replace("rpm: 0", "rpm: 10")
+        .replace("tpm: 0", "tpm: 1000");
+    let proxy = Box::pin(boot(&config, &[], key("{}"), answering(ANSWER))).await;
+    install_model_router(&proxy.state);
+    let answer = chat(&proxy, HELLO).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert_eq!(
+        header_text(&answer, "x-litellm-model_group"),
+        Some("limited-chat")
+    );
+    assert!(header_text(&answer, "x-ratelimit-remaining-model-requests").is_some());
+    assert!(!answer.text.contains("_hidden_params"), "{}", answer.text);
+    assert_eq!(provider_calls(&proxy), 1);
+    stop(&proxy).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -231,6 +304,7 @@ async fn dynamic_callback_shares_state() {
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
     assert_eq!(header_text(&first, PRIORITY), Some("default"));
     assert_eq!(header_text(&first, VERSION), Some("v3"));
+    assert!(!first.text.contains("_hidden_params"), "{}", first.text);
     let remaining = "x-ratelimit-model_saturation_check-remaining-tokens";
     assert_eq!(header_text(&first, remaining), Some("3"));
     let sent = capture(provider).await.unwrap();
