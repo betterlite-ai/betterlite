@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::access_group_read;
 use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -16,12 +17,16 @@ use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_state
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_management::access_group_read::types::AccessGroupResource;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -156,6 +161,63 @@ impl ReplicaPair {
             .await
             .expect("the replica fixture closes");
     }
+}
+
+#[derive(Deserialize)]
+struct ListedGroup {
+    access_group_id: String,
+    access_mcp_servers: [AccessGroupResource; 2],
+}
+
+async fn access_group_state(fixture: &PostgresFixture) -> Arc<ServerState> {
+    let url = fixture.options.url.expose_secret();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("general_settings:\n  database_url: '{url}'\n"))
+    .unwrap();
+    let state = state_for(&config);
+    let servers = json!({
+        "docs": {"server_id": "m1", "url": "https://docs.example.org/mcp", "transport": "http"},
+        "issues": {"server_id": "m2", "url": "https://issues.example.org/mcp", "transport": "http"}
+    });
+    state
+        .shared
+        .mcp_registry
+        .load_servers_from_config(&servers, Some(&json!({"help": "docs"})))
+        .await
+        .unwrap();
+    let session = store_over(fixture).session().await.unwrap();
+    session.batch_execute(
+        r#"INSERT INTO "LiteLLM_AccessGroupTable" (access_group_id, access_group_name, access_mcp_server_ids)
+           VALUES ('g1', 'Readers', ARRAY['m1', 'm2'])"#,
+    ).await.unwrap();
+    state
+}
+
+#[tokio::test]
+async fn access_group_lists_configured_mcp_names() {
+    let fixture = catalog_database().await;
+    let state = access_group_state(&fixture).await;
+    // B821's outer route admission refuses this path, so exercise the read router directly.
+    let request = Request::get("/v1/access_group")
+        .extension(master_caller())
+        .body(Body::empty())
+        .unwrap();
+    let response = access_group_read::routes(&state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let [group]: [ListedGroup; 1] = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(group.access_group_id, "g1");
+    let [docs, issues] = group.access_mcp_servers;
+    assert_eq!(docs.id, "m1");
+    assert_eq!(docs.name.as_deref(), Some("help"));
+    assert_eq!(issues.id, "m2");
+    assert_eq!(issues.name.as_deref(), Some("issues"));
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
