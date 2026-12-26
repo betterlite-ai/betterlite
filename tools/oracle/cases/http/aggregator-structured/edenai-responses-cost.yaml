@@ -39,10 +39,13 @@ steps:
           tools: []
           tool_choice: auto
           usage: {input_tokens: 9, output_tokens: 3, total_tokens: 12, cost: 0.000377}
+    capture:
+      - {name: answer, pointer: /body/output/0/content/0/text}
+      - {name: reported_cost, pointer: /body/usage/cost}
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
-      headers_present: []
+      headers_present: [x-litellm-response-cost]
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
