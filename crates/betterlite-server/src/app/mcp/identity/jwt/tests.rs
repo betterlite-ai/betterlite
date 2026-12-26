@@ -48,3 +48,23 @@ async fn disabled() {
     jwt.resolve_identity(&token).await.unwrap_err();
     jwt.authorize(&token, request).await.unwrap_err();
 }
+
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+
+#[test]
+fn validation_category() {
+    let failure = AuthFailure::Http {
+        detail: "private token detail".to_owned(),
+        param: None,
+        status_code: 403,
+        invalid_virtual_key: false,
+    };
+    assert_eq!(super::validation(&failure).to_string(), "auth_error (403)");
+}
+
+#[test]
+fn required_port() {
+    assert_eq!(super::required(Some("jwt"), "verification").unwrap(), "jwt");
+    let missing = super::required(None::<&str>, "verification").unwrap_err();
+    assert_eq!(missing.to_string(), "JWT verification unavailable");
+}

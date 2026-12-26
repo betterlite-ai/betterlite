@@ -3,7 +3,8 @@ use super::Gateway;
 use crate::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use crate::state::ServerState;
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
-use betterlite_auth::auth_backend_dispatch::ports::{MappingOutcome, RequestContext};
+use betterlite_auth::auth_backend_dispatch::ports::{AuthError, MappingOutcome, RequestContext};
+use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::jwt_claims::claims::JwtClaims;
 use betterlite_config::sections::auth_backend_dispatch::AuthSwitch;
 use betterlite_http::proxy::outbound::text_headers;
@@ -33,41 +34,25 @@ impl Jwt {
         claims: ClaimSettings,
     ) -> Result<VerifiedClaims, JwtFault> {
         let settings = &state.jwt_permissions.settings;
-        let invalid = || JwtFault::Validation {
-            kind: "JWT verification failed".to_owned(),
-        };
-        let verifier = state
-            .jwt_verification
-            .verifier
-            .clone()
-            .ok_or_else(invalid)?;
         let authentication = JwtAuthentication {
-            verifier,
-            source: state.jwt_keys.resolver.clone().ok_or_else(invalid)?,
+            verifier: required(state.jwt_verification.verifier.clone(), "verifier")?,
+            source: required(state.jwt_keys.resolver.clone(), "key resolver")?,
             settings: claims,
             oidc_userinfo_enabled: settings.userinfo.oidc_userinfo_enabled,
         };
-        authentication
-            .authenticate(token)
-            .await
-            .map_err(|_| invalid())
+        let result = authentication.authenticate(token).await;
+        result.map_err(|error| validation(&error))
     }
 
     async fn installed(&self) -> Result<Arc<ServerState>, JwtFault> {
-        let unavailable = || JwtFault::Validation {
-            kind: "JWT authentication unavailable".to_owned(),
-        };
-        let state = self.gateway.server().ok_or_else(unavailable)?;
+        let state = required(self.gateway.server(), "authentication")?;
         if !self.enabled() || state.jwt_permissions.settings.custom_validate.is_some() {
             return Err(JwtFault::Validation {
                 kind: "JWT authentication disabled".to_owned(),
             });
         }
-        state
-            .jwt_auth
-            .install(&state)
-            .await
-            .map_err(|_| unavailable())?;
+        let setup = state.jwt_auth.install(&state).await;
+        setup.map_err(|error| validation(&error))?;
         Ok(state)
     }
 }
@@ -81,12 +66,10 @@ impl JwtAdmission for Jwt {
     async fn map_to_key(&self, token: &SecretString) -> Result<JwtKeyMapping, JwtFault> {
         let state = self.installed().await?;
         let ports = state.auth_backend_dispatch.ports();
-        let rejected = || JwtFault::Validation {
-            kind: "JWT key mapping failed".to_owned(),
-        };
-        let verification = ports.verification.ok_or_else(rejected)?;
-        let verified = verification.verify(token).await.map_err(|_| rejected())?;
-        let mapping = ports.mapping.ok_or_else(rejected)?;
+        let verification = required(ports.verification, "verification")?;
+        let claims = verification.verify(token).await;
+        let verified = claims.map_err(|error| validation(&error))?;
+        let mapping = required(ports.mapping, "key mapping")?;
         Ok(match mapping.resolve(&verified).await {
             Ok(MappingOutcome::Mapped(key)) => JwtKeyMapping::Mapped(key),
             Ok(MappingOutcome::NoMapping) => JwtKeyMapping::NotMapped,
@@ -95,9 +78,6 @@ impl JwtAdmission for Jwt {
     }
     async fn resolve_identity(&self, token: &SecretString) -> Result<JwtIdentity, JwtFault> {
         let state = self.installed().await?;
-        let invalid = || JwtFault::Validation {
-            kind: "JWT identity unavailable".to_owned(),
-        };
         let settings = &state.jwt_permissions.settings;
         let claims = ClaimSettings::from_config(settings);
         let verified = Self::verify(&state, token, claims.clone()).await?;
@@ -106,7 +86,7 @@ impl JwtAdmission for Jwt {
             settings: &claims.auth,
             trusted_issuers: &claims.trusted_issuers,
         };
-        let services = state.jwt_provisioning.services().ok_or_else(invalid)?;
+        let services = required(state.jwt_provisioning.services(), "identity")?;
         let readers = ObjectReaders {
             orgs: Arc::clone(&services.orgs),
             identity: Arc::clone(&services.identity),
@@ -117,7 +97,7 @@ impl JwtAdmission for Jwt {
         };
         let resolved = resolve_claim_identity(&view, settings, &readers, &agents)
             .await
-            .map_err(|_| invalid())?;
+            .map_err(|error| validation(&error))?;
         Ok(JwtIdentity {
             user_id: resolved.user_id,
             user_object: resolved.user_object,
@@ -129,27 +109,42 @@ impl JwtAdmission for Jwt {
         request: AuthRequest<'_>,
     ) -> Result<AuthorizedJwt, JwtFault> {
         let state = self.installed().await?;
-        let denied = || JwtFault::Validation {
-            kind: "JWT authorization failed".to_owned(),
-        };
         let ports = state.auth_backend_dispatch.ports();
-        let backend = ports.backend.ok_or_else(denied)?;
+        let backend = required(ports.backend, "authorization")?;
         let headers = text_headers(request.headers);
         let empty = JsonObject::new();
         let context = RequestContext {
-            route: request.write_route.ok_or_else(denied)?,
+            route: required(request.write_route, "write route")?,
             method: Some(request.method.as_str()),
             headers: &headers,
             body: &empty,
             query: &empty,
         };
-        let authorized = backend
-            .jwt(token.clone(), context)
-            .await
-            .map_err(|_| denied())?;
+        let result = backend.jwt(token.clone(), context).await;
+        let authorized = result.map_err(|error| match error {
+            AuthError::Failure(failure) => validation(&failure),
+            AuthError::Identity(identity) => JwtFault::Validation {
+                kind: format!("agent identity ({})", identity.status),
+            },
+        })?;
         Ok(AuthorizedJwt {
             key: authorized.token,
             user_object: authorized.user_object,
         })
     }
+}
+
+// The bridge logs this field, so keep the failure category and code without the token details.
+fn validation(failure: &AuthFailure) -> JwtFault {
+    let client = as_proxy_exception(failure);
+    let exception = client.exception();
+    JwtFault::Validation {
+        kind: format!("{} ({})", exception.error_type, exception.code),
+    }
+}
+
+fn required<Value>(value: Option<Value>, name: &str) -> Result<Value, JwtFault> {
+    value.ok_or_else(|| JwtFault::Validation {
+        kind: format!("JWT {name} unavailable"),
+    })
 }
