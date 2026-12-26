@@ -283,13 +283,13 @@ fn tracing_uses_clickhouse() {
     let host_key = "sk-tracing-fixture";
     let interpolation = variables.insert("OPENAI_API_KEY".to_owned(), host_key.to_owned());
     assert_eq!(interpolation.as_deref(), Some("${OPENAI_API_KEY:-}"));
-    let loader = ConfigLoader {
+    let config_loader = ConfigLoader {
         lookup: HomeEnvironment {
             variables,
             home: None,
         },
     };
-    let loaded = load_file(&loader, path).unwrap();
+    let loaded = load_file(&config_loader, path).unwrap();
     let [deployment] = loaded.model_list.as_slice() else {
         panic!("expected one tracing deployment");
     };
