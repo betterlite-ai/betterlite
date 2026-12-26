@@ -113,7 +113,7 @@ pub(super) fn support_error(error: BatchRouteSupportError<RouterCreateError>) ->
     }
 }
 
-// post_call_success_hook's raises: a ProxyException or HTTPException as raised, anything else a 500
+// post_call_success_hook's raises: a ProxyException or HTTPException as raised, a provider exception with its status_code, anything else a 500
 pub(super) fn hook_error(error: ProxyHookError) -> TuningError {
     let (status, detail) = match error {
         ProxyHookError::Proxy(exception) => return TuningError::Proxy(exception),
@@ -121,6 +121,7 @@ pub(super) fn hook_error(error: ProxyHookError) -> TuningError {
         ProxyHookError::GuardrailRaised {
             status, message, ..
         } => (status, message),
+        ProxyHookError::Provider { status, message } => return raised(&message, Some(status)),
         other @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
