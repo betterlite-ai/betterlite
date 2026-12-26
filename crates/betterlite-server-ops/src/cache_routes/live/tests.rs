@@ -5,6 +5,7 @@ use std::sync::Arc;
 use betterlite_cache::configuration::cache::{Backend, Cache};
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 use crate::cache_routes::admin::CacheAdmin as _;
 
@@ -19,6 +20,10 @@ fn with_injected_redis_type() -> Cache {
     cache
 }
 
+fn test_redactor() -> Arc<Redactor> {
+    Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())
+}
+
 #[test]
 fn the_slot_returns_the_cache_it_holds() {
     let slot = SlotCache {
@@ -29,6 +34,7 @@ fn the_slot_returns_the_cache_it_holds() {
             })
         },
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     let cache = slot.current().expect("the slot holds a cache");
     assert_eq!(cache.cache_type(), "local");
@@ -39,6 +45,7 @@ fn the_slot_returns_none_without_a_cache() {
     let slot = SlotCache {
         get: || None::<LiveCache>,
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     assert!(slot.current().is_none());
 }
@@ -49,6 +56,7 @@ fn the_handle_reports_a_local_cache() {
         cache: Arc::new(local_cache()),
         redis: overrides(),
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     assert_eq!(handle.cache_type(), "local");
     let params = parsed_cache_params(&handle.masked_cache_params());
@@ -63,6 +71,7 @@ async fn the_handle_deletes_keys_of_a_local_cache() {
         cache: Arc::new(local_cache()),
         redis: overrides(),
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     handle
         .delete_cache_keys(&["key".to_owned()])
@@ -76,6 +85,7 @@ async fn the_handle_ping_reports_false_without_a_redis_backend() {
         cache: Arc::new(with_injected_redis_type()),
         redis: overrides(),
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     assert_eq!(handle.ping().await.ok(), Some(false));
 }
@@ -88,6 +98,7 @@ async fn the_handle_reports_a_test_write_that_cannot_be_prepared() {
         cache: Arc::new(cache),
         redis: overrides(),
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     handle
         .add_test_key()
@@ -101,6 +112,7 @@ async fn the_handle_reports_a_redis_cache_and_its_failures() {
         cache: Arc::new(unreachable_redis_cache().await),
         redis: overrides(),
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: test_redactor(),
     };
     assert_eq!(handle.cache_type(), "redis");
     assert!(handle.health_check_params().redis_kwargs.is_some());

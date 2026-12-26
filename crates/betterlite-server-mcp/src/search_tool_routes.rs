@@ -140,7 +140,7 @@ where
 {
     let mut reconnect = database.reconnect.clone();
     let stored =
-        SearchToolRegistry::get_all_search_tools_from_db(&database.table, Some(&mut reconnect))
+        SearchToolRegistry::get_all_search_tools_from_db(&database.table, reconnect.as_mut())
             .await
             .map_err(|error| logged("Error getting search tools", error))?;
     let configured = match config.search_tools().await {

@@ -35,9 +35,15 @@ const COERCED_FLAGS: [&str; 3] = [
 
 type DbOwnedEffect = (&'static str, fn(JsonValue) -> RuntimeEffect);
 
+// Pending until start hands the scheduler over, which LiteLLM's hook sees as a scheduler that has not started
+pub enum CleanupTarget<'run> {
+    Pending,
+    Live(&'run mut (dyn CleanupScheduler + Send)),
+}
+
 // What the spend log cleanup hook needs: the live scheduler, its trigger context and cleanup_old_spend_logs as the job
 pub struct CleanupInputs<'run> {
-    pub scheduler: Option<&'run mut (dyn CleanupScheduler + Send)>,
+    pub scheduler: CleanupTarget<'run>,
     pub context: &'run ScheduleContext<'run>,
     pub job: JobFn,
 }
@@ -122,14 +128,15 @@ fn apply_retention(
     previous: &CleanupSchedule,
     memory: &mut CleanupScheduleState,
 ) {
+    // _apply_retention_settings returns at once while the scheduler is stopped, so nothing is recorded
+    let CleanupTarget::Live(live) = cleanup.scheduler else {
+        return;
+    };
     let change = ScheduleChange {
         previous,
         context: cleanup.context,
     };
-    match cleanup.scheduler {
-        Some(live) => on_settings_changed(Some(live), &change, settings, cleanup.job, memory),
-        None => on_settings_changed(None, &change, settings, cleanup.job, memory),
-    }
+    on_settings_changed(Some(live), &change, settings, cleanup.job, memory);
 }
 
 // _apply_alerting_settings: the alerting list follows any row that has it, the rest only when the database owns the key

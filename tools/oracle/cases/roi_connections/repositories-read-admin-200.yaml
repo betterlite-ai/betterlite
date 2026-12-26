@@ -1,0 +1,50 @@
+# A read admin lists one page of repositories from the HTTPS GitHub API URL: a missing visibility falls back to private or public from the flag, and a next link sets has_more.
+kind: http_scenario
+name: roi-connections-repositories-read-admin-200
+config: |-
+  general_settings:
+    master_key: oracle-master
+env:
+  SSL_CERT_FILE: "{{upstream_ca}}"
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: point the settings at the mock GitHub
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: "{{upstream_https}}"
+        github_token: ghp-oracle-token
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: list the first page
+    request:
+      method: GET
+      path: /roi-calculator/repositories
+      headers:
+        authorization: Bearer sk-roi-viewer
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+          link: '<https://api.github.com/user/repos?page=2>; rel="next"'
+        body:
+          - {full_name: acme/api, visibility: internal, private: true, archived: false}
+          - {full_name: acme/docs, private: true, archived: true}
+          - {full_name: acme/site}
+    compare:
+      headers: [content-type]
+      upstream_headers: [accept, authorization]
+      ignore: []
+      body: whole

@@ -20,6 +20,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -42,6 +43,7 @@ use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::admin::roi::RoiSlot;
 use crate::credentials::registry::CredentialRegistry;
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
@@ -71,6 +73,7 @@ pub type AuditServiceSlot = OnceLock<Arc<AuditService>>;
 // the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
 pub struct StartupOutputs {
     pub db: Option<Arc<PostgresStore>>,
+    pub db_reconnect: Option<Arc<ServingReconnect>>,
     // the startup database as prisma_client.db routes it; None when the proxy started without one
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
@@ -97,6 +100,8 @@ pub struct StartupOutputs {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    // the ROI routes' state: mount_roi sets it once and the lifespan's refresh job reads it
+    pub roi: Arc<RoiSlot>,
     pub spend_runtime: SpendRuntimeSlot,
     pub failure_alerts: Arc<DbFailureAlerts>,
     pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
