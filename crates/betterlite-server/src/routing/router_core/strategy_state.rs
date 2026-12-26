@@ -48,7 +48,7 @@ pub struct StrategyState {
     pub usage_v2: Option<Arc<UsageV2Accounting<RoutingStateStore>>>,
     pub cost: Option<Arc<CostRouter<WindowCounters<RoutingStateStore>>>>,
     // router_settings.routing_strategy, the only selector that registers its pre-call check
-    strategy: RoutingStrategy,
+    pub strategy: RoutingStrategy,
 }
 
 impl StrategyState {
