@@ -16,15 +16,6 @@ fn lookup(variable: Option<(&str, &str)>) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn parse_stored(raw: &str, variable: Option<(&str, &str)>) -> Result<Option<Decimal>, ConfigError> {
-    parse_max_ui_session_budget(&stored_row(raw), &lookup(variable))
-}
-
-// the stored row as the database hands it back, parsed outside the Result helper so a bad fixture fails loudly
-fn stored_row(raw: &str) -> JsonValue {
-    serde_json::from_str(raw).unwrap()
-}
-
 fn load_file(source: &str, variable: Option<(&str, &str)>) -> Option<Decimal> {
     ConfigLoader {
         lookup: lookup(variable),
@@ -54,7 +45,9 @@ fn stored_budget_matches_the_file(
     #[case] variable: Option<(&str, &str)>,
     #[case] expected: Option<Decimal>,
 ) {
-    assert_eq!(parse_stored(raw, variable).unwrap(), expected);
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    let stored = parse_max_ui_session_budget(&value, &lookup(variable));
+    assert_eq!(stored.unwrap(), expected);
     let source = format!("litellm_settings:\n  max_ui_session_budget: {raw}\n");
     assert_eq!(load_file(&source, variable), expected);
 }
@@ -69,7 +62,8 @@ fn file_without_the_key_keeps_one_dollar() {
 #[case::list("[1]")]
 #[case::object(r#"{"usd": 1}"#)]
 fn stored_budget_of_another_type_is_refused(#[case] raw: &str) {
-    let error = parse_stored(raw, None).unwrap_err();
+    let value: JsonValue = serde_json::from_str(raw).unwrap();
+    let error = parse_max_ui_session_budget(&value, &lookup(None)).unwrap_err();
     assert!(
         matches!(error, ConfigError::InvalidScalar { .. }),
         "{error}"
@@ -78,7 +72,8 @@ fn stored_budget_of_another_type_is_refused(#[case] raw: &str) {
 
 #[test]
 fn stored_budget_reference_needs_the_variable() {
-    let error = parse_stored(r#""os.environ/UI_BUDGET""#, None).unwrap_err();
+    let value = JsonValue::from("os.environ/UI_BUDGET");
+    let error = parse_max_ui_session_budget(&value, &lookup(None)).unwrap_err();
     assert!(
         matches!(error, ConfigError::MissingEnvironment { .. }),
         "{error}"

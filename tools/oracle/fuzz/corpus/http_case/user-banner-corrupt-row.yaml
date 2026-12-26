@@ -1,0 +1,17 @@
+name: user-banner-corrupt-row
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}]
+    keys: [{token: sk-banner-admin, user_id: banner-admin, role: proxy_admin}]
+    ui_settings:
+      user_banner: {enabled: true, message: "   ", severity: warning, revision: stale-revision}
+steps:
+  - request: {method: GET, path: /get/user_banner, headers: {authorization: Bearer sk-banner-admin}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: PATCH, path: /update/user_banner, headers: {authorization: Bearer sk-banner-admin, content-type: application/json}, body: {enabled: true, message: "Service restored.", severity: info}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /banner/revision, why: each gateway stamps its own random revision}]}

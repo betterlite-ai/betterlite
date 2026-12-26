@@ -23,6 +23,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
+use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -41,7 +42,7 @@ pub(crate) mod catalog;
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
+pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
     let catalog = (!config.model_list.is_empty()).then(|| {
         Arc::new(ConfigCatalog {
@@ -51,6 +52,7 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),
+            redactor,
         )),
         sdk: Arc::new(server_sdk(config, shared)),
         catalog,

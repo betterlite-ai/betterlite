@@ -1,0 +1,24 @@
+# The config file's general_settings.plugins is registered at start, with plugin_key read from the environment. The
+# list shows name, display_name (the name when none is set) and url, and never the plugin_key.
+name: plugin-routes-list-configured
+config: |
+  general_settings:
+    master_key: oracle-master
+    plugins:
+      - name: docs
+        url: "http://plugin.test"
+        plugin_key: os.environ/PLUGIN_KEY
+env:
+  PLUGIN_KEY: plugin-secret-key
+request:
+  method: GET
+  path: /api/plugins
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

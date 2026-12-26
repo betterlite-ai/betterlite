@@ -13,6 +13,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::Utc;
@@ -43,6 +44,7 @@ pub(crate) struct ResponseCacheStep {
     router: Arc<RouterHandle>,
     memory: Arc<LocalMemoryOps>,
     counter: Arc<CollectedCounter>,
+    redactor: Arc<Redactor>,
 }
 
 // who makes the call: a router attempt on one deployment, or the SDK function a route calls without a router
@@ -153,6 +155,7 @@ impl ResponseCacheStep {
             router: Arc::clone(&state.shared.router),
             memory: Arc::new(memory),
             counter: Arc::new(counter),
+            redactor: Arc::clone(&state.redactor),
         })
     }
 
@@ -205,7 +208,8 @@ impl ResponseCacheStep {
         let Some(cache) = self.slot.get() else {
             return Ok(None);
         };
-        let facade = slot_facade(&cache).map_err(|source| ResponseCacheError::Facade { source })?;
+        let facade = slot_facade(&cache, Arc::clone(&self.redactor))
+            .map_err(|source| ResponseCacheError::Facade { source })?;
         let cache_responses = self
             .router
             .get()
