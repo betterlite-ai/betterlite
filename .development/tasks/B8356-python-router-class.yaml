@@ -21,6 +21,7 @@ scope:
   - crates/betterlite-python/python/betterlite/router.py
   - crates/betterlite-python/python/betterlite/types/router.py
   - crates/betterlite-python/tests/test_router_class.py
+  - crates/betterlite-python/python/betterlite/__init__.py
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L1279
