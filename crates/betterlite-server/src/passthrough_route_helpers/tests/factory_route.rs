@@ -15,7 +15,7 @@ use super::support::{
     FakeInfo, FakeProviders, RecordingRoutes, auth as key_auth, body as raw_body,
     credentials as router_credentials, request as build_request, response_bytes,
 };
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 
 struct Invocation<'call> {
@@ -27,7 +27,7 @@ struct Invocation<'call> {
 
 async fn run(
     providers: &FakeProviders,
-    credentials: &PassthroughEndpointRouter,
+    credentials: &SharedEndpointRouter,
     routes: &dyn PassThroughRoutes,
     invocation: Invocation<'_>,
 ) -> Result<Response, Box<ProxyException>> {

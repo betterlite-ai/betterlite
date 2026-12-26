@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, JobStatus};
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use secrecy::zeroize::Zeroize as _;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -160,23 +159,14 @@ fn record_call(
 
 async fn run(
     fake: &Fake,
+    environment: &[(&str, &str)],
     settings: &ConfiguredSettings,
-    input: &FineTuningReadInput,
-) -> Result<FineTuningReadOutcome, FineTuningReadError<FakeError>> {
-    run_with(fake, settings, environment_only(&[]), input).await
-}
-
-// the read over a live environment, where the azure names are read at the call
-async fn run_with(
-    fake: &Fake,
-    settings: &ConfiguredSettings,
-    secrets: LiveSecrets,
     input: &FineTuningReadInput,
 ) -> Result<FineTuningReadOutcome, FineTuningReadError<FakeError>> {
     FineTuningRead {
         dispatch: fake.clone(),
         settings: settings.clone(),
-        secrets,
+        secrets: environment_only(environment),
     }
     .run(input)
     .await
@@ -227,6 +217,7 @@ async fn list_jobs_does_not_invent_limit() {
     let fake = Fake::answering(&page());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -251,6 +242,7 @@ async fn list_keeps_empty_after_and_zero_limit() {
     let fake = Fake::answering(&page());
     run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"after": "", "limit": 0}}"#),
     )
@@ -271,6 +263,7 @@ async fn alist_forwards_pagination() {
     let fake = Fake::answering(&page());
     run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"alist": {"after": "ft_prev", "limit": 7}}"#),
     )
@@ -291,6 +284,7 @@ async fn list_page_preserves_metadata_and_jobs() {
     let fake = Fake::answering(&page());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -326,6 +320,7 @@ async fn list_page_shapes_the_reinforcement_method() {
     let fake = Fake::answering(&page());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -356,6 +351,7 @@ async fn page_shapes_a_multi_grader() {
     );
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -395,6 +391,7 @@ async fn page_shapes_an_unknown_grader_as_the_union_fallback() {
     );
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -430,6 +427,7 @@ async fn page_shapes_an_incomplete_grader_by_its_type() {
     );
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -462,6 +460,7 @@ async fn list_page_keeps_absent_keys_absent() {
     let fake = Fake::answering(b"{}");
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -483,6 +482,7 @@ async fn azure_list_entries_are_not_normalized() {
     let fake = Fake::answering(&page());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"provider": "azure", "api_version": "2024-08-01-preview"}}"#),
     )
@@ -507,6 +507,7 @@ async fn retrieve_job_preserves_provider_result() {
     let fake = Fake::answering(&job());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"retrieve": {"fine_tuning_job_id": "ft_a"}}"#),
     )
@@ -539,6 +540,7 @@ async fn azure_retrieve_normalizes_job() {
     let fake = Fake::answering(&azure_job());
     let outcome = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(
             r#"{"aretrieve": {"fine_tuning_job_id": "ft_a", "provider": "azure", "api_version": "2024-08-01-preview"}}"#,
@@ -587,6 +589,7 @@ async fn read_settings_and_client_mode() {
     let fake = Fake::answering(&page());
     run(
         &fake,
+        &[],
         &settings(),
         &input(
             r#"{"list": {"api_base": "http://request/v1", "api_key": "sk-request", "organization": "org-request"}}"#,
@@ -604,7 +607,7 @@ async fn read_settings_and_client_mode() {
 #[tokio::test]
 async fn read_falls_back_to_settings_and_environment() {
     let fake = Fake::answering(&page());
-    run(&fake, &settings(), &input(r#"{"list": {}}"#))
+    run(&fake, &[], &settings(), &input(r#"{"list": {}}"#))
         .await
         .expect("a listed page");
     let call = openai(&fake.calls());
@@ -617,7 +620,7 @@ async fn read_falls_back_to_settings_and_environment() {
     environment.api_key = None;
     environment.organization = None;
     let fallback = Fake::answering(&page());
-    run(&fallback, &environment, &input(r#"{"list": {}}"#))
+    run(&fallback, &[], &environment, &input(r#"{"list": {}}"#))
         .await
         .expect("a listed page");
     let env_call = openai(&fallback.calls());
@@ -626,7 +629,12 @@ async fn read_falls_back_to_settings_and_environment() {
     assert_eq!(env_call.organization.as_deref(), Some("org-env"));
 }
 
-// the azure settings are the openai ones with every azure name the branch reads filled in
+const AZURE_ENV: &[(&str, &str)] = &[
+    ("AZURE_API_BASE", "http://azure-env/v1"),
+    ("AZURE_API_VERSION", "2024-06-01"),
+    ("AZURE_OPENAI_API_KEY", "sk-azure-env"),
+];
+
 fn azure_settings() -> ConfiguredSettings {
     let mut settings = settings();
     settings.api_version = Some("2024-01-01".to_owned());
@@ -636,21 +644,14 @@ fn azure_settings() -> ConfiguredSettings {
     settings
 }
 
-// the azure names LiteLLM reads through get_secret_str once the request and settings leave them unset
-const AZURE_ENVIRONMENT: [(&str, &str); 3] = [
-    ("AZURE_API_BASE", "http://azure-env/v1"),
-    ("AZURE_API_VERSION", "2024-06-01"),
-    ("AZURE_OPENAI_API_KEY", "sk-azure-env"),
-];
-
 // azure reads the request first, and its organization has no setting fallback
 #[tokio::test]
 async fn azure_settings_chain_and_request_organization() {
     let fake = Fake::answering(&page());
-    run_with(
+    run(
         &fake,
+        AZURE_ENV,
         &azure_settings(),
-        environment_only(&AZURE_ENVIRONMENT),
         &input(r#"{"list": {"provider": "azure", "organization": "org-request"}}"#),
     )
     .await
@@ -670,10 +671,10 @@ async fn azure_falls_back_to_environment() {
     environment.api_version = None;
     environment.api_key = None;
     let fake = Fake::answering(&page());
-    run_with(
+    run(
         &fake,
+        AZURE_ENV,
         &environment,
-        environment_only(&AZURE_ENVIRONMENT),
         &input(r#"{"list": {"provider": "azure", "organization": "org-request"}}"#),
     )
     .await
@@ -687,7 +688,7 @@ async fn azure_falls_back_to_environment() {
 
 async fn list_timeout(source: &str) -> FineTuningTimeout {
     let fake = Fake::answering(&page());
-    run(&fake, &ConfiguredSettings::default(), &input(source))
+    run(&fake, &[], &ConfiguredSettings::default(), &input(source))
         .await
         .expect("a listed page");
     openai(&fake.calls()).timeout
@@ -734,6 +735,7 @@ async fn structured_timeout_passes_through() {
     let plain = Fake::answering(&page());
     run(
         &plain,
+        &[],
         &ConfiguredSettings::default(),
         &input(
             r#"{"list": {"timeout": {"connect": 1.0, "read": 2.0, "write": 3.0, "pool": 4.0}}}"#,
@@ -746,6 +748,7 @@ async fn structured_timeout_passes_through() {
     let azure_fake = Fake::answering(&page());
     run(
         &azure_fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(
             r#"{"list": {"provider": "azure", "api_version": "2024-08-01-preview", "timeout": {"connect": 1.0, "read": 2.0, "write": 3.0, "pool": 4.0}}}"#,
@@ -762,6 +765,7 @@ async fn async_flags_and_unused_extras() {
     let sync = Fake::answering(&page());
     run(
         &sync,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -772,6 +776,7 @@ async fn async_flags_and_unused_extras() {
     let asynchronous = Fake::answering(&page());
     run(
         &asynchronous,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"alist": {}}"#),
     )
@@ -782,6 +787,7 @@ async fn async_flags_and_unused_extras() {
     let extras = Fake::answering(&page());
     run(
         &extras,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"extra_headers": {"X-Ignored": "x"}, "extra_body": {"limit": 99}}}"#),
     )
@@ -796,6 +802,7 @@ async fn openai_keeps_max_retries_and_api_version() {
     let fake = Fake::answering(&page());
     run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"max_retries": 3, "api_version": "2023-01-01"}}"#),
     )
@@ -812,6 +819,7 @@ async fn unsupported_read_provider() {
     let fake = Fake::default();
     let error = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"provider": "vertex_ai"}}"#),
     )
@@ -824,6 +832,7 @@ async fn unsupported_read_provider() {
 
     let retrieve = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"retrieve": {"fine_tuning_job_id": "ft_a", "provider": "vertex_ai"}}"#),
     )
@@ -842,6 +851,7 @@ async fn unsupported_provider_null_and_unknown() {
     let fake = Fake::default();
     let null = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"provider": null}}"#),
     )
@@ -854,6 +864,7 @@ async fn unsupported_provider_null_and_unknown() {
 
     let unknown = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"retrieve": {"fine_tuning_job_id": "ft_a", "provider": "wat"}}"#),
     )
@@ -871,6 +882,7 @@ async fn invalid_timeout_fails_before_dispatch() {
     let fake = Fake::answering(&page());
     let error = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"timeout": "bad"}}"#),
     )
@@ -889,6 +901,7 @@ async fn timeout_past_f64_range_is_non_finite() {
     let fake = Fake::answering(&page());
     let plain = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"timeout": 1e400}}"#),
     )
@@ -901,6 +914,7 @@ async fn timeout_past_f64_range_is_non_finite() {
 
     let structured = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {"provider": "azure", "timeout": {"read": 1e400}}}"#),
     )
@@ -919,6 +933,7 @@ async fn dispatch_errors_propagate() {
     let fake = Fake::failing(FakeError { status: 404 });
     let error = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )
@@ -936,6 +951,7 @@ async fn page_json_errors_are_reported() {
     let fake = Fake::answering(b"not json");
     let error = run(
         &fake,
+        &[],
         &ConfiguredSettings::default(),
         &input(r#"{"list": {}}"#),
     )

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::member_row_write::Settings as MemberRowWriteSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -35,7 +36,7 @@ struct Environment {
 }
 
 struct Database {
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     fixture: PostgresFixture,
 }
 
@@ -63,13 +64,17 @@ impl Database {
             .build()
             .expect("the database pool");
         Self {
-            store: Arc::new(PostgresStore { pool: Some(pool) }),
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
             fixture,
         }
     }
 
     async fn client(&self) -> Client {
-        self.store.session().await.expect("a database session")
+        self.stores
+            .writer
+            .session()
+            .await
+            .expect("a database session")
     }
 
     async fn execute(&self, sql: &str) {
@@ -89,7 +94,7 @@ impl Database {
     }
 
     async fn close(self) {
-        if let Some(pool) = self.store.pool.as_ref() {
+        if let Some(pool) = self.stores.writer.pool.as_ref() {
             pool.close();
         }
         self.fixture
@@ -161,9 +166,9 @@ pub(super) async fn pinned_rows() {
     let database = Database::provision().await;
     database.execute(SEED_ORGANIZATION).await;
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(&database.store),
+        store: Arc::clone(&database.stores.writer),
     };
-    let member_store = PostgresMemberStore::new(database.store.as_ref());
+    let member_store = PostgresMemberStore::new(&database.stores);
     let identity = member_caller();
     let defaults = MemberDefaults {
         settings: MemberRowWriteSettings::default(),
@@ -227,7 +232,7 @@ pub(super) async fn pinned_rows() {
         0
     );
     let rows = PostgresModelAliasRows {
-        store: database.store.as_ref(),
+        store: database.stores.writer.as_ref(),
     };
     let mut aliases: BTreeMap<String, JsonData> = BTreeMap::new();
     aliases.insert(
@@ -258,9 +263,9 @@ pub(super) async fn failure_effects() {
     let database = Database::provision().await;
     database.execute(SEED_ORG_ONLY).await;
     let organizations = PostgresOrganizationStore {
-        store: Arc::clone(&database.store),
+        store: Arc::clone(&database.stores.writer),
     };
-    let member_store = PostgresMemberStore::new(database.store.as_ref());
+    let member_store = PostgresMemberStore::new(&database.stores);
     let identity = member_caller();
     let defaults = MemberDefaults {
         settings: MemberRowWriteSettings::default(),
@@ -309,7 +314,7 @@ pub(super) async fn failure_effects() {
         0
     );
     let rows = PostgresModelAliasRows {
-        store: database.store.as_ref(),
+        store: database.stores.writer.as_ref(),
     };
     let mut aliases: BTreeMap<String, JsonData> = BTreeMap::new();
     aliases.insert("gpt-4".to_owned(), JsonData::String("start".to_owned()));

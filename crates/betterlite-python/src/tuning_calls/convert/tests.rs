@@ -6,13 +6,17 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::resource_sdk_settings::Raw;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelError;
 use betterlite_core::api::fine_tuning_create::FineTuningCreateError;
+use betterlite_core::api::fine_tuning_read::FineTuningReadError;
+use betterlite_core::api::resource_sdk_settings::live_chains::LiveChainError;
 use betterlite_core::api::resource_sdk_settings::timeout::TimeoutError;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use super::super::error::{Failure, Raised, WireError};
@@ -142,4 +146,23 @@ fn error_value_errors_stay_python_value_errors() {
         )));
         assert!(timeout.is_instance_of::<PyValueError>(py));
     });
+}
+
+#[rstest]
+#[case::create(|error| TuningFailure::Create(FineTuningCreateError::Secret(error)))]
+#[case::read(|error| TuningFailure::Read(FineTuningReadError::Secret(error)))]
+#[case::cancel(|error| TuningFailure::Cancel(FineTuningCancelError::Secret(error)))]
+fn lookup_failure_is_an_exception(#[case] wrap: fn(LiveChainError) -> TuningFailure) {
+    let error = LiveChainError {
+        name: "AZURE_API_KEY",
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "private-detail".to_owned(),
+        },
+    };
+    let failure = failure_of(Raised::from(wrap(error)));
+    assert_eq!(failure.kind, "Exception");
+    assert_eq!(failure.status_code, None);
+    assert_eq!(failure.body, None);
+    assert!(failure.message.contains("AZURE_API_KEY"));
+    assert!(!failure.message.contains("private-detail"));
 }

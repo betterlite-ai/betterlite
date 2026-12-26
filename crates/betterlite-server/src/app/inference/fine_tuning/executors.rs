@@ -18,18 +18,15 @@ use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
-use betterlite_tokenizer::count::runtime::runtime_counter;
 
 use self::failure::ServiceFailure;
 use super::services::TuningServices;
 use crate::api::fine_tuning_cancel::ports::{cancel_call, caught as cancel_caught};
 use crate::api::fine_tuning_routes::ports::{caught, create_call, list_call, retrieve_call};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
+use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::CallExecutors;
 use crate::app::inference::router_calls::error::RouterCallsError;
-use crate::app::inference::router_completion::RouterPortError;
-use crate::app::inference::router_completion::assemble::attempt_mantle;
-use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
 const HIDDEN_PARAMS: &str = "_hidden_params";
@@ -66,20 +63,8 @@ struct TuningExecutor {
 }
 
 // acreate_fine_tuning_job, aretrieve_fine_tuning_job, alist_fine_tuning_jobs and acancel_fine_tuning_job over one TuningServices
-pub(crate) fn executors(state: &ServerState) -> Result<CallExecutors, RouterCallsError> {
-    let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
-        .map_err(|source| RouterPortError::Counter(Box::new(source)))?;
-    let sections = &state.config.sections;
-    let metadata = Arc::new(AttemptMetadata {
-        service: state.cost_service.service.as_ref().ok().map(Arc::clone),
-        counter: Arc::new(TokenizerCounter {
-            counter: Arc::new(counter),
-        }),
-        detailed_timing: sections.detailed_timing.enabled,
-        vertex: sections.vertex_credential_sources.clone(),
-        mantle: attempt_mantle(state),
-    });
+pub(crate) fn executors(state: &Arc<ServerState>) -> Result<CallExecutors, RouterCallsError> {
+    let metadata = Arc::new(router_metadata(state)?);
     let services = Arc::new(TuningServices::new(state));
     let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime {
         start: Instant::now(),

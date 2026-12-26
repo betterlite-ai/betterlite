@@ -90,6 +90,7 @@ impl CallKind for Call {
         env: &BTreeMap<String, String>,
     ) -> Result<SdkResult, SdkHttpError> {
         let settings = environment_settings(env)?;
+        let secrets = case_secrets(env);
         let outbound = http::outbound(env)?;
         let mut steps = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
@@ -103,7 +104,7 @@ impl CallKind for Call {
             let read = FineTuningRead {
                 dispatch,
                 settings: settings.clone(),
-                secrets: case_secrets(env),
+                secrets: secrets.clone(),
             };
             steps.push(outcome(read.run(&input).await)?);
         }
@@ -199,16 +200,13 @@ fn failure(error: &FineTuningReadError<ReadWireError>) -> Failure {
             code: Some(None),
             message: format!("litellm.BadRequestError: {error}"),
         },
-        FineTuningReadError::Timeout(_) => plain_failure("ValueError", error),
-        // a failed secret read raises before the SDK, so the error carries no status, type, param or code
         FineTuningReadError::Secret(_) => Failure {
-            class: "Exception".to_owned(),
-            status: 0,
             kind: Some(None),
             param: Some(None),
             code: Some(None),
-            message: error.to_string(),
+            ..plain_failure("Exception", error)
         },
+        FineTuningReadError::Timeout(_) => plain_failure("ValueError", error),
         FineTuningReadError::Decode(_) => plain_failure("ValidationError", error),
         // a list page that is not JSON fails where the SDK decodes the body, and that is a ValueError
         FineTuningReadError::Page { .. } => plain_failure("JSONDecodeError", error),

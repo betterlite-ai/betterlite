@@ -1,9 +1,8 @@
 use super::connection;
 use super::{
     AzureCreateCall, CreateFineTuningJobCall, FineTuningCreateDispatch, FineTuningCreateError,
-    FineTuningCreateTarget, OpenAiCreateCall, VertexCreateCall,
+    VertexCreateCall,
 };
-use crate::api::resource_sdk_settings::live_chains::{AzureCredentials, VertexTarget};
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 use betterlite_models::decisions::{Extra, Json};
@@ -11,10 +10,13 @@ use betterlite_openai::fine_tuning::job::{FineTuneCreate, FineTuneJob};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::{Number, from_value, to_value};
 use std::error::Error;
+
+mod target;
+
 pub struct FineTuningCreate<Dispatch> {
     pub dispatch: Dispatch,
-    pub settings: ResourceSdkSettings,
     pub secrets: LiveSecrets,
+    pub settings: ResourceSdkSettings,
 }
 impl<Dispatch> FineTuningCreate<Dispatch>
 where
@@ -34,8 +36,7 @@ where
         }
         let outcome = async {
             let timeout = connection::resolve_timeout(call)?;
-            let hyperparameters = call.hyperparameters.clone();
-            let target = self.target(call, timeout, hyperparameters).await?;
+            let target = self.target(call, timeout).await?;
             self.dispatch
                 .create(target)
                 .await
@@ -47,48 +48,14 @@ where
         }
         outcome
     }
-    // create_fine_tuning_job branches on the provider's wire name; only the three declared names resolve
-    async fn target(
-        &self,
-        call: &CreateFineTuningJobCall,
-        timeout: FineTuningTimeout,
-        hyperparameters: Extra,
-    ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
-        let options = ResourceSdkRequestOptions::from(&call.params);
-        match call.custom_llm_provider.as_str() {
-            "openai" => Ok(FineTuningCreateTarget::OpenAi(OpenAiCreateCall {
-                is_async: call.is_async,
-                data: job_data(call, &hyperparameters, None)?,
-                api_base: self.settings.openai_base(&options),
-                api_key: self.settings.openai_api_key(&options).cloned(),
-                api_version: self
-                    .settings
-                    .openai_api_version(&options)
-                    .map(str::to_owned),
-                organization: self
-                    .settings
-                    .openai_organization(&options)
-                    .map(str::to_owned),
-                timeout,
-                max_retries: call.params.max_retries,
-            })),
-            "azure" => self.azure(call, timeout, &options).await,
-            "vertex_ai" => self
-                .vertex(call, timeout, hyperparameters, &options)
-                .await
-                .map(FineTuningCreateTarget::Vertex),
-            provider => Err(FineTuningCreateError::Unsupported {
-                provider: provider.to_owned(),
-            }),
-        }
-    }
+
     // the public extra_body argument is discarded: the helper starts from the params one, which is empty
     async fn azure(
         &self,
         call: &CreateFineTuningJobCall,
         timeout: FineTuningTimeout,
         options: &ResourceSdkRequestOptions,
-    ) -> Result<FineTuningCreateTarget, FineTuningCreateError<Dispatch::Error>> {
+    ) -> Result<AzureCreateCall, FineTuningCreateError<Dispatch::Error>> {
         let (hyperparameters, azure_hyperparameters) = split_hyperparameters(call);
         let mut extra_body = Extra::new();
         prepare_azure_extra_body(
@@ -96,11 +63,7 @@ where
             call.params.training_type.as_ref(),
             &azure_hyperparameters,
         );
-        let AzureCredentials {
-            api_base,
-            api_version,
-            api_key,
-        } = self
+        let credentials = self
             .settings
             .azure_credentials(options, &self.secrets)
             .await?;
@@ -110,40 +73,34 @@ where
             &hyperparameters,
             (!extra_body.is_empty()).then_some(&extra_body),
         )?;
-        Ok(FineTuningCreateTarget::Azure(AzureCreateCall {
+        Ok(AzureCreateCall {
             is_async: call.is_async,
             data,
-            api_base,
-            api_key,
-            api_version,
+            api_base: credentials.api_base,
+            api_key: credentials.api_key,
+            api_version: credentials.api_version,
             organization,
             timeout,
             max_retries: call.params.max_retries,
-        }))
+        })
     }
-    // the vertex_ai branch reads project, location and credentials before it builds the job data
+
     async fn vertex(
         &self,
         call: &CreateFineTuningJobCall,
         timeout: FineTuningTimeout,
-        hyperparameters: Extra,
         options: &ResourceSdkRequestOptions,
     ) -> Result<VertexCreateCall, FineTuningCreateError<Dispatch::Error>> {
-        let api_base = call.params.api_base.clone().unwrap_or_default();
-        let VertexTarget {
-            project: vertex_project,
-            location: vertex_location,
-        } = self.settings.vertex_target(options, &self.secrets).await?;
+        let target = self.settings.vertex_target(options, &self.secrets).await?;
         let vertex_credentials =
             ResourceSdkSettings::vertex_credential_text(options, &self.secrets).await?;
-        let data = job_data(call, &hyperparameters, None)?;
         Ok(VertexCreateCall {
             is_async: call.is_async,
-            data,
-            original_hyperparameters: hyperparameters,
-            api_base,
-            vertex_project,
-            vertex_location,
+            data: job_data(call, &call.hyperparameters, None)?,
+            original_hyperparameters: call.hyperparameters.clone(),
+            api_base: call.params.api_base.clone().unwrap_or_default(),
+            vertex_project: target.project,
+            vertex_location: target.location,
             vertex_credentials,
             timeout,
         })

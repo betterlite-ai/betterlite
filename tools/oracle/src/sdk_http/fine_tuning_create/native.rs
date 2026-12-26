@@ -126,9 +126,9 @@ fn project(error: &FineTuningCreateError<SendError>) -> Failure {
             code: Some(source.code.clone()),
             message: source.message.clone(),
         },
-        FineTuningCreateError::Timeout(_)
+        FineTuningCreateError::Secret(_)
+        | FineTuningCreateError::Timeout(_)
         | FineTuningCreateError::Data(_)
-        | FineTuningCreateError::Secret(_)
         | FineTuningCreateError::Dispatch(_) => exception_failure(&error.to_string()),
     }
 }
@@ -193,11 +193,6 @@ pub(crate) fn seconds(timeout: FineTuningTimeout) -> Option<f64> {
     }
 }
 fn settings(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
-    let secret = |name: &str| {
-        env.get(name)
-            .filter(|text| !text.is_empty())
-            .map(|text| SecretString::from(text.clone()))
-    };
     ResourceSdkSettings {
         api_base: None,
         api_version: None,
@@ -210,15 +205,19 @@ fn settings(env: &BTreeMap<String, String>) -> ResourceSdkSettings {
         vertex_location: None,
         openai_base_url: env.get("OPENAI_BASE_URL").cloned(),
         openai_api_base: env.get("OPENAI_API_BASE").cloned(),
-        openai_api_key: secret("OPENAI_API_KEY"),
+        openai_api_key: env
+            .get("OPENAI_API_KEY")
+            .filter(|text| !text.is_empty())
+            .cloned()
+            .map(SecretString::from),
         openai_organization: env.get("OPENAI_ORGANIZATION").cloned(),
-        azure_api_base: env.get("AZURE_API_BASE").cloned(),
-        azure_api_version: env.get("AZURE_API_VERSION").cloned(),
-        azure_openai_api_key: secret("AZURE_OPENAI_API_KEY"),
-        azure_api_key: secret("AZURE_API_KEY"),
-        vertexai_project: env.get("VERTEXAI_PROJECT").cloned(),
-        vertexai_location: env.get("VERTEXAI_LOCATION").cloned(),
-        vertexai_credentials: secret("VERTEXAI_CREDENTIALS"),
+        azure_api_base: None,
+        azure_api_version: None,
+        azure_openai_api_key: None,
+        azure_api_key: None,
+        vertexai_project: None,
+        vertexai_location: None,
+        vertexai_credentials: None,
     }
 }
 fn create_call(run: &Run, api_base: &str) -> CreateFineTuningJobCall {

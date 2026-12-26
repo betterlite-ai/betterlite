@@ -1,4 +1,5 @@
 mod batch_calls;
+pub mod batch_cancel;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod decisions;
@@ -26,6 +27,7 @@ use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
+use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
@@ -62,6 +64,7 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     executors.extend(passthrough(state)?);
     executors.extend(fine_tuning_executors(state)?);
     executors.push(rerank_executor(state)?);
+    executors.extend(vector_store_executors(state)?);
     let assembled = completion_parts(state)?;
     assemble(state, assembled, executors, sdk_call)
 }

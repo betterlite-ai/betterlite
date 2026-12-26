@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_config::sections::settings::JsonValue;
@@ -7,7 +5,6 @@ use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
 use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError, ErrorType};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::generic::{FilterValue, GenericFilter, GenericReads as _};
 use betterlite_db::table_ops::rows::{RowDecoder, RowError};
@@ -130,13 +127,5 @@ pub(super) const fn fault(error_type: ErrorType, message: String) -> DbError {
         meta_code: None,
         traceback_modules: Vec::new(),
         cause: None,
-    }
-}
-
-#[must_use]
-pub(super) fn availability_snapshot(availability: &Availability) -> Availability {
-    Availability {
-        reader_unavailable: AtomicBool::new(availability.reader_unavailable.load(Ordering::SeqCst)),
-        writer_unavailable: AtomicBool::new(availability.writer_unavailable.load(Ordering::SeqCst)),
     }
 }

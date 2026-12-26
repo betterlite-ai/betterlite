@@ -1,86 +1,92 @@
 #![cfg(test)]
 
-use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
+use std::sync::Arc;
+
+use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use rstest::rstest;
 
-use super::{Fake, azure, azure_job, input, page, run_with};
-use crate::api::fine_tuning_read::service::FineTuningRead;
-use crate::api::resource_sdk_settings::live_chains::fixtures::{
-    answer, managed, reads, recording, unhosted,
+use super::{
+    AZURE_JOB, ConfiguredSettings, Fake, FineTuningRead, FineTuningReadError, PAGE, RecordedTarget,
+    azure, input,
 };
+use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, reads, recording};
 
 #[rstest]
-#[case::list(r#"{"list": {"provider": "azure"}}"#, page)]
-#[case::retrieve(
-    r#"{"retrieve": {"fine_tuning_job_id": "ft_a", "provider": "azure"}}"#,
-    azure_job
+#[case::list(
+    r#"{"list":{"provider":"azure","extra_body":{"azure_ad_token":"ignored"}}}"#,
+    PAGE
 )]
+#[case::retrieve(r#"{"retrieve":{"provider":"azure","fine_tuning_job_id":"ft_a","extra_body":{"azure_ad_token":"ignored"}}}"#, AZURE_JOB)]
 #[tokio::test]
-async fn live_an_azure_read_carries_the_manager_key(
-    #[case] source: &str,
-    #[case] reply: fn() -> Vec<u8>,
-) {
-    let reader = recording(&[("AZURE_API_KEY", "vault-key")]);
-    let secrets = managed(&reader, &["AZURE_API_KEY"], &[]);
-    let fake = Fake::answering(&reply());
-    run_with(
-        &fake,
-        &ConfiguredSettings::default(),
-        secrets,
-        &input(source),
-    )
-    .await
-    .expect("the provider answered");
-    assert_eq!(azure(&fake.calls()).api_key.as_deref(), Some("vault-key"));
-    assert_eq!(reads(&reader), vec!["AZURE_API_KEY".to_owned()]);
-}
-
-#[tokio::test]
-async fn live_a_changed_answer_reaches_the_next_read() {
-    let reader = recording(&[("AZURE_API_KEY", "first-key")]);
-    let fake = Fake::answering(&page());
+async fn live_azure_read(#[case] source: &str, #[case] response: &str) {
+    let reader = recording(&[
+        ("AZURE_API_BASE", "https://managed.test"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+        ("AZURE_API_KEY", "managed"),
+    ]);
     let service = FineTuningRead {
-        dispatch: fake.clone(),
+        dispatch: Fake::answering(response.as_bytes()),
         settings: ConfiguredSettings::default(),
-        secrets: managed(&reader, &["AZURE_API_KEY"], &[]),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
     };
-    let list = input(r#"{"list": {"provider": "azure"}}"#);
-    service.run(&list).await.expect("the provider answered");
-    answer(&reader, "AZURE_API_KEY", "rotated-key");
-    service.run(&list).await.expect("the provider answered");
-    let keys: Vec<Option<String>> = fake
-        .calls()
-        .into_iter()
-        .map(|call| azure(&[call]).api_key)
-        .collect();
+    service.run(&input(source)).await.unwrap();
+    let target = azure(&service.dispatch.calls());
+    assert_eq!(target.api_base.as_deref(), Some("https://managed.test"));
+    assert_eq!(target.api_version.as_deref(), Some("2024-06-01"));
+    assert_eq!(target.api_key.as_deref(), Some("managed"));
+    assert_eq!(target.organization, None);
     assert_eq!(
-        keys,
-        [Some("first-key".to_owned()), Some("rotated-key".to_owned())]
+        reads(&reader),
+        [
+            "AZURE_API_BASE",
+            "AZURE_API_VERSION",
+            "AZURE_OPENAI_API_KEY",
+            "AZURE_API_KEY"
+        ]
     );
 }
 
-#[rstest]
-#[case::openai(r#"{"list": {}}"#, 1)]
-#[case::unsupported(r#"{"list": {"provider": "anthropic"}}"#, 0)]
-#[case::unsupported_retrieve(
-    r#"{"retrieve": {"fine_tuning_job_id": "ft_a", "provider": "anthropic"}}"#,
-    0
-)]
 #[tokio::test]
-async fn live_openai_and_unsupported_reads_ask_for_nothing(
-    #[case] source: &str,
-    #[case] dispatched: usize,
-) {
+async fn live_azure_read_rotation() {
+    let reader = recording(&[("AZURE_OPENAI_API_KEY", "original")]);
+    let service = FineTuningRead {
+        dispatch: Fake::answering(PAGE.as_bytes()),
+        settings: ConfiguredSettings::default(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let request = input(
+        r#"{"alist":{"provider":"azure","api_base":"https://call.test","api_version":"2024-06-01"}}"#,
+    );
+    service.run(&request).await.unwrap();
+    answer(&reader, "AZURE_OPENAI_API_KEY", "updated");
+    service.run(&request).await.unwrap();
+    let calls = service.dispatch.calls();
+    let [RecordedTarget::Azure(first), RecordedTarget::Azure(second)] = calls.as_slice() else {
+        panic!("expected two calls");
+    };
+    assert_eq!(first.api_key.as_deref(), Some("original"));
+    assert_eq!(second.api_key.as_deref(), Some("updated"));
+    assert_eq!(
+        reads(&reader),
+        ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"]
+    );
+}
+
+#[tokio::test]
+async fn live_only_after_valid_timeout() {
     let reader = recording(&[]);
-    let fake = Fake::answering(&page());
-    let secrets = unhosted(&reader, &[]);
-    let _outcome = run_with(
-        &fake,
-        &ConfiguredSettings::default(),
-        secrets,
-        &input(source),
-    )
-    .await;
-    assert_eq!(fake.calls().len(), dispatched);
+    let service = FineTuningRead {
+        dispatch: Fake::answering(PAGE.as_bytes()),
+        settings: ConfiguredSettings::default(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let invalid = input(r#"{"list":{"provider":"azure","timeout":"bad"}}"#);
+    let error = service.run(&invalid).await.unwrap_err();
+    assert!(matches!(error, FineTuningReadError::Timeout(_)));
+    let unsupported = input(r#"{"list":{"provider":"vertex_ai"}}"#);
+    let other = service.run(&unsupported).await.unwrap_err();
+    assert!(matches!(other, FineTuningReadError::UnsupportedList { .. }));
+    assert!(service.dispatch.calls().is_empty());
+    service.run(&input(r#"{"list":{}}"#)).await.unwrap();
     assert!(reads(&reader).is_empty());
 }

@@ -17,7 +17,8 @@ use crate::api::batch_provider_cancel::CancelErrorFields;
 use crate::api::resource_sdk_settings::live_chains::{AzureCredentials, LiveChainError};
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, TimeoutError};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
-use timeout::resolve_timeout;
+
+use self::timeout::resolve_timeout;
 
 mod tests;
 mod timeout;
@@ -131,11 +132,11 @@ where
 {
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     // the source message names the wrong operation on purpose: LiteLLM copies its create_batch text
     #[error("LiteLLM doesn't support {provider} for 'create_batch'. Only 'openai' is supported.")]
     Unsupported { provider: String },
-    #[error(transparent)]
-    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(DispatchError),
 }
@@ -168,8 +169,8 @@ pub trait FineTuningCancelDispatch: Send + Sync {
 
 pub struct FineTuningCancel<Dispatch> {
     pub dispatch: Dispatch,
-    pub settings: Settings,
     pub secrets: LiveSecrets,
+    pub settings: Settings,
 }
 
 // what a run resolves before the provider branches see the call
@@ -178,7 +179,6 @@ struct Prepared {
     timeout: FineTuningTimeout,
     settings: ResourceSdkSettings,
     options: ResourceSdkRequestOptions,
-    // the azure branch's names, read for that branch alone
     azure: Option<AzureCredentials>,
 }
 
@@ -195,9 +195,10 @@ where
         let timeout = resolve_timeout(call, provider)?;
         let settings = ResourceSdkSettings::from(&self.settings);
         let options = ResourceSdkRequestOptions::from(&call.params);
-        let azure = match provider {
-            Some("azure") => Some(settings.azure_credentials(&options, &self.secrets).await?),
-            _ => None,
+        let azure = if provider == Some("azure") {
+            Some(settings.azure_credentials(&options, &self.secrets).await?)
+        } else {
+            None
         };
         let prepared = Prepared {
             // acancel_fine_tuning_job sets the flag, and only a literal true reaches the client
@@ -249,15 +250,16 @@ fn cancel_target<'call>(
             client: call.client.as_deref(),
         })),
         // the azure kwargs extra_body is reassigned and its azure_ad_token dropped, so nothing carries it here
-        Some("azure") => prepared.azure.as_ref().map(|azure| {
-            FineTuningCancelTarget::Azure(AzureFineTuningCancel {
+        Some("azure") => {
+            let credentials = prepared.azure.as_ref()?;
+            Some(FineTuningCancelTarget::Azure(AzureFineTuningCancel {
                 values,
-                api_base: azure.api_base.as_deref(),
-                api_key: azure.api_key.as_ref(),
-                api_version: azure.api_version.as_deref(),
+                api_base: credentials.api_base.as_deref(),
+                api_key: credentials.api_key.as_ref(),
+                api_version: credentials.api_version.as_deref(),
                 organization: prepared.settings.azure_organization(&prepared.options),
-            })
-        }),
+            }))
+        }
         _ => None,
     }
 }

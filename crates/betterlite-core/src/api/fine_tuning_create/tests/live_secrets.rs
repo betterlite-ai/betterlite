@@ -1,225 +1,271 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use super::{
-    Recorded, Scripted, azure_target, base_call, ran_with, secret, settings, vertex_target,
+    CreateFineTuningJobCall, CreateTimeout, FineTuningCreate, FineTuningCreateError,
+    FineTuningCreateTarget, ScriptFailure, Scripted, TimeoutValue, azure_target, base_call, secret,
+    settings, text, vertex_target,
 };
-use crate::api::fine_tuning_create::service::FineTuningCreate;
-use crate::api::fine_tuning_create::{AzureCreateCall, CreateFineTuningJobCall};
-use crate::api::resource_sdk_settings::ResourceSdkSettings;
-use crate::api::resource_sdk_settings::live_chains::fixtures::{
-    answer, environment_only, managed, reads, recording, unhosted,
-};
+use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
 
-fn names(asked: &[&str]) -> Vec<String> {
-    asked.iter().map(|name| (*name).to_owned()).collect()
-}
+const AZURE_NAMES: [&str; 4] = [
+    "AZURE_API_BASE",
+    "AZURE_API_VERSION",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_API_KEY",
+];
 
-async fn azure_create(
-    tiers: ResourceSdkSettings,
-    secrets: LiveSecrets,
+const AZURE_ENDPOINT: [&str; 2] = ["AZURE_API_BASE", "AZURE_API_VERSION"];
+
+const VERTEX_NAMES: [&str; 3] = [
+    "VERTEXAI_PROJECT",
+    "VERTEXAI_LOCATION",
+    "VERTEXAI_CREDENTIALS",
+];
+
+async fn create(
+    service: &FineTuningCreate<Scripted>,
     call: &CreateFineTuningJobCall,
-) -> AzureCreateCall {
-    let (outcome, calls) = ran_with(tiers, secrets, call).await;
-    outcome.expect("the provider answered");
-    azure_target(calls)
+) -> Vec<FineTuningCreateTarget> {
+    service.create(call).await.unwrap();
+    service.dispatch.take_targets()
 }
 
-// one service kept across creates, so a later create reads what changed after it was built
-fn kept(secrets: LiveSecrets) -> (FineTuningCreate<Scripted>, Arc<Mutex<Vec<Recorded>>>) {
-    let calls = Arc::new(Mutex::new(Vec::new()));
+#[tokio::test]
+async fn live_azure_hosted_key() {
+    let reader = recording(&[("AZURE_API_KEY", "managed")]);
+    let environment = [
+        ("AZURE_API_BASE", "https://azure.test"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+        ("AZURE_API_KEY", "local"),
+    ];
     let service = FineTuningCreate {
-        dispatch: Scripted {
-            calls: Arc::clone(&calls),
-            failure: None,
-        },
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: managed(&reader, &["AZURE_API_KEY"], &environment),
+    };
+    let target = azure_target(create(&service, &base_call("azure")).await);
+    assert_eq!(target.api_base.as_deref(), Some("https://azure.test"));
+    assert_eq!(target.api_version.as_deref(), Some("2024-06-01"));
+    assert_eq!(target.api_key.as_ref().map(secret), Some("managed"));
+    assert_eq!(reads(&reader), ["AZURE_API_KEY"]);
+    service
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_API_VERSION".to_owned(), "2025-01-01".to_owned());
+    let next = azure_target(create(&service, &base_call("azure")).await);
+    assert_eq!(next.api_version.as_deref(), Some("2025-01-01"));
+    assert_eq!(reads(&reader), ["AZURE_API_KEY", "AZURE_API_KEY"]);
+}
+
+#[tokio::test]
+async fn live_azure_unset_order() {
+    let reader = recording(&[]);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let target = azure_target(create(&service, &base_call("azure")).await);
+    assert_eq!(target.api_base, None);
+    assert_eq!(target.api_version, None);
+    assert!(target.api_key.is_none());
+    assert_eq!(reads(&reader), AZURE_NAMES);
+}
+
+#[tokio::test]
+async fn live_azure_rotated_key() {
+    let reader = recording(&[
+        ("AZURE_OPENAI_API_KEY", "first"),
+        ("AZURE_API_KEY", "other"),
+    ]);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let mut call = base_call("azure");
+    call.params.api_base = Some("https://call.test".to_owned());
+    call.params.api_version = Some("2025-01-01".to_owned());
+    let first = azure_target(create(&service, &call).await);
+    assert_eq!(first.api_key.as_ref().map(secret), Some("first"));
+    assert_eq!(first.api_base.as_deref(), Some("https://call.test"));
+    assert_eq!(first.api_version.as_deref(), Some("2025-01-01"));
+    answer(&reader, "AZURE_OPENAI_API_KEY", "second");
+    let second = azure_target(create(&service, &call).await);
+    assert_eq!(second.api_key.as_ref().map(secret), Some("second"));
+    assert_eq!(
+        reads(&reader),
+        ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"]
+    );
+}
+
+#[rstest]
+#[case::request(Some("request"), Some("global"), Some("azure"), "request", &AZURE_ENDPOINT)]
+#[case::global(None, Some("global"), Some("azure"), "global", &AZURE_ENDPOINT)]
+#[case::azure(None, None, Some("azure"), "azure", &AZURE_ENDPOINT)]
+#[case::empty(Some(""), None, None, "managed", &AZURE_NAMES)]
+#[tokio::test]
+async fn live_azure_key_precedence(
+    #[case] request: Option<&str>,
+    #[case] global: Option<&str>,
+    #[case] azure: Option<&str>,
+    #[case] expected: &str,
+    #[case] names: &[&str],
+) {
+    let reader = recording(&[("AZURE_API_KEY", "managed")]);
+    let mut configured = settings();
+    configured.api_key = global.map(SecretString::from);
+    configured.azure_key = azure.map(SecretString::from);
+    let mut call = base_call("azure");
+    call.params.api_key = request.map(SecretString::from);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: configured,
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let target = azure_target(create(&service, &call).await);
+    assert_eq!(target.api_key.as_ref().map(secret), Some(expected));
+    assert_eq!(reads(&reader), names);
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::boolean("True")]
+#[tokio::test]
+async fn live_skips_unusable_key(#[case] primary: &str) {
+    let reader = recording(&[
+        ("AZURE_OPENAI_API_KEY", primary),
+        ("AZURE_API_KEY", "alternate"),
+    ]);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let target = azure_target(create(&service, &base_call("azure")).await);
+    assert_eq!(target.api_key.as_ref().map(secret), Some("alternate"));
+    assert_eq!(reads(&reader), AZURE_NAMES);
+}
+
+#[tokio::test]
+async fn live_vertex_order_and_rotation() {
+    let reader = recording(&[
+        ("VERTEXAI_PROJECT", "project"),
+        ("VERTEXAI_CREDENTIALS", "credentials"),
+    ]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let environment = Arc::clone(&secrets.environment);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
         settings: settings(),
         secrets,
     };
-    (service, calls)
-}
-
-async fn next_azure(
-    service: &FineTuningCreate<Scripted>,
-    calls: &Mutex<Vec<Recorded>>,
-) -> AzureCreateCall {
-    service
-        .create(&base_call("azure"))
-        .await
-        .expect("the provider answered");
-    let recorded = calls
+    let call = base_call("vertex_ai");
+    environment
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop()
-        .expect("one dispatch");
-    azure_target(vec![recorded.target])
-}
-
-#[tokio::test]
-async fn live_a_hosted_key_comes_from_the_manager_and_the_rest_from_the_map() {
-    let reader = recording(&[("AZURE_API_KEY", "vault-key")]);
-    let map = [
-        ("AZURE_API_BASE", "https://map.example"),
-        ("AZURE_API_VERSION", "2024-02-01"),
-    ];
-    let secrets = managed(&reader, &["AZURE_API_KEY"], &map);
-    let target = azure_create(settings(), secrets, &base_call("azure")).await;
-    assert_eq!(target.api_base.as_deref(), Some("https://map.example"));
-    assert_eq!(target.api_version.as_deref(), Some("2024-02-01"));
-    assert_eq!(target.api_key.as_ref().map(secret), Some("vault-key"));
-    assert_eq!(reads(&reader), names(&["AZURE_API_KEY"]));
-}
-
-#[tokio::test]
-async fn live_unset_azure_names_are_asked_in_litellm_order() {
-    let reader = recording(&[]);
-    let target = azure_create(settings(), unhosted(&reader, &[]), &base_call("azure")).await;
-    assert!(target.api_key.is_none());
-    assert_eq!(
-        reads(&reader),
-        names(&[
-            "AZURE_API_BASE",
-            "AZURE_API_VERSION",
-            "AZURE_OPENAI_API_KEY",
-            "AZURE_API_KEY"
-        ])
-    );
-}
-
-#[tokio::test]
-async fn live_an_answered_openai_key_leaves_the_api_key_unasked() {
-    let reader = recording(&[("AZURE_OPENAI_API_KEY", "vault-openai-key")]);
-    let target = azure_create(settings(), unhosted(&reader, &[]), &base_call("azure")).await;
-    assert_eq!(
-        target.api_key.as_ref().map(secret),
-        Some("vault-openai-key")
-    );
-    assert_eq!(
-        reads(&reader),
-        names(&[
-            "AZURE_API_BASE",
-            "AZURE_API_VERSION",
-            "AZURE_OPENAI_API_KEY"
-        ])
-    );
-}
-
-#[rstest]
-#[case::call_key(Some("call-key"), None, None, Some("call-key"), &["AZURE_API_BASE", "AZURE_API_VERSION"])]
-#[case::settings_key(None, Some("settings-key"), None, Some("settings-key"), &["AZURE_API_BASE", "AZURE_API_VERSION"])]
-#[case::azure_key(None, None, Some("azure-key"), Some("azure-key"), &["AZURE_API_BASE", "AZURE_API_VERSION"])]
-#[case::empty_call_key(Some(""), None, None, None, &["AZURE_API_BASE", "AZURE_API_VERSION", "AZURE_OPENAI_API_KEY", "AZURE_API_KEY"])]
-#[tokio::test]
-async fn live_a_key_tier_asks_for_no_key_name(
-    #[case] call_key: Option<&str>,
-    #[case] api_key: Option<&str>,
-    #[case] azure_key: Option<&str>,
-    #[case] expected: Option<&str>,
-    #[case] asked: &[&str],
-) {
-    let reader = recording(&[]);
-    let mut tiers = settings();
-    tiers.api_key = api_key.map(SecretString::from);
-    tiers.azure_key = azure_key.map(SecretString::from);
-    let mut call = base_call("azure");
-    call.params.api_key = call_key.map(SecretString::from);
-    let target = azure_create(tiers, unhosted(&reader, &[]), &call).await;
-    assert_eq!(target.api_key.as_ref().map(secret), expected);
-    assert_eq!(reads(&reader), names(asked));
-}
-
-#[tokio::test]
-async fn live_a_changed_answer_reaches_the_second_create() {
-    let reader = recording(&[("AZURE_API_KEY", "first-key")]);
-    let (service, calls) = kept(managed(&reader, &["AZURE_API_KEY"], &[]));
-    let first = next_azure(&service, &calls).await;
-    assert_eq!(first.api_key.as_ref().map(secret), Some("first-key"));
-    answer(&reader, "AZURE_API_KEY", "rotated-key");
-    let second = next_azure(&service, &calls).await;
-    assert_eq!(second.api_key.as_ref().map(secret), Some("rotated-key"));
-}
-
-#[tokio::test]
-async fn live_a_map_write_after_the_build_reaches_the_next_create() {
-    let secrets = environment_only(&[]);
-    let environment = Arc::clone(&secrets.environment);
-    let (service, calls) = kept(secrets);
-    environment.lock().await.insert(
-        "AZURE_API_BASE".to_owned(),
-        "https://written.example".to_owned(),
-    );
-    let target = next_azure(&service, &calls).await;
-    assert_eq!(target.api_base.as_deref(), Some("https://written.example"));
-}
-
-#[tokio::test]
-async fn live_vertex_takes_the_hosted_names_from_the_manager_and_the_location_from_the_map() {
-    let reader = recording(&[
-        ("VERTEXAI_PROJECT", "vault-project"),
-        ("VERTEXAI_CREDENTIALS", "vault-credentials"),
-    ]);
-    let hosted = ["VERTEXAI_PROJECT", "VERTEXAI_CREDENTIALS"];
-    let secrets = managed(&reader, &hosted, &[("VERTEXAI_LOCATION", "map-location")]);
-    let (outcome, calls) = ran_with(settings(), secrets, &base_call("vertex_ai")).await;
-    outcome.expect("the provider answered");
-    let target = vertex_target(calls);
-    assert_eq!(target.vertex_project.as_deref(), Some("vault-project"));
-    assert_eq!(target.vertex_location.as_deref(), Some("map-location"));
+        .await
+        .insert("VERTEXAI_LOCATION".to_owned(), "west".to_owned());
+    let target = vertex_target(create(&service, &call).await);
+    assert_eq!(target.vertex_project.as_deref(), Some("project"));
+    assert_eq!(target.vertex_location.as_deref(), Some("west"));
     assert_eq!(
         target.vertex_credentials.as_ref().map(secret),
-        Some("vault-credentials")
+        Some("credentials")
     );
-    assert_eq!(reads(&reader), names(&hosted));
-}
-
-#[tokio::test]
-async fn live_vertex_asks_project_location_then_credentials() {
-    let reader = recording(&[]);
-    let secrets = unhosted(&reader, &[]);
-    let (outcome, _calls) = ran_with(settings(), secrets, &base_call("vertex_ai")).await;
-    outcome.expect("the provider answered");
+    assert_eq!(reads(&reader), VERTEX_NAMES);
+    environment
+        .lock()
+        .await
+        .insert("VERTEXAI_LOCATION".to_owned(), "east".to_owned());
+    answer(&reader, "VERTEXAI_CREDENTIALS", "rotated");
+    let next = vertex_target(create(&service, &call).await);
+    assert_eq!(next.vertex_location.as_deref(), Some("east"));
     assert_eq!(
-        reads(&reader),
-        names(&[
-            "VERTEXAI_PROJECT",
-            "VERTEXAI_LOCATION",
-            "VERTEXAI_CREDENTIALS"
-        ])
+        next.vertex_credentials.as_ref().map(secret),
+        Some("rotated")
     );
 }
 
 #[tokio::test]
-async fn live_vertex_call_and_settings_values_ask_for_nothing() {
+async fn live_vertex_supplied() {
     let reader = recording(&[]);
-    let mut tiers = settings();
-    tiers.vertex_project = Some("settings-project".to_owned());
+    let mut configured = settings();
+    configured.vertex_project = Some("global".to_owned());
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: configured,
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
     let mut call = base_call("vertex_ai");
-    call.params.vertex_location = Some("call-location".to_owned());
-    call.params.vertex_credentials = Some(SecretString::from("call-credentials"));
-    let (outcome, calls) = ran_with(tiers, unhosted(&reader, &[]), &call).await;
-    outcome.expect("the provider answered");
-    let target = vertex_target(calls);
-    assert_eq!(target.vertex_project.as_deref(), Some("settings-project"));
-    assert_eq!(target.vertex_location.as_deref(), Some("call-location"));
+    call.params.vertex_location = Some("region".to_owned());
+    call.params.vertex_credentials = Some(SecretString::from("provided"));
+    let target = vertex_target(create(&service, &call).await);
+    assert_eq!(target.vertex_project.as_deref(), Some("global"));
+    assert_eq!(target.vertex_location.as_deref(), Some("region"));
+    assert_eq!(
+        target.vertex_credentials.as_ref().map(secret),
+        Some("provided")
+    );
+    assert!(reads(&reader).is_empty());
+}
+
+#[tokio::test]
+async fn live_skips_other_providers() {
+    let reader = recording(&[]);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    service.create(&base_call("openai")).await.unwrap();
+    let error = service.create(&base_call("other")).await.unwrap_err();
+    assert!(matches!(error, FineTuningCreateError::Unsupported { .. }));
     assert!(reads(&reader).is_empty());
 }
 
 #[rstest]
-#[case::openai("openai", 1)]
-#[case::unsupported("anthropic", 0)]
+#[case::azure("azure", &AZURE_NAMES)]
+#[case::vertex("vertex_ai", &VERTEX_NAMES)]
 #[tokio::test]
-async fn live_openai_and_unsupported_creates_ask_for_nothing(
-    #[case] provider: &str,
-    #[case] dispatched: usize,
-) {
+async fn live_before_job_validation(#[case] provider: &str, #[case] names: &[&str]) {
     let reader = recording(&[]);
-    let secrets = unhosted(&reader, &[]);
-    let (_outcome, calls) = ran_with(settings(), secrets, &base_call(provider)).await;
-    assert_eq!(calls.len(), dispatched);
+    let service = FineTuningCreate {
+        dispatch: Scripted::default(),
+        settings: settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let mut call = base_call(provider);
+    call.params.timeout = Some(CreateTimeout::Plain(TimeoutValue::String("bad".to_owned())));
+    let timeout = service.create(&call).await.unwrap_err();
+    assert!(matches!(timeout, FineTuningCreateError::Timeout(_)));
     assert!(reads(&reader).is_empty());
+    call.params.timeout = None;
+    call.integrations = Some(vec![text("slack")]);
+    let invalid = service.create(&call).await.unwrap_err();
+    assert!(matches!(invalid, FineTuningCreateError::Data(_)));
+    assert_eq!(reads(&reader), names);
+    assert!(service.dispatch.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn live_create_lookup_error() {
+    let error = FineTuningCreateError::<ScriptFailure>::from(LiveChainError {
+        name: "VERTEXAI_CREDENTIALS",
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "internal".to_owned(),
+        },
+    });
+    assert!(matches!(error, FineTuningCreateError::Secret(_)));
+    assert!(error.unsupported_provider().is_none());
+    assert!(error.to_string().contains("VERTEXAI_CREDENTIALS"));
 }

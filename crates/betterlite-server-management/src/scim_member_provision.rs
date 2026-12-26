@@ -6,7 +6,7 @@ use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::scim_role_settings;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use http::StatusCode;
 use serde::Serialize;
 use thiserror::Error;
@@ -92,7 +92,7 @@ struct Placeholder<'member> {
 }
 
 pub struct Provisioner<'deps, Effects> {
-    pub store: &'deps PostgresStore,
+    pub stores: &'deps RoutedStores,
     pub scim: &'deps scim_role_settings::Settings,
     pub settings: CreateSettings<'deps>,
     pub effects: &'deps Effects,
@@ -108,7 +108,7 @@ where
         &self,
         group: &Group,
     ) -> Result<GroupMemberExtractionResult, ProvisionError> {
-        if self.store.pool.is_none() {
+        if self.stores.writer.pool.is_none() {
             return Err(ProvisionError::Identity(
                 ScimMemberIdentityError::NoDatabase,
             ));
@@ -123,7 +123,9 @@ where
         members: &[Member],
         created_via: &str,
     ) -> Result<GroupMemberExtractionResult, ProvisionError> {
-        let resolver = MemberResolver { store: self.store };
+        let resolver = MemberResolver {
+            stores: self.stores,
+        };
         let mut classified = Vec::with_capacity(members.len());
         for member in members {
             classified.push(resolver.classify_group_member(member).await?);
@@ -188,7 +190,9 @@ where
             return Ok(Some(created));
         }
         // Only a committed row keyed by the raw id can stand in for our failed insert.
-        let lookup = PostgresDuplicateLookup { store: self.store };
+        let lookup = PostgresDuplicateLookup {
+            store: &self.stores.writer,
+        };
         let query = DuplicateQuery {
             field: DuplicateField::Id,
             value: user_id,
@@ -240,10 +244,11 @@ where
         let request = NewUserRequest::from_value(&serde_json::to_value(placeholder)?)?;
         let auth = proxy_admin()?;
         let caller = CreateCaller::from_auth(&auth)?;
+        let store = self.stores.writer.as_ref();
         let run = CreateRun {
             effects: self.effects,
-            duplicates: Some(&PostgresDuplicateLookup { store: self.store }),
-            team_rows: &PostgresUserTeams { store: self.store },
+            duplicates: Some(&PostgresDuplicateLookup { store }),
+            team_rows: &PostgresUserTeams { store },
             team_adder: self.team_adder,
             org_adder: self.org_adder,
             auth: &auth,

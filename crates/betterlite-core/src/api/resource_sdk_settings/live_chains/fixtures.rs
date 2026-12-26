@@ -47,15 +47,6 @@ pub(crate) fn managed(
     )
 }
 
-// a read_only manager with hosted_keys unset, so every name is asked of it
-pub(crate) fn unhosted(reader: &Arc<RecordingReader>, pairs: &[(&str, &str)]) -> LiveSecrets {
-    live_with_reader(
-        Arc::clone(reader),
-        None,
-        Arc::new(AsyncMutex::new(entries(pairs))),
-    )
-}
-
 pub(crate) fn reads(reader: &RecordingReader) -> Vec<String> {
     reader
         .reads

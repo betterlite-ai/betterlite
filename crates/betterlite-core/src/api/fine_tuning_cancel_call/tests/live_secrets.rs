@@ -1,59 +1,114 @@
 #![cfg(test)]
 
-use rstest::rstest;
+use std::sync::Arc;
+
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 
 use super::{
-    Recorded, base_params, base_settings, call, first_call_with, recorded_calls, scripted,
+    FineTuningCancel, FineTuningCancelError, OptionalTimeout, Recorded, ScriptFailure, base_params,
+    base_settings, call, recorded_calls, scripted,
 };
-use crate::api::fine_tuning_cancel_call::FineTuningCancel;
-use crate::api::resource_sdk_settings::live_chains::fixtures::{
-    managed, reads, recording, unhosted,
-};
+use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, reads, recording};
 
 #[tokio::test]
-async fn live_an_azure_cancel_carries_the_manager_key() {
-    let reader = recording(&[("AZURE_API_KEY", "vault-key")]);
-    let secrets = managed(&reader, &["AZURE_API_KEY"], &[]);
-    let entry = first_call_with(base_settings(), secrets, call(Some("azure"), base_params())).await;
-    let Recorded::Azure { api_key, .. } = &entry else {
-        panic!("azure takes its branch");
-    };
-    assert_eq!(api_key.as_deref(), Some("vault-key"));
-    assert_eq!(reads(&reader), vec!["AZURE_API_KEY".to_owned()]);
-}
-
-#[tokio::test]
-async fn live_unset_azure_names_are_asked_in_litellm_order() {
-    let reader = recording(&[]);
-    let secrets = unhosted(&reader, &[]);
-    let entry = first_call_with(base_settings(), secrets, call(Some("azure"), base_params())).await;
-    assert!(matches!(entry, Recorded::Azure { api_key: None, .. }));
-    let asked = [
-        "AZURE_API_BASE",
-        "AZURE_API_VERSION",
-        "AZURE_OPENAI_API_KEY",
-        "AZURE_API_KEY",
-    ];
-    assert_eq!(reads(&reader), asked.map(str::to_owned));
-}
-
-#[rstest]
-#[case::openai(Some("openai"), 1)]
-#[case::unsupported(Some("vertex_ai"), 0)]
-#[case::null_provider(None, 0)]
-#[tokio::test]
-async fn live_openai_and_unsupported_cancels_ask_for_nothing(
-    #[case] provider: Option<&str>,
-    #[case] dispatched: usize,
-) {
-    let reader = recording(&[]);
+async fn live_azure_cancel() {
     let (dispatch, calls) = scripted();
+    let reader = recording(&[("AZURE_API_KEY", "managed")]);
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
-        secrets: unhosted(&reader, &[]),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
     };
-    let _outcome = service.run(&call(provider, base_params())).await;
-    assert_eq!(recorded_calls(&calls).len(), dispatched);
+    let request = call(Some("azure"), base_params());
+    service.run(&request).await.unwrap();
+    assert_eq!(
+        reads(&reader),
+        [
+            "AZURE_API_BASE",
+            "AZURE_API_VERSION",
+            "AZURE_OPENAI_API_KEY",
+            "AZURE_API_KEY"
+        ]
+    );
+    answer(&reader, "AZURE_API_KEY", "rotated");
+    service.run(&request).await.unwrap();
+    let recorded = recorded_calls(&calls);
+    let [
+        Recorded::Azure { api_key: first, .. },
+        Recorded::Azure {
+            api_key: second, ..
+        },
+    ] = recorded.as_slice()
+    else {
+        panic!("expected two Azure cancellations");
+    };
+    assert_eq!(first.as_deref(), Some("managed"));
+    assert_eq!(second.as_deref(), Some("rotated"));
+}
+
+#[tokio::test]
+async fn live_cancel_unset_order() {
+    let (dispatch, calls) = scripted();
+    let reader = recording(&[]);
+    let service = FineTuningCancel {
+        dispatch,
+        settings: base_settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    service
+        .run(&call(Some("azure"), base_params()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        recorded_calls(&calls).as_slice(),
+        [Recorded::Azure { api_key: None, .. }]
+    ));
+    assert_eq!(
+        reads(&reader),
+        [
+            "AZURE_API_BASE",
+            "AZURE_API_VERSION",
+            "AZURE_OPENAI_API_KEY",
+            "AZURE_API_KEY"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_cancel_skips_lookups() {
+    let (dispatch, calls) = scripted();
+    let reader = recording(&[]);
+    let service = FineTuningCancel {
+        dispatch,
+        settings: base_settings(),
+        secrets: live_with_reader(Arc::clone(&reader), None, Arc::default()),
+    };
+    let mut params = base_params();
+    params.timeout = Some(OptionalTimeout::Text("bad".to_owned()));
+    let error = service.run(&call(Some("azure"), params)).await.unwrap_err();
+    assert!(matches!(error, FineTuningCancelError::Timeout(_)));
+    let unsupported = call(Some("vertex_ai"), base_params());
+    let other = service.run(&unsupported).await.unwrap_err();
+    assert!(matches!(other, FineTuningCancelError::Unsupported { .. }));
+    assert!(recorded_calls(&calls).is_empty());
+    service
+        .run(&call(Some("openai"), base_params()))
+        .await
+        .unwrap();
     assert!(reads(&reader).is_empty());
+}
+
+#[test]
+fn live_cancel_lookup_error() {
+    let error = FineTuningCancelError::<ScriptFailure>::from(LiveChainError {
+        name: "AZURE_API_KEY",
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: "internal".to_owned(),
+        },
+    });
+    assert!(matches!(error, FineTuningCancelError::Secret(_)));
+    assert!(error.error_fields().is_none());
+    assert!(error.to_string().contains("AZURE_API_KEY"));
 }

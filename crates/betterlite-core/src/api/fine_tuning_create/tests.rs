@@ -9,7 +9,6 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::fine_tuning::job::{
     FineTuneCreate, FineTuneJob, Hyperparameters, JobStatus, decode_fine_tune_job,
 };
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use thiserror::Error;
@@ -51,9 +50,21 @@ struct Recorded {
     task: Option<Id>,
 }
 
+#[derive(Default)]
 struct Scripted {
     calls: Arc<Mutex<Vec<Recorded>>>,
     failure: Option<ScriptFailure>,
+}
+
+impl Scripted {
+    fn take_targets(&self) -> Vec<FineTuningCreateTarget> {
+        self.calls
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|entry| entry.target)
+            .collect()
+    }
 }
 
 impl FineTuningCreateDispatch for Scripted {
@@ -83,32 +94,18 @@ type Ran = (
     Vec<FineTuningCreateTarget>,
 );
 
-async fn ran(settings: ResourceSdkSettings, call: &CreateFineTuningJobCall) -> Ran {
-    ran_with(settings, environment_only(&[]), call).await
-}
-
-// the run over a live environment, where the Azure and Vertex names are read at the call
-async fn ran_with(
+async fn ran(
     settings: ResourceSdkSettings,
-    secrets: LiveSecrets,
     call: &CreateFineTuningJobCall,
+    environment: &[(&str, &str)],
 ) -> Ran {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let dispatch = Scripted {
-        calls: Arc::clone(&calls),
-        failure: None,
-    };
     let service = FineTuningCreate {
-        dispatch,
+        dispatch: Scripted::default(),
         settings,
-        secrets,
+        secrets: environment_only(environment),
     };
     let outcome = service.create(call).await;
-    let recorded = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    (
-        outcome,
-        recorded.into_iter().map(|entry| entry.target).collect(),
-    )
+    (outcome, service.dispatch.take_targets())
 }
 
 fn settings() -> ResourceSdkSettings {
@@ -210,7 +207,7 @@ fn secret(value: &SecretString) -> &str {
 }
 
 async fn openai_defaults() {
-    let (outcome, calls) = ran(settings(), &base_call("openai")).await;
+    let (outcome, calls) = ran(settings(), &base_call("openai"), &[]).await;
     let returned = outcome.expect("the provider answered");
     assert_eq!(returned.id, "ft_a");
     assert_eq!(returned.status, JobStatus::Queued);
@@ -228,7 +225,7 @@ async fn openai_defaults() {
     assert_eq!(fields.len(), 3);
     let mut asynchronous = base_call("openai");
     asynchronous.is_async = true;
-    let (asynchronous_outcome, asynchronous_calls) = ran(settings(), &asynchronous).await;
+    let (asynchronous_outcome, asynchronous_calls) = ran(settings(), &asynchronous, &[]).await;
     asynchronous_outcome.expect("the provider answered");
     assert!(openai_target("openai", asynchronous_calls).is_async);
 }
@@ -247,7 +244,7 @@ async fn openai_supplied() {
     call.validation_file = Some(String::new());
     call.integrations = Some(Vec::new());
     call.seed = Some(0);
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     let fields = body(&openai_target("openai", calls).data);
     let hyperparameters = match fields.get("hyperparameters") {
@@ -269,7 +266,7 @@ async fn openai_ignored_inputs() {
     let mut call = base_call("openai");
     call.extra_headers = Some(iter::once(("X-Ignored".to_owned(), "x".to_owned())).collect());
     call.extra_body = Some(object(&[("ignored", Json::Bool(true))]));
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     let fields = body(&openai_target("openai", calls).data);
     assert!(!fields.contains_key("ignored"));
@@ -278,7 +275,7 @@ async fn openai_ignored_inputs() {
         r#"{"model":"gpt-4o-mini","training_file":"file_train","hyperparameters":null}"#,
     )
     .expect("the call decodes");
-    let (nulled_outcome, nulled_calls) = ran(settings(), &nulled).await;
+    let (nulled_outcome, nulled_calls) = ran(settings(), &nulled, &[]).await;
     nulled_outcome.expect("the provider answered");
     assert_eq!(
         body(&openai_target("openai", nulled_calls).data).get("hyperparameters"),
@@ -293,7 +290,7 @@ async fn openai_null_hyperparameters() {
         ("n_epochs", Json::Null),
         ("extra_flag", Json::Null),
     ]);
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     assert_eq!(
         body(&openai_target("openai", calls).data).get("hyperparameters"),
@@ -318,7 +315,7 @@ async fn azure_split() {
         ("azure_ad_token", text("secret")),
     ]));
     call.params.training_type = Some(number(2));
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     let fields = body(&azure_target(calls).data);
     assert_eq!(
@@ -341,7 +338,7 @@ async fn azure_split() {
 }
 
 async fn azure_training_type() {
-    let (outcome, calls) = ran(settings(), &base_call("azure")).await;
+    let (outcome, calls) = ran(settings(), &base_call("azure"), &[]).await;
     outcome.expect("the provider answered");
     assert_eq!(
         body(&azure_target(calls).data).get("extra_body"),
@@ -350,7 +347,7 @@ async fn azure_training_type() {
     );
     let mut zero = base_call("azure");
     zero.params.training_type = Some(number(0));
-    let (zero_outcome, zero_calls) = ran(settings(), &zero).await;
+    let (zero_outcome, zero_calls) = ran(settings(), &zero, &[]).await;
     zero_outcome.expect("the provider answered");
     assert_eq!(
         body(&azure_target(zero_calls).data).get("extra_body"),
@@ -359,12 +356,12 @@ async fn azure_training_type() {
 }
 
 async fn azure_is_async() {
-    let (outcome, calls) = ran(settings(), &base_call("azure")).await;
+    let (outcome, calls) = ran(settings(), &base_call("azure"), &[]).await;
     outcome.expect("the provider answered");
     assert!(!azure_target(calls).is_async);
     let mut asynchronous = base_call("azure");
     asynchronous.is_async = true;
-    let (asynchronous_outcome, asynchronous_calls) = ran(settings(), &asynchronous).await;
+    let (asynchronous_outcome, asynchronous_calls) = ran(settings(), &asynchronous, &[]).await;
     asynchronous_outcome.expect("the provider answered");
     assert!(azure_target(asynchronous_calls).is_async);
 }
@@ -372,7 +369,7 @@ async fn azure_is_async() {
 async fn azure_null_hyperparameters() {
     let mut call = base_call("azure");
     call.hyperparameters = object(&[("n_epochs", Json::Null), ("prompt_loss_weight", Json::Null)]);
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     let fields = body(&azure_target(calls).data);
     assert_eq!(
@@ -424,7 +421,7 @@ async fn vertex_request() {
     call.suffix = Some("custom".to_owned());
     call.params.api_base = Some("https://ignored.example/v1".to_owned());
     call.params.vertex_project = Some("request-project".to_owned());
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     outcome.expect("the provider answered");
     let target = vertex_target(calls);
     assert_eq!(target.api_base, "https://ignored.example/v1");
@@ -447,7 +444,7 @@ async fn vertex_request() {
 }
 
 async fn vertex_defaults() {
-    let (outcome, calls) = ran(settings(), &base_call("vertex_ai")).await;
+    let (outcome, calls) = ran(settings(), &base_call("vertex_ai"), &[]).await;
     outcome.expect("the provider answered");
     let target = vertex_target(calls);
     assert_eq!(target.api_base, "");
@@ -501,21 +498,13 @@ fn selection(selected: Selected) -> ResourceSdkSettings {
     settings
 }
 
-// the Azure names LiteLLM reads through get_secret_str once every other tier is unset
-const AZURE_ENVIRONMENT: [(&str, &str); 4] = [
-    ("AZURE_API_BASE", "https://azure-env-base.test"),
-    ("AZURE_API_VERSION", "2024-02-01"),
-    ("AZURE_OPENAI_API_KEY", "azure-openai"),
-    ("AZURE_API_KEY", "azure-api"),
-];
-
 async fn openai_request_wins() {
     let mut call = base_call("openai");
     call.params.api_base = Some("https://request.test".to_owned());
     call.params.api_key = Some(SecretString::from("sk-request".to_owned()));
     call.params.organization = Some("org-request".to_owned());
     call.params.api_version = Some("2024-01-01".to_owned());
-    let (outcome, calls) = ran(selection(Selected::OpenAi), &call).await;
+    let (outcome, calls) = ran(selection(Selected::OpenAi), &call, &[]).await;
     outcome.expect("the provider answered");
     let target = openai_target("openai", calls);
     assert_eq!(target.api_base, "https://request.test");
@@ -527,21 +516,21 @@ async fn openai_request_wins() {
 async fn openai_base_fallthrough() {
     let mut settings = selection(Selected::OpenAi);
     settings.api_base = None;
-    let (outcome, calls) = ran(settings.clone(), &base_call("openai")).await;
+    let (outcome, calls) = ran(settings.clone(), &base_call("openai"), &[]).await;
     outcome.expect("the provider answered");
     let target = openai_target("openai", calls);
     assert_eq!(target.api_base, "https://base-url.test");
     assert_eq!(target.api_key.as_ref().map(secret), Some("sk-settings"));
     assert_eq!(target.organization.as_deref(), Some("org-settings"));
     settings.openai_base_url = None;
-    let (url_outcome, url_calls) = ran(settings.clone(), &base_call("openai")).await;
+    let (url_outcome, url_calls) = ran(settings.clone(), &base_call("openai"), &[]).await;
     url_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", url_calls).api_base,
         "https://api-base.test"
     );
     settings.openai_api_base = None;
-    let (default_outcome, default_calls) = ran(settings, &base_call("openai")).await;
+    let (default_outcome, default_calls) = ran(settings, &base_call("openai"), &[]).await;
     default_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", default_calls).api_base,
@@ -552,14 +541,14 @@ async fn openai_base_fallthrough() {
 async fn openai_key_fallthrough() {
     let mut settings = selection(Selected::OpenAi);
     settings.api_key = Some(SecretString::from(String::new()));
-    let (outcome, calls) = ran(settings.clone(), &base_call("openai")).await;
+    let (outcome, calls) = ran(settings.clone(), &base_call("openai"), &[]).await;
     outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", calls).api_key.as_ref().map(secret),
         Some("sk-openai-key")
     );
     settings.openai_key = None;
-    let (env_key_outcome, env_key_calls) = ran(settings.clone(), &base_call("openai")).await;
+    let (env_key_outcome, env_key_calls) = ran(settings.clone(), &base_call("openai"), &[]).await;
     env_key_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", env_key_calls)
@@ -569,7 +558,7 @@ async fn openai_key_fallthrough() {
         Some("sk-openai-api-key")
     );
     settings.organization = None;
-    let (org_outcome, org_calls) = ran(settings, &base_call("openai")).await;
+    let (org_outcome, org_calls) = ran(settings, &base_call("openai"), &[]).await;
     org_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", org_calls).organization.as_deref(),
@@ -577,11 +566,17 @@ async fn openai_key_fallthrough() {
     );
 }
 
+const AZURE_ENV: &[(&str, &str)] = &[
+    ("AZURE_API_BASE", "https://azure-env-base.test"),
+    ("AZURE_API_VERSION", "2024-02-01"),
+    ("AZURE_OPENAI_API_KEY", "azure-openai"),
+    ("AZURE_API_KEY", "azure-api"),
+];
+
 async fn azure_selection() {
     let mut settings = selection(Selected::Azure);
     settings.organization = Some("org-settings".to_owned());
-    let environment = environment_only(&AZURE_ENVIRONMENT);
-    let (outcome, calls) = ran_with(settings.clone(), environment, &base_call("azure")).await;
+    let (outcome, calls) = ran(settings.clone(), &base_call("azure"), AZURE_ENV).await;
     outcome.expect("the provider answered");
     let target = azure_target(calls);
     assert_eq!(
@@ -594,7 +589,7 @@ async fn azure_selection() {
     assert_eq!(target.organization, None);
     let mut request = base_call("azure");
     request.params.organization = Some("org-request".to_owned());
-    let (request_outcome, request_calls) = ran(settings, &request).await;
+    let (request_outcome, request_calls) = ran(settings, &request, AZURE_ENV).await;
     request_outcome.expect("the provider answered");
     assert_eq!(
         azure_target(request_calls).organization.as_deref(),
@@ -607,8 +602,7 @@ async fn azure_fallthrough() {
     settings.api_base = None;
     settings.api_version = None;
     settings.api_key = Some(SecretString::from(String::new()));
-    let secrets = environment_only(&AZURE_ENVIRONMENT);
-    let (outcome, calls) = ran_with(settings.clone(), secrets.clone(), &base_call("azure")).await;
+    let (outcome, calls) = ran(settings.clone(), &base_call("azure"), AZURE_ENV).await;
     outcome.expect("the provider answered");
     let target = azure_target(calls);
     assert_eq!(
@@ -619,18 +613,18 @@ async fn azure_fallthrough() {
     assert_eq!(target.api_key.as_ref().map(secret), Some("azure-key"));
     settings.azure_key = Some(SecretString::from(String::new()));
     let (env_key_outcome, env_key_calls) =
-        ran_with(settings.clone(), secrets.clone(), &base_call("azure")).await;
+        ran(settings.clone(), &base_call("azure"), AZURE_ENV).await;
     env_key_outcome.expect("the provider answered");
     assert_eq!(
         azure_target(env_key_calls).api_key.as_ref().map(secret),
         Some("azure-openai")
     );
-    secrets
-        .environment
-        .lock()
-        .await
-        .remove("AZURE_OPENAI_API_KEY");
-    let (api_key_outcome, api_key_calls) = ran_with(settings, secrets, &base_call("azure")).await;
+    let (api_key_outcome, api_key_calls) = ran(
+        settings,
+        &base_call("azure"),
+        &[("AZURE_API_KEY", "azure-api")],
+    )
+    .await;
     api_key_outcome.expect("the provider answered");
     assert_eq!(
         azure_target(api_key_calls).api_key.as_ref().map(secret),
@@ -639,17 +633,17 @@ async fn azure_fallthrough() {
 }
 
 async fn vertex_selection() {
-    let mut settings = settings();
-    settings.vertex_project = Some("global-project".to_owned());
-    settings.vertex_location = Some("global-location".to_owned());
-    let environment = environment_only(&[
+    let environment = &[
         ("VERTEXAI_PROJECT", "env-project"),
         ("VERTEXAI_LOCATION", "env-location"),
         ("VERTEXAI_CREDENTIALS", "env-credentials"),
-    ]);
+    ];
+    let mut settings = settings();
+    settings.vertex_project = Some("global-project".to_owned());
+    settings.vertex_location = Some("global-location".to_owned());
     let mut call = base_call("vertex_ai");
     call.params.vertex_project = Some("request-project".to_owned());
-    let (outcome, calls) = ran_with(settings.clone(), environment.clone(), &call).await;
+    let (outcome, calls) = ran(settings.clone(), &call, environment).await;
     outcome.expect("the provider answered");
     let target = vertex_target(calls);
     assert_eq!(target.vertex_project.as_deref(), Some("request-project"));
@@ -659,7 +653,7 @@ async fn vertex_selection() {
         Some("env-credentials")
     );
     call.params.vertex_project = None;
-    let (global_outcome, global_calls) = ran_with(settings, environment, &call).await;
+    let (global_outcome, global_calls) = ran(settings, &call, environment).await;
     global_outcome.expect("the provider answered");
     assert_eq!(
         vertex_target(global_calls).vertex_project.as_deref(),
@@ -683,7 +677,7 @@ fn structured() -> StructuredTimeout {
 }
 
 async fn timeout_defaults() {
-    let (outcome, calls) = ran(settings(), &timeout_call("openai")).await;
+    let (outcome, calls) = ran(settings(), &timeout_call("openai"), &[]).await;
     outcome.expect("the provider answered");
     let target = openai_target("openai", calls);
     assert_eq!(target.timeout, FineTuningTimeout::Seconds(600.0));
@@ -691,7 +685,7 @@ async fn timeout_defaults() {
     let mut zero = timeout_call("openai");
     zero.params.timeout = Some(CreateTimeout::Plain(TimeoutValue::Number(0.0)));
     zero.params.request_timeout = Some(7.0_f64);
-    let (request_outcome, request_calls) = ran(settings(), &zero).await;
+    let (request_outcome, request_calls) = ran(settings(), &zero, &[]).await;
     request_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", request_calls).timeout,
@@ -699,7 +693,7 @@ async fn timeout_defaults() {
     );
     let mut text = timeout_call("openai");
     text.params.timeout = Some(CreateTimeout::Plain(TimeoutValue::String("7.5".to_owned())));
-    let (text_outcome, text_calls) = ran(settings(), &text).await;
+    let (text_outcome, text_calls) = ran(settings(), &text, &[]).await;
     text_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", text_calls).timeout,
@@ -710,7 +704,7 @@ async fn timeout_defaults() {
 async fn structured_timeouts() {
     let mut openai = timeout_call("openai");
     openai.params.timeout = Some(CreateTimeout::Structured(structured()));
-    let (openai_outcome, openai_calls) = ran(settings(), &openai).await;
+    let (openai_outcome, openai_calls) = ran(settings(), &openai, &[]).await;
     openai_outcome.expect("the provider answered");
     assert_eq!(
         openai_target("openai", openai_calls).timeout,
@@ -718,14 +712,14 @@ async fn structured_timeouts() {
     );
     let mut azure = timeout_call("azure");
     azure.params.timeout = Some(CreateTimeout::Structured(structured()));
-    let (azure_outcome, azure_calls) = ran(settings(), &azure).await;
+    let (azure_outcome, azure_calls) = ran(settings(), &azure, &[]).await;
     azure_outcome.expect("the provider answered");
     let target = azure_target(azure_calls);
     assert_eq!(target.max_retries, Some(4));
     assert_eq!(target.timeout, FineTuningTimeout::Structured(structured()));
     let mut vertex = timeout_call("vertex_ai");
     vertex.params.timeout = Some(CreateTimeout::Structured(structured()));
-    let (vertex_outcome, vertex_calls) = ran(settings(), &vertex).await;
+    let (vertex_outcome, vertex_calls) = ran(settings(), &vertex, &[]).await;
     vertex_outcome.expect("the provider answered");
     assert_eq!(
         vertex_target(vertex_calls).timeout,
@@ -736,7 +730,7 @@ async fn structured_timeouts() {
 async fn invalid_timeout() {
     let mut invalid = base_call("openai");
     invalid.params.timeout = Some(CreateTimeout::Plain(TimeoutValue::String("bad".to_owned())));
-    let (outcome, calls) = ran(settings(), &invalid).await;
+    let (outcome, calls) = ran(settings(), &invalid, &[]).await;
     assert!(matches!(
         outcome,
         Err(FineTuningCreateError::Timeout(
@@ -877,7 +871,7 @@ fn unsupported_call() -> CreateFineTuningJobCall {
 }
 
 async fn unsupported_error() {
-    let (outcome, calls) = ran(settings(), &unsupported_call()).await;
+    let (outcome, calls) = ran(settings(), &unsupported_call(), &[]).await;
     let error = outcome.expect_err("the provider is unsupported");
     assert_eq!(
         error.to_string(),
@@ -900,7 +894,7 @@ async fn unsupported_error() {
 
 async fn unsupported_log() {
     let (buffer, _guard) = capture();
-    let (outcome, _calls) = ran(settings(), &unsupported_call()).await;
+    let (outcome, _calls) = ran(settings(), &unsupported_call(), &[]).await;
     outcome.expect_err("the provider is unsupported");
     let text = buffer.text();
     let lines: Vec<&str> = text.lines().collect();
@@ -922,7 +916,7 @@ async fn unsupported_log() {
 async fn unrepresentable_integration() {
     let mut call = base_call("openai");
     call.integrations = Some(vec![text("slack")]);
-    let (outcome, calls) = ran(settings(), &call).await;
+    let (outcome, calls) = ran(settings(), &call, &[]).await;
     assert!(matches!(outcome, Err(FineTuningCreateError::Data(_))));
     assert!(calls.is_empty());
 }

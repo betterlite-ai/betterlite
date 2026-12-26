@@ -253,6 +253,8 @@ where
 {
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error("LiteLLM doesn't support {provider} for 'create_batch'. Only 'openai' is supported.")]
     UnsupportedList { provider: String },
     #[error(
@@ -266,8 +268,6 @@ where
         #[source]
         source: serde_json::Error,
     },
-    #[error(transparent)]
-    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(DispatchError),
 }

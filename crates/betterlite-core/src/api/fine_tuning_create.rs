@@ -76,12 +76,12 @@ where
 {
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error("the fine-tuning job data is not a valid record")]
     Data(#[source] serde_json::Error),
     #[error("LiteLLM doesn't support {provider} for 'create_batch'. Only 'openai' is supported.")]
     Unsupported { provider: String },
-    #[error(transparent)]
-    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Dispatch(DispatchError),
 }
@@ -101,7 +101,7 @@ where
                 method: UNSUPPORTED_REQUEST_METHOD,
                 url: UNSUPPORTED_REQUEST_URL,
             }),
-            Self::Timeout(_) | Self::Data(_) | Self::Secret(_) | Self::Dispatch(_) => None,
+            Self::Timeout(_) | Self::Secret(_) | Self::Data(_) | Self::Dispatch(_) => None,
         }
     }
 }

@@ -29,6 +29,7 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use super::RouterPortError;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
+use crate::proxy_router::handle::RouterHandle;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
@@ -64,11 +65,11 @@ fn resolve_timeouts(state: &ServerState) -> Result<RouterTimeouts, RouterPortErr
 
 impl Inputs {
     pub(super) fn load(state: &Arc<ServerState>) -> Result<Self, RouterPortError> {
-        let router_handle = Arc::clone(&state.shared.router);
-        let router_source: Arc<dyn RouterSource> = router_handle;
+        let router_source: Arc<dyn RouterSource> = Arc::<RouterHandle>::clone(&state.shared.router);
         let client = Arc::new(state.shared.client.clone());
+        let snapshot = state.shared.model_cost.load();
         let counter = Arc::new(
-            runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
+            runtime_counter(&state.config, &client, &snapshot.catalog)
                 .map_err(|source| RouterPortError::Counter(Box::new(source)))?,
         );
         let services = Arc::new(started_services(state)?);

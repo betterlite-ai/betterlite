@@ -22,6 +22,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::{DailyActivityScope, DailyActivityScopeInput};
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -197,7 +198,7 @@ fn empty_page() -> DailySpendPage {
 }
 
 fn aggregate_state(
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     reports: &Arc<FakeReports>,
 ) -> AggregateActivityState {
     let reporter: Arc<dyn ActivityReports> = Arc::<FakeReports>::clone(reports);
@@ -229,7 +230,10 @@ pub(super) fn database_app(
     store: Arc<PostgresStore>,
     reports: &Arc<FakeReports>,
 ) -> Router {
-    routes(entity, aggregate_state(Some(store), reports))
+    routes(
+        entity,
+        aggregate_state(Some(RoutedStores::writer_only(store)), reports),
+    )
 }
 
 // production's dependency order: no reporter means the database handle is checked before any parameter

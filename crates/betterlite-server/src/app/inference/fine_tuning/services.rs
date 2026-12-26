@@ -31,7 +31,7 @@ impl TuningServices {
         };
         let vertex = VertexTuning {
             cache: Arc::new(vertex_credential_cache(state)),
-            catalog: Arc::clone(&shared.bundled_catalog),
+            catalog: Arc::clone(&shared.model_cost.load().catalog),
         };
         Self {
             create: FineTuningCreate {
