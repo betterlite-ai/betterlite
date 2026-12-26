@@ -1,6 +1,7 @@
 kind: websocket
 name: realtime-model-missing-403
 path: /realtime?intent=conversation
+additional_paths: [/v1/realtime]
 headers:
   Authorization: Bearer sk-test
 requested_subprotocols: []

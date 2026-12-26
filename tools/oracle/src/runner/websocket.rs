@@ -1,8 +1,22 @@
+use super::{
+    DatabaseEnvironment,
+    config::database_document,
+    fixtures::{FixtureGuard, provision_pair},
+    with_fixture_cleanup,
+};
+use betterlite_oracle_runner::{mock::MockProvider, routing_mock_scripts::MockScript};
+use betterlite_postgres_fixture::{
+    connection::{PostgresFixture, RandomDatabaseName},
+    error::FixtureError,
+};
+use futures_util::future::try_join;
+use secrecy::ExposeSecret as _;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
+use tokio_postgres::NoTls;
 
 use crate::gateway::{GatewayInput, start as start_gateway};
 use crate::websocket_driver::{
@@ -25,7 +39,13 @@ pub(super) fn run_cases(
     for case in cases {
         match case.service {
             Some(service) => outcomes.push(run_service_case(options, case, service)?),
-            None => outcomes.extend(run_gateway_case(options, root, case)?),
+            None => {
+                let mut alias = case.clone();
+                for path in std::iter::once(&case.path).chain(&case.additional_paths) {
+                    alias.path.clone_from(path);
+                    outcomes.extend(run_gateway_case(options, root, &alias)?);
+                }
+            }
         }
     }
     Ok(outcomes)
@@ -77,13 +97,40 @@ fn run_gateway_case(
     root: &Path,
     case: &WebSocketCase,
 ) -> Result<[bool; 2], OracleError> {
-    let (group, runtime) = prepare_gateway_group(root, case)?;
-    let both_directions = [true, false];
-    let mut outcomes = [false, false];
-    for (slot, first) in outcomes.iter_mut().zip(both_directions) {
-        *slot = attempt(options, &group, case, &runtime, first)?;
+    let mut paths = std::iter::once(&case.path).chain(&case.followup_path);
+    if paths.any(|path| !path.starts_with('/')) {
+        return Err(scenario_invalid(case, "expected absolute route"));
     }
-    Ok(outcomes)
+    let (group, runtime) = prepare_gateway_group(root, case)?;
+    let fixtures = if let Some(seed) = &case.database {
+        let env = <DatabaseEnvironment as clap::Parser>::try_parse_from([env!("CARGO_PKG_NAME")])?;
+        let url = env.postgres_test_url.as_ref();
+        provision_pair(url, seed, &mut RandomDatabaseName)?
+    } else {
+        FixtureGuard { databases: None }
+    };
+    let pair = fixtures.databases.as_ref();
+    let launch = |side| attempt(options, &group, case, &runtime, side);
+    let result = launch((true, pair.map(|db| &db.0))).and_then(|left| {
+        let right = launch((false, pair.map(|db| &db.1)))?;
+        Ok([left, right])
+    });
+    with_fixture_cleanup(fixtures, result)
+}
+
+// A seeded key with a parallel cap and a finite budget exercises both disconnect releases.
+async fn limit_key(db: &PostgresFixture, limit: i32) -> Result<(), FixtureError> {
+    let options = &db.options.config;
+    let (client, connection) = options
+        .connect(NoTls)
+        .await
+        .map_err(FixtureError::Connect)?;
+    let sql = r#"UPDATE "LiteLLM_VerificationToken" SET max_parallel_requests=$1, max_budget=1"#;
+    let update = async move { client.execute(sql, &[&limit]).await };
+    try_join(connection, update)
+        .await
+        .map_err(FixtureError::Database)?;
+    Ok(())
 }
 
 fn scenario_invalid(case: &WebSocketCase, detail: &str) -> OracleError {
@@ -92,20 +139,60 @@ fn scenario_invalid(case: &WebSocketCase, detail: &str) -> OracleError {
     }
 }
 
+struct Providers {
+    first: ProviderHandle,
+    next: Option<ProviderHandle>,
+    http: MockProvider,
+    script: WebSocketCase,
+}
+
+impl Providers {
+    async fn prepare(case: &WebSocketCase, bounds: &WebSocketBounds) -> Result<Self, OracleError> {
+        let mut script = case.clone();
+        // Both frame lists have gone through B901's byte and count checks.
+        if !script.input.frames.is_empty() {
+            script.frames = std::mem::take(&mut script.input.frames);
+        }
+        let open = || start(script.clone(), bounds.limits, bounds.settings, &TokioClock);
+        let first = open().await?;
+        let next = if case.followup_path.is_some() {
+            Some(open().await?)
+        } else {
+            None
+        };
+        let http = MockProvider::start(MockScript::try_from(case.http.as_slice())?)?;
+        Ok(Self {
+            first,
+            next,
+            http,
+            script,
+        })
+    }
+}
+
 fn config_path(
     root: &Path,
-    case: &WebSocketCase,
-    provider: &ProviderHandle,
+    providers: &Providers,
+    db: Option<&PostgresFixture>,
 ) -> Result<PathBuf, OracleError> {
+    let case = &providers.script;
     let template = if case.config.is_empty() {
         include_str!("../../fixtures/websocket-oracle/default.yaml")
     } else {
         &case.config
     };
-    let config = template.replace(
-        "__WEBSOCKET_PROVIDER__",
-        &format!("ws://{}", provider.address),
-    );
+    let mut config = template
+        .replace(
+            "__WEBSOCKET_PROVIDER__",
+            &format!("http://{}", providers.first.address),
+        )
+        .replace("{{upstream}}", &providers.http.base_url);
+    if let Some(next) = &providers.next {
+        config = config.replace("__NEXT_PROVIDER__", &format!("http://{}", next.address));
+    }
+    if let Some(database) = db {
+        config = database_document(&config, database.options.url.expose_secret())?;
+    }
     let path = root.join("config.yaml");
     fs::write(&path, config).map_err(|source| OracleError::Filesystem {
         path: path.clone(),
@@ -119,16 +206,19 @@ fn attempt(
     root: &Path,
     case: &WebSocketCase,
     runtime: &Runtime,
-    first: bool,
+    side: (bool, Option<&PostgresFixture>),
 ) -> Result<bool, OracleError> {
+    let (first, db) = side;
+    if let Some(limit) = case.max_parallel_requests {
+        let fixture =
+            db.ok_or_else(|| scenario_invalid(case, "parallel limit needs a key fixture"))?;
+        runtime
+            .block_on(limit_key(fixture, limit))
+            .map_err(OracleError::DatabaseFixture)?;
+    }
     let bounds = WebSocketBounds::default();
-    let provider = runtime.block_on(start(
-        case.clone(),
-        bounds.limits,
-        bounds.settings,
-        &TokioClock,
-    ))?;
-    let path = config_path(root, case, &provider)?;
+    let providers = runtime.block_on(Providers::prepare(case, &bounds))?;
+    let path = config_path(root, &providers, db)?;
     let input = GatewayInput {
         options,
         group_dir: root,
@@ -136,16 +226,40 @@ fn attempt(
         case_env: &case.env,
     };
     let mut gateway = start_gateway(&input, first)?;
-    let result = runtime.block_on(capture(case, provider, &gateway.base_url, &bounds));
+    let result = runtime.block_on(sessions(case, providers, &gateway.base_url, &bounds));
     let stopped = gateway.stop();
-    let (observed, upstream) = result?;
+    let different = result?;
     stopped?;
-    compare_transcript(case, &observed).map_err(|pointer| scenario_invalid(case, &pointer))?;
-    let Some(Err(pointer)) = upstream.map(|record| upstream_matches(case, &record)) else {
-        return Ok(false);
-    };
-    writeln!(io::stderr().lock(), "FAIL {}: {pointer}", case.name).map_err(OracleError::Output)?;
-    Ok(true)
+    Ok(different)
+}
+
+async fn sessions(
+    case: &WebSocketCase,
+    providers: Providers,
+    base: &str,
+    bounds: &WebSocketBounds,
+) -> Result<bool, OracleError> {
+    let mut session = case.clone();
+    let mut different = false;
+    let paths = std::iter::once(&case.path).chain(&case.followup_path);
+    let listeners = std::iter::once(providers.first).chain(providers.next);
+    for (path, listener) in paths.zip(listeners) {
+        session.path.clone_from(path);
+        let (observed, upstream) = capture(&session, listener, base, bounds).await?;
+        compare_transcript(&session, &observed)
+            .map_err(|pointer| scenario_invalid(&session, &pointer))?;
+        if let Some(Err(pointer)) =
+            upstream.map(|record| upstream_matches(&providers.script, &record))
+        {
+            writeln!(io::stderr().lock(), "FAIL {}: {pointer}", case.name)
+                .map_err(OracleError::Output)?;
+            different = true;
+        }
+    }
+    if providers.http.finish()?.len() != case.http.len() {
+        return Err(scenario_invalid(case, "HTTP fixture count differs"));
+    }
+    Ok(different)
 }
 
 async fn capture(
@@ -161,7 +275,7 @@ async fn capture(
             return Err(error);
         }
     };
-    let upstream = if observed.handshake.status == 101 {
+    let upstream = if observed.handshake.status == 101 && !case.no_upstream {
         Some(
             provider
                 .finish(Duration::from_secs(case.execution_seconds))
@@ -171,7 +285,7 @@ async fn capture(
         let connections = provider.cancel().await?;
         if connections != 0 {
             return Err(DriverError::Transport(
-                "preaccept refusal opened an upstream connection".to_owned(),
+                "unexpected upstream connection".to_owned(),
             ));
         }
         None

@@ -1,7 +1,10 @@
 use crate::websocket_driver::compare_transcript;
 use crate::websocket_driver::provider::ProviderObservation;
 use crate::websocket_driver::service::{Arguments, ServiceTag};
+use betterlite_models::decisions::Json;
+use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::compare::helper::HelperOutput;
+use betterlite_postgres_fixture::seed::DatabaseFixture;
 use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto, Same};
 use std::collections::BTreeMap;
@@ -64,9 +67,16 @@ pub struct WebSocketCase {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub config: String,
+    pub database: Option<Box<DatabaseFixture>>,
+    pub max_parallel_requests: Option<i32>,
     #[serde(default)]
+    pub http: Vec<UpstreamAnswer>,
+    #[serde(default)]
+    pub no_upstream: bool,
+    #[serde(default)]
+    pub additional_paths: Vec<String>,
+    pub followup_path: Option<String>,
     pub expected_upstream_query: Option<String>,
-    #[serde(default)]
     pub service: Option<ServiceTag>,
     #[serde(default)]
     pub driver: Driver,
@@ -83,17 +93,12 @@ pub struct WebSocketCase {
     pub negotiated_subprotocol: Option<String>,
     #[serde(deserialize_with = "As::<Vec<FromInto<FixtureFrame>>>::deserialize")]
     pub frames: Vec<Frame>,
-    #[serde(default)]
     pub close: Option<Close>,
     #[serde(default = "default_execution_seconds")]
     pub execution_seconds: u64,
-    #[serde(default)]
     pub upstream_status: Option<u16>,
-    #[serde(default)]
     pub expected_upstream_auth: Option<String>,
-    #[serde(default)]
     pub expected_refusal_body: Option<String>,
-    #[serde(default)]
     pub expected_error: Option<ExpectedError>,
 }
 
@@ -158,13 +163,9 @@ pub(crate) fn output_matches(case: &WebSocketCase, output: &HelperOutput) -> Res
 pub struct Frame {
     pub direction: Direction,
     pub action: Action,
-    #[serde(default)]
     pub text: Option<String>,
-    #[serde(default)]
     pub binary: Option<String>,
-    #[serde(default)]
     pub binary_data: Option<Vec<u8>>,
-    #[serde(default)]
     pub barrier: Option<String>,
 }
 
@@ -209,45 +210,54 @@ impl Initiator {
 
 pub fn direction_matches(expected: &[Frame], observed: &[Frame]) -> Result<(), String> {
     for direction in [Direction::ClientToProvider, Direction::ProviderToClient] {
-        let expected_direction = expected
-            .iter()
-            .filter(|frame| frame.direction == direction)
-            .collect::<Vec<_>>();
-        let observed_direction = observed
-            .iter()
-            .filter(|frame| frame.direction == direction)
-            .collect::<Vec<_>>();
-        for (index, (left, right)) in expected_direction
-            .iter()
-            .zip(&observed_direction)
-            .enumerate()
-        {
+        let peer = |frame: &&Frame| frame.direction == direction;
+        let mut actual = observed.iter().filter(peer);
+        for (index, left) in expected.iter().filter(peer).enumerate() {
+            let mismatch = || changed_peer_path(direction, index, left);
+            let right = actual.next().ok_or_else(mismatch)?;
             if left.action != right.action {
                 return Err(format!("/{}/frames/{index}/action", peer_name(direction)));
             }
-            if left.text != right.text || left.binary_data != right.binary_data {
-                return Err(changed_peer_path(direction, index, left));
+            if left.binary_data != right.binary_data || !same_text(left, right) {
+                return Err(mismatch());
             }
         }
-        if expected_direction.len() != observed_direction.len() {
-            let index = expected_direction.len().min(observed_direction.len());
-            let frame = expected_direction
-                .get(index)
-                .or_else(|| observed_direction.get(index));
-            if let Some(missing) = frame {
-                return Err(changed_peer_path(direction, index, missing));
-            }
+        if let Some(extra) = actual.next() {
+            let index = expected.iter().filter(peer).count();
+            return Err(changed_peer_path(direction, index, extra));
         }
     }
     Ok(())
 }
 
+fn same_text(left: &Frame, right: &Frame) -> bool {
+    if left.text == right.text {
+        return true;
+    }
+    let decode = |frame: &Frame| serde_json::from_str::<Json>(frame.text.as_deref()?).ok();
+    decode(left)
+        .zip(decode(right))
+        .is_some_and(|(a, b)| event_matches(&a, &b))
+}
+
+// A fixture may mark a generated session, event, or item id. Every other key and array position must match.
+fn event_matches(expected: &Json, observed: &Json) -> bool {
+    match (expected, observed) {
+        (Json::Text(mark), Json::Text(id)) if mark == "$generated" => !id.is_empty(),
+        (Json::Object(a), Json::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|item| event_matches(v, item)))
+        }
+        (Json::List(a), Json::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| event_matches(x, y))
+        }
+        _ => expected == observed,
+    }
+}
+
 fn changed_peer_path(direction: Direction, index: usize, frame: &Frame) -> String {
-    let payload = if frame.text.is_some() {
-        "text"
-    } else {
-        "binary"
-    };
+    let payload = frame.text.as_ref().map_or("binary", |_| "text");
     format!("/{}/frames/{index}/{payload}", peer_name(direction))
 }
 
@@ -259,19 +269,13 @@ const fn peer_name(direction: Direction) -> &'static str {
 }
 
 pub fn close_matches(expected: Option<&Close>, observed: Option<&Close>) -> Result<(), String> {
-    let (Some(expected_close), Some(observed_close)) = (expected, observed) else {
+    let (Some(wanted), Some(actual)) = (expected, observed) else {
         return first_mismatch(&[(expected.is_none() == observed.is_none(), "/close")]);
     };
     first_mismatch(&[
-        (
-            expected_close.initiator == observed_close.initiator,
-            "/close/initiator",
-        ),
-        (expected_close.code == observed_close.code, "/close/code"),
-        (
-            expected_close.reason == observed_close.reason,
-            "/close/reason",
-        ),
+        (wanted.initiator == actual.initiator, "/close/initiator"),
+        (wanted.code == actual.code, "/close/code"),
+        (wanted.reason == actual.reason, "/close/reason"),
     ])
 }
 

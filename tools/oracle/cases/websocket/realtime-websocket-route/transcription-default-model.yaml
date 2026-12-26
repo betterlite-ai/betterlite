@@ -2,13 +2,20 @@ kind: websocket
 name: transcription-default-model
 path: /realtime?intent=transcription
 headers:
-  Authorization: Bearer sk-test
+  Authorization: Bearer sk-transcription
 requested_subprotocols: []
 expected_http_status: 101
 negotiated_subprotocol: null
 execution_seconds: 10
 env:
   LITELLM_MASTER_KEY: sk-test
+database:
+  seed:
+    users: [{user_id: realtime-user}]
+    keys:
+    - token: sk-transcription
+      user_id: realtime-user
+      models: [gpt-realtime-whisper]
 expected_upstream_query: intent=transcription
 expected_upstream_auth: Bearer sk-whisper
 frames:
