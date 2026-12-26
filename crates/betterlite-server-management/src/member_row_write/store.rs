@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent as WriteFailureEvent, FailureFuture as WriteFailureFuture,
@@ -12,8 +13,7 @@ use betterlite_db::key_user_writes::retry::{
 use betterlite_db::key_user_writes::{KeyUserWrites, WritePorts};
 use betterlite_db::migration_ledger::lock::{JitterSource, SystemJitter};
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
-use betterlite_db::postgres_store::table_client::StoreTableClient;
+use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::table_ops::access::USER_ATTRIBUTE;
 use betterlite_db::table_ops::reads::users::{UserFilter, UserReads as _};
 use betterlite_db::table_ops::{
@@ -30,7 +30,7 @@ use crate::member_row_write::user_create::user_write;
 
 // add_new_member without a caller transaction: B2362's insert_data and B8397's find_many on their own connections.
 pub struct PostgresMemberTables<'store> {
-    store: &'store PostgresStore,
+    stores: &'store RoutedStores,
     clock: SystemWriteClock,
     jitter: Box<dyn JitterSource>,
     pause: TokioPause,
@@ -39,7 +39,7 @@ pub struct PostgresMemberTables<'store> {
 
 impl<'store> PostgresMemberTables<'store> {
     #[must_use]
-    pub fn new(store: &'store PostgresStore) -> Self {
+    pub fn new(stores: &'store RoutedStores) -> Self {
         let jitter: Box<dyn JitterSource> = match SystemJitter::try_new() {
             Ok(jitter) => Box::new(jitter),
             Err(error) => {
@@ -48,7 +48,7 @@ impl<'store> PostgresMemberTables<'store> {
             }
         };
         Self {
-            store,
+            stores,
             clock: SystemWriteClock,
             jitter,
             pause: TokioPause,
@@ -70,7 +70,7 @@ impl<'store> PostgresMemberTables<'store> {
         create: &BTreeMap<String, JsonData>,
     ) -> Result<LiteLLMUserTable, MemberRowWriteError> {
         let fields = user_write(create)?;
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         let writes = KeyUserWrites {
             client: &client,
             ports: self.ports(),
@@ -79,12 +79,9 @@ impl<'store> PostgresMemberTables<'store> {
     }
 
     async fn email_users(&self, email: &str) -> Result<Vec<LiteLLMUserTable>, MemberRowWriteError> {
-        let client = StoreTableClient {
-            store: self.store,
-            attributes: &[USER_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[USER_ATTRIBUTE]);
         let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
             ports: TablePorts {
                 clock: &self.clock,
                 jitter: self.jitter.as_ref(),
@@ -105,7 +102,7 @@ impl<'store> PostgresMemberTables<'store> {
         team_id: &str,
         budget_id: Option<&str>,
     ) -> Result<LiteLLMTeamMembership, MemberRowWriteError> {
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         let found = client
             .query_opt(MEMBERSHIP_SQL, &[&user_id, &team_id, &budget_id])
             .await
@@ -153,7 +150,7 @@ impl MemberTableWrites for PostgresMemberTables<'_> {
         user_id: &str,
         team_id: &str,
     ) -> Result<(), MemberRowWriteError> {
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         client
             .execute(APPEND_SQL, &[&user_id, &team_id])
             .await

@@ -44,6 +44,7 @@ impl KeySource for DatabaseKeySource {
     ) -> Result<Option<CombinedKeyView>, KeyReadError> {
         let routing = self
             .stores
+            .client()
             .routing(&[QUERY_FIRST_METHOD, DEPRECATED_TOKEN_TABLE]);
         let database = PostgresKeyDatabase {
             database: Some(WriterPinnedClient::Routed(&routing)),

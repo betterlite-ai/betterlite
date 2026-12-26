@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -20,9 +20,9 @@ const CREATE_MISSING_SQL: &str = r#"INSERT INTO "LiteLLM_TeamMembership" ("user_
 // update_many(where={"team_id": team_id, "budget_id": None}): every null row in the team, roster or not
 const HEAL_SQL: &str = r#"UPDATE "LiteLLM_TeamMembership" SET "budget_id" = $2 WHERE "team_id" = $1 AND "budget_id" IS NULL"#;
 
-// the production team and membership tables B714's writer-pinned read and the backfill writes use
+// B714 production tables: the team read is WriterPinnedClient (the writer while it is up, the routed target in a writer outage), the backfill writes the writer
 pub struct PostgresMemberBudgetTables {
-    pub(crate) store: Arc<PostgresStore>,
+    pub(crate) stores: RoutedStores,
 }
 
 impl PostgresMemberBudgetTables {
@@ -32,7 +32,8 @@ impl PostgresMemberBudgetTables {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, TeamMemberBudgetError> {
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(MembershipDatabaseError::from)?;
@@ -52,10 +53,14 @@ impl MemberBudgetTeamSource for PostgresMemberBudgetTables {
     ) -> Result<Option<LiteLLMTeamTable>, TeamMemberBudgetError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: self.store.as_ref(),
-                writer_db: self.store.as_ref(),
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
-            use_writer: true,
+            use_writer: !self
+                .stores
+                .availability
+                .writer_unavailable
+                .load(Ordering::SeqCst),
         };
         repository
             .find_by_id(team_id)
@@ -71,7 +76,8 @@ impl TeamMembershipBackfill for PostgresMemberBudgetTables {
         team_id: &str,
     ) -> Result<Vec<LiteLLMTeamMembership>, TeamMemberBudgetError> {
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(MembershipDatabaseError::from)?;

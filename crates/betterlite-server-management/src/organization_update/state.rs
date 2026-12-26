@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
@@ -63,12 +64,12 @@ pub trait OrganizationTables: Send + Sync {
     ) -> Result<(), LegacyError>;
     async fn read_token_hashes(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         organization_id: &str,
     ) -> Result<Vec<String>, LegacyError>;
     async fn delete_tokens(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         organization_id: &str,
     ) -> Result<(), LegacyError>;
     async fn delete_organization(
@@ -86,7 +87,7 @@ pub trait KeyCache: Send + Sync {
 }
 
 pub struct OrganizationUpdateState {
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
     pub access: Arc<dyn OrganizationAccess>,
     pub nested_budget: Arc<dyn NestedBudget>,
     pub budget: Arc<dyn BudgetWrite>,
