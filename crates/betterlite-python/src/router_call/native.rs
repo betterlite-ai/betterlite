@@ -171,7 +171,7 @@ impl NativeRouter {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
+pub(super) fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         SyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
@@ -185,7 +185,7 @@ fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
+pub(super) fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         AsyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
@@ -199,7 +199,7 @@ fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
+pub(super) fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
         GenericOutcome::Json(body) => {
             let text =
