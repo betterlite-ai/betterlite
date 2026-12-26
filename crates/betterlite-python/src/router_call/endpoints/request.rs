@@ -63,23 +63,14 @@ impl Call {
             "aspeech" => Speech(model(args)?, text(args, "input")?, optional(args, "voice")?),
             "arerank" => Rerank(model(args)?),
             "aadapter_completion" => Adapter(model(args)?, text(args, "adapter_id")?),
-            other => Self::Routed(Routed::parse(other, args)?),
-        };
-        Ok(call)
-    }
-}
-
-impl Routed {
-    fn parse(name: &str, args: &mut RequestMap) -> Result<Self, Error> {
-        let call = match name {
-            "abatch_completion" => chat(args)?,
-            "acreate_file" => Self::Batch(BatchCall::File, text(args, "model")?),
-            "acreate_batch" => Self::Batch(BatchCall::Create, text(args, "model")?),
-            "acancel_batch" => Self::Batch(BatchCall::Cancel, text(args, "model")?),
-            "aretrieve_batch" => Self::Retrieve(optional(args, "model")?),
-            "avector_store_create" => Self::Vector(optional(args, "model")?),
-            "alist_batches" => Self::List(text(args, "model")?),
-            other => Self::Factory(RouterCallType::from_name(other)?),
+            "abatch_completion" => Self::Routed(chat(args)?),
+            "acreate_file" => Self::Routed(Routed::Batch(BatchCall::File, model(args)?)),
+            "acreate_batch" => Self::Routed(Routed::Batch(BatchCall::Create, model(args)?)),
+            "acancel_batch" => Self::Routed(Routed::Batch(BatchCall::Cancel, model(args)?)),
+            "aretrieve_batch" => Self::Routed(Routed::Retrieve(optional(args, "model")?)),
+            "avector_store_create" => Self::Routed(Routed::Vector(optional(args, "model")?)),
+            "alist_batches" => Self::Routed(Routed::List(model(args)?)),
+            other => Self::Routed(Routed::Factory(RouterCallType::from_name(other)?)),
         };
         Ok(call)
     }
@@ -99,13 +90,14 @@ fn text(args: &mut RequestMap, field: &'static str) -> Result<String, ConvertErr
 }
 
 fn input(args: &mut RequestMap) -> Result<Json, ConvertError> {
-    let Some(value @ (Json::Text(_) | Json::List(_))) = args.shift_remove("input") else {
-        return Err(ConvertError::Field {
+    if let Some(value @ (Json::Text(_) | Json::List(_))) = args.shift_remove("input") {
+        Ok(value)
+    } else {
+        Err(ConvertError::Field {
             field: "input",
             expected: "a string or list",
-        });
-    };
-    Ok(value)
+        })
+    }
 }
 
 fn chat(args: &mut RequestMap) -> Result<Routed, ConvertError> {

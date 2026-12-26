@@ -22,9 +22,7 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
-use betterlite_sdk::router_single_calls::{
-    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
-};
+use betterlite_sdk::router_single_calls::{BatchAnswers, BlockingCall as Sync, RouterSingleCalls};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
@@ -93,18 +91,23 @@ impl NativeRouterEndpoints {
     }
 
     fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
-        let parsed = self.parse(call_type, request)?;
-        py.detach(|| get_runtime().block_on(self.run(parsed)))
+        py.detach(|| {
+            let parsed = self.parse(call_type, request)?;
+            get_runtime().block_on(self.run(parsed))
+        })
     }
 
     fn acall<'py>(
         slf: Py<Self>,
         py: Python<'py>,
-        call_type: &str,
-        request: &str,
+        call_type: String,
+        request: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let parsed = slf.get().parse(call_type, request)?;
-        future_into_py(py, async move { slf.get().run(parsed).await })
+        future_into_py(py, async move {
+            let endpoints = slf.get();
+            let parsed = endpoints.parse(&call_type, &request)?;
+            endpoints.run(parsed).await
+        })
     }
 }
 
@@ -121,40 +124,44 @@ impl NativeRouterEndpoints {
 
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
-        match call {
-            Call::Embedding(model, input) => self.sync(&model, Sync::Embedding(input), args).await,
-            Call::Image(model, text) => self.sync(&model, Sync::ImageGeneration(&text), args).await,
-            Call::Text(model, text) => self.sync(&model, Sync::TextCompletion(&text), args).await,
-            Call::Aembedding(model, input) => self.send(&model, Embedding(input), args).await,
-            Call::Aimage(model, prompt) => self.send(&model, ImageGeneration(&prompt), args).await,
-            Call::Atext(model, prompt) => self.send(&model, TextCompletion(&prompt), args).await,
-            Call::Rerank(model) => self.send(&model, Rerank, args).await,
-            Call::Transcribe(model, file) => self.send(&model, Transcription(file), args).await,
-            Call::Speech(model, input, voice) => {
-                let speech = Speech {
-                    input: &input,
+        let (model, operation) = match call {
+            Call::Embedding(model, input) => {
+                return self.sync(&model, Sync::Embedding(input), args).await;
+            }
+            Call::Image(model, text) => {
+                return self.sync(&model, Sync::ImageGeneration(&text), args).await;
+            }
+            Call::Text(model, text) => {
+                return self.sync(&model, Sync::TextCompletion(&text), args).await;
+            }
+            Call::Aembedding(model, input) => (model, Embedding(input)),
+            Call::Aimage(model, ref prompt) => (model, ImageGeneration(prompt)),
+            Call::Atext(model, ref prompt) => (model, TextCompletion(prompt)),
+            Call::Rerank(model) => (model, Rerank),
+            Call::Transcribe(model, file) => (model, Transcription(file)),
+            Call::Speech(model, ref input, ref voice) => (
+                model,
+                Speech {
+                    input,
                     voice: voice.as_deref(),
-                };
-                self.send(&model, speech, args).await
-            }
-            Call::Adapter(model, id) => self.send(&model, AdapterCompletion(&id), args).await,
+                },
+            ),
+            Call::Adapter(model, ref id) => (model, AdapterCompletion(id)),
             Call::Routed(other) => {
-                let mut outcome = self.route(other, args).await?;
-                if let GenericOutcome::Http(reply) = outcome {
-                    outcome = match reply.body {
-                        PassthroughBody::Full(bytes) => GenericOutcome::Bytes(bytes.to_vec()),
-                        PassthroughBody::Stream(source) => {
-                            GenericOutcome::Stream(Box::new(Relay::Http(source)))
-                        }
-                    };
-                }
-                Python::attach(|py| generic_answer(py, outcome))
+                let outcome = self.route(other, args).await?;
+                return Python::attach(|py| generic_answer(py, outcome));
             }
-        }
+        };
+        let scope = AttemptScope::default();
+        let result = self
+            .single
+            .async_call(&model, operation, args, &scope)
+            .await;
+        Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
     }
 
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
-        let outcome = match call {
+        let mut outcome = match call {
             Routed::Chat(models, messages) => {
                 let answers = self
                     .single
@@ -176,6 +183,14 @@ impl NativeRouterEndpoints {
             }
             Routed::Factory(kind) => self.factory.call(kind.as_str(), args).await?,
         };
+        if let GenericOutcome::Http(reply) = outcome {
+            outcome = match reply.body {
+                PassthroughBody::Full(bytes) => GenericOutcome::Bytes(bytes.to_vec()),
+                PassthroughBody::Stream(source) => {
+                    GenericOutcome::Stream(Box::new(Relay::Http(source)))
+                }
+            };
+        }
         Ok(outcome)
     }
 
@@ -186,17 +201,6 @@ impl NativeRouterEndpoints {
             .await
             .map_err(Error::Call)?;
         Python::attach(|py| sync_answer(py, answer))
-    }
-
-    async fn send(
-        &self,
-        model: &str,
-        call: AsyncCall<'_>,
-        args: RequestMap,
-    ) -> PyResult<Py<PyAny>> {
-        let scope = AttemptScope::default();
-        let result = self.single.async_call(model, call, args, &scope).await;
-        Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
     }
 }
 

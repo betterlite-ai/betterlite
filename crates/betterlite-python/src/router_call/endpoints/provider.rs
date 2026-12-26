@@ -42,13 +42,18 @@ use uuid::Uuid;
 
 use crate::completion::setup::{openai_defaults, redactor};
 
-use self::Operation::{Embed, Image, Moderate, Sdk};
+use self::Input::{Embed, Moderate};
+use self::Operation::{Image, Sdk};
 
 #[derive(Clone, Copy)]
 enum Operation {
     Sdk(&'static str),
-    Embed,
+    Input(Input),
     Image,
+}
+#[derive(Clone, Copy)]
+enum Input {
+    Embed,
     Moderate,
 }
 struct Provider(Operation, ProxiedClient);
@@ -75,11 +80,11 @@ pub(in crate::router_call) fn entries(
     clock: Arc<dyn WrapperClock>,
 ) -> Vec<(String, Executor)> {
     let routes = [
-        ("embedding", Embed),
-        ("aembedding", Embed),
+        ("embedding", Operation::Input(Embed)),
+        ("aembedding", Operation::Input(Embed)),
         ("image_generation", Image),
         ("aimage_generation", Image),
-        ("moderation", Moderate),
+        ("moderation", Operation::Input(Moderate)),
         ("aretrieve_batch", Sdk("aretrieve_batch")),
         ("avector_store_search", Sdk("asearch")),
         ("vector_store_search", Sdk("search")),
@@ -213,9 +218,10 @@ impl GenericCallExecutor for Provider {
         }
         let mut outcome = match self.0 {
             Sdk(name) => resources::invoke(name, args)?,
-            Embed => GenericOutcome::Json(target.prepare(&self.1)?.embed(args).await?),
-            Moderate => GenericOutcome::Json(target.prepare(&self.1)?.moderate(args).await?),
             Image => GenericOutcome::Json(target.prepare(&self.1)?.image(args).await?),
+            Operation::Input(kind) => {
+                GenericOutcome::Json(target.prepare(&self.1)?.execute(kind, args).await?)
+            }
         };
         if let GenericOutcome::Json(Json::Object(fields)) = &mut outcome {
             fields
@@ -227,34 +233,38 @@ impl GenericCallExecutor for Provider {
 }
 
 impl Attempt {
-    async fn embed(self, mut args: RequestMap) -> Result<Json, GenericError> {
-        let fields = ["input", "encoding_format", "dimensions", "user"];
-        args.retain(|key, _| fields.contains(&key.as_str()));
-        let request = EmbeddingRequest {
-            model_id: self.model_id,
-            call_id: self.context.view().state.id.to_string(),
-            request: convert(&args)?,
-            calls: self.calls,
-        };
-        let result = embedding::execute(&self.dispatch, request, &self.context)
-            .await
-            .map_err(failed)?;
-        convert(&result.response)
-    }
-
-    async fn moderate(self, mut args: RequestMap) -> Result<Json, GenericError> {
-        args.retain(|key, _| key == "input");
-        let request = ModerationRequest {
-            dispatch: self.dispatch,
-            model_id: self.model_id,
-            call_id: self.context.view().state.id.to_string(),
-            request: convert(&args)?,
-            calls: self.calls,
-        };
-        let result = moderation::execute(request, &self.context)
-            .await
-            .map_err(failed)?;
-        convert(&result.response)
+    async fn execute(self, kind: Input, mut args: RequestMap) -> Result<Json, GenericError> {
+        let call_id = self.context.view().state.id.to_string();
+        match kind {
+            Embed => {
+                let fields = ["input", "encoding_format", "dimensions", "user"];
+                args.retain(|key, _| fields.contains(&key.as_str()));
+                let request = EmbeddingRequest {
+                    model_id: self.model_id,
+                    call_id,
+                    request: convert(&args)?,
+                    calls: self.calls,
+                };
+                let result = embedding::execute(&self.dispatch, request, &self.context)
+                    .await
+                    .map_err(failed)?;
+                convert(&result.response)
+            }
+            Moderate => {
+                args.retain(|key, _| key == "input");
+                let request = ModerationRequest {
+                    dispatch: self.dispatch,
+                    model_id: self.model_id,
+                    call_id,
+                    request: convert(&args)?,
+                    calls: self.calls,
+                };
+                let result = moderation::execute(request, &self.context)
+                    .await
+                    .map_err(failed)?;
+                convert(&result.response)
+            }
+        }
     }
 
     async fn image(self, mut args: RequestMap) -> Result<Json, GenericError> {
