@@ -169,21 +169,21 @@ pub(super) async fn success(
 ) -> Result<Response, Failure> {
     let file =
         created.ok_or_else(|| expiry::detail(500, "Failed to create file. Please try again."))?;
-    let logging = Arc::clone(&call.server.shared.proxy_logging);
-    let call_id = call.data.get("litellm_call_id").and_then(JsonValue::as_str);
-    let tracked = call_id.unwrap_or_default().to_owned();
+    let logging = &call.server.shared.proxy_logging;
+    let status_logging = Arc::clone(logging);
+    let call_id = call
+        .data
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned();
     drop(call.server.shared.http.tracker.spawn(async move {
-        route_hooks::update_request_status(&logging, &tracked, RequestStatus::Success).await;
+        route_hooks::update_request_status(&status_logging, &call_id, RequestStatus::Success).await;
     }));
 
     let original = serde_json::to_value(&file).map_err(internal)?;
-    let answer = route_hooks::post_call_success_hook(
-        &call.server.shared.proxy_logging,
-        &mut call.data,
-        call.key,
-        original,
-    )
-    .await?;
+    let answer =
+        route_hooks::post_call_success_hook(logging, &mut call.data, call.key, original).await?;
 
     let replacement = serde_json::from_value::<FileObject>(answer.clone()).ok();
     let hidden = replacement
