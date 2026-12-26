@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_db::auxiliary_repository::bindings::{WorkflowEvent, WorkflowMessage};
 use betterlite_db::postgres_store::session::DbSession;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
@@ -11,15 +12,11 @@ use crate::workflow_events::store::{WorkflowEventStore, WriteError};
 use crate::workflow_runs::models::{WorkflowEventRow, WorkflowMessageRow, WorkflowRunStatus};
 use crate::workflow_runs::store::StoreError;
 
-const INSERT_EVENT_SQL: &str = r#"INSERT INTO "LiteLLM_WorkflowEvent" AS e ("event_id", "run_id", "event_type", "step_name", "sequence_number", "data", "created_at") VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now() AT TIME ZONE 'UTC') RETURNING "#;
+const INSERT_EVENT_SQL: &str = r#"INSERT INTO "LiteLLM_WorkflowEvent" AS entry ("event_id", "run_id", "event_type", "step_name", "sequence_number", "data", "created_at") VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now() AT TIME ZONE 'UTC') RETURNING "#;
 
-const INSERT_MESSAGE_SQL: &str = r#"INSERT INTO "LiteLLM_WorkflowMessage" AS m ("message_id", "run_id", "role", "content", "sequence_number", "session_id", "created_at") VALUES ($1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'UTC') RETURNING "#;
+const INSERT_MESSAGE_SQL: &str = r#"INSERT INTO "LiteLLM_WorkflowMessage" AS entry ("message_id", "run_id", "role", "content", "sequence_number", "session_id", "created_at") VALUES ($1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'UTC') RETURNING "#;
 
 const RUN_STATUS_SQL: &str = r#"UPDATE "LiteLLM_WorkflowRun" SET "status" = $2, "updated_at" = now() AT TIME ZONE 'UTC' WHERE "run_id" = $1"#;
-
-const EVENTS_SQL: &str = r#" FROM "LiteLLM_WorkflowEvent" AS e WHERE e."run_id" = $1 ORDER BY e."sequence_number" ASC LIMIT $2"#;
-
-const MESSAGES_SQL: &str = r#" FROM "LiteLLM_WorkflowMessage" AS m WHERE m."run_id" = $1 ORDER BY m."sequence_number" ASC LIMIT $2"#;
 
 // the (run_id, sequence_number) unique index refuses a number a concurrent append committed first
 fn insert_failure(source: tokio_postgres::Error) -> WorkflowTableError {
@@ -62,7 +59,8 @@ impl WorkflowEventStore for PostgresWorkflows {
         new_status: Option<WorkflowRunStatus>,
     ) -> Result<WorkflowEventRow, WriteError> {
         let mut client = self
-            .store
+            .access(WorkflowEvent)?
+            .write
             .session()
             .await
             .map_err(WorkflowTableError::Database)?;
@@ -90,7 +88,8 @@ impl WorkflowEventStore for PostgresWorkflows {
         data: &MessageCreateData,
     ) -> Result<WorkflowMessageRow, WriteError> {
         let client = self
-            .store
+            .access(WorkflowMessage)?
+            .write
             .session()
             .await
             .map_err(WorkflowTableError::Database)?;
@@ -114,7 +113,8 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowEventRow>, StoreError> {
-        self.run_rows(EVENT_OBJECT, EVENTS_SQL, run_id, take).await
+        self.run_rows(WorkflowEvent, EVENT_OBJECT, run_id, take)
+            .await
     }
 
     async fn messages_for_run(
@@ -122,7 +122,7 @@ impl WorkflowEventStore for PostgresWorkflows {
         run_id: &str,
         take: u16,
     ) -> Result<Vec<WorkflowMessageRow>, StoreError> {
-        self.run_rows(MESSAGE_OBJECT, MESSAGES_SQL, run_id, take)
+        self.run_rows(WorkflowMessage, MESSAGE_OBJECT, run_id, take)
             .await
     }
 }

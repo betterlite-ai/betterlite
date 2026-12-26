@@ -369,6 +369,20 @@ async fn assert_history(app: &Router, created: &WorkflowRunRow, history: &Histor
         success(&send(app, Method::GET, &messages_path, Some(MASTER_KEY), "").await);
     assert_eq!(messages.count, 2);
     assert_eq!(messages.messages, history.messages);
+
+    let patch = r#"{"status":"completed","output":{"saved":true},"metadata":{"reviewed":true}}"#;
+    let completed: WorkflowRunRow =
+        success(&send(app, Method::PATCH, &path, Some(MASTER_KEY), patch).await);
+    assert_eq!(completed.run_id, created.run_id);
+    assert_eq!(completed.session_id, created.session_id);
+    assert_eq!(completed.status, "completed");
+    assert_eq!(completed.input, created.input);
+    assert!(completed.output.is_some());
+    assert!(completed.metadata.is_some());
+    let filtered = format!("{RUNS}?status=running,completed&workflow_type=roi-audit");
+    let listed: RunList = success(&send(app, Method::GET, &filtered, Some(MASTER_KEY), "").await);
+    assert_eq!(listed.count, 1);
+    assert_eq!(listed.runs, [completed]);
 }
 
 async fn delete_run(store: &PostgresStore, run_id: &str) {
