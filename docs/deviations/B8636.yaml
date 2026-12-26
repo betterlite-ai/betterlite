@@ -1,0 +1,11 @@
+task: B8636
+deviations:
+  - what: >-
+      Vector search and create return HTTP 400 naming user_config and the operation
+      when routing selects the user_config branch. LiteLLM builds a router from
+      that configuration for the request.
+    why: >-
+      B10458 owns per-request vector routers. Until then the startup router cannot
+      honor this configuration, so the port rejects it before provider dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L513-L514
+kept_bugs: []

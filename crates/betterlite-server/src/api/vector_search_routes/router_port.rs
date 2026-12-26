@@ -33,7 +33,7 @@ use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
 pub(crate) const SEARCH: &str = "avector_store_search";
-const CREATE: &str = "avector_store_create";
+pub(crate) const CREATE: &str = "avector_store_create";
 
 type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 

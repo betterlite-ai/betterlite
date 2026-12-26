@@ -29,6 +29,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -779,6 +780,34 @@ async fn rerank_watsonx_env_base() {
         serde_json::from_str::<Json>(&sent.body).unwrap(),
         serde_json::from_str::<Json>(expected).unwrap()
     );
+}
+
+#[tokio::test]
+async fn vector_rejects_user_config() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, SEARCHED), Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let state = vector_server(&base, &base);
+    let router = vector_store_router(&state);
+    let search = serde_json::from_str(
+        r#"{"vector_store_id":"vs_a","query":"hello","model":"vs-group","user_config":{"model_list":[]}}"#,
+    )
+    .unwrap();
+    let lookup = route_input("avector_store_search", &search, false, None);
+    let search_error = router.search(search, &lookup).await.unwrap().unwrap_err();
+    assert_eq!(class_status(&search_error.class()), Some(400));
+    assert_eq!(
+        search_error.to_string(),
+        "user_config is not supported on avector_store_search"
+    );
+    let create = serde_json::from_str(r#"{"name":"notes","user_config":{}}"#).unwrap();
+    let insert = route_input("avector_store_create", &create, false, None);
+    let create_error = router.create(create, &insert).await.unwrap().unwrap_err();
+    assert_eq!(class_status(&create_error.class()), Some(400));
+    assert_eq!(
+        create_error.to_string(),
+        "user_config is not supported on avector_store_create"
+    );
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

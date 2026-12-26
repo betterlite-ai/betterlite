@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
@@ -11,7 +13,7 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 
 use super::blocked_model;
-use crate::api::vector_search_routes::router_port::{SEARCH, VectorStoreRouter};
+use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, VectorStoreRouter};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
@@ -59,7 +61,7 @@ impl VectorStoreRouter for RouterVectorStores {
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, args) = match self.prepare(data, input) {
+        let (calls, args) = match self.prepare(SEARCH, data, input) {
             Ok(prepared) => prepared,
             Err(error) => return Some(Err(error)),
         };
@@ -74,7 +76,7 @@ impl VectorStoreRouter for RouterVectorStores {
         input: &MessagesRouteInput,
     ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        let (calls, mut args) = match self.prepare(data, input) {
+        let (calls, mut args) = match self.prepare(CREATE, data, input) {
             Ok(prepared) => prepared,
             Err(error) => return Some(Err(error)),
         };
@@ -97,6 +99,7 @@ impl VectorStoreRouter for RouterVectorStores {
 impl RouterVectorStores {
     fn prepare(
         &self,
+        route: &str,
         data: Object,
         input: &MessagesRouteInput,
     ) -> Result<(&VectorCalls, RequestMap), GenericError> {
@@ -109,6 +112,13 @@ impl RouterVectorStores {
         match plan_messages_route(input, Some(routing)) {
             MessagesRoute::Blocked => {
                 return Err(GenericError::from(blocked_model(input.model.as_deref())));
+            }
+            MessagesRoute::UserConfig => {
+                let message = format!("user_config is not supported on {route}");
+                let details = ResponseDetails::for_provider(message, input.model.clone(), "");
+                return Err(GenericError::from(ErrorClass::BadRequest(Box::new(
+                    details,
+                ))));
             }
             MessagesRoute::Router {
                 specific_deployment,
@@ -124,7 +134,6 @@ impl RouterVectorStores {
             MessagesRoute::MissingModel
             | MessagesRoute::NotFound
             | MessagesRoute::A2aAgent
-            | MessagesRoute::UserConfig
             | MessagesRoute::Direct => {}
         }
         Ok((calls, args))
