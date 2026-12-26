@@ -232,7 +232,8 @@ async fn batch_output_file_rewrite(
     );
     assert_eq!(answer["output_file_id"].as_str().map(str::to_owned), output);
     assert_eq!(answer["error_file_id"].as_str().map(str::to_owned), error);
-    assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_b");
+    // A direct read puts model_info under litellm_metadata, outside the top-level kwargs used for headers.
+    assert!(!headers.contains_key("x-litellm-model-id"));
     assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert_eq!(
         seen_lines(&seen),
