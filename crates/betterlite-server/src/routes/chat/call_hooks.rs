@@ -2,18 +2,15 @@ pub(crate) mod error;
 pub(crate) mod failure;
 pub(crate) mod tests;
 
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
+use std::{collections::BTreeMap, future::Future, pin::pin};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header::Entry};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::{detailed_timing::DetailedTiming, settings::JsonValue};
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
-use betterlite_core::dispatch::Dispatch;
-use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::dispatch::{Dispatch, error::DispatchError};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
@@ -244,27 +241,30 @@ impl RouteHooks {
         }
         let mut answered = post_call_success_hook(&self.logging, data, &self.key, body).await?;
         let hidden = answered.as_object_mut().and_then(|map| map.remove(HIDDEN));
-        if let Some(JsonValue::Object(extra)) =
-            hidden.and_then(|mut params| params.as_object_mut()?.remove("additional_headers"))
-        {
-            let mut input = CustomHeadersInput::default();
-            for (name, value) in extra {
-                input.extra.push((name.to_ascii_lowercase(), value));
-            }
-            let mut rendered = custom_headers(&input, DetailedTiming::default());
-            // Only overlay hook fields, leaving the route's own headers intact.
-            for (name, _) in input.extra {
-                if let Ok(Entry::Occupied(entry)) = rendered.try_entry(name.as_str()) {
-                    let (field, value) = entry.remove_entry();
-                    headers.insert(field, value);
-                }
-            }
+        let raw = hidden.and_then(|mut obj| obj.as_object_mut()?.remove("additional_headers"));
+        if let Some(JsonValue::Object(extra)) = raw {
+            overlay_hook_headers(headers, extra);
         }
         guardrail_headers(headers, &*data);
         let request_headers = Some(&self.request_headers);
         let added = headers_hook(&self.logging, data, &self.key, &answered, request_headers);
         overlay(headers, added.await);
         Ok(answered)
+    }
+}
+
+fn overlay_hook_headers(headers: &mut HeaderMap, extra: JsonMap) {
+    let mut input = CustomHeadersInput::default();
+    for (name, value) in extra {
+        input.extra.push((name.to_ascii_lowercase(), value));
+    }
+    let mut rendered = custom_headers(&input, DetailedTiming::default());
+    // Only overlay hook fields, leaving the route's own headers intact.
+    for (name, _) in input.extra {
+        if let Ok(Entry::Occupied(entry)) = rendered.try_entry(name.as_str()) {
+            let (field, value) = entry.remove_entry();
+            headers.insert(field, value);
+        }
     }
 }
 

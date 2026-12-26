@@ -96,6 +96,10 @@ async fn only_hook_metadata_supplies_headers() {
         .await
         .unwrap();
     assert_eq!(answer, clean);
+    assert_hook_headers(&headers);
+}
+
+fn assert_hook_headers(headers: &HeaderMap) {
     assert_eq!(headers["x-count"], "0");
     assert_eq!(headers["x-label"], "high");
     assert_eq!(headers["x-word"], "none");
