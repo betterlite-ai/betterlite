@@ -115,7 +115,7 @@ pub(crate) fn build(
     let parts = parts_of(wiring, completion, executors.messages);
     executors
         .additional
-        .extend(provider::entries(&wiring.client));
+        .extend(provider::entries(&wiring.client, Arc::clone(&wiring.clock)));
     let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     let services = Services {

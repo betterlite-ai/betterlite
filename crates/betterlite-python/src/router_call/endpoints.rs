@@ -5,6 +5,8 @@ mod wiring;
 
 use std::sync::Arc;
 
+use self::provider::relay::Relay;
+use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
@@ -21,7 +23,7 @@ use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
 use betterlite_sdk::router_single_calls::{
-    AsyncCall, BatchAnswers, BlockingCall, RouterSingleCalls,
+    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
 };
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -79,10 +81,10 @@ struct NativeRouterEndpoints {
     factory: Arc<RouterCallTypes>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterEndpoints {
     #[new]
-    #[cfg_attr(test, mutants::skip)]
     fn new(router: &NativeRouter) -> PyResult<Self> {
         router
             .endpoints
@@ -90,13 +92,11 @@ impl NativeRouterEndpoints {
             .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))
     }
 
-    #[cfg_attr(test, mutants::skip)]
     fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
         let parsed = self.parse(call_type, request)?;
         py.detach(|| get_runtime().block_on(self.run(parsed)))
     }
 
-    #[cfg_attr(test, mutants::skip)]
     fn acall<'py>(
         slf: Py<Self>,
         py: Python<'py>,
@@ -108,8 +108,8 @@ impl NativeRouterEndpoints {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl NativeRouterEndpoints {
-    #[cfg_attr(test, mutants::skip)]
     fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
         let parsed = Request::parse(name, text)?;
         // Before retries can turn a missing executor into a generic provider error.
@@ -119,22 +119,12 @@ impl NativeRouterEndpoints {
         Ok(parsed)
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
         match call {
-            Call::Embedding(model, input) => {
-                self.sync(&model, BlockingCall::Embedding(input), args)
-                    .await
-            }
-            Call::Image(model, prompt) => {
-                self.sync(&model, BlockingCall::ImageGeneration(&prompt), args)
-                    .await
-            }
-            Call::Text(model, prompt) => {
-                self.sync(&model, BlockingCall::TextCompletion(&prompt), args)
-                    .await
-            }
+            Call::Embedding(model, input) => self.sync(&model, Sync::Embedding(input), args).await,
+            Call::Image(model, text) => self.sync(&model, Sync::ImageGeneration(&text), args).await,
+            Call::Text(model, text) => self.sync(&model, Sync::TextCompletion(&text), args).await,
             Call::Aembedding(model, input) => self.send(&model, Embedding(input), args).await,
             Call::Aimage(model, prompt) => self.send(&model, ImageGeneration(&prompt), args).await,
             Call::Atext(model, prompt) => self.send(&model, TextCompletion(&prompt), args).await,
@@ -149,13 +139,20 @@ impl NativeRouterEndpoints {
             }
             Call::Adapter(model, id) => self.send(&model, AdapterCompletion(&id), args).await,
             Call::Routed(other) => {
-                let outcome = self.route(other, args).await?;
+                let mut outcome = self.route(other, args).await?;
+                if let GenericOutcome::Http(reply) = outcome {
+                    outcome = match reply.body {
+                        PassthroughBody::Full(bytes) => GenericOutcome::Bytes(bytes.to_vec()),
+                        PassthroughBody::Stream(source) => {
+                            GenericOutcome::Stream(Box::new(Relay::Http(source)))
+                        }
+                    };
+                }
                 Python::attach(|py| generic_answer(py, outcome))
             }
         }
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
         let outcome = match call {
             Routed::Chat(models, messages) => {
@@ -182,13 +179,7 @@ impl NativeRouterEndpoints {
         Ok(outcome)
     }
 
-    #[cfg_attr(test, mutants::skip)]
-    async fn sync(
-        &self,
-        model: &str,
-        call: BlockingCall<'_>,
-        args: RequestMap,
-    ) -> PyResult<Py<PyAny>> {
+    async fn sync(&self, model: &str, call: Sync<'_>, args: RequestMap) -> PyResult<Py<PyAny>> {
         let answer = self
             .single
             .blocking_call(model, call, args)
@@ -197,7 +188,6 @@ impl NativeRouterEndpoints {
         Python::attach(|py| sync_answer(py, answer))
     }
 
-    #[cfg_attr(test, mutants::skip)]
     async fn send(
         &self,
         model: &str,
@@ -205,12 +195,8 @@ impl NativeRouterEndpoints {
         args: RequestMap,
     ) -> PyResult<Py<PyAny>> {
         let scope = AttemptScope::default();
-        let answer = self
-            .single
-            .async_call(model, call, args, &scope)
-            .await
-            .map_err(Error::Call)?;
-        Python::attach(|py| async_answer(py, answer))
+        let result = self.single.async_call(model, call, args, &scope).await;
+        Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
     }
 }
 

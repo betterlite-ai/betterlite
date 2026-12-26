@@ -29,32 +29,27 @@ impl Assistants for AssistantCalls {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 impl Services {
-    #[cfg_attr(test, mutants::skip)]
     fn batch_ports(&self) -> BatchCallPorts {
-        let source = &self.source;
+        let source = || Arc::clone(&self.source);
         BatchCallPorts {
-            models: Arc::new(ModelListAdapter {
-                source: Arc::clone(source),
-            }),
+            models: Arc::new(ModelListAdapter { source: source() }),
             healthy: Arc::new(HealthyListAdapter {
-                source: Arc::clone(source),
+                source: source(),
                 services: Arc::clone(&self.fallbacks.services),
             }),
             credentials: Arc::new(BatchCredentialsAdapter {
-                source: Arc::clone(source),
+                source: source(),
                 credentials: Arc::new(CredentialSnapshot::default),
             }),
-            llm_providers: Arc::new(LlmProviderAdapter {
-                source: Arc::clone(source),
-            }),
+            llm_providers: Arc::new(LlmProviderAdapter { source: source() }),
             records: BatchRecords {
                 limits: ApiLimits::default(),
             },
         }
     }
 
-    #[cfg_attr(test, mutants::skip)]
     fn single(&self) -> Result<RouterSingleCalls, DuplicateCallType> {
         RouterSingleCalls::new(
             self.parts.completion.clone(),
@@ -70,7 +65,6 @@ impl Services {
         )
     }
 
-    #[cfg_attr(test, mutants::skip)]
     pub(super) fn build(
         &self,
         router: &NativeRouter,

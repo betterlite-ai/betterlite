@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+use crate::completion::ports::SystemClock;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http_fixture::reply::reply;
@@ -10,7 +12,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -21,7 +23,7 @@ use rstest::rstest;
 
 use super::request::{Call, Request, Routed};
 use super::wiring::AssistantCalls;
-use super::{Error, batch_json, provider, register};
+use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
 use crate::completion::setup::outbound_client;
 
 #[rstest]
@@ -114,7 +116,8 @@ fn endpoint_batches() {
 
 fn dispatch(name: &str, args: RequestMap) -> Result<Json, GenericError> {
     let client = outbound_client(&BTreeMap::new()).unwrap();
-    let registry = GenericExecutors::new(provider::entries(&client)).unwrap();
+    let registry =
+        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
     let request = GenericRequest {
         call_type: name.to_owned(),
         args,
@@ -132,10 +135,6 @@ const EMBEDDING: &str = r#"{"object":"list","model":"small","data":[{"index":0,"
 const IMAGE: &str =
     r#"{"created":1700000000,"data":[{"url":"https://example.test/generated.png"}]}"#;
 const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","results":[]}"#;
-const SEARCH: &str =
-    r#"{"object":"vector_store.search_results.page","search_query":"sample","data":[]}"#;
-const BATCH: &str = r#"{"id":"batch-1","completion_window":"24h","created_at":1700000000,"endpoint":"/v1/chat/completions","input_file_id":"file-1","object":"batch","status":"in_progress"}"#;
-
 #[rstest]
 #[case::embed(
     "embedding",
@@ -171,27 +170,6 @@ const BATCH: &str = r#"{"id":"batch-1","completion_window":"24h","created_at":17
     MODERATION,
     "POST /v1/moderations",
     "input"
-)]
-#[case::retrieve(
-    "aretrieve_batch",
-    r#"{"batch_id":"batch-1"}"#,
-    BATCH,
-    "GET /v1/batches/batch-1",
-    ""
-)]
-#[case::search(
-    "avector_store_search",
-    r#"{"vector_store_id":"vs","query":"sample","max_num_results":4}"#,
-    SEARCH,
-    "POST /v1/vector_stores/vs/search",
-    "max_num_results"
-)]
-#[case::sync_search(
-    "vector_store_search",
-    r#"{"vector_store_id":"vs","query":"sample"}"#,
-    SEARCH,
-    "POST /v1/vector_stores/vs/search",
-    "query"
 )]
 fn endpoint_transport(
     #[case] name: &str,
@@ -230,27 +208,14 @@ fn endpoint_transport(
     assert!(!request.body.contains("private"));
 }
 
-#[test]
-fn endpoint_registry_error() {
-    let error = dispatch("absent", RequestMap::new()).unwrap_err();
-    assert!(matches!(error, GenericError::UnknownCallType(name) if name == "absent"));
-    let invalid = dispatch("aretrieve_batch", RequestMap::new()).unwrap_err();
-    assert!(invalid.to_string().contains("batch_id"));
-}
-
-#[test]
-fn endpoint_vector_error() {
-    let server = serve(reply("400 Bad Request", &[], "{}"), Duration::ZERO).unwrap();
-    let mut args: RequestMap =
-        serde_json::from_str(r#"{"api_key":"sk-test","query":"sample","vector_store_id":"vs"}"#)
-            .unwrap();
-    args.insert(
-        "api_base".to_owned(),
-        Json::Text(format!("http://{}/v1", server.address)),
-    );
-    let error = dispatch("avector_store_search", args).unwrap_err();
-    assert!(error.to_string().contains("400"));
-    server.finish().unwrap();
+#[rstest]
+#[case::absent("absent")]
+#[case::interaction("get_interaction")]
+#[case::ocr("aocr")]
+#[case::speech("aspeech")]
+fn endpoint_registry_error(#[case] kind: &str) {
+    let error = dispatch(kind, RequestMap::new()).unwrap_err();
+    assert!(matches!(error, GenericError::UnknownCallType(name) if name == kind));
 }
 
 #[test]
@@ -273,4 +238,96 @@ fn endpoint_register() {
         register(&module).unwrap();
         assert!(module.hasattr("NativeRouterEndpoints").unwrap());
     });
+}
+
+#[rstest]
+#[case::allm_passthrough_route("allm_passthrough_route")]
+#[case::aretrieve_batch("aretrieve_batch")]
+#[case::vector_store_search("vector_store_search")]
+#[case::avector_store_search("avector_store_search")]
+#[case::text_completion("text_completion")]
+#[case::atext_completion("atext_completion")]
+#[case::aimage_edit("aimage_edit")]
+#[case::aresponses("aresponses")]
+#[case::responses("responses")]
+#[case::acreate_container("acreate_container")]
+#[case::list_containers("list_containers")]
+#[case::alist_containers("alist_containers")]
+#[case::aretrieve_container("aretrieve_container")]
+#[case::retrieve_container("retrieve_container")]
+#[case::create_container("create_container")]
+#[case::adelete_container("adelete_container")]
+#[case::delete_container("delete_container")]
+#[case::alist_container_files("alist_container_files")]
+#[case::aupload_container_file("aupload_container_file")]
+fn endpoint_sdk_registry(#[case] name: &str) {
+    let client = outbound_client(&BTreeMap::new()).unwrap();
+    let registry =
+        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
+    registry.executor(name).unwrap();
+}
+
+#[test]
+fn endpoint_passthrough() {
+    let invalid = dispatch("allm_passthrough_route", RequestMap::new()).unwrap_err();
+    assert!(invalid.to_string().contains("model"), "{invalid}");
+}
+
+#[test]
+fn endpoint_relay() {
+    let body = "p".repeat(1_usize << 20);
+    let server = serve(reply("200 OK", &[], &body), Duration::ZERO).unwrap();
+    let client = outbound_client(&BTreeMap::new()).unwrap();
+    let registry =
+        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
+    let name = "allm_passthrough_route";
+    let args = format!(
+        r#"{{"model":"vllm/my-model","api_base":"http://{}/v1","method":"POST","endpoint":"chat/completions","custom_llm_provider":"vllm","json":{{"stream":true}}}}"#,
+        server.address
+    );
+    let request = GenericRequest {
+        call_type: name.to_owned(),
+        args: serde_json::from_str(&args).unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let executor = registry.executor(name).unwrap();
+    let GenericOutcome::Http(response) = get_runtime().block_on(executor.call(request)).unwrap()
+    else {
+        panic!("expected an HTTP reply")
+    };
+    let PassthroughBody::Stream(mut stream) = response.body else {
+        panic!("expected a stream")
+    };
+    stream
+        .hidden_params
+        .insert("key".to_owned(), Json::Bool(true));
+    check_stream(Relay::Http(stream), body.len());
+    server.finish().unwrap();
+}
+
+fn check_stream(mut relay: Relay, full_length: usize) {
+    assert_eq!(relay.hidden_params().get("key"), Some(&Json::Bool(true)));
+    assert!(!relay.has_buffered_provider_output());
+    assert!(relay.chunks().is_none());
+    assert!(relay.messages().is_none());
+    assert!(relay.model().is_none());
+    let first = get_runtime().block_on(relay.next_chunk()).unwrap().unwrap();
+    assert!(!first.is_empty());
+    assert!(first.len() < full_length);
+    assert!(first.iter().all(|byte| *byte == b'p'));
+    get_runtime().block_on(relay.close());
+    assert!(
+        get_runtime()
+            .block_on(relay.next_chunk())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn endpoint_invalid_target() {
+    let args = serde_json::from_str(r#"{"model":true}"#).unwrap();
+    let error = dispatch("embedding", args).unwrap_err();
+    assert!(error.to_string().contains("router endpoint request failed"));
 }
