@@ -125,7 +125,8 @@ def test_calls_media() -> None:
         base = f"{server.url}/v1"
         embeddings = router_for(base, "text-embedding-3-small")
         moderation = router_for(base, "omni-moderation-latest")
-        match asyncio.run(embeddings.aembedding("public", ["hello"])):
+        pending = embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})
+        match asyncio.run(pending):
             case EmbeddingResponse() as embedding:
                 assert embedding.model == "text-embedding-3-small"
                 hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
@@ -141,7 +142,9 @@ def test_calls_media() -> None:
                 pytest.fail("expected a moderation response")
         embed, moderate = server.calls
         assert embed["path"] == "/v1/embeddings"
-        assert JSON_OBJECT.validate_json(embed["body"])["input"] == ["hello"]
+        payload = JSON_OBJECT.validate_json(embed["body"])
+        assert payload["input"] == ["hello"]
+        assert payload["foo"] == "bar"
         assert moderate["path"] == "/v1/moderations"
         assert JSON_OBJECT.validate_json(moderate["body"])["model"] == "omni-moderation-latest"
 

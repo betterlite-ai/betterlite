@@ -178,6 +178,13 @@ const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","resu
     "POST /v1/moderations",
     "input"
 )]
+#[case::extra(
+    "aembedding",
+    r#"{"model":"openai/small","input":["hi"],"extra_body":{"note":"kept","dimensions":2},"dimensions":1,"input_type":"query","organization":"org-test","timeout":8,"optional":null}"#,
+    EMBEDDING,
+    "POST /v1/embeddings",
+    "note"
+)]
 fn endpoint_transport(
     #[case] name: &str,
     #[case] args: &str,
@@ -210,6 +217,46 @@ fn endpoint_transport(
     assert!(request.body.contains(key));
     assert!(!request.body.contains("sk-test"));
     assert!(!request.body.contains("private"));
+    assert!(!request.body.contains("extra_body"));
+    if name == "aembedding" && key == "note" {
+        check_embedding_fields(&request.body);
+    }
+}
+
+fn check_embedding_fields(body: &str) {
+    let data: RequestMap = serde_json::from_str(body).unwrap();
+    assert_eq!(data.get("note"), Some(&Json::Text("kept".to_owned())));
+    for field in [
+        "optional",
+        "organization",
+        "timeout",
+        "model_info",
+        "api_base",
+    ] {
+        assert!(!data.contains_key(field), "{field}");
+    }
+    assert_eq!(
+        data.get("input_type"),
+        Some(&Json::Text("query".to_owned()))
+    );
+    assert_eq!(
+        data.get("dimensions"),
+        Some(&serde_json::from_str::<Json>("1").unwrap())
+    );
+}
+
+#[rstest]
+#[case::headers("embedding", "extra_headers")]
+#[case::query("aembedding", "extra_query")]
+#[case::moderation_headers("moderation", "headers")]
+#[case::moderation("moderation", "extra_body")]
+#[case::unknown("moderation", "unhandled")]
+fn endpoint_unsupported_parameter(#[case] name: &str, #[case] key: &str) {
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"model":"openai/small","input":"hi"}"#).unwrap();
+    args.insert(key.to_owned(), Json::Object(RequestMap::new()));
+    let error = failure(name, args);
+    assert!(error.to_string().contains(key), "{error}");
 }
 
 fn check_hidden(answer: &RequestMap, base: &Json) {

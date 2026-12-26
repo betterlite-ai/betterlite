@@ -1,5 +1,6 @@
-use super::{Calls, convert};
+use super::{Calls, GenericError, Input, Json, convert};
 use async_trait::async_trait;
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
@@ -22,6 +23,37 @@ use betterlite_openai::image_generation::request::{
 };
 use betterlite_openai::{embedding, moderation_execution};
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::FailureCause;
+
+pub(super) fn body(kind: &Input, mut args: RequestMap) -> Result<RequestMap, GenericError> {
+    let extra: Option<RequestMap> = match kind {
+        Input::Embed => convert(&args.shift_remove("extra_body"))?,
+        Input::Moderate => None,
+    };
+    let mut fields = extra.unwrap_or_default();
+    let config = "model timeout organization base_url deployment_id api_type drop_params additional_drop_params";
+    for (key, value) in args {
+        let name = key.as_str();
+        if value == Json::Null || config.split_whitespace().any(|field| field == name) {
+            continue;
+        }
+        let transport = matches!(
+            name,
+            "extra_headers" | "default_headers" | "extra_query" | "headers"
+        );
+        if !transport && is_litellm_owned_kwarg(name) {
+            continue;
+        }
+        if transport || (matches!(kind, Input::Moderate) && name != "input") {
+            return Err(GenericError::from(FailureCause::Argument {
+                key,
+                expected: "a supported provider parameter",
+            }));
+        }
+        fields.insert(key, value);
+    }
+    Ok(fields)
+}
 
 #[async_trait]
 impl EmbeddingCall for Calls {

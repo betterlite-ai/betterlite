@@ -73,21 +73,19 @@ pub(in crate::router_call) fn entries(
 ) -> Result<Vec<(String, Executor)>, GenericError> {
     let calls = Calls(direct(client, openai_defaults(&env))?, Arc::clone(&clock));
     let executor: Executor = Arc::new(Provider(Arc::new(calls)));
-    let sdk = RouterCallType::ALL
-        .iter()
-        .copied()
-        .map(RouterCallType::as_str)
-        .chain(["text_completion", "atext_completion"])
-        .filter_map(|name| {
-            let entry = entry_for(name.parse().ok()?)?;
-            matches!(
-                entry,
-                Entry::TextCompletion | Entry::Responses | Entry::ImageEdit | Entry::ContainerCall
-            )
-            .then_some(name)
-        });
+    let sdk = RouterCallType::ALL.iter().filter_map(|kind| {
+        let name = kind.as_str();
+        let entry = entry_for(name.parse().ok()?)?;
+        matches!(
+            entry,
+            Entry::Responses | Entry::ImageEdit | Entry::ContainerCall
+        )
+        .then_some(name)
+    });
     let mut entries = relay::routes(client, clock, env)?;
     for name in sdk.chain([
+        "text_completion",
+        "atext_completion",
         "embedding",
         "aembedding",
         "image_generation",
@@ -209,28 +207,25 @@ impl GenericCallExecutor for Provider {
     async fn call(&self, request: GenericRequest) -> Answer {
         let args = request.args;
         let mut target: Target = convert(&args)?;
-        let mut hidden = RequestMap::new();
-        let id = target
-            .model_info
-            .take()
-            .and_then(|mut info| info.shift_remove("id"));
+        let mut info = target.model_info.take().unwrap_or_default();
         let base = args.get("api_base").cloned().unwrap_or(Json::Null);
+        let id = info.shift_remove("id").unwrap_or(Json::Null);
+        let mut hidden = RequestMap::new();
         hidden.insert("api_base".to_owned(), base);
-        hidden.insert("model_id".to_owned(), id.unwrap_or(Json::Null));
+        hidden.insert("model_id".to_owned(), id);
         let headers = Json::Object(RequestMap::new());
         hidden.insert("additional_headers".to_owned(), headers);
+        let prepare = || target.prepare(&self.0);
         let mut outcome = match request.call_type.as_str() {
             "vector_store_search" => return resources::invoke("search", args),
             "avector_store_search" => return resources::invoke("asearch", args),
             "image_generation" | "aimage_generation" => {
-                GenericOutcome::Json(target.prepare(&self.0)?.image(args).await?)
+                GenericOutcome::Json(prepare()?.image(args).await?)
             }
             "embedding" | "aembedding" => {
-                GenericOutcome::Json(target.prepare(&self.0)?.execute(Embed, args).await?)
+                GenericOutcome::Json(prepare()?.execute(Embed, args).await?)
             }
-            "moderation" => {
-                GenericOutcome::Json(target.prepare(&self.0)?.execute(Moderate, args).await?)
-            }
+            "moderation" => GenericOutcome::Json(prepare()?.execute(Moderate, args).await?),
             name => resources::invoke(name, args)?,
         };
         if let GenericOutcome::Json(Json::Object(fields)) = &mut outcome {
@@ -243,12 +238,11 @@ impl GenericCallExecutor for Provider {
 }
 
 impl Attempt {
-    async fn execute(self, kind: Input, mut args: RequestMap) -> Result<Json, GenericError> {
+    async fn execute(self, kind: Input, params: RequestMap) -> Result<Json, GenericError> {
         let call_id = self.context.view().state.id.to_string();
+        let args = media::body(&kind, params)?;
         match kind {
             Embed => {
-                let fields = ["input", "encoding_format", "dimensions", "user"];
-                args.retain(|key, _| fields.contains(&key.as_str()));
                 let request = EmbeddingRequest {
                     model_id: self.model_id,
                     call_id,
@@ -261,7 +255,6 @@ impl Attempt {
                 convert(&result.response)
             }
             Moderate => {
-                args.retain(|key, _| key == "input");
                 let request = ModerationRequest {
                     dispatch: self.dispatch,
                     model_id: self.model_id,

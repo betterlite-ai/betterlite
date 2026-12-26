@@ -12,7 +12,7 @@ use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
-use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
+use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::RouterCallTypes;
@@ -40,7 +40,7 @@ enum Error {
     #[error(transparent)]
     Call(#[from] GenericError),
     #[error(transparent)]
-    Retrieve(#[from] BatchRetrieveError),
+    Retrieve(#[from] Retrieve),
 }
 
 impl From<Error> for PyErr {
@@ -48,19 +48,17 @@ impl From<Error> for PyErr {
     fn from(error: Error) -> Self {
         let payload = match error {
             Error::Convert(conversion) => return Self::from(conversion),
-            Error::Call(call) | Error::Retrieve(BatchRetrieveError::Attempt(call)) => {
+            Error::Call(call) | Error::Retrieve(Retrieve::Attempt(call)) => {
                 NativeErrorPayload::from_generic_error(&call)
             }
-            Error::Retrieve(BatchRetrieveError::Models(models)) => {
+            Error::Retrieve(Retrieve::Models(models)) => {
                 NativeErrorPayload::from_router_error(&models.0)
             }
-            Error::Retrieve(BatchRetrieveError::Healthy(healthy)) => {
+            Error::Retrieve(Retrieve::Healthy(healthy)) => {
                 NativeErrorPayload::from_router_error(&healthy.0)
             }
             Error::Retrieve(
-                other @ (BatchRetrieveError::Empty
-                | BatchRetrieveError::NoBatch
-                | BatchRetrieveError::MissingModel(_)),
+                other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)),
             ) => NativeErrorPayload::plain("Exception", other.to_string()),
         };
         native(payload)
@@ -127,16 +125,20 @@ impl Endpoints {
 
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
+        let single = &self.single;
+        let sync = async |model: &str, operation: Sync<'_>, fields| {
+            let result = single.blocking_call(model, operation, fields).await;
+            Python::attach(|py| sync_answer(py, result.map_err(Error::Call)?))
+        };
         let send = async |model: &str, operation: AsyncCall<'_>, fields| {
-            let single = &self.single;
             let scope = AttemptScope::default();
             let result = single.async_call(model, operation, fields, &scope).await;
             Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
         };
         match call {
-            Call::Embedding(model, input) => self.sync(&model, Sync::Embedding(input), args).await,
-            Call::Image(model, text) => self.sync(&model, Sync::ImageGeneration(&text), args).await,
-            Call::Text(model, text) => self.sync(&model, Sync::TextCompletion(&text), args).await,
+            Call::Embedding(model, input) => sync(&model, Sync::Embedding(input), args).await,
+            Call::Image(model, text) => sync(&model, Sync::ImageGeneration(&text), args).await,
+            Call::Text(model, text) => sync(&model, Sync::TextCompletion(&text), args).await,
             Call::Aembedding(model, input) => send(&model, Embedding(input), args).await,
             Call::Aimage(model, prompt) => send(&model, ImageGeneration(&prompt), args).await,
             Call::Atext(model, prompt) => send(&model, TextCompletion(&prompt), args).await,
@@ -182,15 +184,6 @@ impl Endpoints {
             };
         }
         Ok(outcome)
-    }
-
-    async fn sync(&self, model: &str, call: Sync<'_>, args: RequestMap) -> PyResult<Py<PyAny>> {
-        let answer = self
-            .single
-            .blocking_call(model, call, args)
-            .await
-            .map_err(Error::Call)?;
-        Python::attach(|py| sync_answer(py, answer))
     }
 }
 

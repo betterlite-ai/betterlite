@@ -42,14 +42,8 @@ pub(super) struct Request {
 
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
-        let mut args = object_text(body, REQUEST, OBJECT)?;
-        let call = Call::parse(name, &mut args)?;
-        Ok(Self { call, args })
-    }
-}
-
-impl Call {
-    fn parse(name: &str, args: &mut RequestMap) -> Result<Self, Error> {
+        let mut values = object_text(body, REQUEST, OBJECT)?;
+        let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");
         let prompt = |fields: &mut RequestMap| text(fields, "prompt");
         let call = match name {
@@ -63,16 +57,16 @@ impl Call {
             "aspeech" => Speech(model(args)?, text(args, "input")?, optional(args, "voice")?),
             "arerank" => Rerank(model(args)?),
             "aadapter_completion" => Adapter(model(args)?, text(args, "adapter_id")?),
-            "abatch_completion" => Self::Routed(chat(args)?),
-            "acreate_file" => Self::Routed(Routed::Batch(BatchCall::File, model(args)?)),
-            "acreate_batch" => Self::Routed(Routed::Batch(BatchCall::Create, model(args)?)),
-            "acancel_batch" => Self::Routed(Routed::Batch(BatchCall::Cancel, model(args)?)),
-            "aretrieve_batch" => Self::Routed(Routed::Retrieve(optional(args, "model")?)),
-            "avector_store_create" => Self::Routed(Routed::Vector(optional(args, "model")?)),
-            "alist_batches" => Self::Routed(Routed::List(model(args)?)),
-            other => Self::Routed(Routed::Factory(RouterCallType::from_name(other)?)),
+            "abatch_completion" => Call::Routed(chat(args)?),
+            "acreate_file" => Call::Routed(Routed::Batch(BatchCall::File, model(args)?)),
+            "acreate_batch" => Call::Routed(Routed::Batch(BatchCall::Create, model(args)?)),
+            "acancel_batch" => Call::Routed(Routed::Batch(BatchCall::Cancel, model(args)?)),
+            "aretrieve_batch" => Call::Routed(Routed::Retrieve(optional(args, "model")?)),
+            "avector_store_create" => Call::Routed(Routed::Vector(optional(args, "model")?)),
+            "alist_batches" => Call::Routed(Routed::List(model(args)?)),
+            other => Call::Routed(Routed::Factory(RouterCallType::from_name(other)?)),
         };
-        Ok(call)
+        Ok(Self { call, args: values })
     }
 }
 
