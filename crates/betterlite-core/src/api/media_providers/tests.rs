@@ -68,6 +68,7 @@ use super::native::{Topaz, cancel};
 use crate::api::image_variations::call::{ImageVariationCall, VariationAnswer, VariationOptions};
 use crate::api::image_variations::credentials::VariationPolicies;
 use crate::api::image_variations::entry::image_variation;
+use crate::api::image_variations::error::ImageVariationError;
 use crate::api::image_variations::service::ImageVariations;
 use crate::api::runway::video_create::credentials::VideoCredentials;
 
@@ -172,4 +173,20 @@ async fn topaz_variation() {
             .body
             .contains(r#"name="image"; filename="image.png""#)
     );
+    let denied = serve(reply("400 Bad Request", &[], "bad image"), Duration::ZERO).unwrap();
+    let mut invalid = variation(format!("http://{}", denied.address));
+    let Err(ImageVariationError::Topaz(rejected)) = image_variation(&service, &invalid).await
+    else {
+        panic!("expected an upstream Topaz error")
+    };
+    assert_eq!(rejected.status_code, Some(400));
+    assert_eq!(rejected.message, "bad image");
+    assert!(denied.finish().unwrap().body.contains("original"));
+
+    invalid.api_key = Some(SecretString::from("invalid\nkey"));
+    let Err(ImageVariationError::Topaz(local)) = image_variation(&service, &invalid).await else {
+        panic!("expected a request construction error")
+    };
+    assert_eq!(local.status_code, None);
+    assert_eq!(local.message, "the request could not be built");
 }
