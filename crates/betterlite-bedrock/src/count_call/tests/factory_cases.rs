@@ -12,7 +12,7 @@ pub(crate) async fn counter_factory() {
 async fn fresh_counters() {
     let messages = user_messages();
     let credentials = FixtureCredentials::new("AKIDFACTORY", "factory-secret", None);
-    let info = BedrockModelInfo::default();
+    let info = model_info(&[]);
     let first_transport = Script::replying(Reply::ok(r#"{"inputTokens": 11}"#));
     let second_transport = Script::replying(Reply::ok(r#"{"inputTokens": 12}"#));
     let first = info.get_token_counter(first_transport.clone(), credentials.clone());
@@ -41,9 +41,7 @@ async fn fresh_counters() {
 
 async fn environment_is_carried() {
     let messages = user_messages();
-    let info = BedrockModelInfo {
-        environment: environment(&[("AWS_BEDROCK_RUNTIME_ENDPOINT", "https://factory.example")]),
-    };
+    let info = model_info(&[("AWS_BEDROCK_RUNTIME_ENDPOINT", "https://factory.example")]);
     let transport = Script::replying(Reply::ok(r#"{"inputTokens": 14}"#));
     let counter = info.get_token_counter(
         transport.clone(),
@@ -63,10 +61,17 @@ async fn environment_is_carried() {
 }
 
 fn selection_is_on_the_counter() {
-    let counter = BedrockModelInfo::default().get_token_counter(
+    let counter = model_info(&[]).get_token_counter(
         Script::replying(Reply::ok("{}")),
         FixtureCredentials::new("AKIDFACTORY", "factory-secret", None),
     );
     assert!(counter.should_use_token_counting_api(Some("bedrock")));
     assert!(!counter.should_use_token_counting_api(Some("bedrock_converse")));
+}
+
+fn model_info(entries: &[(&str, &str)]) -> BedrockModelInfo {
+    BedrockModelInfo {
+        session_region: None,
+        secrets: environment(entries),
+    }
 }

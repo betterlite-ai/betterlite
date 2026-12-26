@@ -7,6 +7,7 @@ use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
+use crate::sections::legacy_guardrails::RawSpec;
 
 #[path = "azure_content_safety/tests.rs"]
 mod tests;
@@ -26,6 +27,8 @@ struct RawSettings {
     callbacks: Option<RawCallbacks>,
     #[serde(default)]
     azure_content_safety_params: Option<RawParams>,
+    #[serde(default)]
+    guardrails: Vec<IndexMap<String, RawSpec>>,
 }
 
 // only a list can name the callback; callback_settings refuses any other value
@@ -83,13 +86,19 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let settings = self.litellm_settings;
-        let Some(RawCallbacks::Names(callbacks)) = settings.callbacks else {
-            return Ok(Settings::default());
+        let listed = match &settings.callbacks {
+            Some(RawCallbacks::Names(callbacks)) => callbacks
+                .iter()
+                .any(|callback| matches!(callback, RawCallback::Name(name) if name == CALLBACK)),
+            Some(RawCallbacks::Other(_)) | None => false,
         };
-        let listed = callbacks
+        // init_guardrails hands a default_on item's callbacks to the same arm, which reads the same params
+        let legacy = settings
+            .guardrails
             .iter()
-            .any(|callback| matches!(callback, RawCallback::Name(name) if name == CALLBACK));
-        if !listed {
+            .flat_map(IndexMap::values)
+            .any(|spec| spec.default_on && spec.callbacks.iter().any(|name| name == CALLBACK));
+        if !listed && !legacy {
             return Ok(Settings::default());
         }
         let params = constructor_params(settings.azure_content_safety_params)?;

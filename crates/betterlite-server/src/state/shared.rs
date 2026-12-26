@@ -1,11 +1,12 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, chat calls, router calls, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod offline;
+pub(crate) mod redis;
 mod tests;
 
 use super::ServerState;
@@ -13,21 +14,11 @@ use axum::Router;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
-use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
-use betterlite_redis::redis_client_reuse::store::RedisClientStore;
-use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_live_client::LiveClientFactory;
-use betterlite_router::redis_failure_policy::Settings as FailureSettings;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
-use betterlite_server_ops::redis_cache_wiring::build::{
-    RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
-};
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -56,10 +47,12 @@ use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets}
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
+use betterlite_server_management::cli_login_flow::cache::Stores;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh;
@@ -81,6 +74,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
+use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
@@ -93,6 +87,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
@@ -149,6 +144,8 @@ pub struct SharedSso {
     pub environment: Arc<SharedRuntimeEnvironment>,
     pub keyed: Router,
     pub public: Router,
+    pub stores: Stores,
+    pub entropy: SharedEntropy,
 }
 
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
@@ -240,6 +237,9 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the process's one ChatCalls and RouterCalls, built from the finished state on first use
+    pub chat_calls: ChatCallsSlot,
+    pub router_calls: OnceLock<RouterCalls>,
     // the router's strategy registries, which server start fills and the deployment sync shares
     pub strategies: StrategiesSlot,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
@@ -247,39 +247,12 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
+// ChatCalls stays crate-private, so its cell sits behind this pub field
+#[derive(Default)]
+pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+
 // the strategy registration slot, empty until server start registers the loaded config
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
-
-pub(crate) struct CacheEvents(pub(crate) &'static str);
-
-impl ServiceHooks for CacheEvents {
-    fn success(&self, _event: &ServiceEvent) {}
-    fn failure(&self, event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {
-        tracing::warn!(operation = event.call_type, "{}", self.0);
-    }
-}
-
-pub(crate) async fn connect_redis<E>(
-    state: &ServerState,
-    events: CacheEvents,
-    request: RedisCacheRequest,
-    environment: &E,
-) -> Result<Arc<RedisCache>, RedisCacheWiringError>
-where
-    E: EnvironmentLookup + Sync,
-{
-    let started = Instant::now();
-    let wiring = RedisCacheWiring {
-        factory: Arc::clone(&state.shared.redis.factory),
-        store: Arc::new(RedisClientStore::new()),
-        hooks: Arc::new(events),
-        policy: FailureSettings::from(&state.config.sections.redis_failure_policy),
-        clock: Arc::new(move || started.elapsed()),
-        default_ttl: 60,
-        default_major_version: 7,
-    };
-    wiring.build(request, environment).await.map(Arc::new)
-}
 
 // prisma_client.db for every server read: the startup database, or the CLI writer alone when the proxy started without one
 pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {

@@ -10,6 +10,7 @@ use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::app::admin::roi::RoiSlot;
+use betterlite_server::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
@@ -46,7 +47,6 @@ use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
 use crate::startup_checks::jwt::init_jwt_auth;
-use crate::startup_checks::stores::agents::RegistryAgents;
 use crate::verbose_levels::LevelPlan;
 use betterlite_server_ops::periodic_reloads::sources::CatalogJitter;
 
@@ -177,7 +177,7 @@ impl StartupSteps for ProductionStartup {
     ) -> StepFuture<'run, JwtHandler> {
         Box::pin(async move {
             let settings = &cfg.sections.jwt_settings;
-            let lookup = Arc::new(RegistryAgents { registry: agents });
+            let lookup = Arc::new(RegistryJwtAgents { registry: agents });
             Ok(init_jwt_auth(settings, lookup, JwtHandler::default()))
         })
     }

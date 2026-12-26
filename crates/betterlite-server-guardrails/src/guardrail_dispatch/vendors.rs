@@ -10,7 +10,7 @@ use super::{
     pillar, prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_initializers::presidio::{PresidioArgs, PresidioRole};
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
@@ -185,10 +185,13 @@ impl ClassPorts {
         let guard = TypeSafeGuard::new(args, defaults, base, self.client.client.clone())?;
         Ok(LiveGuardrail::Typesafe(Box::new(guard)))
     }
+    // the held callbacks pass their role, and the legacy callback passes none and its logging_only
     pub(super) async fn presidio(
         &self,
         args: &PresidioArgs,
         base: GuardrailBase,
+        callback_role: Option<PresidioRole>,
+        logging_only: bool,
     ) -> Result<LiveGuardrail, ClassBuildError> {
         let defaults = PresidioDefaults {
             analyzer_api_base: self
@@ -207,8 +210,8 @@ impl ClassPorts {
         let params = PresidioGuardParams {
             defaults,
             settings: &self.presidio,
-            logging_only: false,
-            callback_role: Some(args.role),
+            logging_only,
+            callback_role,
         };
         let client = self.client.client.clone();
         let guard = self.off_executor(|| PresidioGuard::new(args, &params, base, client))?;

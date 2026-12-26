@@ -18,7 +18,7 @@ use crate::budget_services::production::counter_cache;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::routing_value_store::wall_clock;
 use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
-use crate::state::shared::CacheEvents;
+use crate::state::shared::redis::CacheEvents;
 
 // the response cache runtime start builds, here with no cache configured and no Redis to attach
 pub(super) fn cache_runtime(

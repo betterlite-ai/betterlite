@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
+    reason = "the pass-through logging, MCP area, router completion, chat calls, router calls, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 use std::collections::BTreeMap;
@@ -44,8 +44,8 @@ use crate::server::inputs::StartupOutputs;
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
 use crate::state::audit_sink::Parts;
-use crate::state::shared::Shared;
 use crate::state::shared::general_settings::{SettingsPorts, settings_ports};
+use crate::state::shared::{ChatCallsSlot, Shared};
 
 #[cfg(any(test, feature = "testing"))]
 mod in_memory;
@@ -54,7 +54,7 @@ pub(crate) use in_memory::shared;
 pub(crate) mod tests;
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
-const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
+pub(crate) const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 #[derive(Debug, Error)]
 pub enum SharedStateError {
@@ -232,6 +232,8 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),
+        chat_calls: ChatCallsSlot::default(),
+        router_calls: OnceLock::new(),
         strategies: Arc::new(OnceLock::new()),
         spend_logs_row_count: values.startup.spend_logs_row_count,
         sso: OnceLock::new(),

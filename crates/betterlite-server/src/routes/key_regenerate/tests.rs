@@ -26,6 +26,7 @@ use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
+use crate::state::shared::routed_stores;
 
 const SEED_DUE_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "models", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at") VALUES ('hash-due', ARRAY[]::TEXT[], true, '30d', 0, NULL)"#;
 const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
@@ -149,8 +150,7 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
 #[tokio::test]
 async fn rotation_locks_with_the_shared_spend_lock() {
     let state = state_for(&shared_config());
-    let stores =
-        RoutedStores::writer_only(cli_writer_store(&state).expect("the writer store builds"));
+    let stores = routed_stores(&state).expect("the writer store builds");
     let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
     assert!(addr_eq(
         tick.lock,

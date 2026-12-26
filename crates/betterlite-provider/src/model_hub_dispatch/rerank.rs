@@ -27,7 +27,11 @@ impl BaseRerankConfig for HuggingFaceRerankConfig {
         &self,
         request: EnvironmentRequest<'_>,
     ) -> Result<Headers, Self::Error> {
-        let key = request.api_key.or(self.key.as_ref());
+        // `if api_key:` after `api_key or litellm.huggingface_key or ...`: an empty key falls through, and none sends no header
+        let key = [request.api_key, self.key.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|candidate| !candidate.expose_secret().is_empty());
         Ok(headers::validate_environment(request.headers, key))
     }
     fn transform_rerank_request(
