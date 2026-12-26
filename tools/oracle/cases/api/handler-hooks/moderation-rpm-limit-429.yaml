@@ -1,0 +1,28 @@
+name: handler-hooks-moderation-rpm-limit-429
+config: |
+  model_list:
+    - model_name: moderation-limited
+      litellm_params:
+        model: openai/omni-moderation-latest
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        default_api_key_rpm_limit: 0
+env: {}
+request:
+  method: POST
+  path: /v1/moderations
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: moderation-limited
+    input: hello
+upstream: []
+compare:
+  # The moderation handler wraps an HTTPException with call-id headers alone.
+  headers: [content-type, rate_limit_type, retry-after, reset_at]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the message repeats the wall-clock reset time, so every run prints a fresh value
