@@ -86,10 +86,11 @@ impl HumanSources for ServerHumanSources {
         allowed_team_ids: Option<&BTreeSet<String>>,
     ) -> Result<Vec<UserAPIKeyAuth>, AgentAccessError> {
         let users = self.user_lookup()?;
-        Ok(self
-            .roster
-            .sources(&self.human, users, human, allowed_team_ids)
-            .await)
+        Ok(Box::pin(
+            self.roster
+                .sources(&self.human, users, human, allowed_team_ids),
+        )
+        .await)
     }
 
     async fn effective_contexts(

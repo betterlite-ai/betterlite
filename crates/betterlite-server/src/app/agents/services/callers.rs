@@ -20,7 +20,7 @@ pub struct NoUserLookup;
 pub struct ServerCallerReads {
     pub teams: Arc<TeamLookup>,
     pub users: Option<Arc<UserLookup>>,
-    pub(super) permissions: Option<Arc<PermissionSource>>,
+    pub permissions: Option<Arc<PermissionSource>>,
 }
 
 impl ServerCallerReads {

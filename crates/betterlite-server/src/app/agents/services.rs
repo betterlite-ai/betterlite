@@ -82,11 +82,11 @@ impl AgentServices {
         });
         Self {
             access,
-            store,
-            grants,
-            callers,
-            access_groups,
             agents,
+            store,
+            access_groups,
+            callers,
+            grants,
         }
     }
 }
