@@ -529,6 +529,14 @@ const NON_ASCII_CHARSET_LABEL_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\n
 const UTF16_NON_ASCII_PARAMETER_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le; name=\"\xc3\xa9.txt\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
 const UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; name=\"\xc3\xa9; charset=utf-16-be\"; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
 const UTF32_UNMARKED_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-32\r\nx-request-id: fal-artifact\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody";
+const QUOTED_UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16le\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const QUOTED_UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-be\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const QUOTED_DOTTED_UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf.16le\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const QUOTED_DOTTED_UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf.16be\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const UTF16_OUTER_NBSP_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-le\"\xc2\xa0\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_INNER_NBSP_FALLBACK_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=\"utf-16-le\xc2\xa0\"\r\ncontent-length: 17\r\nconnection: close\r\n\r\nRequest timed out";
+const UTF16_ALIAS_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=unicodelittleunmarked\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UNKNOWN_CODEC_FALLBACK_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=unicode\r\ncontent-length: 17\r\nconnection: close\r\n\r\nRequest timed out";
 
 #[rstest]
 #[case::hyphenated_le(UTF16LE_TIMEOUT_ANSWER)]
@@ -540,6 +548,14 @@ const UTF32_UNMARKED_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-t
 #[case::non_ascii_charset_label(NON_ASCII_CHARSET_LABEL_ANSWER)]
 #[case::non_ascii_parameter(UTF16_NON_ASCII_PARAMETER_ANSWER)]
 #[case::quoted_semicolon_before_charset(UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER)]
+#[case::quoted_le(QUOTED_UTF16LE_TIMEOUT_ANSWER)]
+#[case::quoted_be(QUOTED_UTF16BE_TIMEOUT_ANSWER)]
+#[case::quoted_dotted_le(QUOTED_DOTTED_UTF16LE_TIMEOUT_ANSWER)]
+#[case::quoted_dotted_be(QUOTED_DOTTED_UTF16BE_TIMEOUT_ANSWER)]
+#[case::outer_nbsp(UTF16_OUTER_NBSP_TIMEOUT_ANSWER)]
+#[case::inner_nbsp(UTF16_INNER_NBSP_FALLBACK_ANSWER)]
+#[case::alias_unicode_little(UTF16_ALIAS_TIMEOUT_ANSWER)]
+#[case::unknown_codec_fallback(UNKNOWN_CODEC_FALLBACK_ANSWER)]
 #[tokio::test]
 async fn utf16_charset_aliases_decode_the_timeout(#[case] answer: &'static [u8]) {
     let listener = TcpListener::bind("127.0.0.1:0")
