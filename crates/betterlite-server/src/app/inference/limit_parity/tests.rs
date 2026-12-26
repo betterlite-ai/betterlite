@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use self::providers::{First, Hold, first_then_answer, held_provider, streamed_provider};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
     hashed, header_text, key, open, provider_calls, read, settles_to, stop,
@@ -330,6 +331,7 @@ async fn summary_usage_is_charged() {
         first_then_answer(First::Summary),
     ))
     .await;
+    assert!(install_router(&proxy.state, false));
     let body = COMPACTION.replace("{{history}}", &"hello world ".repeat(HISTORY_REPEATS));
     let compacted = read(open(proxy.router.clone(), MESSAGES, &body).await).await;
     assert_eq!(compacted.status, StatusCode::OK, "{}", compacted.text);
