@@ -5,11 +5,12 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag as Tag;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use rstest::rstest;
 
 use super::audio::{Recorder, clip, input};
 use crate::compatible_providers::tests::live_credentials::{config, entry};
-use crate::compatible_providers_m_z::audio::{AudioError, transcribe};
+use crate::compatible_providers_m_z::audio::{AudioError, exception, transcribe};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, live_runtime, manager};
 
@@ -112,4 +113,20 @@ async fn live_audio_scaleway_empty() {
         .unwrap_err();
     assert!(matches!(error, AudioError::Scaleway(source) if source.status_code == 401));
     assert!(asked(&reader).is_empty());
+}
+
+#[test]
+fn live_audio_lookup_error() {
+    let failure = AudioError::Secret {
+        name: SCW,
+        source: SecretLookupError::EnvironmentVariableMissing {
+            name: String::from("private"),
+        },
+    };
+    let reply = exception(&failure);
+    assert_eq!(reply.code, "500");
+    assert!(reply.error_type.is_empty());
+    assert_eq!(reply.param, None);
+    assert!(reply.message.contains(SCW));
+    assert!(!reply.message.contains("private"));
 }
