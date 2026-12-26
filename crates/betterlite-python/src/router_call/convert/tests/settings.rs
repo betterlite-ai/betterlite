@@ -790,7 +790,7 @@ fn callback_assembly() -> (Assembled, RouterCaches) {
 
     let parsed = parse_settings(
         r#"{"model_list":[
-            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o","tpm":100},"model_info":{"id":"first"}},
+            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o","tpm":100},"model_info":{"id":"first","cooldown_time":19}},
             {"model_name":"g","litellm_params":{"model":"openai/gpt-4o-mini","tpm":100},"model_info":{"id":"second"}}
         ]}"#,
     );
@@ -866,7 +866,9 @@ async fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs
     let provider = &parts.async_target;
     let error = provider.call(first.clone(), None).await.unwrap_err();
     assert!(matches!(error.class, ErrorClass::RateLimit(_)));
-    assert_eq!(reads.cooldown_list(&assembled.router), ["first"]);
+    let cooling = reads.cooldown_list(&assembled.router);
+    assert_eq!(cooling, ["first"]);
+    assert_eq!(reads.min_cooldown(&cooling).to_bits(), 19.0_f64.to_bits());
     assert_eq!(counters.failures_for_minute("first"), 1);
     assert_eq!(counters.read(&first_usage.rpm), Some(1));
     provider.call(second.clone(), None).await.unwrap();

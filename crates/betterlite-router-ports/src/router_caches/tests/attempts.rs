@@ -470,8 +470,15 @@ async fn attempts_failed_counter_write_preserves_the_provider_error() {
 #[tokio::test]
 async fn attempts_deployment_duration_overrides_the_header() {
     let mut callbacks = target(AttemptLeg::Async);
-    let loaded = load(&CONFIG.replace("id: dep-1", "id: dep-1, cooldown_time: 19"));
-    callbacks.source = Arc::new(router(&loaded));
+    // The Python router keeps the full model_info on the entry. The typed config only retains id and access_groups.
+    let mut parts = RouterParts::from_config(&load(CONFIG), false, RouterConstruction::default());
+    let entry = parts.entries.first_mut().unwrap();
+    entry.model_info.insert(
+        "cooldown_time".to_owned(),
+        Json::Number(Number::from(19_u32)),
+    );
+    let live = Arc::new(ProxyRouter::build(parts).unwrap());
+    callbacks.source = Arc::new(live);
     let mut failure = limited();
     let headers = [("retry-after".to_owned(), "8".to_owned())];
     failure.response_headers = Some(Box::new(headers.into_iter().collect()));
@@ -481,6 +488,7 @@ async fn attempts_deployment_duration_overrides_the_header() {
         name: "acompletion",
     });
     assert_eq!(callbacks.call(request(FIRST), None).await, Err(failure));
+    assert_eq!(cooling(&callbacks).await, [FIRST]);
     let reads = CooldownReads {
         service: callbacks.cooldowns,
     };
