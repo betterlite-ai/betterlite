@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_auth::admitted_user::TeamLimits as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::source_auth::fixtures::admitted_subject;
 use betterlite_config::loader::ConfigLoader;
@@ -11,7 +12,7 @@ use rstest::rstest;
 use super::Grants;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 
-const FIXTURES: &str = r#"
+pub(super) const FIXTURES: &str = r#"
 INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, mcp_toolsets)
 VALUES ('own', ARRAY['personal']), ('team', ARRAY['shared']), ('other', ARRAY['hidden']);
 INSERT INTO "LiteLLM_TeamTable" (team_id, object_permission_id, members_with_roles, max_budget)
@@ -19,11 +20,13 @@ VALUES ('current', 'team', '[{"user_id":"alice","role":"user"}]', NULL),
        ('former', 'other', '[{"user_id":"bob","role":"user"}]', NULL),
        ('litellm-dashboard', 'other', '[{"user_id":"alice","role":"user"}]', NULL),
        ('limited', 'other', '[{"user_id":"alice","role":"user"}]', 1);
+INSERT INTO "LiteLLM_TeamTable" (team_id, object_permission_id, members_with_roles, metadata)
+VALUES ('invalid', 'other', '[{"user_id":"alice","role":"user"}]', '{"mcp_rpm_limit":{"files":"bad"}}');
 INSERT INTO "LiteLLM_UserTable" (user_id, object_permission_id, teams)
-VALUES ('alice', 'own', ARRAY['missing','current','former','limited','litellm-dashboard']);
+VALUES ('alice', 'own', ARRAY['missing','current','invalid','former','limited','litellm-dashboard']);
 "#;
 
-fn key(json: &str) -> UserAPIKeyAuth {
+pub(super) fn key(json: &str) -> UserAPIKeyAuth {
     let fields = serde_json::from_str(json).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
@@ -87,7 +90,7 @@ async fn keyless_access_uses_live_team_membership_and_user_grants() {
 async fn dashboard_reload_skips_deactivated_or_missing_users() {
     let pair = ReplicaPair::open().await;
     pair.seed(FIXTURES).await;
-    pair.seed(r#"UPDATE "LiteLLM_UserTable" SET metadata = '{"scim_active":false}' WHERE user_id = 'alice'"#).await;
+    pair.seed(r#"UPDATE "LiteLLM_UserTable" SET teams = ARRAY['former'], metadata = '{"scim_active":false}' WHERE user_id = 'alice'"#).await;
     let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
     let inactive = key(r#"{"user_id":"alice","team_id":"litellm-dashboard"}"#);
     assert!(grants.granted_toolset_ids(&inactive).await.is_empty());
@@ -96,6 +99,51 @@ async fn dashboard_reload_skips_deactivated_or_missing_users() {
     assert_eq!(
         grants.granted_toolset_ids(&missing).await,
         BTreeSet::from([String::from("personal")])
+    );
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn dashboard_reload_keeps_eligible_teams_on_missing_personal_context() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(FIXTURES).await;
+    pair.seed(r#"UPDATE "LiteLLM_UserTable" SET metadata = '{"scim_active":false}' WHERE user_id = 'alice'"#).await;
+    let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
+    let session = key(r#"{"user_id":"alice","team_id":"litellm-dashboard"}"#);
+    assert_eq!(
+        grants.granted_toolset_ids(&session).await,
+        BTreeSet::from([String::from("shared")])
+    );
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn reload_reads_rpm_for_the_granting_team() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(FIXTURES).await;
+    pair.seed(r#"
+        INSERT INTO "LiteLLM_MCPToolsetTable" (toolset_id, toolset_name, tools)
+        VALUES ('shared','files','[{"server_id":"files","tool_name":"read"}]');
+        UPDATE "LiteLLM_TeamTable" SET metadata = '{"mcp_rpm_limit":{"files":12}}' WHERE team_id = 'current';
+    "#).await;
+    let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let policy = &input.policy(&models);
+    assert!(policy.server_rows().is_some());
+    let subject = admitted_subject(
+        serde_json::from_str(r#"{"user_id":"alice"}"#).unwrap(),
+        None,
+        false,
+    )
+    .unwrap();
+    let limits = policy.team_rpm_limits(&subject).await.unwrap();
+    assert_eq!(
+        limits,
+        BTreeMap::from([(
+            "current".to_owned(),
+            BTreeMap::from([("files".to_owned(), 12_i64)])
+        )])
     );
     pair.close().await;
 }

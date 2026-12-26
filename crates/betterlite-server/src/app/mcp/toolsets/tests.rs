@@ -37,7 +37,7 @@ fn the_route_gate_admits_every_toolset_path(#[case] method: &str, #[case] route:
     admit(route, method).unwrap();
 }
 
-fn config() -> Config {
+pub(super) fn config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -45,7 +45,13 @@ fn config() -> Config {
     .unwrap()
 }
 
-async fn send(app: &Router, method: &str, path: &str, body: &str, expected: StatusCode) -> Bytes {
+pub(super) async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: &str,
+    expected: StatusCode,
+) -> Bytes {
     let request = Request::builder()
         .method(method)
         .uri(path)

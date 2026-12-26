@@ -1,0 +1,140 @@
+#![cfg(test)]
+
+use betterlite_auth::admitted_user::UserReads;
+use betterlite_auth::auth_cache::keys::USER_NO_MCP_PERMISSION;
+use betterlite_auth::ui_session_identity::UiSessionTeams;
+use betterlite_mcp::auth::object_permission_hydration::reads::{
+    CachedLink, ObjectPermissionReads, OrgPermissionLink,
+};
+use betterlite_mcp::auth::object_permission_hydration::record::AGENT_NO_PERMISSION_SENTINEL;
+
+use super::super::Grants;
+use super::super::tests::FIXTURES;
+use crate::routes::tests::{ReplicaPair, empty_config, state_over};
+
+#[tokio::test]
+async fn session_ports_report_the_absent_database() {
+    let grants = Grants::new(&state_over(&empty_config(), None));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    assert!(!ObjectPermissionReads::has_database(&reads));
+    assert!(!UiSessionTeams::has_database(&reads));
+    assert!(!UserReads::has_database(&reads));
+    assert!(reads.server_rows().is_none());
+    assert_eq!(
+        reads.agent_object_permission_link("bot").await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn links_use_the_shared_auth_cache() {
+    let state = state_over(&empty_config(), None);
+    state
+        .shared
+        .auth_cache
+        .update_cache_ttl(Some(75.0_f64), None);
+    let grants = Grants::new(&state);
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+
+    let ttl = reads.management_ttl();
+    assert_eq!(ttl.to_bits(), 75.0_f64.to_bits());
+    let name = "user_object_permission_id:alice";
+    assert_eq!(
+        reads.cached_link(name).await.unwrap(),
+        CachedLink::NoUsableLink
+    );
+    reads.store_link(name, "", ttl).await.unwrap();
+    assert_eq!(
+        reads.cached_link(name).await.unwrap(),
+        CachedLink::NoUsableLink
+    );
+    for marker in [USER_NO_MCP_PERMISSION, AGENT_NO_PERMISSION_SENTINEL] {
+        reads.store_link(name, marker, ttl).await.unwrap();
+        assert_eq!(
+            reads.cached_link(name).await.unwrap(),
+            CachedLink::NoPermission
+        );
+    }
+    reads.store_link(name, "own", ttl).await.unwrap();
+    assert_eq!(
+        reads.cached_link(name).await.unwrap(),
+        CachedLink::Id("own".to_owned())
+    );
+    let cache = &state.shared.auth_cache;
+    let value = cache.get_typed::<String>(name, true).unwrap();
+    assert_eq!(value.as_deref(), Some("own"));
+}
+
+#[tokio::test]
+async fn session_lookup_reads_the_named_user_and_team() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(FIXTURES).await;
+    let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    assert!(ObjectPermissionReads::has_database(&reads));
+    assert!(UiSessionTeams::has_database(&reads));
+    assert!(UserReads::has_database(&reads));
+    let row = reads.user_by_id("alice", true).await.unwrap().unwrap();
+    assert_eq!(
+        reads.user_teams("alice", true).await.unwrap(),
+        Some(row.teams)
+    );
+    let linked = reads
+        .user_object_permission_link("alice", true)
+        .await
+        .unwrap();
+    assert_eq!(linked.as_deref(), Some("own"));
+    let own = reads.object_permission("own", true).await.unwrap().unwrap();
+    assert_eq!(own.object_permission_id, "own");
+    assert!(reads.object_permission("missing", true).await.is_err());
+    let team = reads
+        .team_permission("current", true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(team.object_permission_id, "team");
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn ceiling_links_come_from_their_principals() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(FIXTURES).await;
+    pair.seed(r#"
+        INSERT INTO "LiteLLM_BudgetTable" (budget_id,created_by,updated_by) VALUES ('b','test','test');
+        INSERT INTO "LiteLLM_OrganizationTable" (organization_id,organization_alias,budget_id,models,created_by,updated_by,object_permission_id)
+            VALUES ('org','Org','b','{}','test','test','team');
+        INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,created_by,updated_by,object_permission_id)
+            VALUES ('bot','bot','{}','test','test','other');
+        INSERT INTO "LiteLLM_EndUserTable" (user_id,blocked,object_permission_id) VALUES ('end',FALSE,'own');
+    "#).await;
+    let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    assert_eq!(
+        reads.org_object_permission_link("org").await.unwrap(),
+        OrgPermissionLink::Named("team".to_owned())
+    );
+    assert_eq!(
+        reads.org_object_permission_link("absent").await.unwrap(),
+        OrgPermissionLink::NoPermission
+    );
+    assert_eq!(
+        reads
+            .agent_object_permission_link("bot")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("other")
+    );
+    let end = reads.end_user_entitlement("end").await.unwrap().unwrap();
+    assert_eq!(end.object_permission_id.as_deref(), Some("own"));
+    pair.close().await;
+}
