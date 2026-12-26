@@ -1,0 +1,41 @@
+kind: websocket
+name: route-aliases
+path: /openai/v1/realtime?model=realtime-a&guardrails=first&ignored=x
+additional_paths:
+- /realtime?model=realtime-a&guardrails=first&ignored=x
+- /v1/realtime?model=realtime-a&guardrails=first&ignored=x
+headers:
+  api-key: sk-test
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+execution_seconds: 10
+env:
+  LITELLM_MASTER_KEY: sk-test
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  model_list:
+    - model_name: realtime-a
+      litellm_params: {model: openai/realtime-a, api_base: __WEBSOCKET_PROVIDER__, api_key: sk-provider}
+  guardrails:
+    - guardrail_name: first
+      litellm_params:
+        guardrail: aim
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: guard-key
+http:
+- status: 200
+  headers: {content-type: application/json}
+  body:
+    required_action: {action_type: monitor_action}
+expected_upstream_query: model=realtime-a
+expected_upstream_auth: Bearer sk-provider
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type": "session.created"}'
+close:
+  initiator: provider
+  code: 1000
+  reason: finished

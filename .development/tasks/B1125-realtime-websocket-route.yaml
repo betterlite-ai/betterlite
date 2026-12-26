@@ -54,6 +54,10 @@ description: >-
   Provider Live configs. B10214 builds the Gemini, Vertex Live, Chirp and Meta configs as ProviderRealtimeConfigs, and the route passes it to B10213's dispatch and run_realtime_session. Prove the Vertex and Gemini configs through this route with tools/oracle/cases/api/vertex-media/live-tool-turn.yaml and live-disconnect.yaml (a Live tool turn, and a disconnect that releases the relay) and tools/oracle/cases/api/studio/live-deferred-setup.yaml and live-key-order.yaml (deferred setup and tool completion with both JSON key orders). The dashboard realtime tab's handshake, the subprotocols realtime and openai-insecure-api-key.<key>, is tools/oracle/cases/harness/websocket-oracle/auth-subprotocol.yaml, already on main; keep it passing.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/tests.rs"
+  - "crates/betterlite-server/src/app/inference/route_ports/tests.rs"
+  - "tools/oracle/src/websocket_oracle.rs"
+  - "tools/oracle/src/runner/websocket.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/realtime_websocket_route.rs
   - crates/betterlite-server/src/api/realtime_websocket_route/**

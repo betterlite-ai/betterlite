@@ -1,0 +1,20 @@
+kind: websocket
+name: upstream-internal-failure
+path: /v1/realtime?model=chat-only
+headers: {Authorization: Bearer sk-test}
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+no_upstream: true
+execution_seconds: 15
+env: {LITELLM_MASTER_KEY: sk-test}
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  model_list:
+    - model_name: chat-only
+      litellm_params: {model: anthropic/claude-3-haiku-20240307, api_base: __WEBSOCKET_PROVIDER__, api_key: sk-provider}
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"error","error":{"type":"server_error","message":"Unsupported model: claude-3-haiku-20240307"}}'
+close: {initiator: provider, code: 1011, reason: "Unsupported model: claude-3-haiku-20240307"}
