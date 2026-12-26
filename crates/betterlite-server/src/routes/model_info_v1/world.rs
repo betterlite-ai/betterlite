@@ -2,20 +2,18 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::model_visibility::Settings as HealthSettings;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
 
-use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use crate::utility_routes::listing::ListingFilters;
 
 // Everything model_info_v1 answers from: the proxy's router handle, the infer flag, the health setting and the proxy's shared state.
@@ -27,8 +25,7 @@ pub(super) struct World {
     pub(super) health_states: Option<Arc<DeploymentHealthCache>>,
     pub(super) allowed_fails_policy: bool,
     pub(super) filters: ListingFilters,
-    pub(super) store: Option<Arc<PostgresStore>>,
-    pub(super) availability: Availability,
+    pub(super) stores: Option<RoutedStores>,
 }
 
 impl World {
@@ -52,20 +49,15 @@ impl World {
                 Arc::new(CallbackCapabilities::default()),
                 &config.sections.deployment_catalog.model_group_alias,
             ),
-            store: cli_writer_store(state),
-            availability: Availability::default(),
+            stores: routed_stores(state),
         }
     }
 
     // B1216's reads, present only when a database is configured.
     pub(super) fn team_reads(&self) -> Option<PostgresScopeReads<'_>> {
-        let store = self.store.as_deref()?;
+        let stores = self.stores.as_ref()?;
         Some(PostgresScopeReads {
-            client: Some(PrismaClient {
-                writer: store,
-                reader: store,
-                availability: &self.availability,
-            }),
+            client: Some(stores.client()),
         })
     }
 }

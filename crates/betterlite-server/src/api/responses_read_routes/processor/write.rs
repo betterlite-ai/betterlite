@@ -50,21 +50,17 @@ async fn run_write(
     };
     let call = write_call(&request.data, deployment, operation);
     let mut logging = request.logging;
-    match operation {
-        LifecycleOperation::Delete => {
-            match lifecycle.adelete_responses(&call, &mut logging, &env).await {
-                Ok(result) => Ok(ProviderBody::Delete(result)),
-                Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
-            }
-        }
-        LifecycleOperation::Cancel => {
-            let reply = lifecycle
-                .acancel_responses(&call, &mut logging, &env)
-                .await
-                .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
-            Ok(ProviderBody::Response(Box::new(reply.response)))
-        }
-    }
+    let body = match operation {
+        LifecycleOperation::Delete => lifecycle
+            .adelete_responses(&call, &mut logging, &env)
+            .await
+            .map(ProviderBody::Delete),
+        LifecycleOperation::Cancel => lifecycle
+            .acancel_responses(&call, &mut logging, &env)
+            .await
+            .map(|reply| ProviderBody::Response(Box::new(reply.response))),
+    };
+    body.map_err(|error| Box::new(ProviderFailure::from_class(&error.error_class(&redactor))))
 }
 
 fn lifecycle_operation(

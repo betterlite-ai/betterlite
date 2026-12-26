@@ -3,10 +3,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::server_record::MCPServer;
 
 use crate::management_display_names::{
@@ -60,21 +58,9 @@ where
     forward_batch!(key_names, key_display_names);
 }
 
-// The proxy's own Postgres as B1645's store; a GET only reaches it when a database handle exists
+// The proxy's own Postgres as B1645's store, read through prisma_client.db; a GET only reaches it when a database handle exists
 pub struct PostgresDisplayNameStore {
-    pub store: Option<Arc<PostgresStore>>,
-    pub availability: Availability,
-}
-
-impl PostgresDisplayNameStore {
-    fn client(&self) -> Option<PrismaClient<'_>> {
-        let store = self.store.as_deref()?;
-        Some(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.availability,
-        })
-    }
+    pub stores: Option<RoutedStores>,
 }
 
 // A batch without a database handle is the same error for all three categories
@@ -84,10 +70,10 @@ macro_rules! postgres_batch {
             &self,
             ids: BTreeSet<String>,
         ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-            let Some(client) = self.client() else {
+            let Some(stores) = self.stores.as_ref() else {
                 return Err(DisplayNameError::Database(DbError::NoDbConnected));
             };
-            DisplayNameStore::$method(&client, ids).await
+            DisplayNameStore::$method(&stores.client(), ids).await
         }
     };
 }

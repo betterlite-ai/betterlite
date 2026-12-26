@@ -1,9 +1,8 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
 use std::future::{Future, pending, ready};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -24,6 +23,8 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -616,13 +617,16 @@ fn plan_entry_runs_the_dispatcher() {
     let identity = FakeIdentity::resolved();
     let operations = FakeOperations::default();
     let settings = RerankSettings::default();
-    let environment = BTreeMap::new();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
     let redactor = redactor();
     let plan = RerankPlan {
         identity: &identity,
         operations: &operations,
         settings: &settings,
-        environment: &environment,
+        secrets: &secrets,
         redactor: &redactor,
     };
     let entry = PlanEntry { plan: &plan };

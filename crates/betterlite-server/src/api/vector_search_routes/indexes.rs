@@ -105,7 +105,7 @@ async fn create(
     id: String,
 ) -> Result<Option<LiteLlmManagedVectorStoreIndex>, TableError> {
     let repo = PrismaTableRepository::new(
-        Some(db.client()),
+        Some(db.stores.client()),
         redis_config_change_publisher(None),
         ManagedVectorStoreIndexTable,
     );

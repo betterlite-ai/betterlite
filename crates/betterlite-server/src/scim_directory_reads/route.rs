@@ -6,7 +6,7 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use serde::Serialize;
 
 use super::directory;
@@ -15,6 +15,7 @@ use super::query::decode_scim_list_query;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 use betterlite_server_management::scim_projections::content_type::set_scim_content_type;
 use betterlite_server_management::scim_projections::error::ProjectionError;
 
@@ -26,7 +27,7 @@ pub(super) enum Directory {
 
 #[derive(Clone)]
 pub(super) struct ScimDirectoryState {
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) directory: Directory,
 }
 
@@ -35,14 +36,14 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route("/scim/v2/Users", get(directory_read))
         .route("/scim/v2/Users/{user_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store: state.shared.db.clone(),
+            stores: shared_stores(&state.shared),
             directory: Directory::Users,
         });
     let groups = Router::new()
         .route("/scim/v2/Groups", get(directory_read))
         .route("/scim/v2/Groups/{group_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store: state.shared.db.clone(),
+            stores: shared_stores(&state.shared),
             directory: Directory::Groups,
         });
     users.merge(groups)
@@ -80,28 +81,28 @@ pub(super) async fn directory_read(
             Err(errors) => return query_failure(&errors),
         };
         let directory = state.directory;
-        let Some(store) = state.store else {
+        let Some(stores) = state.stores else {
             return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
         };
         let page = match directory {
-            Directory::Users => directory::list_users(&store, &query)
+            Directory::Users => directory::list_users(&stores, &query)
                 .await
                 .map(scim_response),
-            Directory::Groups => directory::list_groups(&store, &query)
+            Directory::Groups => directory::list_groups(&stores, &query)
                 .await
                 .map(scim_response),
         };
         return respond(page);
     };
     let directory = state.directory;
-    let Some(store) = state.store else {
+    let Some(stores) = state.stores else {
         return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
     };
     let found = match directory {
-        Directory::Users => directory::get_user(&store, &resource_id)
+        Directory::Users => directory::get_user(&stores, &resource_id)
             .await
             .map(scim_response),
-        Directory::Groups => directory::get_group(&store, &resource_id)
+        Directory::Groups => directory::get_group(&stores, &resource_id)
             .await
             .map(scim_response),
     };

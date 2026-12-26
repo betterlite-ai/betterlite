@@ -77,7 +77,7 @@ impl Transport {
         Self {
             executor: Arc::clone(&state.executor),
             client: state.shared.client.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             environment: state.shared.environment.clone(),
             known_model_names: config
                 .model_list

@@ -1,0 +1,30 @@
+name: batch-cancellation-error-envelope
+# an upstream 429 reaches the caller as a 429 internal_server_error with code "429" and the provider's message, after the SDK client's own retries
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}"
+    api_key: sk-batch-env
+env: {}
+upstream:
+  - status: 429
+    headers: {content-type: application/json}
+    body: {error: {message: slow, type: rate_limit_error, param: null, code: "429"}}
+  - status: 429
+    headers: {content-type: application/json}
+    body: {error: {message: slow, type: rate_limit_error, param: null, code: "429"}}
+  - status: 429
+    headers: {content-type: application/json}
+    body: {error: {message: slow, type: rate_limit_error, param: null, code: "429"}}
+request:
+  method: POST
+  path: /v1/batches/batch_a/cancel
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization]
+  ignore: []

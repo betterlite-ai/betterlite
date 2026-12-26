@@ -7,13 +7,13 @@ use super::{
     rerank_litellm_params,
 };
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_error::dispatch::RawException;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionRequest, ResolvedModel};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use std::mem;
 pub(super) struct PreparedCall {
@@ -167,9 +167,9 @@ pub(super) fn log(
         )
     })
 }
-pub(super) fn credentials(
+pub(super) async fn credentials(
     settings: &RerankSettings,
-    environment: &dyn EnvironmentLookup,
+    secrets: &LiveSecrets,
     prepared: &PreparedCall,
     mapped: &mut MappedOptions,
 ) -> Result<Credentials, Box<RawException>> {
@@ -182,11 +182,12 @@ pub(super) fn credentials(
             generic: &prepared.generic,
             generic_params: &prepared.generic_params,
             settings,
-            environment,
+            secrets,
             headers: mapped.headers.clone(),
         },
         &mut mapped.params,
     )
+    .await
 }
 fn params_from_kwargs(kwargs: &IndexMap<String, Json>) -> Params {
     kwargs
