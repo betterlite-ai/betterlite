@@ -2,13 +2,14 @@ use async_trait::async_trait;
 use betterlite_config::sections::batch_provider_read::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_create::http::BatchTransport;
+use betterlite_core::api::batch_provider_read::BatchProviderRead;
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
-use betterlite_core::api::batch_provider_read::{BatchProviderRead, BatchProviderReadInput};
 use betterlite_core::api::batch_read_routes::input::read_input;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::SecretString;
 
 use crate::api::batch_create_route::provider::{ProviderBatchCall, batch_transport};
 use crate::state::ServerState;
@@ -55,23 +56,20 @@ impl ProviderRead {
         &self,
         data: &JsonObject,
         provider: &str,
+        team_key: Option<SecretString>,
     ) -> Result<BatchObject, ReadError> {
-        let input =
+        let mut input =
             read_input(data, provider).map_err(|error| ReadError::Input(Box::new(error)))?;
-        self.retrieve(&input).await
-    }
-
-    pub(super) async fn retrieve(
-        &self,
-        input: &BatchProviderReadInput,
-    ) -> Result<BatchObject, ReadError> {
+        if let Some(key) = team_key {
+            input.optional_params.api_key = Some(key);
+        }
         let service = BatchProviderRead {
             dispatch: self.transport.clone(),
             limits: self.limits,
             settings: self.settings.clone(),
             secrets: self.secrets.clone(),
         };
-        let read = Box::pin(service.run(input)).await;
+        let read = Box::pin(service.run(&input)).await;
         Ok(read
             .map_err(|error| ReadError::Provider(Box::new(error)))?
             .batch)
@@ -87,7 +85,7 @@ impl ProviderBatchCall for ProviderRead {
         data: &JsonObject,
         provider: &str,
     ) -> Result<BatchObject, ReadError> {
-        Box::pin(self.read(data, provider)).await
+        Box::pin(self.read(data, provider, None)).await
     }
 
     // a lost connection reaches the router as LiteLLM's APIConnectionError, a 500

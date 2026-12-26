@@ -2,7 +2,7 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
-use betterlite_core::api::batch_read_routes::input::{model_read_data, read_input};
+use betterlite_core::api::batch_read_routes::input::model_read_data;
 use betterlite_core::api::batch_read_routes::{
     BatchReadIds, BatchReadPlan, BatchReadProviders, MODEL_OPERATION_CONTEXT, plan,
 };
@@ -18,6 +18,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
+use secrecy::SecretString;
 
 use super::Call;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
@@ -83,7 +84,7 @@ async fn by_model(
         .map_err(|error| raised(&error, None))?;
     let provider =
         text_of(&credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
-    let read = Box::pin(route.provider.read(data, &provider)).await;
+    let read = Box::pin(route.provider.read(data, &provider, None)).await;
     let mut batch = read.map_err(|error| raised(&error, error.status()))?;
     encode_batch_response_ids(&mut batch, model);
     tracing::debug!("Retrieved batch using model: {model}, original_id: {original_batch_id}");
@@ -152,19 +153,16 @@ async fn by_provider(
         &expansion,
     )
     .map_err(|error| raised(&error, None))?;
-    let mut input = read_input(data, provider).map_err(|error| raised(&error, None))?;
-    let params = &mut input.optional_params;
-    params.api_key = trusted
-        .and_then(|mut credentials| credentials.values.remove("api_key"))
-        .or(params.api_key.take());
+    let team_key = trusted.and_then(|mut credentials| credentials.values.remove("api_key"));
+    let request_key = text_of(data, "api_key").map(SecretString::from);
     check_fallback_unservable(
         requested,
-        params.api_key.as_ref(),
+        team_key.as_ref().or(request_key.as_ref()),
         &route.server.config.sections.batch_route_support,
         &call.not_found,
     )
     .map_err(TuningError::Proxy)?;
-    let read = Box::pin(route.provider.retrieve(&input)).await;
+    let read = Box::pin(route.provider.read(data, provider, team_key)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;
     let model = text_of(data, "model");
     let hidden = transcode(&hidden_params(data, provider, model.as_deref()))
