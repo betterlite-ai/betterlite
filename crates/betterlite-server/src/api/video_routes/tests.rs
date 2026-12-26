@@ -204,6 +204,13 @@ async fn route_aliases(
     "{}"
 )]
 #[case::empty_body("/videos", None, r#"{"custom_llm_provider":""}"#, None, "{}")]
+#[case::empty_query(
+    "/videos?custom_llm_provider=",
+    None,
+    r#"{"custom_llm_provider":"body"}"#,
+    Some("body"),
+    r#"{"custom_llm_provider":""}"#
+)]
 #[tokio::test]
 async fn list_query_params(
     #[case] path: &str,
@@ -240,6 +247,13 @@ async fn list_query_params(
     "query"
 )]
 #[case::body_third("", None, r#"{"custom_llm_provider":"body"}"#, "embedded", "body")]
+#[case::empty_query(
+    "?custom_llm_provider=",
+    Some(""),
+    r#"{"custom_llm_provider":"body"}"#,
+    "embedded",
+    "body"
+)]
 #[case::embedded_fourth("", None, r#"{"custom_llm_provider":""}"#, "embedded", "embedded")]
 #[case::openai_last("", Some(""), "", "", "openai")]
 #[tokio::test]

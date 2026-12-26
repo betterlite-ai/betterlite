@@ -7,7 +7,7 @@ use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::operation::video_generation::Job;
 use rstest::rstest;
 
-use super::{DEFAULTS, recorded, recorded_call};
+use super::{DEFAULTS, hinted, recorded, recorded_call};
 use crate::api::video_content_remix_routes::tests::{
     MASTER, VIDEO, captured, fixture, request, send,
 };
@@ -79,6 +79,16 @@ async fn provider_parts(#[case] input: Request<Body>, #[case] part: Option<&str>
     r#"{"file_id":"file_lake"}"#
 )]
 #[case::form_text(multipart("\r\n\r\nfile_lake"), r#""file_lake""#)]
+#[case::urlencoded(
+    Request::builder()
+        .method(Method::POST)
+        .uri("/videos")
+        .header("authorization", MASTER)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("prompt=new&input_reference=file%2Blake"))
+        .unwrap(),
+    r#""file+lake""#
+)]
 #[case::empty_text(multipart("\r\n\r\n"), r#""""#)]
 #[tokio::test]
 async fn decoded_reference(#[case] input: Request<Body>, #[case] reference: &str) {
@@ -86,6 +96,25 @@ async fn decoded_reference(#[case] input: Request<Body>, #[case] reference: &str
     let expected: JsonValue = serde_json::from_str(reference).unwrap();
     assert_eq!(job, Job::Generation);
     assert_eq!(fields.get("input_reference"), Some(&expected));
+}
+
+#[rstest]
+#[case::no_body_hint(r#"{"prompt":"new"}"#, None)]
+#[case::body_hint(r#"{"prompt":"new","custom_llm_provider":"openai"}"#, Some("openai"))]
+#[tokio::test]
+async fn provider_from_body_only(#[case] body: &str, #[case] expected: Option<&str>) {
+    let input = hinted(
+        Method::POST,
+        "/videos?custom_llm_provider=query",
+        Some("header"),
+        body,
+    );
+    let (job, fields) = recorded(input).await;
+    assert_eq!(job, Job::Generation);
+    let provider = fields
+        .get("custom_llm_provider")
+        .map(|value| value.as_str().unwrap());
+    assert_eq!(provider, expected);
 }
 
 #[rstest]
