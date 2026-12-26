@@ -92,6 +92,10 @@ async fn send(config: &str, uri: &str, header: &str) -> (u16, String) {
     "/models/oracle-azure?healthy_only=false",
     r#"{"id":"oracle-azure","object":"model","created":1677610602,"owned_by":"azure"}"#
 )]
+#[case::retrieve_ignores_list_flags(
+    "/v1/models/oracle-azure?scope=invalid&include_metadata=bad&only_model_access_groups=true",
+    r#"{"id":"oracle-azure","object":"model","created":1677610602,"owned_by":"azure"}"#
+)]
 #[tokio::test]
 async fn model_list_names_each_group_once_in_config_order(#[case] uri: &str, #[case] body: &str) {
     assert_eq!(send(CONFIG, uri, "x-other").await, (200, body.to_owned()));

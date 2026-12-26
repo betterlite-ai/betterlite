@@ -43,25 +43,33 @@ const LIST_FLAGS: [&str; 5] = [
 
 pub(crate) fn model_routes(_deployments: &[ModelDeployment]) -> Router {
     Router::new()
-        .route("/models", get(list_models))
-        .route("/v1/models", get(list_models))
-        .route(MODEL_INFO_PATH, get(retrieve_model))
-        .route("/v1/models/{model_id}", get(retrieve_model))
+        .route("/models", get(models))
+        .route("/v1/models", get(models))
+        .route(MODEL_INFO_PATH, get(models))
+        .route("/v1/models/{model_id}", get(models))
 }
 
+#[derive(Default)]
 enum Scope {
+    #[default]
     Caller,
     Expand,
+}
+
+#[derive(Default)]
+struct ListOptions {
+    scope: Scope,
+    return_wildcard_routes: bool,
+    groups: AccessGroupScope,
+    include_metadata: bool,
+    fallback_type: Option<String>,
 }
 
 struct Options {
     model_id: Option<String>,
     team_id: Option<String>,
-    scope: Scope,
-    flags: ListingFlags,
-    include_metadata: bool,
-    fallback_type: Option<String>,
     healthy_only: bool,
+    list: ListOptions,
 }
 
 pub(crate) struct Grants<'request> {
@@ -72,64 +80,40 @@ pub(crate) struct Grants<'request> {
     pub(crate) request: AvailableModelsRequest<'request>,
 }
 
-async fn list_models(
+async fn models(
     Extension(state): Extension<Arc<ServerState>>,
+    path: Option<Path<String>>,
     RawQuery(raw): RawQuery,
     request: Request,
 ) -> Result<Response, ModelError> {
-    let (
-        mut values,
-        [
-            return_wildcard_routes,
-            include,
-            only,
-            include_metadata,
-            healthy_only,
-        ],
-    ) = read_query(raw.as_deref(), LIST_FLAGS)?;
-    let scope = match values.get("scope").map(String::as_str) {
-        None => Scope::Caller,
-        Some("expand") => Scope::Expand,
-        Some(invalid) => {
-            let detail = format!("scope must be expand, got {invalid}");
-            return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
-        }
-    };
-    let query = Options {
-        model_id: None,
-        team_id: values.remove("team_id"),
-        scope,
-        flags: ListingFlags {
-            infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
-            return_wildcard_routes,
+    let (mut values, healthy_only, list) = if path.is_some() {
+        let (params, [healthy]) = read_query(raw.as_deref(), ["healthy_only"])?;
+        (params, healthy, ListOptions::default())
+    } else {
+        let (mut params, [wildcards, include, only, include_metadata, healthy]) =
+            read_query(raw.as_deref(), LIST_FLAGS)?;
+        let scope = match params.get("scope").map(String::as_str) {
+            None => Scope::Caller,
+            Some("expand") => Scope::Expand,
+            Some(invalid) => {
+                let detail = format!("scope must be expand, got {invalid}");
+                return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
+            }
+        };
+        let options = ListOptions {
+            scope,
+            return_wildcard_routes: wildcards,
             groups: AccessGroupScope { include, only },
-        },
-        include_metadata,
-        fallback_type: values.remove("fallback_type"),
-        healthy_only,
+            include_metadata,
+            fallback_type: params.remove("fallback_type"),
+        };
+        (params, healthy, options)
     };
-    answer(&state, &query, request.into_parts().0).await
-}
-
-async fn retrieve_model(
-    Extension(state): Extension<Arc<ServerState>>,
-    Path(model_id): Path<String>,
-    RawQuery(raw): RawQuery,
-    request: Request,
-) -> Result<Response, ModelError> {
-    let (mut values, [healthy_only]) = read_query(raw.as_deref(), ["healthy_only"])?;
     let query = Options {
-        model_id: Some(model_id),
+        model_id: path.map(|Path(id)| id),
         team_id: values.remove("team_id"),
-        scope: Scope::Caller,
-        flags: ListingFlags {
-            infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
-            return_wildcard_routes: false,
-            groups: AccessGroupScope::default(),
-        },
-        include_metadata: false,
-        fallback_type: None,
         healthy_only,
+        list,
     };
     answer(&state, &query, request.into_parts().0).await
 }
@@ -191,7 +175,11 @@ async fn prepare(
         request: AvailableModelsRequest {
             user_model: state.shared.cli.user_model.as_deref(),
             team_id: query.team_id.as_deref(),
-            flags: query.flags,
+            flags: ListingFlags {
+                infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
+                return_wildcard_routes: query.list.return_wildcard_routes,
+                groups: query.list.groups,
+            },
         },
     };
     let names = grants.names().await?;
@@ -228,8 +216,8 @@ fn listing(
     let body = rows::list(
         &entries,
         &info,
-        query.include_metadata,
-        query.fallback_type.as_deref(),
+        query.list.include_metadata,
+        query.list.fallback_type.as_deref(),
     )?;
     let global = &sources.state.config.sections.pre_call.model_alias_map;
     let Some(client) = caller.client(sources.live, global) else {
