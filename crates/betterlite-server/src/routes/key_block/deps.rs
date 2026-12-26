@@ -20,7 +20,6 @@ use tokio_util::task::TaskTracker;
 use super::health::{BufferCapture, CipherDecryptor, CompletionProbe, TokioTimer};
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::shared::routed_stores;
 
@@ -97,7 +96,7 @@ pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
     let database = routed_stores(state);
     let teams = team_table(state, database.as_ref());
     let access = team_access(state);
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     let buffers = Arc::new(Mutex::new(Vec::new()));
     Arc::new(KeyBlockState {
         database,

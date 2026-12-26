@@ -1,6 +1,5 @@
 use super::state::LoginState;
 use crate::key_persistence::writes::{WriteError, user_write};
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -20,7 +19,7 @@ use uuid::Uuid;
 
 pub(super) fn effects(state: &LoginState) -> Result<PostgresUserUpdates, LoginError> {
     let caller_auth = admin_identity()?;
-    let parts = audit_sink::Slot::parts(&state.server);
+    let parts = &state.server.audit_sink.parts;
     let hashing = Arc::clone(&state.hashing);
     let breach = Arc::clone(&state.breach);
     Ok(PostgresUserUpdates {

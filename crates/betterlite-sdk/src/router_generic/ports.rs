@@ -3,14 +3,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 
 use super::RouterGeneric;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
 
 // B310's update-before-fallbacks step and its retry-plus-fallback walk, carrying B10154's whole outcome so a bytes, stream or http answer survives the chain.
@@ -80,7 +79,10 @@ pub trait RefusalChecks: Send + Sync {
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError>;
 }
 
 // The handler's answer with the source iterator FallbackAwareAnthropicMessagesStream reads through.
@@ -117,10 +119,9 @@ pub trait MessagesEntry: Send + Sync {
     ) -> Result<GenericOutcome, GenericError>;
 }
 
-// The entry's arguments: the router it re-enters, the call type, the executor under original_generic_function and the request kwargs.
+// The entry's arguments: the router it re-enters, the executor under original_generic_function, and the call type with the request kwargs.
 pub struct MessagesEntryCall<'call> {
     pub router: &'call RouterGeneric,
-    pub call_type: &'call str,
     pub executor: Arc<dyn GenericCallExecutor>,
-    pub request: RequestMap,
+    pub request: GenericRequest,
 }

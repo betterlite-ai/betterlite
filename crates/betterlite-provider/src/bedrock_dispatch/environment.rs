@@ -1,6 +1,6 @@
 use super::Completion;
 use super::gateway::rejected;
-use super::runtime::BedrockRuntime;
+use super::runtime::{BedrockRuntime, call_values};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{
     chat_request_fields, convert, drop_nested_paths, listed_parameters, parameter_policy,
@@ -60,7 +60,7 @@ fn guardrail(call: &mut Completion) -> Result<Params, OperationError> {
 
 // Dedicated Converse handles metadata in its request body.
 #[rustfmt::skip]
-pub(super) fn validate( call: &mut Completion, runtime: &BedrockRuntime, index: usize, ) -> Result<(), OperationError> {
+pub(super) fn validate( call: &mut Completion, runtime: &BedrockRuntime, index: usize, deployment: &Deployment, ) -> Result<(), OperationError> {
     let policy = runtime.policy.as_ref();
     let fields = metadata(&call.metadata);
     let headers = convert(&call.headers)?;
@@ -82,7 +82,7 @@ pub(super) fn validate( call: &mut Completion, runtime: &BedrockRuntime, index: 
     let merged=match call.tag{
         Tag::OpenAi|Tag::RuntimeChatCompletions=>{
             let surface=if call.tag==Tag::OpenAi{Surface::Invoke}else{Surface::Runtime};
-            let input=HeaderInput{headers:&headers,api_key:call.api_key.as_ref(),configured_bearer:runtime.settings.deployments.get(index).and_then(|aws|aws.bearer_token.as_ref()),policy,litellm_params:&fields};
+            let input=HeaderInput{headers:&headers,api_key:call.api_key.as_ref(),configured_bearer:runtime.settings.deployments.get(index).and_then(|aws|call_values(runtime,aws,deployment).bearer),policy,litellm_params:&fields};
             auth::validate_environment(surface,&input).map_err(rejected)?
         }
         Tag::Converse|Tag::ClaudePlatform|Tag::AgentCore|Tag::InvokeAgent=>return Ok(()),

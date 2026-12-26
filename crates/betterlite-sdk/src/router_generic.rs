@@ -20,8 +20,10 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use crate::router_completion::{CountKind, ORIGINAL_FUNCTION, RouterCompletion};
+use crate::router_completion::types::AttemptScope;
+use crate::router_completion::{CountKind, RouterCompletion};
 
+use self::calls::PlainAttempt;
 use self::messages_executor::MessagesExecutor;
 use self::ports::{
     EndpointModels, FallbackControls, GenericDeployments, GenericFallbacks, GenericProviders,
@@ -89,8 +91,15 @@ impl RouterGeneric {
         &self,
         request: GenericRequest,
     ) -> Result<GenericOutcome, GenericError> {
-        let GenericRequest { call_type, args } = request;
-        self.dispatch_generic_call_type(&call_type, args).await
+        let GenericRequest {
+            call_type,
+            args,
+            logging,
+            caller,
+        } = request;
+        let scope = AttemptScope { logging, caller };
+        self.dispatch_generic_call_type(&call_type, args, &scope)
+            .await
     }
 
     // _dispatch_generic_call_type: anthropic_messages keeps its mid-stream fallback entry; every other type takes the plain walk.
@@ -98,13 +107,19 @@ impl RouterGeneric {
         &self,
         call_type: &str,
         request: RequestMap,
+        scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         let executor = self.executors.executor(call_type)?;
         if call_type == ANTHROPIC_MESSAGES {
             return self.anthropic_messages(request).await;
         }
-        self.generic_call_with_fallbacks(call_type, executor, None, request)
-            .await
+        let call = GenericRequest {
+            call_type: call_type.to_owned(),
+            args: request,
+            logging: scope.logging.clone(),
+            caller: scope.caller.clone(),
+        };
+        self.generic_call_with_fallbacks(executor, None, call).await
     }
 
     // Router.anthropic_messages and Router.aanthropic_messages: LiteLLM builds both from one factory call, so one method serves both.
@@ -113,48 +128,57 @@ impl RouterGeneric {
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
         let executor = self.executors.executor(ANTHROPIC_MESSAGES)?;
+        // the messages route hands the walk no request state yet (B10282)
         let call = MessagesEntryCall {
             router: self,
-            call_type: ANTHROPIC_MESSAGES,
             executor,
-            request,
+            request: GenericRequest {
+                call_type: String::from(ANTHROPIC_MESSAGES),
+                args: request,
+                logging: None,
+                caller: None,
+            },
         };
         self.parts.entry.with_streaming_fallbacks(call).await
     }
 
+    // every attempt of the walk, retries and fallback hops included, hands its executor the call's handle and caller
     pub async fn generic_call_with_fallbacks(
         &self,
-        call_type: &str,
         executor: Arc<dyn GenericCallExecutor>,
         attempt: Option<Arc<dyn MessagesAttempt>>,
-        mut request: RequestMap,
+        call: GenericRequest,
     ) -> Result<GenericOutcome, GenericError> {
+        let GenericRequest {
+            call_type,
+            args: mut request,
+            logging,
+            caller,
+        } = call;
         let model = support::text_argument(&request, MODEL)?;
         request.insert(String::from(MODEL), Json::Text(model.clone()));
         request.insert(
             String::from(ORIGINAL_GENERIC_FUNCTION),
-            Json::Text(call_type.to_owned()),
+            Json::Text(call_type.clone()),
         );
         // async_function_with_fallbacks keeps one compaction state per call, which every retry and fallback hop shares
-        let compaction = self.parts.completion.parts.compaction.begin(call_type);
-        let (attempt_name, walker) =
-            calls::attempt_for(self, call_type, executor, attempt, compaction);
-        request.insert(
-            String::from(ORIGINAL_FUNCTION),
-            Json::Text(attempt_name.to_owned()),
-        );
-        if attempt_name == MESSAGES_ATTEMPT {
-            let controls = self.parts.controls.controls(&request);
-            request.insert(
-                String::from(MID_STREAM_CONTROLS_KEY),
-                Json::Object(controls),
-            );
-        }
+        let compaction = self.parts.completion.parts.compaction.begin(&call_type);
+        let plain = PlainAttempt {
+            parts: self.parts.clone(),
+            executor,
+            call_type,
+            compaction,
+            scope: AttemptScope {
+                logging,
+                caller: caller.clone(),
+            },
+        };
+        let walker = calls::attempt_for(plain, attempt, &mut request);
         self.parts
             .fallbacks
             .update(&model, &mut request, METADATA_KEY)
             .map_err(|error| GenericError::from(error.class))?;
-        let run = self.parts.completion.fallback_run(request, None);
+        let run = self.parts.completion.fallback_run(request, caller);
         self.parts.fallbacks.run(Box::new(run), walker).await
     }
 

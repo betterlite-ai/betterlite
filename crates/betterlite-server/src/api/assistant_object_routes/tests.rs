@@ -143,6 +143,7 @@ struct Seen {
     method: String,
     url: String,
     authorization: Option<String>,
+    api_key: Option<String>,
     body: Json,
 }
 
@@ -185,11 +186,15 @@ impl AssistantsTransport for Recorder {
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         let mut url = request.url.clone();
         merge_query(&mut url, &request.query);
-        let authorization = request
-            .headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let header = |name: &str| {
+            request
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let authorization = header("authorization");
+        let api_key = header("api-key");
         let body = match &request.body {
             RequestBody::Json(bytes) => serde_json::from_slice(bytes).unwrap_or(Json::Null),
             RequestBody::Empty | RequestBody::Bytes { .. } | RequestBody::Multipart { .. } => {
@@ -203,6 +208,7 @@ impl AssistantsTransport for Recorder {
                 method: request.method.as_str().to_owned(),
                 url: url.to_string(),
                 authorization,
+                api_key,
                 body,
             });
         let (status, response) = self.next();
@@ -717,5 +723,7 @@ fn null_fields_write() -> HandledFailure {
     let code = WireField::Text(String::from("400"));
     fields_failure(400_u16, code, "null fields")
 }
+
+mod live_secrets;
 
 include!("tests/cases.rs");

@@ -2,6 +2,7 @@ pub mod chat_setup;
 
 use crate::app;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::management::memory_sso;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
@@ -9,7 +10,7 @@ use crate::proxy_logging::translations::registry::{
     install_translations, translation_registry, translations,
 };
 use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
@@ -56,7 +57,14 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,
@@ -161,7 +169,7 @@ pub(crate) async fn application(
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    let calls = chat_calls(&state)?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
@@ -272,7 +280,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

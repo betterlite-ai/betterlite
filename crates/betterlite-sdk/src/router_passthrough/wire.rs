@@ -63,6 +63,8 @@ pub(super) fn passthrough_request(
     Ok(GenericRequest {
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
         args: map,
+        logging: None,
+        caller: None,
     })
 }
 

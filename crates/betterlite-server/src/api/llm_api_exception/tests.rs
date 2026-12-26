@@ -16,6 +16,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
 use betterlite_reporting::bug_report::notice::{NOTICE_PREFIX, strip_bug_report_notice};
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use bytes::Bytes;
 use rstest::rstest;
 use tempfile::NamedTempFile;
@@ -84,6 +85,7 @@ fn plain(status: Option<u16>, message: &str) -> PlainFailure {
         timeout: None,
         attribute_error: false,
         cooldown_seconds: None,
+        hook: None,
     }
 }
 
@@ -600,6 +602,58 @@ fn a_call_failure_carries_its_fields_and_cooldown() {
     assert_eq!(plain.cooldown_seconds, Some(12.5_f64));
 }
 
+// the names the two cases tell apart, beside the x-litellm- headers every answer carries
+const WATCHED_HEADERS: [&str; 4] = [
+    "x-own",
+    "llm_provider-x-request-id",
+    "llm_provider-x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-requests",
+];
+
+// a CallFailure built from a router failure: its own headers, else the provider's through get_response_headers
+#[rstest]
+#[case::projected(
+    &[],
+    &[
+        ("llm_provider-x-request-id", "r-9"),
+        ("llm_provider-x-ratelimit-remaining-requests", "7"),
+        ("x-ratelimit-remaining-requests", "7"),
+    ]
+)]
+#[case::own_headers_win(&[("x-own", "1")], &[("x-own", "1")])]
+#[tokio::test]
+async fn provider_headers_answer_unless_the_call_failure_has_its_own(
+    #[case] own: &[(&str, &str)],
+    #[case] expected: &[(&str, &str)],
+) {
+    let setting = setting(true);
+    let provider: ResponseHeaders = [
+        ("x-request-id", "r-9"),
+        ("x-ratelimit-remaining-requests", "7"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect();
+    let failure = LlmApiFailure::from(RouteCallError {
+        route_type: "acompletion",
+        error: MessagesCallError::Call(Box::new(CallFailure {
+            status: Some(429),
+            message: "rate limited".to_owned(),
+            error_type: Some("rate_limit_error".to_owned()),
+            param: None,
+            headers: pairs(own),
+            timeout: None,
+            cooldown: None,
+            provider_headers: Some(Box::new(provider)),
+        })),
+    });
+    let mut answered = proxied(handled(&setting, failure, JsonMap::new()).await);
+    answered
+        .headers
+        .retain(|name, _| WATCHED_HEADERS.contains(&name.as_str()));
+    assert_eq!(answered.headers, pairs(expected));
+}
+
 #[rstest]
 #[case::http(ProxyHookError::Http { status: 451, detail: "gone".to_owned() }, Some(451))]
 #[case::guardrail(
@@ -618,6 +672,44 @@ fn a_call_failure_carries_its_fields_and_cooldown() {
 #[case::other(ProxyHookError::Other("hook broke".to_owned()), None)]
 fn a_hook_error_keeps_its_status(#[case] error: ProxyHookError, #[case] expected: Option<u16>) {
     assert_eq!(failure_status(&LlmApiFailure::from(error)), expected);
+}
+
+#[rstest]
+#[case::guardrail(ProxyHookError::GuardrailRaised {
+    message: "blocked".to_owned(),
+    guardrail_name: Some("lakera".to_owned()),
+    status: 422,
+    blocked_content: true,
+})]
+#[case::rejected(ProxyHookError::RejectedRequest { message: "no".to_owned(), model: "m".to_owned() })]
+#[case::provider(ProxyHookError::Provider { status: 429, message: "slow down".to_owned() })]
+#[case::other(ProxyHookError::Other("hook broke".to_owned()))]
+fn the_failure_callbacks_get_a_hook_error_back_as_raised(#[case] error: ProxyHookError) {
+    assert_eq!(
+        ProxyHookError::from(&LlmApiFailure::from(error.clone())),
+        error
+    );
+}
+
+#[test]
+fn a_call_failure_with_a_status_reaches_the_failure_callbacks_as_a_provider_error() {
+    let failure = LlmApiFailure::from(CallFailure {
+        status: Some(429),
+        message: "No deployments available".to_owned(),
+        error_type: Some("rate_limit_error".to_owned()),
+        param: None,
+        headers: BTreeMap::new(),
+        timeout: None,
+        cooldown: None,
+        provider_headers: None,
+    });
+    let expected = ProxyHookError::Provider {
+        status: 429,
+        message: "No deployments available".to_owned(),
+    };
+    assert_eq!(ProxyHookError::from(&failure), expected);
+    let unknown = ProxyHookError::Other("boom".to_owned());
+    assert_eq!(ProxyHookError::from(&other(plain(None, "boom"))), unknown);
 }
 
 #[test]

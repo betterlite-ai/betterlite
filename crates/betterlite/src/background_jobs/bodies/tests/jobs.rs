@@ -40,11 +40,10 @@ use super::super::job_handles;
 use super::super::jobs::spend_cleanup::{SharedCleanupClock, cleanup_job};
 use super::super::locks::SharedLockCache;
 use super::support::{
-    Case, FixedClock, FixedSpendCleanupClock, QuietService, RecordingAlert, RecordingDeletedHook,
-    RecordingDeleter, RecordingLock, RecordingLogs, RecordingMetric, RecordingPartitions,
-    RecordingPass, RecordingPhases, RecordingRegenerator, RecordingRows, RecordingTag,
-    catalog_provenance, fixed_now, general_settings, handle_without_database, reload_sources,
-    reset_settings, rotation_reset_settings, rotation_settings, runtime, tracker,
+    Case, FixedSpendCleanupClock, QuietService, RecordingAlert, RecordingLock, RecordingLogs,
+    RecordingMetric, RecordingPartitions, RecordingPass, RecordingPhases, RecordingRows,
+    RecordingTag, catalog_provenance, fixed_now, general_settings, handle_without_database,
+    reload_sources, reset_settings, runtime, tracker,
 };
 use crate::background_jobs::inputs::CurrentGeneralSettings;
 use crate::background_jobs::ports::SpendLockManager;
@@ -116,14 +115,6 @@ impl Fakes {
             reload_rows: Arc::<RecordingRows>::clone(&self.rows),
             fallback_metric: Arc::<RecordingMetric>::clone(&self.metric),
             model_alert: Arc::<RecordingAlert>::clone(&self.alert),
-            key_regenerator: Arc::new(RecordingRegenerator),
-            key_rotation_settings: rotation_settings(),
-            rotation_reset_settings: rotation_reset_settings(),
-            rotation_clock: Arc::new(FixedClock::at_fixed_now()),
-            ui_deleter: Arc::new(RecordingDeleter),
-            deleted_key_hook: Arc::new(RecordingDeletedHook),
-            ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
-            ui_cleanup_batch_size: 10,
             cleanup,
         }
     }
@@ -396,82 +387,6 @@ async fn handles_fallback_stats_runs_when_lock_is_unavailable() {
     (job)().await;
     assert_eq!(fakes.metric.calls.load(Ordering::SeqCst), 1);
     assert_eq!(fakes.alert.messages().len(), 1);
-}
-
-#[tokio::test]
-async fn handles_key_rotation_acquires_shared_lock_and_releases() {
-    let case = Case::new().await;
-    let granted = Fakes::new(Some(true));
-    let granted_handles = job_handles(granted.inputs(case.handle(), None));
-    let granted_job = (granted_handles.key_rotation)(granted.lock());
-    (granted_job)().await;
-    assert_eq!(
-        granted.lock.events(),
-        vec![
-            String::from("acquire:litellm_key_rotation_job:Some(600):true"),
-            String::from("release:litellm_key_rotation_job"),
-        ]
-    );
-    let denied = Fakes::new(Some(false));
-    let denied_handles = job_handles(denied.inputs(case.handle(), None));
-    let denied_job = (denied_handles.key_rotation)(denied.lock());
-    (denied_job)().await;
-    assert_eq!(
-        denied.lock.events(),
-        vec![String::from(
-            "acquire:litellm_key_rotation_job:Some(600):true"
-        )]
-    );
-    let unavailable = Fakes::new(None);
-    let unavailable_handles = job_handles(unavailable.inputs(case.handle(), None));
-    let unavailable_job = (unavailable_handles.key_rotation)(unavailable.lock());
-    (unavailable_job)().await;
-    assert_eq!(
-        unavailable.lock.events(),
-        vec![
-            String::from("acquire:litellm_key_rotation_job:Some(600):true"),
-            String::from("release:litellm_key_rotation_job"),
-        ]
-    );
-    case.close().await;
-}
-
-#[tokio::test]
-async fn handles_ui_cleanup_lock_outcomes() {
-    let case = Case::new().await;
-    let granted = Fakes::new(Some(true));
-    let granted_handles = job_handles(granted.inputs(case.handle(), None));
-    let granted_job = (granted_handles.ui_session_cleanup)(granted.lock());
-    (granted_job)().await;
-    assert_eq!(
-        granted.lock.events(),
-        vec![
-            String::from("acquire:litellm_expired_ui_session_key_cleanup_job:None:true"),
-            String::from("release:litellm_expired_ui_session_key_cleanup_job"),
-        ]
-    );
-    let denied = Fakes::new(Some(false));
-    let denied_handles = job_handles(denied.inputs(case.handle(), None));
-    let denied_job = (denied_handles.ui_session_cleanup)(denied.lock());
-    (denied_job)().await;
-    assert_eq!(
-        denied.lock.events(),
-        vec![String::from(
-            "acquire:litellm_expired_ui_session_key_cleanup_job:None:true"
-        )]
-    );
-    let unavailable = Fakes::new(None);
-    let unavailable_handles = job_handles(unavailable.inputs(case.handle(), None));
-    let unavailable_job = (unavailable_handles.ui_session_cleanup)(unavailable.lock());
-    (unavailable_job)().await;
-    assert_eq!(
-        unavailable.lock.events(),
-        vec![
-            String::from("acquire:litellm_expired_ui_session_key_cleanup_job:None:true"),
-            String::from("release:litellm_expired_ui_session_key_cleanup_job"),
-        ]
-    );
-    case.close().await;
 }
 
 #[tokio::test]

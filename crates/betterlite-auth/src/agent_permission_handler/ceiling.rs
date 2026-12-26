@@ -5,7 +5,6 @@ use super::error::GrantError;
 use super::reads::AgentTableReads;
 use crate::agent_access_groups::access::to_stable_ids;
 use crate::agent_access_groups::reads::AccessGroupReads;
-use crate::auth_model_patterns::access_groups::AccessGroupLookup;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod tests;
@@ -19,7 +18,7 @@ pub(crate) async fn agent_access_group_ceiling<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let Some(key) = auth else {
         return Ok(None);

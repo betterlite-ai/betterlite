@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, chat calls, router calls, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -41,6 +41,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
@@ -58,24 +59,31 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
+use betterlite_server_management::cli_login_flow::cache::Stores;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::settings_services::ports::LitellmSettingPublisher;
+use betterlite_server_spend::cost_settings_routes::port::ConfigOverlayPort as CostPort;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::RwLock as AsyncRwLock;
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
@@ -88,22 +96,22 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
-use crate::spend::runtime::SpendRuntimeSlot;
-use crate::spend::startup::SpendProducerHandle;
+use crate::shared_ports::settings::ProxySettingsStore;
+use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
+use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
-// the lifespan's Redis clients; a part that needs its own client builds it with this factory
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
     pub usage: Option<Arc<RedisCache>>,
     pub buffer: Option<Arc<RedisCache>>,
 }
 
-// the lifespan's model sync values: the one deployment sync, read-through, cost map and beta loader every route reads
 #[derive(Clone)]
 pub struct SharedModelSync {
     pub deployment_sync: Arc<dyn DeploymentSyncPort>,
@@ -121,12 +129,27 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
+#[derive(Clone)]
+pub struct SharedConfigSync {
+    pub pass_through: Arc<PassThroughState>,
+    pub config_overlay: Arc<dyn ConfigOverlayPort>,
+    pub runtime_overrides: Arc<RuntimeOverrides>,
+    // the overlay's live ProxyConfigState behind its one lock, so a settings write and the next reload see the same config
+    pub live_config: Arc<AsyncMutex<ProxyConfigState>>,
+    pub cipher: Arc<DbCipher>,
+    pub config_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub config_ttl_seconds: f64,
+}
+
 // B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
 pub struct SharedSso {
     pub settings: watch::Sender<Arc<Generation>>,
     pub environment: Arc<SharedRuntimeEnvironment>,
     pub keyed: Router,
     pub public: Router,
+    pub stores: Stores,
+    pub entropy: SharedEntropy,
 }
 
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
@@ -157,10 +180,10 @@ pub struct Shared {
     pub in_flight: Arc<InFlightRequests>,
     pub shutdown: Arc<ShutdownState>,
     pub db: Option<Arc<PostgresStore>>,
-    // the startup database's writer, reader and shared flags; routed_stores reads it
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
@@ -197,14 +220,22 @@ pub struct Shared {
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
     pub mcp_registry: Arc<McpRegistry>,
-    // the one vector store and index registry config boot and the database loaders fill
     pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
+    // the one proxy_config the config, pass-through and settings routes read and save general_settings through
+    pub general_settings: Arc<ProxySettingsStore>,
+    pub cost_settings: Arc<dyn CostPort>,
+    pub setting_publisher: Arc<dyn LitellmSettingPublisher>,
+    // the one audit pipeline: the sink, its spawner and the key-event audit every management route shares
+    pub audit: Arc<audit_sink::Parts>,
     // the trace receiver the routes read, None while no trace store runs
     pub trace_receiver: Option<Arc<dyn TraceRuntime>>,
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the process's one ChatCalls and RouterCalls, built from the finished state on first use
+    pub chat_calls: ChatCallsSlot,
+    pub router_calls: OnceLock<RouterCalls>,
     // the router's strategy registries, which server start fills and the deployment sync shares
     pub strategies: StrategiesSlot,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
@@ -212,7 +243,10 @@ pub struct Shared {
     pub sso: OnceLock<SharedSso>,
 }
 
-// the strategy registration slot, empty until server start registers the loaded config
+// ChatCalls stays crate-private, so its cell sits behind this pub field
+#[derive(Default)]
+pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
+
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);

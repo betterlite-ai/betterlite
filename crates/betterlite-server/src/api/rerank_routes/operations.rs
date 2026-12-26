@@ -31,9 +31,13 @@ use uuid::Uuid;
 
 use crate::state::ServerState;
 
+use self::dashscope::{map_dashscope, send_dashscope};
 use self::hosted::{HostedVllmConfig, map_hosted};
+use self::hosted_family::{map_hosted_family, send_hosted};
 
+mod dashscope;
 pub(super) mod hosted;
+mod hosted_family;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -150,6 +154,8 @@ impl<'call> ProxyOperations<'call> {
                 let config = self.family(kind, key);
                 self.send_selected(&config, request, logging).await
             }
+            FamilyChoice::Dashscope(brand) => send_dashscope(self, brand, request, logging).await,
+            FamilyChoice::Hosted(family) => send_hosted(self, family, request, logging).await,
             FamilyChoice::HostedVllm => {
                 let config = self.hosted();
                 self.send_selected(&config, request, logging).await
@@ -203,6 +209,8 @@ impl RerankOperations for ProxyOperations<'_> {
             FamilyChoice::Family(kind) => {
                 map_with(&self.family(kind, None), params, model, provider)
             }
+            FamilyChoice::Dashscope(brand) => map_dashscope(brand, params, model, provider),
+            FamilyChoice::Hosted(family) => map_hosted_family(family, params, model, provider),
             FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
             FamilyChoice::Nvidia => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {

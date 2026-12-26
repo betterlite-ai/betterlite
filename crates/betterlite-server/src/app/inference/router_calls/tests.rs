@@ -45,8 +45,9 @@ use serde_json::Number;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
-use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -110,6 +111,17 @@ fn installed(source: &str) -> Arc<ServerState> {
             .unwrap()
     );
     state
+}
+
+pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
+    Arc::new(
+        GoogleSdkCall::new(
+            state,
+            &state.shared.environment,
+            Arc::clone(&state.executor),
+        )
+        .unwrap(),
+    )
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
@@ -263,9 +275,10 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -332,6 +345,18 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
 
+#[tokio::test]
+async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
+    let state = installed(EMBED_CONFIG);
+    let first = router_calls(&state).unwrap();
+    let second = router_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    assert!(Arc::ptr_eq(&first.generic, &second.generic));
+    assert!(Arc::ptr_eq(&first.single, &second.single));
+    let calls = chat_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+}
+
 #[rstest]
 #[case::container("acreate_container")]
 #[case::container_files("alist_container_files")]
@@ -346,6 +371,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await;
     let Err(GenericError::UnknownCallType(name)) = answer else {
@@ -370,9 +397,10 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .collect();
     let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };
@@ -391,6 +419,8 @@ async fn passthrough_call_falls_back_on_a_500() {
         .generic_call(GenericRequest {
             call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
             args: json_request(PASSTHROUGH_ARGS),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -638,7 +668,7 @@ async fn router_error_is_an_embedding_failure() {
 #[case::pass_through("general_settings:\n  pass_through_request_timeout: 45.5\n", [Some(6000.0_f64), None, None, None, None, Some(45.5_f64)])]
 fn deployments_config_follows_router_init(#[case] extra: &str, #[case] expected: [Option<f64>; 6]) {
     let state = state_from(&format!("{DEPLOYMENT_ONLY}{extra}"));
-    let config = deployments_config(&state);
+    let config = deployments_config(&state.config);
     let read: Vec<Option<u64>> = [
         config.timeout,
         config.explicit_timeout,
@@ -691,17 +721,18 @@ fn context_failure(status: u16) -> MessagesCallError {
 }
 
 #[rstest]
-#[case::client_side(context_failure(499), "BadRequestError", Some(499))]
-#[case::server_side(context_failure(500), "InternalServerError", Some(500))]
-#[case::authentication(context_failure(401), "AuthenticationError", Some(401))]
-#[case::permission(context_failure(403), "PermissionDeniedError", Some(403))]
-#[case::not_found(context_failure(404), "NotFoundError", Some(404))]
-#[case::timeout(context_failure(408), "Timeout", Some(408))]
-#[case::gateway_timeout(context_failure(504), "Timeout", Some(504))]
-#[case::rate_limit(context_failure(429), "RateLimitError", Some(429))]
-#[case::bad_gateway(context_failure(502), "BadGatewayError", Some(502))]
-#[case::unavailable(context_failure(503), "ServiceUnavailableError", Some(503))]
-#[case::unlisted_server_status(context_failure(501), "APIError", Some(501))]
+#[case::context(context_failure(400), "AnthropicContextManagementError", Some(400))]
+#[case::client_side(call_failure(Some(499), None), "BadRequestError", Some(499))]
+#[case::server_side(call_failure(Some(500), None), "InternalServerError", Some(500))]
+#[case::authentication(call_failure(Some(401), None), "AuthenticationError", Some(401))]
+#[case::permission(call_failure(Some(403), None), "PermissionDeniedError", Some(403))]
+#[case::not_found(call_failure(Some(404), None), "NotFoundError", Some(404))]
+#[case::timeout(call_failure(Some(408), None), "Timeout", Some(408))]
+#[case::gateway_timeout(call_failure(Some(504), None), "Timeout", Some(504))]
+#[case::rate_limit(call_failure(Some(429), None), "RateLimitError", Some(429))]
+#[case::bad_gateway(call_failure(Some(502), None), "BadGatewayError", Some(502))]
+#[case::unavailable(call_failure(Some(503), None), "ServiceUnavailableError", Some(503))]
+#[case::unlisted_server_status(call_failure(Some(501), None), "APIError", Some(501))]
 #[case::wire_not_implemented(
     call_failure(Some(501), Some("internal_server_error")),
     "APIError",
@@ -736,6 +767,18 @@ fn chat_bridge_failure_keeps_its_class_and_status(
     assert_eq!(failure.provider, None);
 }
 
+// a failure with no wire type of its own is named by its status
+#[test]
+fn chat_bridge_names_a_blocked_model_by_its_status() {
+    let failure = chat_failure(MessagesCallError::Blocked);
+    assert_eq!(failure.class, "PermissionDeniedError");
+    assert_eq!(failure.status, Some(403));
+    assert_eq!(
+        failure.message,
+        "litellm.PermissionDeniedError: Model is blocked"
+    );
+}
+
 #[tokio::test]
 async fn router_messages_read_the_proxy_call_settings() {
     let upstream = answering_upstream(
@@ -746,7 +789,8 @@ async fn router_messages_read_the_proxy_call_settings() {
         upstream.address
     );
     let state = installed(&source);
-    let dispatcher = GatewayRouterMessages::new(&state).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let dispatcher = GatewayRouterMessages::new(&state, &seam).unwrap();
     let input = serde_json::from_str(
         r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
     ).unwrap();

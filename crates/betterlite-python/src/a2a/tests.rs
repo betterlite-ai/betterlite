@@ -1,10 +1,10 @@
 #![cfg(test)]
 
 use betterlite_a2a::completion_bridge::EventSource as _;
+use betterlite_a2a::completion_bridge::SystemSource;
 use pyo3::prelude::*;
 use uuid::Uuid;
 
-use super::ports::SystemSource;
 use super::register;
 
 #[test]
