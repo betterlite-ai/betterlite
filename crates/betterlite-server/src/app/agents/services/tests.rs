@@ -294,7 +294,7 @@ pub(crate) fn caller_reads(state: &ServerState, groups: &Arc<Groups>) -> ServerC
     let settings = &state.end_user_identity.validation.settings;
     let users = user_lookup(None, &shared.auth_cache, settings, &shared.http.tracker);
     let teams = team_lookup(groups);
-    ServerCallerReads { teams, users }
+    ServerCallerReads::new(teams, users)
 }
 
 #[tokio::test]
@@ -417,10 +417,11 @@ async fn callers_read_the_user_from_the_auth_cache_before_the_database() {
 
 #[tokio::test]
 async fn callers_without_a_user_lookup_fail_the_user_read_instead_of_finding_no_user() {
-    let reads = ServerCallerReads {
-        teams: team_lookup(&Arc::new(Groups::default())),
-        users: None,
-    };
+    let reads = ServerCallerReads::new(team_lookup(&Arc::new(Groups::default())), None);
+    let refused = UserReads::user_by_id(&reads, "user-1", true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused, ReadFault::Refused);
     assert!(matches!(
         reads.user("user-1").await,
         Err(UserLookupError::Unavailable(cause)) if cause.is::<NoUserLookup>()
@@ -776,6 +777,10 @@ async fn human_reloads_keep_the_database_error_and_recognize_the_master_hash() {
     let state = state_for(&config);
     let services = AgentServices::new(&config, &state.shared);
     let humans = &services.access.humans;
+    let refused = UserReads::object_permission(&services.callers, "own", false)
+        .await
+        .unwrap_err();
+    assert_eq!(refused, ReadFault::Refused);
     let master = SecretString::from(hash_token("sk-master-test"));
     let admin = humans.reload_admitted_key(&master, true).await.unwrap();
     assert!(own_grant_view(&admin).has_admin_view);

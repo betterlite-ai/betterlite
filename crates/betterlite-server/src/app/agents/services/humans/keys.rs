@@ -9,7 +9,6 @@ use betterlite_auth::auth_key_lookup::database::DatabaseKeySource;
 use betterlite_auth::auth_key_lookup::permission::PermissionSource;
 use betterlite_auth::auth_key_lookup::reader::KeyReader;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
-use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -38,7 +37,11 @@ pub(super) struct KeyReload {
 }
 
 impl KeyReload {
-    pub(super) fn new(config: &Config, shared: &Shared, teams: &TeamLookup) -> Self {
+    pub(super) fn new(
+        config: &Config,
+        shared: &Shared,
+        permissions: Option<Arc<PermissionSource>>,
+    ) -> Self {
         let mut lookups = KeyLookups {
             reader: reader(config, shared),
             cache: Arc::<GatewayCache>::clone(&shared.auth_cache),
@@ -55,12 +58,8 @@ impl KeyReload {
             }),
             permissions: None,
         };
-        if let Some(database) = &teams.database {
-            lookups.permissions = Some(Arc::new(PermissionSource {
-                cache: Arc::clone(&teams.permission_cache),
-                normal: Arc::clone(&database.permission_reader),
-                writer: Arc::clone(&database.permission_writer),
-            }));
+        if let Some(source) = permissions {
+            lookups.permissions = Some(source);
         }
         Self {
             lookups,

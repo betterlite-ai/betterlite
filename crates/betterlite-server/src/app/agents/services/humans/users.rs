@@ -1,7 +1,6 @@
 use betterlite_auth::admitted_user::{ReadFault, UserReads};
-use betterlite_auth::auth_prefetch::permission::lookup::{
-    ObjectPermissionSource, PermissionError, PermissionStores, get_object_permission,
-};
+use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
+use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
@@ -23,25 +22,28 @@ impl UserReads for ServerCallerReads {
         user_id: &str,
         fresh: bool,
     ) -> Result<Option<LiteLLMUserTable>, ReadFault> {
-        let lookup = self.users.as_deref().ok_or(ReadFault::Refused)?;
-        lookup
-            .get_user_object(UserLookupRequest {
-                user_id: Some(user_id),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: Some(fresh),
-            })
-            .await
-            .map_err(|error| match error {
-                UserLookupError::Unavailable(_) => ReadFault::DatabaseUnavailable {
-                    message: TRANSIENT_MESSAGE.to_owned(),
-                },
+        let Some(lookup) = &self.users else {
+            return Err(ReadFault::Refused);
+        };
+        let request = UserLookupRequest {
+            user_id: Some(user_id),
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
+            check_db_only: Some(fresh),
+        };
+        match lookup.get_user_object(request).await {
+            Ok(user) => Ok(user),
+            Err(UserLookupError::Unavailable(_)) => Err(ReadFault::DatabaseUnavailable {
+                message: TRANSIENT_MESSAGE.to_owned(),
+            }),
+            Err(
                 UserLookupError::NotFound(_)
                 | UserLookupError::NoDatabase
                 | UserLookupError::PreLookup(_)
-                | UserLookupError::UserMissing(_) => ReadFault::Refused,
-            })
+                | UserLookupError::UserMissing(_),
+            ) => Err(ReadFault::Refused),
+        }
     }
 
     async fn object_permission(
@@ -49,14 +51,10 @@ impl UserReads for ServerCallerReads {
         object_permission_id: &str,
         fresh: bool,
     ) -> Result<Option<LiteLLMObjectPermissionTable>, ReadFault> {
-        let source = ObjectPermissionSource {
-            cache: self.teams.permission_cache.as_ref(),
-            stores: self.teams.database.as_ref().map(|db| PermissionStores {
-                normal: db.permission_reader.as_ref(),
-                writer: db.permission_writer.as_ref(),
-            }),
-        };
-        get_object_permission(&source, object_permission_id, fresh)
+        self.permissions
+            .as_deref()
+            .ok_or(ReadFault::Refused)?
+            .permission(object_permission_id, fresh)
             .await
             .map_err(|error| permission_fault(&error))
     }

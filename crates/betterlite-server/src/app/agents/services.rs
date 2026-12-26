@@ -71,7 +71,7 @@ impl AgentServices {
         };
         let store = identity_store(shared);
         let grants = grant_sources(&access_groups, &teams, shared);
-        let callers = ServerCallerReads { teams, users };
+        let callers = ServerCallerReads::new(teams, users);
         let access = Arc::new(AgentAccessResolver {
             registry: Arc::clone(&agents.registry),
             grants: grants.clone(),

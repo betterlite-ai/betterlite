@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::agent_caller::reads::CallerReads;
+use betterlite_auth::auth_key_lookup::permission::PermissionSource;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::auth_team_lookup::team::get_team_by_id;
@@ -19,6 +20,24 @@ pub struct NoUserLookup;
 pub struct ServerCallerReads {
     pub teams: Arc<TeamLookup>,
     pub users: Option<Arc<UserLookup>>,
+    pub(super) permissions: Option<Arc<PermissionSource>>,
+}
+
+impl ServerCallerReads {
+    pub(super) fn new(teams: Arc<TeamLookup>, users: Option<Arc<UserLookup>>) -> Self {
+        let permissions = teams.database.as_ref().map(|database| {
+            Arc::new(PermissionSource {
+                cache: Arc::clone(&teams.permission_cache),
+                normal: Arc::clone(&database.permission_reader),
+                writer: Arc::clone(&database.permission_writer),
+            })
+        });
+        Self {
+            teams,
+            users,
+            permissions,
+        }
+    }
 }
 
 impl CallerReads for ServerCallerReads {

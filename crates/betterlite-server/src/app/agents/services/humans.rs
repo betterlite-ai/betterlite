@@ -41,7 +41,7 @@ impl ServerHumanSources {
             team_limits: AgentOnly,
         };
         Self {
-            keys: KeyReload::new(config, shared, &callers.teams),
+            keys: KeyReload::new(config, shared, callers.permissions.clone()),
             human,
             roster: Roster::new(config, shared, groups),
         }
