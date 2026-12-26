@@ -11,6 +11,7 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
+use crate::server::connections::{configure_connection_builder, serve_connection};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::extract::OriginalUri;
@@ -27,7 +28,7 @@ use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
 use betterlite_core::api::realtime_websocket_route::{Cleanup, Query, Templates};
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
-use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _, future::join};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -36,7 +37,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
     Error, Message, Utf8Bytes,
@@ -92,10 +92,10 @@ model_list:
 }
 
 struct Gateway {
-    addr: SocketAddr,
+    listener: TcpListener,
+    app: Router,
     provider: TcpListener,
     state: Arc<ServerState>,
-    tasks: JoinSet<()>,
 }
 impl Gateway {
     async fn start(
@@ -117,16 +117,11 @@ impl Gateway {
             with_key_auth(mounted, &state)
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let mut tasks = JoinSet::new();
-        tasks.spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
         Self {
-            addr,
+            listener,
+            app,
             provider,
             state,
-            tasks,
         }
     }
     async fn connect(
@@ -134,7 +129,8 @@ impl Gateway {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<(Client, Response), Error> {
-        let mut request = format!("ws://{}{path}", self.addr)
+        let address = self.listener.local_addr().unwrap();
+        let mut request = format!("ws://{address}{path}")
             .into_client_request()
             .unwrap();
         for &(name, value) in headers {
@@ -143,16 +139,28 @@ impl Gateway {
                 value.parse().unwrap(),
             );
         }
-        timeout(LIMIT, connect_async(request)).await.unwrap()
+        let serve = async {
+            let (stream, peer) = self.listener.accept().await.unwrap();
+            serve_connection(
+                configure_connection_builder(),
+                self.app.clone(),
+                stream,
+                peer,
+            )
+            .await;
+        };
+        let ((), response) = timeout(LIMIT, join(serve, connect_async(request)))
+            .await
+            .unwrap();
+        response
     }
-    async fn forbidden(mut self, path: &str, headers: &[(&str, &str)]) {
+    async fn forbidden(self, path: &str, headers: &[(&str, &str)]) {
         let Error::Http(response) = self.connect(path, headers).await.unwrap_err() else {
             panic!("expected HTTP refusal")
         };
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(response.body().as_ref().is_none_or(Vec::is_empty));
         assert!(self.provider.accept().now_or_never().is_none());
-        self.tasks.shutdown().await;
     }
     async fn handshake(
         &self,
@@ -163,6 +171,10 @@ impl Gateway {
     ) -> (Client, WebSocketStream<TcpStream>) {
         let (client, response) = self.connect(path, headers).await.unwrap();
         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let mut connection = response.headers().get_all(header::CONNECTION).iter();
+        let token = connection.next().unwrap().as_bytes();
+        assert!(token.eq_ignore_ascii_case(b"upgrade"));
+        assert!(connection.next().is_none());
         assert_eq!(
             response
                 .headers()
@@ -184,7 +196,7 @@ impl Gateway {
         (client, upstream)
     }
     async fn relay(
-        mut self,
+        self,
         path: &str,
         headers: &[(&str, &str)],
         protocol: Option<&str>,
@@ -207,7 +219,6 @@ impl Gateway {
         }));
         upstream.send(close.clone()).await.unwrap();
         assert_eq!(client.next().await.unwrap().unwrap(), close);
-        self.tasks.shutdown().await;
     }
 }
 
@@ -241,7 +252,7 @@ struct LiveSession {
 
 #[tokio::test]
 async fn deferred_session_trace() {
-    let mut gateway = Gateway::start(None, None).await;
+    let gateway = Gateway::start(None, None).await;
     let (mut client, _response) = gateway
         .connect("/v1/realtime?model=live", &[KEY])
         .await
@@ -259,7 +270,6 @@ async fn deferred_session_trace() {
     let event: CreatedEvent = serde_json::from_str(created.to_text().unwrap()).unwrap();
     assert_eq!(event.kind, "session.created");
     assert!(!Uuid::parse_str(&event.session.id).unwrap().is_nil());
-    gateway.tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -409,7 +419,7 @@ impl PreCall<UserAPIKeyAuth> for Block {
 #[case::openai("/openai/v1/realtime")]
 #[tokio::test]
 async fn precall_guardrail_1011(#[case] path: &'static str) {
-    let mut gateway = Gateway::start(Some(Arc::new(Block(path))), None).await;
+    let gateway = Gateway::start(Some(Arc::new(Block(path))), None).await;
     let url = format!("{path}?model=realtime-a&guardrails=+first,+,second+");
     let (mut client, response) = gateway.connect(&url, &[KEY]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
@@ -433,7 +443,6 @@ async fn precall_guardrail_1011(#[case] path: &'static str) {
         }))
     );
     assert!(gateway.provider.accept().now_or_never().is_none());
-    gateway.tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -475,7 +484,7 @@ async fn alternate_auth(#[case] header: (&str, &str), #[case] selected: Option<&
 #[tokio::test]
 async fn upstream_handshake_refusal(#[case] status: u16, #[case] code: CloseCode) {
     use tokio::io::AsyncWriteExt as _;
-    let mut gateway = Gateway::start(None, None).await;
+    let gateway = Gateway::start(None, None).await;
     let (mut client, response) = gateway.connect(URL, &[KEY]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     let (mut stream, _peer) = timeout(LIMIT, gateway.provider.accept())
@@ -507,7 +516,6 @@ async fn upstream_handshake_refusal(#[case] status: u16, #[case] code: CloseCode
             .unwrap(),
         Message::Close(Some(close))
     );
-    gateway.tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -640,7 +648,7 @@ async fn live_provider_key_after_mount() {
 
 #[tokio::test]
 async fn upstream_internal_failure() {
-    let mut gateway = Gateway::start(None, None).await;
+    let gateway = Gateway::start(None, None).await;
     let (mut client, response) = gateway
         .connect("/v1/realtime?model=api_key%3Dabcdefgh+failed", &[KEY])
         .await
@@ -670,5 +678,4 @@ async fn upstream_internal_failure() {
         }))
     );
     assert!(gateway.provider.accept().now_or_never().is_none());
-    gateway.tasks.shutdown().await;
 }
