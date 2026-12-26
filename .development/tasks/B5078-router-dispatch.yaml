@@ -16,6 +16,7 @@ description: >-
   Sync callers inside a running event loop: `completion` calls the blocking native method and never starts a loop.
 scope:
   paths:
+  - "crates/betterlite-python/src/router_call/convert.rs"
   - crates/betterlite-python/python/betterlite/_router/calls.py
   - crates/betterlite-python/tests/test_router_calls.py
   - crates/betterlite-python/tests/router_server.py
