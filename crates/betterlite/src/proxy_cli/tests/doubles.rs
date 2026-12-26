@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
@@ -16,6 +16,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -43,8 +44,7 @@ use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
-    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
-    UsageRedisInputs,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TraceStart, UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -499,7 +499,11 @@ impl StartupSteps for RecordingStartup {
         self.record_step("RoiScheduledSync")
     }
 
-    fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
+    fn start_tracing<'run>(
+        &'run self,
+        _config: &'run Config,
+        _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> StepFuture<'run, Option<TraceStart>> {
         self.recorder.push("start_tracing".to_owned());
         Box::pin(async { Ok(None) })
     }

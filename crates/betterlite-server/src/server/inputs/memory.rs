@@ -159,6 +159,7 @@ impl StartupOutputs {
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
             spend_logs_row_count: Arc::new(|| 0_i64),
+            trace_receiver: None,
         })
     }
 }

@@ -30,6 +30,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
+use opentelemetry::Context;
 use secrecy::SecretString;
 use serde::Deserialize;
 
@@ -274,11 +275,12 @@ pub(super) struct RecordingSeal {
 }
 
 impl ports::IdentitySeal for RecordingSeal {
-    fn seal(&self, _auth: &UserAPIKeyAuth, _model: Option<&str>) {
+    fn seal(&self, _auth: &UserAPIKeyAuth, _model: Option<&str>) -> Option<Context> {
         self.order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("seal");
+        None
     }
 }
 
@@ -297,8 +299,26 @@ impl Drop for ScopeGuard {
     }
 }
 
+impl ports::AuthScope for ScopeGuard {
+    fn context(&self) -> Context {
+        Context::current()
+    }
+
+    fn fail(&self, raised: Option<&ProxyException>, _status: StatusCode) {
+        let stamp = if raised.is_some() {
+            "fail raised"
+        } else {
+            "fail status"
+        };
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(stamp);
+    }
+}
+
 impl ports::AuthScopes for RecordingScopes {
-    fn enter(&self) -> Box<dyn Send + '_> {
+    fn enter(&self, _route: &str) -> Box<dyn ports::AuthScope + '_> {
         self.order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

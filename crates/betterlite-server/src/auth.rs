@@ -119,7 +119,7 @@ pub(crate) async fn authenticate(
     extensions.insert(SharedViews::default());
     let prepared = match rewrite::prepare(request, master_key, failure_response).await {
         Ok(prepared) => prepared,
-        Err(response) => return *response,
+        Err(denied) => return *denied.response,
     };
     let pipeline = auth_stage_loop::run_stages(prepared, master_key, failure_response);
     match Box::pin(pipeline).await {
@@ -127,7 +127,7 @@ pub(crate) async fn authenticate(
             let rewritten = rewritten_body(&mut staged, body);
             after_stages(staged, authenticated, rewritten, next, failure_response).await
         }
-        Err(response) => *response,
+        Err(denied) => *denied.response,
     }
 }
 

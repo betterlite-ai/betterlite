@@ -53,7 +53,7 @@ fn slots(source: &str) -> (Slot, AuthSlot) {
     let resources = runtime_shared();
     (
         Slot::new(&config, &resources),
-        AuthSlot::new(&config, &resources),
+        AuthSlot::new(&config, &resources, None),
     )
 }
 

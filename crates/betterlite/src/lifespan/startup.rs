@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::multiprocess::writer::MultiProcessWriter;
@@ -15,7 +16,7 @@ use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_source::{self, ConfigSource};
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize;
-use crate::lifespan::ports::TracingSession;
+use crate::lifespan::ports::TraceStart;
 use crate::lifespan::started::Started;
 use crate::verbose_levels::plan_verbose_levels;
 
@@ -218,11 +219,15 @@ impl Runner<'_> {
     }
 
     // manage_tracing: only when general_settings.tracing.store is clickhouse
-    async fn tracing(&self) -> Result<Option<Box<dyn TracingSession>>, LifespanError> {
-        if !self.inputs.config.sections.agent_tracing.enabled {
+    async fn tracing(
+        &self,
+        callbacks: &Arc<RwLock<CallbackRegistry>>,
+    ) -> Result<Option<TraceStart>, LifespanError> {
+        let config = &self.inputs.config;
+        if !config.sections.agent_tracing.enabled {
             return Ok(None);
         }
-        Ok(self.inputs.startup.start_tracing().await?)
+        Ok(self.inputs.startup.start_tracing(config, callbacks).await?)
     }
 }
 

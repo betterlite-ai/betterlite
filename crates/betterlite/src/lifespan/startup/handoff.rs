@@ -11,6 +11,7 @@ use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_server::state::shared::{SharedCli, SharedRedis};
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 
 use super::first::First;
 use super::loading::Loaded;
@@ -21,7 +22,7 @@ use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
-use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::ports::{Env, TraceStart};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
@@ -38,7 +39,7 @@ pub(super) struct Ending {
     pub(super) audit: Arc<AuditService>,
     pub(super) model_info: Option<ModelInfoRefresh>,
     pub(super) scheduler: Option<ProxyScheduler>,
-    pub(super) tracing: Option<Box<dyn TracingSession>>,
+    pub(super) tracing: Option<TraceStart>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
     pub(super) config_workers: Arc<Workers>,
@@ -54,6 +55,7 @@ pub(super) struct Booted {
     pub(super) config_sync: ConfigSync,
     pub(super) model_sync: ModelSync,
     pub(super) cli: SharedCli,
+    pub(super) trace_receiver: Option<Arc<dyn TraceRuntime>>,
 }
 
 pub(super) fn stop_parts(
@@ -81,7 +83,7 @@ pub(super) fn stop_parts(
         lifecycle,
         scheduler: ending.scheduler,
         model_info: ending.model_info,
-        tracing: ending.tracing,
+        tracing: ending.tracing.map(|start| start.session),
         jwt_handler: ending.jwt_handler,
         health_cancel: first.health_cancel.clone(),
         deployment_sync: Some(ending.deployment_sync),
@@ -156,6 +158,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
         spend_runtime: Arc::clone(&first.spend_runtime),
+        trace_receiver: booted.trace_receiver,
         stop: booted.stop,
     }
 }

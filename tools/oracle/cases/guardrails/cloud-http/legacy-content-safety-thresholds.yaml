@@ -1,0 +1,67 @@
+# a configured Hate threshold of 6 passes an input of 4, the model answers, and the output analysis passes too
+name: guardrails-cloud-http-legacy-content-safety-thresholds
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [azure_content_safety]
+    azure_content_safety_params:
+      endpoint: "{{upstream}}"
+      api_key: oracle-azure-key
+      thresholds: {Hate: 6}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-content-safety-thresholds
+  body:
+    model: chat
+    messages:
+      - {role: user, content: I dislike people from that town.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 4}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-legacy-content-safety-thresholds
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Every town has kind people., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 0}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [ocp-apim-subscription-key]
+  ignore: []

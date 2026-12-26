@@ -181,8 +181,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         mcp_registry: values.startup.mcp_registry,
         vector_stores: values.startup.vector_stores,
         budget: derived.budget,
-        // no lifespan step starts a trace receiver yet, so the trace routes answer 501
-        trace_receiver: None,
+        trace_receiver: values.startup.trace_receiver,
         pass_through_logging: OnceLock::new(),
         mcp_area: OnceLock::new(),
         router_completion: OnceLock::new(),

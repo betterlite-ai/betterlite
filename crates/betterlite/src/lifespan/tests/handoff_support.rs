@@ -60,6 +60,7 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
+    Tracing,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -132,6 +133,9 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
         failing.push(StartupStep::PromptInjection);
     }
     harness.startup.track_worker_task = setup.extras.contains(&Extra::Tracked);
+    if setup.extras.contains(&Extra::Tracing) {
+        harness.startup.tracing = Answer::Yes;
+    }
     if setup.extras.contains(&Extra::LegacyLimiter) {
         harness
             .environment

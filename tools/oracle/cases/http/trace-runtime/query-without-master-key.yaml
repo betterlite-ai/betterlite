@@ -1,0 +1,16 @@
+# Without a master key the query secret dependency answers its 503 before the missing receiver's 501.
+name: query-without-master-key
+config: |
+  model_list: []
+env: {}
+request:
+  method: POST
+  path: /v1/traces/query
+  headers: {content-type: application/json}
+  body: {sql: select 1}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

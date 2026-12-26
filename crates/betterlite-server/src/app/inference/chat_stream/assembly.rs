@@ -13,7 +13,7 @@ use betterlite_tokenizer::count::request::Message;
 use crate::stream_cleanup::ports::CleanupError;
 
 // litellm.stream_chunk_builder(chunks, messages) over the chunks the relay handed the generator
-pub(super) async fn assembled_chunks(
+pub(crate) async fn assembled_chunks(
     chunks: &[JsonObject],
     messages: Option<&[Json]>,
     now: SystemTime,

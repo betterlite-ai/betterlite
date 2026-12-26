@@ -11,15 +11,16 @@ use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, PipelineCredential, StageFailure, dispatch,
 };
-use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::auth::body_buffering::{max_body_bytes, read_body};
+use crate::auth::failures::buffer_denied;
+use crate::virtual_key_auth::Denied;
 
 // The stages borrow the request only while building their input, so the loop owns it across every await.
 pub(crate) async fn run_stages(
     mut request: Request<Body>,
     master_key: &SecretString,
     failure_response: fn(&StageFailure) -> Response,
-) -> Result<(Request<Body>, Option<AuthContext>, Option<Bytes>), Box<Response>> {
+) -> Result<(Request<Body>, Option<AuthContext>, Option<Bytes>), Denied> {
     let resolver = resolver_for(&request);
     let mut authenticated: Option<AuthContext> = None;
     let mut body: Option<Bytes> = None;
@@ -34,7 +35,7 @@ pub(crate) async fn run_stages(
             let stream = mem::replace(request.body_mut(), Body::empty());
             body = Some(match read_body(stream, limit).await {
                 Ok(bytes) => bytes,
-                Err(error) => return Err(Box::new(buffer_failure_response(error, limit))),
+                Err(error) => return Err(buffer_denied(error, limit)),
             });
         }
         // the input is built before any await, so no borrow of the request lives across one
@@ -54,29 +55,11 @@ pub(crate) async fn run_stages(
             Ok(context) => authenticated = Some(context),
             Err(failure) => {
                 let context = FailureContext::of(&request, body.as_ref());
-                let response = Box::pin(context.respond(&failure, failure_response)).await;
-                return Err(Box::new(response));
+                return Err(Box::pin(context.deny(failure, failure_response)).await);
             }
         }
     }
     Ok((request, authenticated, body))
-}
-
-fn buffer_failure_response(error: BufferError, limit: usize) -> Response {
-    match error {
-        BufferError::TooLarge { observed } => {
-            tracing::debug!(
-                observed,
-                limit,
-                "the request body exceeds the auth-time buffering bound"
-            );
-            body_too_large_response(observed, limit)
-        }
-        BufferError::Unreadable(reason) => {
-            tracing::debug!(error = %reason, "the request body could not be buffered");
-            unreadable_body_response()
-        }
-    }
 }
 
 pub(crate) async fn forward(

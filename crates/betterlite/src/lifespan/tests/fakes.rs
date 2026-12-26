@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::mem::take;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::jwt_claims::handler::JwtHandler;
@@ -13,6 +13,7 @@ use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -25,6 +26,8 @@ use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::trace_lifecycle::testing::EmptyReceiver;
+use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use rust_decimal::Decimal;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -47,7 +50,7 @@ use super::super::error::StepError;
 use super::super::ports::shutdown_step::ShutdownStep;
 use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
-    StepFuture, StepUnit, TracingSession, UsageRedisInputs,
+    StepFuture, StepUnit, TraceStart, TracingSession, UsageRedisInputs,
 };
 use super::handoff_support::{address, address_of};
 use super::support;
@@ -519,16 +522,22 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
-    fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>> {
+    fn start_tracing<'run>(
+        &'run self,
+        _config: &'run Config,
+        _callbacks: &'run Arc<RwLock<CallbackRegistry>>,
+    ) -> BoxFuture<'run, Result<Option<TraceStart>, StepError>> {
         self.log.push("start_tracing");
-        if self.tracing.is_yes() {
-            let session: Box<dyn TracingSession> = Box::new(FakeTracing {
-                log: self.log.clone(),
-                closes: self.tracing_close,
-            });
-            return Box::pin(async move { Ok(Some(session)) });
+        if !self.tracing.is_yes() {
+            return Box::pin(async { Ok(None) });
         }
-        Box::pin(async { Ok(None) })
+        let receiver: Arc<dyn TraceRuntime> = Arc::new(EmptyReceiver::default());
+        self.point("start_tracing receiver", address(&receiver));
+        let session: Box<dyn TracingSession> = Box::new(FakeTracing {
+            log: self.log.clone(),
+            closes: self.tracing_close,
+        });
+        Box::pin(async move { Ok(Some(TraceStart { session, receiver })) })
     }
 }
 

@@ -23,13 +23,14 @@ use secrecy::SecretString;
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
 use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
-use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::auth::body_buffering::{max_body_bytes, read_body};
+use crate::auth::failures::buffer_denied;
 use crate::auth::jwt_keys;
 use crate::auth::jwt_verification;
 use crate::auth::{headers_json, prefetch_stage, query_json};
 use crate::request_body::read_request_body;
 use crate::state::ServerState;
+use crate::virtual_key_auth::Denied;
 
 use super::PreAuthenticated;
 use super::key_lookup_stage_input;
@@ -74,7 +75,7 @@ pub(crate) async fn prepare(
     mut request: Request<Body>,
     master_key: &SecretString,
     failure_response: fn(&StageFailure) -> Response,
-) -> Result<Request<Body>, Box<Response>> {
+) -> Result<Request<Body>, Denied> {
     let websocket = request.extensions().get::<WebSocketBody>().is_some();
     if !websocket && !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
@@ -87,7 +88,7 @@ pub(crate) async fn prepare(
         // the stage loop answers its failures through the auth error hook, so this early lookup does the same
         Err(failure) => {
             let failed = FailureContext::of(&request, None);
-            return Err(Box::new(failed.respond(&failure, failure_response).await));
+            return Err(failed.deny(failure, failure_response).await);
         }
     };
     request.extensions_mut().insert(PreAuthenticated(context));
@@ -125,15 +126,12 @@ async fn buffered(
     state: &ServerState,
     seeded: Option<RequestBodyInput>,
     failure_response: fn(&StageFailure) -> Response,
-) -> Result<(), Box<Response>> {
+) -> Result<(), Denied> {
     let limit = max_body_bytes(request);
     let stream = mem::replace(request.body_mut(), Body::empty());
-    let bytes = read_body(stream, limit).await.map_err(|error| {
-        Box::new(match error {
-            BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
-            BufferError::Unreadable(_reason) => unreadable_body_response(),
-        })
-    })?;
+    let bytes = read_body(stream, limit)
+        .await
+        .map_err(|error| buffer_denied(error, limit))?;
     let mut input = seeded.unwrap_or_else(|| RequestBodyInput {
         route_path: request.uri().path().to_owned(),
         method: request.method().to_string(),
@@ -155,7 +153,10 @@ async fn buffered(
     });
     let rewritten = rewrite(request, state, &mut input)
         .await
-        .map_err(|failure| Box::new(failure_response(&failure)))?;
+        .map_err(|failure| Denied {
+            response: Box::new(failure_response(&failure)),
+            failure: Some(Box::new(failure)),
+        })?;
     restore_body(request, bytes, rewritten);
     Ok(())
 }

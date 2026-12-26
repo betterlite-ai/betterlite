@@ -1,0 +1,29 @@
+# A request without a key is refused by auth before the V2 otel callback sees it, with LiteLLM's 401 shape.
+name: otel-composition-missing-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: ["otel"]
+  model_list:
+    - model_name: tracing-chat
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {LITELLM_OTEL_V2: "true", OTEL_EXPORTER: console}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json}
+  body:
+    model: tracing-chat
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite's shared auth stage words the missing-key message differently}

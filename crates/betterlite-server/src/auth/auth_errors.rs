@@ -27,6 +27,7 @@ use crate::error_body::AuthenticationFailure;
 use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::Denied;
 
 mod tests;
 
@@ -151,6 +152,19 @@ impl FailureContext {
             Err(HandlerError::Hook(_) | HandlerError::Identity(_)) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
             }
+        }
+    }
+
+    // the answer keeps its failure, so the auth phase it leaves can stamp the exception
+    pub(crate) async fn deny(
+        &self,
+        failure: StageFailure,
+        failure_response: fn(&StageFailure) -> Response,
+    ) -> Denied {
+        let response = self.respond(&failure, failure_response).await;
+        Denied {
+            response: Box::new(response),
+            failure: Some(Box::new(failure)),
         }
     }
 

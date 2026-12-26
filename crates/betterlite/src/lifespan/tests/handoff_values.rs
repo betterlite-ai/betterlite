@@ -67,3 +67,21 @@ async fn handoff_cli_max_tokens_and_headers_reach_started() {
     assert_eq!(overrides.request_timeout, Some(600.0_f64));
     handoff.stop().await;
 }
+
+// the receiver the tracing step answered is the one Started keeps and hands the server
+#[tokio::test]
+async fn handoff_trace_receiver() {
+    let tracing = HandoffSetup {
+        config: "general_settings:\n  master_key: sk-test\n  tracing:\n    store: clickhouse\n",
+        extras: &[Extra::Tracing],
+        ..PLAIN
+    };
+    let handoff = start_handoff(tracing).await;
+    let started = handoff.started();
+    let answered = handoff.pointer("start_tracing receiver");
+    let kept = started.trace_receiver.as_ref().unwrap();
+    assert_eq!(address(kept), answered);
+    let handed = started.outputs().trace_receiver.unwrap();
+    assert_eq!(address(&handed), answered);
+    handoff.stop().await;
+}

@@ -1,4 +1,4 @@
-mod assembly;
+pub(crate) mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
@@ -111,6 +111,7 @@ impl SlotRelease<UserAPIKeyAuth> for ProxySlotRelease {
         key: &'call UserAPIKeyAuth,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
         Box::pin(async move {
+            let _released = self.logging.dynamic_stashes.remove(Some(&self.call_id));
             let limiter = self.logging.parallel_limiter();
             release_parallel_slot(&limiter, key, Some(&self.call_id))
                 .await
