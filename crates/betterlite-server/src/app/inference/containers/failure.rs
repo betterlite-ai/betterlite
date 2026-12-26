@@ -51,7 +51,7 @@ impl ContainerRequests {
         data: &ContainerRequestData,
         failure: RequestFailure,
     ) -> ProxyException {
-        let caught = match failure {
+        let fallback = match failure {
             RequestFailure::Process(source) => LlmApiFailure::from(source),
             other @ (RequestFailure::NotBytes { .. } | RequestFailure::NotJson { .. }) => {
                 LlmApiFailure::from(exception(other.to_string(), 500))
@@ -61,9 +61,9 @@ impl ContainerRequests {
             .extensions
             .get::<FailedPage>()
             .and_then(|page| page.0.get());
-        let fields = saved
+        let (fields, caught) = saved
             .cloned()
-            .unwrap_or_else(|| original_fields(data).unwrap_or_default());
+            .unwrap_or_else(|| (original_fields(data).unwrap_or_default(), fallback));
         let id = fields
             .get("litellm_call_id")
             .and_then(JsonValue::as_str)

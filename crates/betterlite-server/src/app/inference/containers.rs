@@ -9,19 +9,21 @@ use std::mem::take;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::HeaderMap;
 use axum::http::request::Parts;
+use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_router_calls::types::{
     ContainerCallArgs, ContainerReply, ContainerRouteType,
 };
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
+use futures_util::TryFutureExt as _;
+use futures_util::future::try_join;
 use tokio::sync::OnceCell;
 
 use self::dispatch::Dispatch;
@@ -31,16 +33,19 @@ use crate::api::container_file_requests::ports::RequestProcessing;
 use crate::api::container_file_requests::{
     ContainerProcessingBody, ContainerProcessingReply, ContainerRequestData, RequestFailure,
 };
-use crate::api::response_tail::{finish_body, header_cost, header_input};
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::json_tail::{TailCall, finish_json, hooked_headers, success_headers};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::auth::auth_identity::AuthContext;
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::KeyHeaderView;
+use crate::failure_hook::ports::RequestStatus;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
+use crate::proxy_logging::state::route_hooks::{
+    during_call_hook, post_call_success_hook, update_request_status,
+};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception, hook_exception};
-use crate::routes::chat::call_hooks::{CallFailure, RouteHooks};
 use crate::state::ServerState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -53,7 +58,7 @@ pub(crate) struct ContainerRequests {
 
 // The processor gets the original data back on failure, so preserve the prepared fields for the failed page.
 #[derive(Clone, Default)]
-pub(crate) struct FailedPage(OnceCell<Object>);
+pub(crate) struct FailedPage(OnceCell<(Object, LlmApiFailure)>);
 
 impl ContainerRequests {
     pub(crate) fn new(state: &Arc<ServerState>) -> Result<Self, DuplicateCallType> {
@@ -83,23 +88,25 @@ impl RequestProcessing for ContainerRequests {
         let key = CallerView::from_principal(&caller.principal)
             .map_err(|_error| invalid("caller"))?
             .key;
-        let hooks = route_type
-            .parse::<CallType>()
-            .ok()
-            .map(|kind| RouteHooks::for_key(&self.server, key.clone(), &request.headers, kind));
         let mut call = Call {
             requests: self,
             key: &key,
             request,
             route,
-            hooks,
             data: fields(data)?,
         };
-        let result = Box::pin(call.process(upload(data))).await;
-        if let (Err(_), Some(saved)) = (&result, request.extensions.get::<FailedPage>()) {
-            drop(saved.0.set(call.data));
-        }
-        result
+        let prepared = Box::pin(call.prepare()).await;
+        let result = match prepared {
+            Ok(id) => Box::pin(call.run(upload(data), &id)).await,
+            Err(error) => Err(LlmApiFailure::from(error)),
+        };
+        result.map_err(|failure| {
+            let hook = ProxyHookError::from(&failure);
+            if let Some(saved) = request.extensions.get::<FailedPage>() {
+                drop(saved.0.set((call.data, failure)));
+            }
+            PreCallFailure::Proxy(Box::new(hook_exception(hook, RaisedAt::Handler)))
+        })
     }
 
     async fn handle_exception(
@@ -121,7 +128,6 @@ struct Call<'call> {
     key: &'call UserAPIKeyAuth,
     request: &'call Parts,
     route: ContainerRouteType,
-    hooks: Option<RouteHooks>,
     data: Object,
 }
 
@@ -148,72 +154,83 @@ impl Call<'_> {
         Ok(output.logging.litellm_call_id)
     }
 
-    async fn process(
+    async fn run(
         &mut self,
         file: Option<ContainerFileUpload>,
-    ) -> Result<ContainerProcessingReply, PreCallFailure> {
-        let id = self.prepare().await?;
+        id: &str,
+    ) -> Result<ContainerProcessingReply, LlmApiFailure> {
         let args = ContainerCallArgs {
             fields: self.data.clone(),
             file,
         };
-        let dispatch = self.requests.dispatch.execute(self.route, args);
-        let answer =
-            match &self.hooks {
-                Some(active) => active.during(&mut self.data, &id, dispatch).await.map_err(
-                    |error| match error {
-                        CallFailure::Call(source) => rejected(&source),
-                        CallFailure::Hook(source) => PreCallFailure::Proxy(Box::new(
-                            hook_exception(source, RaisedAt::Handler),
-                        )),
-                    },
-                )?,
-                None => dispatch.await.map_err(|error| rejected(&error))?,
-            };
-        let mut added = HeaderMap::new();
-        let (body, hidden) = match answer {
-            ContainerReply::Json(value) => self.json_body(value, &mut added).await?,
-            ContainerReply::Bytes(bytes) => (ContainerProcessingBody::Bytes(bytes), Object::new()),
+        let name = self.route.name();
+        let kind = name
+            .parse::<CallType>()
+            .map_or(HookCallType::Unlisted(name), HookCallType::Known);
+        let logging = &self.requests.server.shared.proxy_logging;
+        let during =
+            during_call_hook(logging, &mut self.data, self.key, kind).map_err(LlmApiFailure::from);
+        let dispatched = self
+            .requests
+            .dispatch
+            .execute(self.route, args)
+            .map_err(|error| LlmApiFailure::from(rejected(&error)));
+        let ((), answer) = try_join(Box::pin(during), Box::pin(dispatched)).await?;
+        update_request_status(logging, id, RequestStatus::Success).await;
+        let tail = TailCall {
+            state: &self.requests.server,
+            key: self.key,
+            request: self.request,
+            call_id: Some(id),
+            version: VERSION,
         };
-        let mut headers = self.headers(&hidden, &id)?;
-        headers.extend(added);
-        Ok(ContainerProcessingReply { headers, body })
-    }
-
-    async fn json_body(
-        &mut self,
-        mut value: JsonValue,
-        added: &mut HeaderMap,
-    ) -> Result<(ContainerProcessingBody, Object), PreCallFailure> {
-        let metadata = value
-            .as_object_mut()
-            .and_then(|object| object.remove("_hidden_params"));
-        let hidden = if let Some(JsonValue::Object(params)) = metadata {
-            params
-        } else {
-            Object::new()
-        };
-        if let Some(active) = &self.hooks {
-            value = active
-                .answer(&mut self.data, value, added)
-                .await
-                .map_err(|error| {
-                    PreCallFailure::Proxy(Box::new(hook_exception(error, RaisedAt::Handler)))
-                })?;
+        match answer {
+            ContainerReply::Json(value) => json_reply(&tail, &mut self.data, value).await,
+            ContainerReply::Bytes(bytes) => file_content(&tail, &mut self.data, bytes).await,
         }
-        if let JsonValue::Object(fields) = &mut value {
-            finish_body(fields, &self.data);
-        }
-        let body = transcode(&value).map_err(|_error| invalid("reply"))?;
-        Ok((ContainerProcessingBody::Json(body), hidden))
     }
+}
 
-    fn headers(&self, hidden: &Object, id: &str) -> Result<HeaderMap, PreCallFailure> {
-        let view = KeyHeaderView::from_key(self.key).map_err(|_error| invalid("caller"))?;
-        let cost = header_cost(hidden, &self.data);
-        let mut input = header_input(view, Some(id), hidden, &self.data, cost);
-        input.version = Some(VERSION.to_owned());
-        let timing = self.requests.server.config.sections.detailed_timing;
-        Ok(custom_headers(&input, timing))
-    }
+async fn json_reply(
+    tail: &TailCall<'_>,
+    data: &mut Object,
+    value: JsonValue,
+) -> Result<ContainerProcessingReply, LlmApiFailure> {
+    let JsonValue::Object(mut body) = value else {
+        return Err(LlmApiFailure::from(invalid("reply")));
+    };
+    let hidden = if let Some(JsonValue::Object(params)) = body.remove("_hidden_params") {
+        params
+    } else {
+        Object::new()
+    };
+    let answer = finish_json(tail, data, body, hidden).await?;
+    Ok(ContainerProcessingReply {
+        headers: answer.headers,
+        body: ContainerProcessingBody::Json(answer.body),
+    })
+}
+
+async fn file_content(
+    tail: &TailCall<'_>,
+    data: &mut Object,
+    bytes: Vec<u8>,
+) -> Result<ContainerProcessingReply, LlmApiFailure> {
+    // File contents stay binary. The logging hooks only accept JSON.
+    let response = post_call_success_hook(
+        &tail.state.shared.proxy_logging,
+        data,
+        tail.key,
+        JsonValue::Null,
+    )
+    .await?;
+    let custom = success_headers(tail, data, &Object::new(), None)?;
+    let headers = hooked_headers(tail, data, &response, custom).await;
+    let policy = &tail.state.config.sections.auth_request_policy;
+    check_response_size(&bytes, policy.max_response_size_mb)
+        .map_err(|error| LlmApiFailure::from(error.into_proxy_exception()))?;
+    Ok(ContainerProcessingReply {
+        headers,
+        body: ContainerProcessingBody::Bytes(bytes),
+    })
 }
