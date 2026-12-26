@@ -28,8 +28,9 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use indexmap::IndexMap;
 
 use super::access::RouteAccess;
-use super::state::{RouteState, internal_to_public_names};
+use super::state::RouteState;
 use crate::proxy_router::source::model_group_info as router_model_group_info;
+use betterlite_server_management::model_listing::team_names::internal_to_public;
 
 // The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
@@ -46,7 +47,12 @@ impl GroupInfoPorts for RoutePorts<'_> {
     fn internal_to_public(&self) -> BTreeMap<String, String> {
         self.router
             .as_deref()
-            .map(internal_to_public_names)
+            .map(|router| {
+                internal_to_public(
+                    &router.catalog_snapshot().models,
+                    self.state.use_team_public_model_name,
+                )
+            })
             .unwrap_or_default()
     }
 
