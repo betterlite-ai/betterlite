@@ -16,7 +16,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::upstream_client::environment::references_user_env;
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
-use tokio::time::timeout;
+use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use super::http::HttpProbe;
@@ -60,10 +60,10 @@ impl SessionProbe for Sources {
         &self,
         server: &MCPServer,
         static_headers: Option<&BTreeMap<String, String>>,
-        limit: Duration,
+        timeout: Duration,
     ) -> Result<Option<String>, SessionError> {
         let session = self.sessions.get().ok_or(SessionError::Cancelled)?;
-        timeout(limit, session(server, static_headers, limit))
+        time::timeout(timeout, session(server, static_headers, timeout))
             .await
             .map_err(|_elapsed| SessionError::Timeout)?
     }
