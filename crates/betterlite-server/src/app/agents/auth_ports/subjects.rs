@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::future::ready;
 use std::sync::Arc;
 
 use betterlite_auth::admitted_user::AdmittedUserReload;
@@ -29,7 +30,6 @@ use self::reads::{AgentOnly, SubjectReads};
 use crate::state::central_auth_checks::collaborators::CheckCollaborators;
 
 pub(crate) mod reads;
-
 pub(crate) struct DelegatedSubjects {
     pub(crate) reload: AdmittedUserReload<SubjectReads, AgentOnly>,
     pub(crate) checks: Arc<CheckCollaborators>,
@@ -39,15 +39,15 @@ pub(crate) struct DelegatedSubjects {
 
 impl HumanSources for DelegatedSubjects {
     // The verified human on a delegated JWT is the only subject this resolver may use.
-    async fn reload_admitted_key(
+    fn reload_admitted_key(
         &self,
         _key_hash: &SecretString,
         _check_db_only: bool,
-    ) -> Result<UserAPIKeyAuth, AgentAccessError> {
-        Err(AgentAccessError::Rejected {
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, AgentAccessError>> + Send {
+        ready(Err(AgentAccessError::Rejected {
             status: 401,
             detail: INVALID_CREDENTIAL_DETAIL.to_owned(),
-        })
+        }))
     }
 
     async fn reload_admitted_user(

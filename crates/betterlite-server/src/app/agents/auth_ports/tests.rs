@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{poll_fn, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -404,96 +405,98 @@ async fn identity_untyped_claims_are_internal_errors() {
 struct TeamMembers;
 
 impl HumanSources for TeamMembers {
-    async fn reload_admitted_key(
+    fn reload_admitted_key(
         &self,
         _key_hash: &SecretString,
         _check_db_only: bool,
-    ) -> Result<UserAPIKeyAuth, AgentAccessError> {
-        panic!("delegation reloads a human, never a key")
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, AgentAccessError>> + Send {
+        poll_fn(|_| panic!("delegation reloads a human, never a key"))
     }
 
-    async fn reload_admitted_user(
+    fn reload_admitted_user(
         &self,
         user_id: &str,
         requires_fresh_policy: bool,
-    ) -> Result<UserAPIKeyAuth, AgentAccessError> {
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, AgentAccessError>> + Send {
         assert!(requires_fresh_policy);
         if user_id == "unavailable" {
-            return Err(AgentAccessError::PolicyUnavailable);
+            return ready(Err(AgentAccessError::PolicyUnavailable));
         }
         assert_eq!(user_id, "member");
         let fields = serde_json::from_str(r#"{"user_id":"member"}"#).unwrap();
-        Ok(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+        ready(Ok(
+            UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+        ))
     }
 
-    async fn admitted_subject_sources(
+    fn admitted_subject_sources(
         &self,
         human: &UserAPIKeyAuth,
         allowed_team_ids: Option<&BTreeSet<String>>,
-    ) -> Result<Vec<UserAPIKeyAuth>, AgentAccessError> {
+    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, AgentAccessError>> + Send {
         assert_eq!(source_identity(human).user_id, Some("member"));
         assert!(allowed_team_ids.is_none());
-        Ok(vec![
+        ready(Ok(vec![
             scoped_source_auth(human, None, None, true),
             scoped_source_auth(human, Some("green"), None, false),
             scoped_source_auth(human, Some("blue"), None, false),
-        ])
+        ]))
     }
 
-    async fn effective_contexts(
+    fn effective_contexts(
         &self,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<Vec<UserAPIKeyAuth>, AgentAccessError> {
-        panic!("delegation uses admitted sources directly")
+    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, AgentAccessError>> + Send {
+        poll_fn(|_| panic!("delegation uses admitted sources directly"))
     }
 }
 
 struct TeamGrants;
 
 impl GrantSources for TeamGrants {
-    async fn key_team_access(
+    fn key_team_access(
         &self,
         auth: Option<&UserAPIKeyAuth>,
         strict: bool,
-    ) -> Result<AgentAccess, AgentAccessError> {
+    ) -> impl Future<Output = Result<AgentAccess, AgentAccessError>> + Send {
         assert!(strict);
         let id = if source_identity(auth.unwrap()).team_id.is_some() {
             "agent-3"
         } else {
             "agent-4"
         };
-        Ok(AgentAccess::Restricted(BTreeSet::from([id.to_owned()])))
+        ready(Ok(AgentAccess::Restricted(BTreeSet::from([id.to_owned()]))))
     }
 
-    async fn caller_access(
+    fn caller_access(
         &self,
         _auth: Option<&UserAPIKeyAuth>,
         _strict: bool,
-    ) -> Result<AgentAccess, AgentAccessError> {
-        Ok(AgentAccess::Unrestricted)
+    ) -> impl Future<Output = Result<AgentAccess, AgentAccessError>> + Send {
+        ready(Ok(AgentAccess::Unrestricted))
     }
 
-    async fn key_access_strict(
+    fn key_access_strict(
         &self,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<AgentAccess, AgentAccessError> {
-        panic!("the human holds no managed policy")
+    ) -> impl Future<Output = Result<AgentAccess, AgentAccessError>> + Send {
+        poll_fn(|_| panic!("the human holds no managed policy"))
     }
 
-    async fn access_group_ceiling(
+    fn access_group_ceiling(
         &self,
         _auth: Option<&UserAPIKeyAuth>,
         _strict: bool,
-    ) -> Result<Option<BTreeSet<String>>, AgentAccessError> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<BTreeSet<String>>, AgentAccessError>> + Send {
+        ready(Ok(None))
     }
 
-    async fn managed_ceilings(
+    fn managed_ceilings(
         &self,
         _agent_id: &str,
         _access_group_ids: &[String],
-    ) -> Result<Vec<BTreeSet<String>>, AgentAccessError> {
-        panic!("the human holds no managed policy")
+    ) -> impl Future<Output = Result<Vec<BTreeSet<String>>, AgentAccessError>> + Send {
+        poll_fn(|_| panic!("the human holds no managed policy"))
     }
 }
 

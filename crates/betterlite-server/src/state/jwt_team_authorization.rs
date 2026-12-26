@@ -31,7 +31,7 @@ impl fmt::Debug for Services {
     }
 }
 pub struct Slot {
-    agents: AgentServices,
+    pub agents: AgentServices,
     pub settings: Settings,
     pub policy: Policy,
     pub max_recurse_depth: i64,
