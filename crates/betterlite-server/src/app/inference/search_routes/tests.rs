@@ -11,6 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_auth::auth_team_lookup::error::{TeamFailure, TeamLookupError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
@@ -50,6 +51,8 @@ use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::source::model_group_info;
+use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::state::ServerState;
 
@@ -252,6 +255,26 @@ fn the_metadata_keeps_the_team_and_the_spend() {
         raw_entry(&entries, "user_api_key_auth_metadata"),
         Some("{}")
     );
+}
+
+#[test]
+fn decision_picker_parameters() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list:\n  - model_name: guardrail-decider\n    litellm_params: {model: openai/gpt-6-luna, api_key: sk-provider}\n",
+    )
+    .unwrap();
+    let router = Arc::new(router_from_config(&config, false));
+    let group = model_group_info(&router, "guardrail-decider")
+        .unwrap()
+        .unwrap();
+    let names = group.supported_openai_params.unwrap();
+    assert_eq!(names.first().map(String::as_str), Some("logprobs"));
+    assert!(names.contains(&"top_logprobs".to_owned()));
+    assert!(names.contains(&"top_p".to_owned()));
+    assert!(names.contains(&"tool_choice".to_owned()));
 }
 
 // inference::mount serves B8276's four paths to the caller the key check sets, so a list body gets _invalid_request's 400 on each
