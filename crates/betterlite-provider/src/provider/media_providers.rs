@@ -228,3 +228,5 @@ fn http(
         body_limit: None,
     })
 }
+
+mod tests;
