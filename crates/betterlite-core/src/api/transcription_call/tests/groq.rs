@@ -16,12 +16,19 @@ enum Outcome {
 
 // get_optional_params_transcription's groq branch: GroqSTTConfig's params, then its response format check
 #[rstest]
-#[case::verbose_json_kept("verbose_json", "{}", Outcome::Sent(Some(r#""verbose_json""#)))]
-#[case::srt_refused("srt", "{}", Outcome::Refused)]
-#[case::srt_dropped_with_drop_params("srt", r#"{"drop_params":true}"#, Outcome::Sent(None))]
-fn groq_transcription_params(#[case] format: &str, #[case] kwargs: &str, #[case] outcome: Outcome) {
+#[case::verbose_json_kept("verbose_json", "{}", false, Outcome::Sent(Some(r#""verbose_json""#)))]
+#[case::srt_refused("srt", "{}", false, Outcome::Refused)]
+#[case::srt_dropped_with_drop_params("srt", r#"{"drop_params":true}"#, false, Outcome::Sent(None))]
+#[case::global_drop_overrides_false("srt", r#"{"drop_params":false}"#, true, Outcome::Sent(None))]
+fn groq_transcription_params(
+    #[case] format: &str,
+    #[case] kwargs: &str,
+    #[case] global_drop: bool,
+    #[case] outcome: Outcome,
+) {
     runtime().block_on(async {
-        let harness = Harness::new();
+        let mut harness = Harness::new();
+        harness.settings.drop_params = Some(global_drop);
         harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
         let mut request = request_for("groq/whisper-large-v3");
         request.language = Some(String::from("en"));
@@ -60,7 +67,48 @@ fn groq_transcription_params(#[case] format: &str, #[case] kwargs: &str, #[case]
     });
 }
 
-// transcription()'s OpenAI branch: only openai keeps litellm.openai_key, OPENAI_API_KEY and OPENAI_ORGANIZATION
+#[rstest]
+#[case::validated_before_format(false)]
+#[case::drops_both_unsupported_values(true)]
+fn groq_checks_supported_names_before_mapping_formats(#[case] drop_params: bool) {
+    runtime().block_on(async {
+        let mut harness = Harness::new();
+        harness.settings.drop_params = Some(drop_params);
+        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
+        let mut request = request_for("groq/whisper-large-v3");
+        request.timestamp_granularities = Some(vec![String::from("word")]);
+        request.response_format = Some(String::from("srt"));
+        request.prompt = Some(String::from("context"));
+        request.temperature = Some(0);
+        let audio = wav(1);
+        let answer = harness
+            .service()
+            .transcription(&request, AudioFile::Bytes(&audio))
+            .await;
+        if drop_params {
+            answer.expect("only the supported options remain");
+            let target = harness.dispatch.last();
+            let sent = &target.optional_params;
+            assert_eq!(sent.get("prompt"), Some(&value(r#""context""#)));
+            assert_eq!(sent.get("temperature"), Some(&value("0")));
+            assert!(!sent.contains_key("timestamp_granularities"));
+            assert!(!sent.contains_key("response_format"));
+        } else {
+            let Err(TranscriptionError::Params(MediaParamsError::TranscriptionUnsupported {
+                param,
+                provider,
+            })) = answer
+            else {
+                panic!("unsupported names must fail first");
+            };
+            assert_eq!(param, "timestamp_granularities");
+            assert_eq!(provider, "groq");
+            assert!(harness.dispatch.targets().is_empty());
+        }
+    });
+}
+
+// The proxy accepts OpenAI credentials because deployments can use OPENAI_API_KEY as their proxy master key.
 #[rstest]
 #[case::groq_takes_litellm_api_key(
     "groq/whisper-large-v3",
@@ -78,6 +126,13 @@ fn groq_transcription_params(#[case] format: &str, #[case] kwargs: &str, #[case]
 )]
 #[case::openai_keeps_its_chain(
     "openai/whisper-1",
+    None,
+    Some("litellm-openai-key"),
+    Some("env-org"),
+    "https://api.openai.com/v1"
+)]
+#[case::proxy_keeps_its_chain(
+    "litellm_proxy/whisper-1",
     None,
     Some("litellm-openai-key"),
     Some("env-org"),
@@ -108,5 +163,40 @@ fn no_openai_key_reaches_groq(
         assert_eq!(target.api_key.as_deref(), sent_key);
         assert_eq!(target.organization.as_deref(), sent_organization);
         assert_eq!(target.api_base.as_deref(), Some(sent_base));
+    });
+}
+
+#[rstest]
+#[case::provider(None, "groq-key")]
+#[case::deployment(Some("deployment-key"), "deployment-key")]
+fn groq_uses_its_own_environment_before_global_defaults(
+    #[case] configured: Option<&str>,
+    #[case] expected: &str,
+) {
+    runtime().block_on(async {
+        let mut harness = Harness::new();
+        harness
+            .environment
+            .insert(String::from("GROQ_API_KEY"), String::from("groq-key"));
+        harness.environment.insert(
+            String::from("GROQ_API_BASE"),
+            String::from("https://groq.test/v1"),
+        );
+        harness.settings.api_key = Some(secret("global-key"));
+        harness.settings.openai_base_url = Some(String::from("https://openai.test/v1"));
+        harness.settings.organization = Some(String::from("global-org"));
+        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
+        let mut request = request_for("groq/whisper-large-v3");
+        request.api_key = configured.map(secret);
+        let audio = wav(1);
+        harness
+            .service()
+            .transcription(&request, AudioFile::Bytes(&audio))
+            .await
+            .expect("transcription");
+        let target = harness.dispatch.last();
+        assert_eq!(target.api_base.as_deref(), Some("https://groq.test/v1"));
+        assert_eq!(target.api_key.as_deref(), Some(expected));
+        assert!(target.organization.is_none());
     });
 }
