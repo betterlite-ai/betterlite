@@ -105,9 +105,9 @@ fn identity(
     let explicit = api_key
         .filter(|value| !value.is_empty())
         .map(SecretString::from);
+    let (resolved, key) = staged_identity(host, base, explicit, env)?;
     Ok(match host {
         IdentityHost::Clarifai => {
-            let (resolved, key) = clarifai(base, explicit, env)?;
             json!({
                 "host": "clarifai",
                 "api_base": resolved,
@@ -117,12 +117,9 @@ fn identity(
             })
         }
         IdentityHost::Compactifai => {
-            let staged = staged_compactifai_key(api_key, env);
-            let (resolved, key) = resolve_compactifai(api_base, staged.as_ref());
             json!({"host": "compactifai", "api_base": resolved, "api_key": key.expose_secret()})
         }
         IdentityHost::Datarobot => {
-            let (resolved, key) = datarobot(base, explicit, env)?;
             json!({
                 "host": "datarobot",
                 "api_base": resolved,
@@ -134,65 +131,52 @@ fn identity(
     })
 }
 
-fn clarifai(
-    base: Option<String>,
-    explicit: Option<SecretString>,
+fn staged_identity(
+    host: &IdentityHost,
+    api_base: Option<String>,
+    api_key: Option<SecretString>,
     env: &BTreeMap<String, String>,
 ) -> Result<(String, SecretString), Box<HelperError>> {
-    let staged = resolve_other(
-        OtherRequest {
-            provider: ProviderId::Clarifai,
-            model: String::new(),
-            api_base: base,
-            api_key: explicit,
-        },
-        &GlobalCredentials::default(),
-        env,
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    Ok(resolve_clarifai(
-        staged.api_base.as_deref(),
-        staged.api_key.as_ref(),
-    ))
-}
-
-fn datarobot(
-    base: Option<String>,
-    explicit: Option<SecretString>,
-    env: &BTreeMap<String, String>,
-) -> Result<(String, SecretString), Box<HelperError>> {
-    let staged = resolve_provider_defaults(
-        ProviderDefaultsRequest {
-            provider: DefaultsProvider::Known(ProviderId::Datarobot),
-            model: String::new(),
-            api_base: base,
-            api_key: explicit,
-        },
-        env,
-        &JSONProviderRegistry::load(),
-        &ProviderPolicies::default(),
-    )
-    .map_err(|error| invalid(error.to_string()))?;
-    // Provider defaults already applied the one-pass DataRobot path rewrite.
-    Ok(resolve_datarobot(
-        staged.api_base.as_deref(),
-        staged.api_key.as_ref(),
-    ))
-}
-
-// the case's env stands in for the credential stage's COMPACTIFAI_API_KEY read, reached only when the call's key is unset or empty
-fn staged_compactifai_key(
-    api_key: Option<&str>,
-    env: &BTreeMap<String, String>,
-) -> Option<SecretString> {
-    let environment_key = env
-        .get("COMPACTIFAI_API_KEY")
-        .map(String::as_str)
-        .filter(|value| !value.is_empty());
-    api_key
-        .filter(|text| !text.is_empty())
-        .or(environment_key)
-        .map(SecretString::from)
+    Ok(match host {
+        IdentityHost::Clarifai => {
+            let staged = resolve_other(
+                OtherRequest {
+                    provider: ProviderId::Clarifai,
+                    model: String::new(),
+                    api_base,
+                    api_key,
+                },
+                &GlobalCredentials::default(),
+                env,
+            )
+            .map_err(|error| invalid(error.to_string()))?;
+            resolve_clarifai(staged.api_base.as_deref(), staged.api_key.as_ref())
+        }
+        IdentityHost::Datarobot => {
+            let staged = resolve_provider_defaults(
+                ProviderDefaultsRequest {
+                    provider: DefaultsProvider::Known(ProviderId::Datarobot),
+                    model: String::new(),
+                    api_base,
+                    api_key,
+                },
+                env,
+                &JSONProviderRegistry::load(),
+                &ProviderPolicies::default(),
+            )
+            .map_err(|error| invalid(error.to_string()))?;
+            // Provider defaults already applied the one-pass DataRobot path rewrite.
+            resolve_datarobot(staged.api_base.as_deref(), staged.api_key.as_ref())
+        }
+        IdentityHost::Compactifai => {
+            let staged = api_key.or_else(|| {
+                env.get("COMPACTIFAI_API_KEY")
+                    .filter(|value| !value.is_empty())
+                    .map(|value| SecretString::from(value.as_str()))
+            });
+            resolve_compactifai(api_base.as_deref(), staged.as_ref())
+        }
+    })
 }
 
 fn clarifai_model(model: Option<&str>) -> Value {

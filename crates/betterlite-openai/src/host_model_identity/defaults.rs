@@ -26,12 +26,11 @@ pub fn resolve_compactifai(
 
 #[must_use]
 pub fn resolve_datarobot(base: Option<&str>, key: Option<&SecretString>) -> (String, SecretString) {
-    (
-        resolved_base(base, DATAROBOT_BASE),
-        key.filter(|secret| !secret.expose_secret().is_empty())
-            .cloned()
-            .unwrap_or_else(|| SecretString::from(FAKE_KEY)),
-    )
+    let token = match key {
+        Some(value) if !value.expose_secret().is_empty() => value.clone(),
+        Some(_) | None => SecretString::from(FAKE_KEY),
+    };
+    (resolved_base(base, DATAROBOT_BASE), token)
 }
 
 fn resolved_base(explicit: Option<&str>, default: &str) -> String {
