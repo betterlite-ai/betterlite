@@ -1,0 +1,31 @@
+name: usage-chat-initial-model-error
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    messages: [{role: user, content: "Tell me about usage."}]
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body:
+      error:
+        message: "Invalid initial completion request"
+        type: invalid_request_error
+        param: messages
+        code: invalid_value
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: [content-type, cache-control, x-accel-buffering]
+  upstream_headers: [authorization]
+  ignore: []
