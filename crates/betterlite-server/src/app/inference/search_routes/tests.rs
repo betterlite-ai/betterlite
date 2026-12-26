@@ -547,7 +547,7 @@ async fn direct_search_uses_cli_base() {
     )
     .unwrap();
     let config = empty_config();
-    let (executor, mut shared) = executor_and_shared(&config);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
     shared.cli.cli_overrides.api_base = Some(format!("http://{}/cli", mock.address));
     let state = Arc::new(ServerState::new(
         &config,
