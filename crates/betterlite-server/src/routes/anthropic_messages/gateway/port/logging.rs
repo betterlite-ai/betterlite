@@ -1,6 +1,7 @@
-use std::sync::{Mutex, PoisonError};
+use std::sync::PoisonError;
 
 use betterlite_config::sections::logging_privacy::Settings;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_logging::callback_logger::event::UpstreamRequest;
 use betterlite_logging::logging_failure::request_redaction::{
     RequestRedaction, request_redacts_messages,
@@ -11,12 +12,10 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::super::host::GatewayHost;
-use super::{MessagesFailure, PortError};
+use super::{MessagesFailure, NativeRequest, PortError};
 
 fn inputs(sent: &UpstreamRequest) -> Result<PreCall, PortError> {
     let text = String::from_utf8_lossy(&sent.body);
@@ -49,11 +48,18 @@ fn inputs(sent: &UpstreamRequest) -> Result<PreCall, PortError> {
 }
 
 pub(super) fn record(
-    host: &GatewayHost,
-    state: &Mutex<LoggingState>,
-    sent: UpstreamRequest,
+    native: &NativeRequest,
+    request: &OutboundRequest,
     provider: &str,
 ) -> Result<(), PortError> {
+    let (Some(state), RequestBody::Json(body)) = (&native.logging, &request.body) else {
+        return Ok(());
+    };
+    let sent = UpstreamRequest {
+        url: request.url.clone(),
+        headers: request.headers.clone(),
+        body: body.clone(),
+    };
     let call = inputs(&sent)?;
     let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
     let redaction = request_redacts_messages(&held, Settings::default());
@@ -64,12 +70,12 @@ pub(super) fn record(
             content: redaction == RequestRedaction::Redact,
             key_info: false,
         },
-        redactor: &host.anthropic.redactor,
+        redactor: &native.host.anthropic.redactor,
         log: &TracingSink,
         input_callbacks: &[],
         sentry: None,
         logger_fn: None,
-        now: (host.clock)(),
+        now: (native.host.clock)(),
     };
     held.custom_llm_provider = Some(provider.to_owned());
     held.model_call_details.insert(

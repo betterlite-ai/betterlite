@@ -11,9 +11,7 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::messages_host_binding::error::MessagesHostError;
 use betterlite_core::messages_host_binding::{MessagesHostConfig, MessagesHostReply};
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
-use betterlite_logging::callback_logger::event::UpstreamRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::copilot::CopilotTarget;
@@ -105,60 +103,44 @@ impl NativeRequest {
         config: &GatewayMessagesConfig,
         context: &FailureContext<'_>,
     ) -> Result<MessagesEntryResult, PortError> {
-        let (request, reply) = match config {
+        let host = &self.host;
+        let anthropic = &host.anthropic;
+        let (mut request, reply) = match config {
             GatewayMessagesConfig::VertexAi => (
-                vertex::prepare(&self.host, call).await?,
+                vertex::prepare(host, call).await?,
                 Reply::Json("Vertex Messages"),
             ),
-            GatewayMessagesConfig::Host(host) => {
-                let request =
-                    prepare::request(&self.host, call, context, Target::Host(host)).await?;
-                (request, Reply::Host(host))
-            }
+            GatewayMessagesConfig::Host(configured) => (
+                prepare::request(host, call, context, Target::Host(configured)).await?,
+                Reply::Host(configured),
+            ),
             GatewayMessagesConfig::Anthropic => {
                 let target = AnthropicTarget {
-                    settings: &self.host.anthropic.settings,
+                    settings: &anthropic.settings,
                 };
                 let request =
-                    prepare::request(&self.host, call, context, Target::Provider(&target)).await?;
+                    prepare::request(host, call, context, Target::Provider(&target)).await?;
                 (request, Reply::Json("messages"))
             }
             GatewayMessagesConfig::GithubCopilot => {
                 let target = CopilotTarget {
-                    runtime: Arc::clone(&self.host.subscription),
+                    runtime: Arc::clone(&host.subscription),
                 };
                 let request =
-                    prepare::request(&self.host, call, context, Target::Provider(&target)).await?;
+                    prepare::request(host, call, context, Target::Provider(&target)).await?;
                 (request, Reply::Json("messages"))
             }
             GatewayMessagesConfig::Unbuilt(entry) => return Err(Box::new(not_built(entry))),
         };
-        let response = self.send(call, request, context).await?;
-        self.answer(response, reply, context, call.stream).await
-    }
-
-    async fn send(
-        &self,
-        call: &Call,
-        mut request: OutboundRequest,
-        context: &FailureContext<'_>,
-    ) -> Result<StreamResponse, PortError> {
         request.deadline = deadline(&call.kwargs, call.stream)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-        if let (Some(state), RequestBody::Json(body)) = (&self.logging, &request.body) {
-            let sent = UpstreamRequest {
-                url: request.url.clone(),
-                headers: request.headers.clone(),
-                body: body.clone(),
-            };
-            logging::record(&self.host, state, sent, &call.custom_llm_provider)?;
-        }
-        self.host
-            .anthropic
+        logging::record(self, &request, &call.custom_llm_provider)?;
+        let response = anthropic
             .client
             .send_following(request)
             .await
-            .map_err(|error| Box::new(context.transport(&error).into_native()))
+            .map_err(|error| context.transport(&error).into_native())?;
+        self.answer(response, reply, context, call.stream).await
     }
 
     async fn answer(
