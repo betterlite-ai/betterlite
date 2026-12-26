@@ -330,6 +330,7 @@ impl Harness {
 fn state(store: Option<Arc<PostgresStore>>, now: fn() -> DateTime<Utc>) -> ToolPolicyState {
     ToolPolicyState {
         store: store.map(RoutedStores::writer_only),
+        reconnect: None,
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller: Box::new(TlsCanceller { tls: NoTls }),
         deadline: Duration::from_secs(5),

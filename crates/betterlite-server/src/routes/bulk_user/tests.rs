@@ -14,6 +14,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -27,7 +28,8 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::routes;
-use crate::routes::tests::state_for;
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::auth_key_lookup::Slot;
 
 #[derive(Parser)]
@@ -133,7 +135,8 @@ fn application(fixture: &PostgresFixture) -> Arc<ServerState> {
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    state_for(&config)
+    let store = cli_writer_store(&state_for(&config));
+    state_over(&config, store.map(RoutedStores::writer_only))
 }
 
 async fn request(

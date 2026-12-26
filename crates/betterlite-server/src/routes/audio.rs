@@ -18,6 +18,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         calls: Arc::new(ProductionCalls {
             executor: Arc::clone(state),
             vertex_mint: vertex_credential_cache(state),
+            cache: Arc::default(),
         }),
         hooks: None,
         upload_closes: Arc::new(AtomicUsize::new(0)),

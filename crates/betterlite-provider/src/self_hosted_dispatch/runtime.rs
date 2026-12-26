@@ -31,8 +31,6 @@ pub struct SelfHostedRuntime {
     pub fetcher: Fetcher<SystemResolver>,
     // the prompt factory the triton and petals renders call, with no hub behind it as the Anthropic runtime keeps its own
     pub prompt_factory: PromptFactory,
-    // general_settings.always_include_stream_usage, which the chat route's stream usage policy and its text cleanup read
-    pub always_include_stream_usage: Option<bool>,
 }
 
 // The redactor stays out of the Debug text, as RegionalRuntime's does.
@@ -59,7 +57,6 @@ impl SelfHostedRuntime {
                 cache: Mutex::new(BTreeMap::new()),
                 hub: Hub::Unreachable,
             },
-            always_include_stream_usage: config.sections.pre_call.always_include_stream_usage,
         })
     }
 }

@@ -55,7 +55,7 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
 fn target(state: &ServerState) -> ChatTarget {
     let calls = chat_calls(state).unwrap();
     ChatTarget {
-        client: Arc::new(Client::over_calls(state, calls).unwrap()),
+        client: Arc::new(Client::over_calls(state, calls)),
         rows: Arc::new(RowInputs::new(
             &state.config,
             state.shared.environment.clone(),
@@ -96,7 +96,7 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
     let chat = target(&state);
     assert!(Arc::ptr_eq(
         &chat.client.calls,
-        &chat_calls(&state).unwrap()
+        &state.chat_calls().unwrap()
     ));
     let request = attempt(r#","model_info":{"id":"dep-one"}"#);
     let picked = chat.pick(&request).unwrap();
@@ -120,6 +120,16 @@ fn upsert(state: &ServerState, spec: DeploymentSpec) {
     catalog.model_names.insert(spec.model_name.clone());
     catalog.push(spec);
     *router.catalog.write().unwrap() = Arc::new(catalog);
+}
+
+#[tokio::test]
+async fn a_new_router_row_keeps_its_xai_oauth_flag() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let request = serde_json::from_str(
+        r#"{"model":"xai/grok-4","model_info":{"id":"dep-new"},"use_xai_oauth":true}"#,
+    )
+    .unwrap();
+    assert!(target(&state).pick(&request).unwrap().use_xai_oauth);
 }
 
 #[tokio::test]

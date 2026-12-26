@@ -102,7 +102,7 @@ async fn live_cancel_skips_lookups() {
 
 #[test]
 fn live_cancel_lookup_error() {
-    let error = FineTuningCancelError::<ScriptFailure>::from(LiveChainError {
+    let error = FineTuningCancelError::<ScriptFailure>::from(LiveChainError::Lookup {
         name: "AZURE_API_KEY",
         source: SecretLookupError::EnvironmentVariableMissing {
             name: "internal".to_owned(),

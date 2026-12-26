@@ -1,0 +1,48 @@
+# An HTTPS API URL that refuses connections turns the repository listing into GitHub's source error, answered as 502, with and without a search query.
+kind: http_scenario
+name: roi-connections-repositories-source-error-502
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: point the settings at a closed port
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: https://127.0.0.1:1
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: list repositories
+    request:
+      method: GET
+      path: /roi-calculator/repositories
+      headers:
+        authorization: Bearer sk-roi-viewer
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: search the second page
+    request:
+      method: GET
+      path: /roi-calculator/repositories?query=api&page=2
+      headers:
+        authorization: Bearer sk-roi-viewer
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

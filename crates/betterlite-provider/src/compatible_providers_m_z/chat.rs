@@ -17,6 +17,7 @@ use crate::prepared::PreparedRequest;
 use crate::prepared::body::{
     drop_nested_paths,
     headers::{mark_sensitive, sdk_accept, supplied_error},
+    stream_options::sdk_stream_options,
 };
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::Purpose;
@@ -48,7 +49,6 @@ struct Context<'request> {
 struct Mapped {
     optional: Object,
     call_drop: bool,
-    stream_options: bool,
 }
 
 pub(super) struct Prepared<'chat> {
@@ -109,12 +109,13 @@ fn build(
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
     let mut mapped = mapped_parameters(context)?;
-    if stream && mapped.stream_options {
-        ask_for_usage(&mut mapped.optional);
+    let url = complete_url(context)?;
+    // the openai_compatible members reach openai_chat_completions, and the native ones post through their own handlers
+    if stream && !NATIVE_CHAT.contains(&context.provider) {
+        sdk_stream_options(context.deployment, url.as_str(), &mut mapped.optional)?;
     }
     let mut headers = headers(context, fields)?;
     mark_sensitive(&mut headers);
-    let url = complete_url(context)?;
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
     if stream || NATIVE_CHAT.contains(&context.provider) {
         body.insert(String::from("stream"), Json::Bool(stream));
@@ -144,23 +145,7 @@ fn mapped_parameters(context: &Context<'_>) -> Result<Mapped, OperationError> {
     Ok(Mapped {
         optional,
         call_drop: listed.call_drop,
-        stream_options: supported.contains(&"stream_options"),
     })
-}
-
-// the caller's own options stay, a value that is not an object is replaced, and an explicit false is overwritten
-fn ask_for_usage(optional: &mut Object) {
-    if let Some(Json::Object(options)) = optional.get_mut("stream_options") {
-        options.insert(String::from("include_usage"), Json::Bool(true));
-        return;
-    }
-    optional.insert(
-        String::from("stream_options"),
-        Json::Object(Object::from([(
-            String::from("include_usage"),
-            Json::Bool(true),
-        )])),
-    );
 }
 
 fn complete_url(context: &Context<'_>) -> Result<Url, OperationError> {

@@ -21,7 +21,6 @@ use crate::cache_settings_update::route::{
 use crate::cache_settings_update::store::CacheConfigRepository;
 use crate::shared_ports::cache::ResponseCacheReinit;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::shared::shared_stores;
 
 // LiteLLM's route tables leave out the paths the four cache routers serve, so the route-match stage admits them from here
@@ -98,6 +97,7 @@ pub fn routes_over(
     let live: Arc<dyn LiveResponseCache> = Arc::new(SlotCache {
         get: move || response_cache.live(),
         clock: Arc::clone(&state.shared.cache_reinit.env.clock),
+        redactor: Arc::clone(&state.redactor),
     });
     Router::new()
         .merge(settings_read_router(read))
@@ -112,7 +112,7 @@ fn update_state(
     writes: CacheWrites,
     cipher: Arc<DbCipher>,
 ) -> CacheSettingsUpdateState {
-    let audit = audit_sink::Slot::parts(state);
+    let audit = &state.audit_sink.parts;
     CacheSettingsUpdateState {
         repository: writes.repository,
         cipher,

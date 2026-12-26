@@ -1,0 +1,28 @@
+# _write_admin admits only proxy_admin, so the view-only admin cannot change the settings.
+kind: http_scenario
+name: roi-settings-put-view-only-403
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: view-only admin patch
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer sk-roi-viewer
+        content-type: application/json
+      body:
+        backfill_days: 30
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

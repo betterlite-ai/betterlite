@@ -9,7 +9,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::json::{from_request_data, to_decision, to_request_data};
 use super::step::request_route;
-use super::{PreCallError, PreCallInput, PreCallStep, held_error, internal};
+use super::{PreCallError, PreCallInput, PreCallStep, held_error};
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::rewrites::request_model;
 use betterlite_server_management::pre_call::route_type::RouteType;
@@ -126,13 +126,9 @@ where
     let held = data.clone();
     *data = held_error(held, from_request_data(request_body))?;
     // LiteLLM's SecretRedactionFilter scrubs this line, so the body reaches the log only redacted
-    let redactor = step.redactor.as_ref().map_err(|error| PreCallError {
-        failure: internal(error.to_string()),
-        data: data.clone(),
-    })?;
     tracing::debug!(
         "receiving data: {}",
-        redactor.redact_string(&format!("{data:?}"))
+        step.redactor.redact_string(&format!("{data:?}"))
     );
     if let Some(JsonValue::Array(messages)) = data.get("messages") {
         update_messages(logging, messages.iter().map(to_decision).collect());

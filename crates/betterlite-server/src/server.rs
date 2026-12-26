@@ -1,9 +1,6 @@
 pub mod chat_setup;
 
-use crate::app;
-use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_calls::slot::chat_calls;
-use crate::app::management::memory_sso;
+use crate::app::{self, inference::router_calls::router_calls, management::memory_sso};
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
@@ -27,11 +24,12 @@ use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_logging::registry::live::LiveLoggers;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
+use betterlite_provider::provider::Provider;
 use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
 use inputs::ServerInputs;
 use shared_state::shared_from_startup;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
@@ -54,12 +52,14 @@ struct Prepared {
 
 async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
-    let handoff = &inputs.config.sections.budget_admission_handoff;
+    let config = inputs.config;
+    let chat = inputs.chat;
+    let handoff = &config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(&config, &chat, inputs.startup, &tasks, reservations).await?;
     Ok(Prepared {
-        config: inputs.config,
-        chat: inputs.chat,
+        config,
+        chat,
         host: inputs.host,
         port: inputs.port,
         listener: inputs.listener,
@@ -108,15 +108,17 @@ async fn launch(
             listening,
         };
         app::start(&state).await?;
-        let layered = match routes {
+        // The ROI gateway holds a weak reference, so keep the router alive while serving.
+        let gateway = Arc::new(match routes {
             Some(component) => app.layer(Extension(component)),
             None => app,
-        };
+        });
+        shared.roi_gateway.install(&gateway);
         let background = Background {
             outbound: shared.http.clone(),
             tasks: prepared.tasks,
         };
-        Box::pin(serve(layered, shared, background, bound)).await
+        Box::pin(serve(Router::clone(&gateway), shared, background, bound)).await
     }
     .await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
@@ -148,11 +150,8 @@ async fn serve(
         .socket
         .local_addr()
         .map_err(|source| ServerError::ListenerAddress { source })?;
-    tracing::info!(
-        host = bound.host,
-        port = address.port(),
-        "betterlite server listening"
-    );
+    let host = bound.host;
+    tracing::info!(host, port = address.port(), "betterlite server listening");
     let shutting_down = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&shutting_down);
     let signalled = Arc::clone(&shared.shutdown);
@@ -183,7 +182,7 @@ pub(crate) async fn application(
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
-    let calls = chat_calls(&state)?;
+    let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
@@ -256,7 +255,8 @@ pub(crate) fn failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> AxumResponse {
-    let failure = error.failure(&call.errors.redactor);
+    let error_body = deployment.map_or(ErrorBodyKind::Structured, Provider::error_body);
+    let failure = error.failure(&call.errors.redactor, error_body);
     let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let redactor = &call.errors.redactor;
     let message = redactor.redact_internal_details(&error.to_string());
@@ -294,7 +294,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

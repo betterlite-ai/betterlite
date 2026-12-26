@@ -33,25 +33,27 @@ use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::streaming::recovery;
 use crate::server::chat_setup::legacy_providers::handler;
-use crate::server::chat_setup::provider_call::{CallError, Runtimes, chat_error, vertex_operation};
+use crate::server::chat_setup::provider_call::{
+    CallError, Runtimes, chat_error, posted_error, vertex_operation,
+};
 
 use self::chunks::{ChatChunks, Origin, first_answer, frames_answer};
 use self::frames::ChunkFrames;
 use self::pump::{FrameSource, Pump, next_frame};
-use self::usage_options::strip_stream_usage;
 
 use super::CompletionCalls;
-use super::bridge::{chat_call_failure, converted};
+use super::bridge::{MISMATCHED, converted};
+use super::error::chat_call_failure;
 use super::success_log::StreamExits;
 
-// The route whose upstream rules a chat stream follows: only the chat route's provider adds stream usage
+// The route a chat stream serves: a text stream names its route to the self-hosted members
 #[derive(Clone, Copy)]
 pub(crate) enum StreamUsage {
     Chat,
     Text,
 }
 
-// what the stream's route adds to the provider call: its usage rules and the runtimes it reaches
+// what the stream's route adds to the provider call: its route and the runtimes it reaches
 #[derive(Clone, Copy)]
 pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
@@ -76,7 +78,7 @@ pub(crate) async fn provider_stream(
     };
     let mut inputs = runtimes.inputs(deployment);
     let mut chat = merged_request(deployment, request);
-    // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
+    // atext_completion names its route, which native Lemonade's text_completion flag reads
     if matches!(usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
         chat.passthrough
             .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
@@ -86,25 +88,17 @@ pub(crate) async fn provider_stream(
         Some(vertex) => vertex,
         None => OperationRequest::Stream(Box::new(ChatOperation { model: inputs.model.clone(), request: chat, control })),
     };
-    let mut prepared = provider
+    let prepared = provider
         .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
         .await
         .map_err(chat_error)?;
-    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
-    let keeps_usage = runtimes
-        .self_hosted
-        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
-    if matches!(usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage {
-        strip_stream_usage(&mut prepared)?;
-    }
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
-    let answer = provider
-        .execute(client, &prepared, &inputs)
-        .await
-        .map_err(chat_error)?;
+    let post_failure = |error| posted_error(&prepared, error, runtimes.logging);
+    let sent = provider.execute(client, &prepared, &inputs).await;
+    let answer = sent.map_err(post_failure)?;
     let upstream_headers = answer.headers().clone();
-    let result = provider.decode(&prepared, answer).map_err(chat_error)?;
+    let result = provider.decode(&prepared, answer).map_err(post_failure)?;
     Ok((result, upstream_headers))
 }
 
@@ -158,7 +152,7 @@ pub(super) async fn buffered(
         (ChatCompletion::OpenAi(Box::new(chat)), headers)
     } else {
         let OperationResult::Chat(completion) = result else {
-            return Err(chat_call_failure(CallError::Mismatched, calls));
+            return Err(TextCompletionFailure::internal(MISMATCHED));
         };
         (completion, headers)
     };
@@ -172,7 +166,7 @@ async fn recovered_completion(
     model: Option<&str>,
 ) -> Result<(ChatCompletion, HeaderMap), TextCompletionFailure> {
     let Some(counter) = &calls.counter else {
-        return Err(chat_call_failure(CallError::Mismatched, calls));
+        return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     recovery::recovered_completion(&calls.state.executor, counter, sent, headers, model)
         .await
@@ -188,11 +182,11 @@ pub(super) async fn streamed(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let started = Instant::now();
     #[rustfmt::skip]
-    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first}};
+    let route=StreamRoute{usage:StreamUsage::Text,runtimes:Runtimes{anthropic:calls.state.anthropic_runtime.runtime.as_ref().ok(),regional:None,self_hosted:calls.state.self_hosted_runtime.runtime.as_ref().ok(),subscription:Some(&calls.state.subscription_runtime),azure:&calls.state.azure_runtime.composition,logging:call.logging,legacy:Some(&calls.state.shared.legacy_providers),system_messages_first:calls.state.config.sections.openai_chat_content.openai_system_messages_first}};
     #[rustfmt::skip]
     let (result, headers) = provider_stream(&calls.state.executor, &call.deployment, chat, control, route)
     .await
-    .map_err(|error| chat_call_failure(error, calls))?;
+    .map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     if let OperationResult::OutputLimit { sent } = &result {
         return recovered_stream(calls, call.request, sent, headers, started.elapsed()).await;
     }
@@ -202,7 +196,7 @@ pub(super) async fn streamed(
         call.request.model.clone().unwrap_or_default(),
         include_usage(call.request),
     )
-    .map_err(|error| chat_call_failure(error, calls))?;
+    .map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     let executor = Arc::clone(&calls.state.executor);
     Ok(frames_answer(chunks, headers, started.elapsed(), executor))
 }
@@ -215,7 +209,7 @@ async fn recovered_stream(
     upstream_time: Duration,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let Some(counter) = &calls.counter else {
-        return Err(chat_call_failure(CallError::Mismatched, calls));
+        return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     let (frames, recovered) =
         recovery::recovered_frames(&calls.state.executor, counter, sent, headers)
@@ -251,4 +245,3 @@ pub(crate) mod chunks;
 mod frames;
 pub(crate) mod pump;
 mod tests;
-mod usage_options;

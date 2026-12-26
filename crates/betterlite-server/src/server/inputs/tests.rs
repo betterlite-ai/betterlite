@@ -68,8 +68,9 @@ fn executor(config: &Config) -> ChatExecutor {
 }
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
-    let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let config = empty_config();
+    let chat = executor(&config);
+    shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -84,7 +85,7 @@ async fn unreachable_redis(outputs: &StartupOutputs) -> Arc<RedisCache> {
         namespace: None,
         redis_flush_size: None,
     };
-    let wiring = &outputs.cache_reinit.env.wiring;
+    let wiring = &outputs.cache.reinit.env.wiring;
     let environment: BTreeMap<String, String> = BTreeMap::new();
     Arc::new(wiring.build(request, &environment).await.unwrap())
 }
@@ -105,7 +106,7 @@ async fn inputs_shared_holds_the_startup_instances() {
     let in_flight = Arc::clone(&outputs.in_flight);
     let secrets = Arc::clone(&outputs.live_secrets.lookup);
     let factory = Arc::clone(&outputs.redis.factory);
-    let response_cache = Arc::clone(&outputs.response_cache);
+    let response_cache = Arc::clone(&outputs.cache.slot);
     let proxy_config = Arc::clone(&outputs.proxy_config);
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(shared.db.as_ref().unwrap(), &store));
@@ -393,9 +394,10 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
 
 #[tokio::test]
 async fn inputs_model_cost_is_the_executor_store() {
-    let chat = executor(&empty_config());
+    let config = empty_config();
+    let chat = executor(&config);
     let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
-    let shared = shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared.model_cost, &chat.model_cost));

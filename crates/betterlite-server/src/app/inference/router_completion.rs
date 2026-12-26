@@ -117,10 +117,7 @@ pub(crate) fn assemble_completion(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
 ) -> Result<Assembled, RouterPortError> {
-    let client = Arc::new(
-        Client::over_calls(state, Arc::clone(&seam.calls))
-            .map_err(|source| RouterPortError::Target(Box::new(TargetSetupError(source))))?,
-    );
+    let client = Arc::new(Client::over_calls(state, Arc::clone(&seam.calls)));
     let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),

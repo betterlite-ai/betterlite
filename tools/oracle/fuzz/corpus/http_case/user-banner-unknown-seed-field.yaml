@@ -1,0 +1,13 @@
+name: user-banner-unknown-seed-field
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: banner-admin}]
+    user_banner: {enabled: true, message: hello}
+steps:
+  - request: {method: GET, path: /get/user_banner, headers: {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

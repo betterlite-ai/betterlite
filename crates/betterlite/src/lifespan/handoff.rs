@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
 use betterlite_server::server::listener::ListenerOptions;
-use betterlite_server::state::shared::{SharedConfigSync, SharedGuardrails, SharedModelSync};
+use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
+use crate::db_object_sync::DbObjectSync;
+use crate::db_object_sync::search_tools::listing::ProxyConfigSearchTools;
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
-use crate::lifespan::started::config_sync::ConfigSync;
 
 // the server reads the one instance of each value the group made, so every member is a clone of start's Arc
 impl From<&Started> for SharedModelSync {
@@ -28,17 +29,12 @@ impl From<&Started> for SharedModelSync {
             reload_config: started.config_sync.reload_config.clone(),
             spend_lock: Arc::clone(&group.spend_leases.manager),
             lock_events: Arc::clone(&group.spend_leases.events),
-        }
-    }
-}
-
-// the overlay state and the object sync stay in Started, since the server crate cannot name this crate's types
-impl From<&ConfigSync> for SharedConfigSync {
-    fn from(group: &ConfigSync) -> Self {
-        Self {
-            pass_through: Arc::clone(&group.pass_through),
-            config_overlay: Arc::clone(&group.config_overlay),
-            runtime_overrides: Arc::clone(&group.runtime_overrides),
+            search_tools: Arc::new(ProxyConfigSearchTools {
+                overlay: Arc::clone(&started.config_sync.shared.config_overlay),
+                secrets: Arc::clone(&started.secrets),
+                environment: Arc::clone(&started.environment),
+            }),
+            search_refresh: Arc::<DbObjectSync>::clone(&started.config_sync.object_sync),
         }
     }
 }
@@ -61,15 +57,14 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            db_reconnect: self.database.as_ref().and_then(|db| db.reconnect.clone()),
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(self),
-            config_sync: SharedConfigSync::from(&self.config_sync),
+            config_sync: self.config_sync.shared.clone(),
             cli: self.cli.clone(),
             auth_cache: Arc::clone(&self.auth_cache.cache),
-            response_cache: Arc::clone(&self.cache.slot),
-            cache_reinit: Arc::clone(&self.cache.reinit),
-            cache_settings: Arc::clone(&self.cache.settings),
+            cache: self.cache.clone(),
             cache_writes: Arc::clone(&self.cache_writes),
             legacy_providers: Arc::clone(&self.legacy_providers),
             live_secrets: LiveSecrets::from(self),
@@ -86,6 +81,7 @@ impl Started {
             gateway_requests: Arc::clone(&self.gateway_requests),
             vantage_loggers: Arc::clone(&self.vantage_loggers),
             spend_producer: Arc::clone(&self.spend_producer),
+            roi: Arc::clone(&self.roi),
             spend_runtime: Arc::clone(&self.spend_runtime),
             failure_alerts: Arc::clone(&self.failure_alerts),
             spend_counter_cache: Arc::clone(&self.spend_counter_cache),
@@ -99,6 +95,7 @@ impl Started {
             in_flight: Arc::clone(&self.in_flight),
             shutdown: Arc::clone(&self.shutdown),
             tool_calls: Arc::clone(&self.tool_calls),
+            audit: Arc::new(AuditServiceSlot::from(Arc::clone(&self.stop.audit))),
             spend_logs_row_count: Arc::clone(&self.spend_logs_row_count),
         }
     }

@@ -17,6 +17,7 @@ use serde_with::rust::double_option;
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::Failure;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
@@ -138,9 +139,11 @@ async fn execute(
     let operations = ProviderRuns {
         transport: Arc::new(outbound_client(env)?),
     };
+    let secrets = case_secrets(env);
     let sdk = Sdk {
         operations,
         settings: &settings,
+        secrets: &secrets,
         azure: &azure,
         environment: env,
         sources: &NoSources,
@@ -164,11 +167,11 @@ async fn run_mode(
     recorder: Option<&RecordingHandler>,
 ) -> Outcome {
     match mode {
-        RunMode::RunStream => match sdk.run_thread_stream(call) {
+        RunMode::RunStream => match sdk.run_thread_stream(call).await {
             Ok(stream) => stream_outcome(stream, recorder).await,
             Err(error) => failure_outcome(&error),
         },
-        RunMode::ArunStream => match sdk.arun_thread_stream(call) {
+        RunMode::ArunStream => match sdk.arun_thread_stream(call).await {
             Ok(stream) => stream_outcome(stream, recorder).await,
             Err(error) => failure_outcome(&error),
         },

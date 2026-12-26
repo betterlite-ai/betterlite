@@ -1,0 +1,18 @@
+# The model add page reads one entry per provider in litellm.provider_list order, each with its get_provider_fields list.
+name: admin-settings-model-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /model/settings
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

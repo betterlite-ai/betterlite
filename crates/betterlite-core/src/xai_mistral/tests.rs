@@ -7,7 +7,6 @@ mod native_writes;
 mod stream_usage;
 use super::fim::fim_target;
 use super::native::hooks::{xai_connection, xai_session};
-use super::oauth::xai_chat_target;
 use super::resources::{xai_batches, xai_event};
 use super::*;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
@@ -568,6 +567,7 @@ async fn fim_sends_the_resolved_target_and_suffix() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let answer = fim(
         &call,
@@ -611,6 +611,7 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let stream = fim(
         &call,
@@ -647,6 +648,7 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let Err(error) = fim(
         &call,
@@ -822,31 +824,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         ),
     ]);
     let config=ConfigLoader{lookup:env.clone()}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    entry.api_key = None;
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "https://oauth.example/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "cached");
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -882,46 +860,6 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         .await
         .unwrap();
     assert_eq!(headers.get("Authorization"), Some(&format!("Bearer {key}")));
-}
-
-#[tokio::test]
-async fn oauth_keeps_a_configured_key_over_the_login() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = BTreeMap::from([
-        (
-            "XAI_OAUTH_TOKEN_DIR".to_owned(),
-            dir.path().display().to_string(),
-        ),
-        (
-            "XAI_OAUTH_API_BASE".to_owned(),
-            "https://oauth.example/v1".to_owned(),
-        ),
-    ]);
-    let config=ConfigLoader{lookup:env}.load("model_list:\n  - model_name: alias\n    litellm_params:\n      model: xai/up\n      use_xai_oauth: true\n    model_info:\n      id: id\n").unwrap();
-    let client = proxied_client();
-    let mut entry = deployment("id", Duration::from_secs(8));
-    entry.litellm_model = "xai/up".to_owned();
-    entry.model_group = "alias".to_owned();
-    let dispatch = Dispatch::new(
-        vec![entry],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let runtime = SubscriptionRuntime::new(&config, &client);
-    let target = xai_chat_target(
-        &dispatch,
-        "id",
-        &config,
-        &client,
-        Arc::clone(&runtime.refresh_lock),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        target.endpoint.as_str(),
-        "http://127.0.0.1:9/v1/chat/completions"
-    );
-    assert_eq!(target.api_key.unwrap().expose_secret(), "configured-key");
 }
 
 use betterlite_config::tls::Verification;
