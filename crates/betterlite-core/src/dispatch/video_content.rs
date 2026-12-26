@@ -122,20 +122,20 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     }
 }
 
-fn empty_rejection(error: DispatchError) -> Box<VideoContentRejection> {
-    Box::new(VideoContentRejection {
+fn empty_rejection(error: DispatchError) -> VideoContentRejection {
+    VideoContentRejection {
         error,
         headers: BTreeMap::new(),
-    })
+    }
 }
 
-fn rejection(error: VideoRouterError) -> Box<VideoContentRejection> {
+fn rejection(error: VideoRouterError) -> VideoContentRejection {
     let headers = error.headers();
     let converted = rejected(error);
-    Box::new(VideoContentRejection {
+    VideoContentRejection {
         error: converted,
         headers,
-    })
+    }
 }
 
 pub async fn execute_with_headers<Metadata, Client>(
@@ -147,13 +147,19 @@ where
     Client: Sync,
 {
     let kind = VideoCallKind::Content;
-    let target = plan(request, kind).map_err(empty_rejection)?;
+    let target = plan(request, kind)
+        .map_err(empty_rejection)
+        .map_err(Box::new)?;
     match target {
-        Target::Direct(calls, args) => calls.content(args.fields).await.map_err(rejection),
+        Target::Direct(calls, args) => calls
+            .content(args.fields)
+            .await
+            .map_err(rejection)
+            .map_err(Box::new),
         Target::Router(calls, model, args) => match calls.avideo_content(&model, args).await {
             Ok(VideoReply::Bytes(bytes)) => Ok(bytes),
-            Ok(VideoReply::Json(_)) => Err(empty_rejection(invalid_reply(kind))),
-            Err(error) => Err(rejection(error)),
+            Ok(VideoReply::Json(_)) => Err(Box::new(empty_rejection(invalid_reply(kind)))),
+            Err(error) => Err(Box::new(rejection(error))),
         },
     }
 }

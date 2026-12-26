@@ -47,7 +47,7 @@ fn profile_precedence(#[case] model: &str, #[case] endpoint: &str) {
     assert_eq!(profile.supported(), supported);
 }
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,7 +59,10 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use secrecy::SecretString;
 use uuid::Uuid;
@@ -138,10 +141,21 @@ fn variation(base: String) -> ImageVariationCall {
 
 async fn run_variation(call: &ImageVariationCall) -> Result<VariationAnswer, ImageVariationError> {
     let client = client();
-    let tables = CatalogTables::new(Arc::new(ModelCatalog::default()));
+    let catalog = ModelCatalog::default();
+    let names = BTreeSet::new();
+    let environment = BTreeMap::new();
+    let resolution = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment: &environment,
+        registry: JSONProviderRegistry::default(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
     let service = ImageVariations {
         settings: &Settings::default(),
-        resolution: &tables.context(),
+        resolution: &resolution,
         transport: &client,
         topaz: &Topaz {
             client: &client,
