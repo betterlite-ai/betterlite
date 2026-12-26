@@ -9,6 +9,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use rstest::rstest;
 
 use super::audio::{Recorder, clip, input};
+use super::deployment;
 use crate::compatible_providers::tests::live_credentials::{config, entry};
 use crate::compatible_providers_m_z::audio::{AudioError, exception, transcribe};
 use crate::prepared::deployment::Deployment;
@@ -129,4 +130,15 @@ fn live_audio_lookup_error() {
     assert_eq!(reply.param, None);
     assert!(reply.message.contains(SCW));
     assert!(!reply.message.contains("private"));
+}
+
+#[tokio::test]
+async fn live_audio_without_runtime() {
+    let mut call = deployment(
+        "",
+        &[(OVH, "stale")],
+        r#"{"model":"whisper","api_base":"https://audio.test/v1","timeout":8}"#,
+    );
+    call.regional = None;
+    upload(Tag::OVHCloud, &call, "Bearer None").await;
 }

@@ -144,3 +144,16 @@ fn no_environment_passed() {
     assert_eq!(url, "https://passed.test/v1/chat/completions");
     assert_eq!(authorization, "Bearer passed");
 }
+
+#[rstest]
+#[case::cerebras("cerebras", "CEREBRAS_API_KEY")]
+#[case::friendliai("friendliai", "FRIENDLI_TOKEN")]
+fn no_environment_global_key(#[case] slug: &str, #[case] name: &str) {
+    let call = deployment(
+        "litellm_settings: {api_key: shared}",
+        &[(name, "stale")],
+        r#"{"model":"gpt-4o"}"#,
+    );
+    let (_, authorization) = url_and_authorization(&prepare(slug, &call).unwrap());
+    assert_eq!(authorization, "Bearer shared");
+}

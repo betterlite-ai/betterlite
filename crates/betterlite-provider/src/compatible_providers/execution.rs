@@ -166,31 +166,29 @@ fn default_identity(
 ) -> (Option<String>, Option<SecretString>) {
     // The router attempt already resolved the provider variables for this row.
     let environment = BTreeMap::new();
-    if matches!(
+    let resolved = if matches!(
         request.provider,
         ProviderId::Friendliai | ProviderId::Galadriel
-    ) && let Ok(resolved) =
+    ) {
         resolve_other(request.clone(), &GlobalCredentials::default(), &environment)
-    {
-        return (
-            resolved.api_base,
-            resolved.api_key.or_else(|| settings.api_key.clone()),
-        );
-    }
-    let defaults = ProviderDefaultsRequest {
-        provider: DefaultsProvider::Known(request.provider),
-        model: request.model,
-        api_base: request.api_base.clone(),
-        api_key: request.api_key.clone(),
+            .ok()
+            .map(|value| (value.api_base, value.api_key))
+    } else {
+        resolve_provider_defaults(
+            ProviderDefaultsRequest {
+                provider: DefaultsProvider::Known(request.provider),
+                model: request.model,
+                api_base: request.api_base.clone(),
+                api_key: request.api_key.clone(),
+            },
+            &environment,
+            &JSONProviderRegistry::load(),
+            &ProviderPolicies::default(),
+        )
+        .ok()
+        .map(|value| (value.api_base, value.api_key))
     };
-    let resolved = resolve_provider_defaults(
-        defaults,
-        &environment,
-        &JSONProviderRegistry::load(),
-        &ProviderPolicies::default(),
-    )
-    .ok();
-    let (base, key) = resolved.map_or((None, None), |value| (value.api_base, value.api_key));
+    let (base, key) = resolved.unwrap_or_default();
     (
         base.or(request.api_base),
         key.or(request.api_key).or_else(|| settings.api_key.clone()),
