@@ -96,7 +96,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let audio = vertex::bind(server, deployment, &self.vertex_mint);
+            let snapshot = server.executor.model_cost.load();
+            let audio = vertex::bind(server, &snapshot.catalog, deployment, &self.vertex_mint);
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
@@ -106,7 +107,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let reply = result.map_err(|error| AudioFailure::Other(audio.failure(&error)))?;
             return transcription::served(reply, deployment);
         }
-        if let Some(tag) = audio::select(&deployment.litellm_model, &executor.bundled_catalog) {
+        let snapshot = executor.model_cost.load();
+        if let Some(tag) = audio::select(&deployment.litellm_model, &snapshot.catalog) {
             let mut target = Deployment::from_chat(deployment);
             target.regional =
                 state.and_then(|server| server.regional_runtime.runtime.as_ref().ok().cloned());

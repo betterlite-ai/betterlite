@@ -11,15 +11,15 @@ use betterlite_server_management::organization_patch_v2::state::{
 use betterlite_server_management::organization_patch_v2::store::PostgresPatchWrites;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::organization_create::access::{DatabaseUserLookup, OrgAccessError, verify_org_access};
 use crate::organization_create::caller::OrgCaller;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     http::mount(Arc::new(OrganizationPatchState {
-        database: cli_writer_store(state),
+        database: routed_stores(state),
         access: Arc::new(CreateAccess),
         writes: Arc::new(PostgresPatchWrites),
         budget_reset: state.config.sections.budget_reset.clone(),

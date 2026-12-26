@@ -1,37 +1,30 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod handler;
 mod query;
 
 mod tests;
 
-// The /team/info state: the shared CLI-writer database, its replica flags, and B801's setting view.
+// The /team/info state: the routed database and B801's setting view.
 pub(crate) struct TeamInfoState {
     pub server: Arc<ServerState>,
-    pub store: Option<Arc<PostgresStore>>,
-    pub availability: Availability,
+    pub stores: Option<RoutedStores>,
     pub general_settings: GeneralSettingsMap,
 }
 
 impl TeamInfoState {
     pub(crate) fn new(server: &Arc<ServerState>) -> Self {
-        let store = server
-            .managed_batch_store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| cli_writer_store(server))
-            .clone();
+        let stores = routed_stores(server);
         let mut entries = BTreeMap::new();
         if let Some(value) = server
             .config
@@ -44,8 +37,7 @@ impl TeamInfoState {
         }
         Self {
             server: Arc::clone(server),
-            store,
-            availability: Availability::default(),
+            stores,
             general_settings: GeneralSettingsMap { entries },
         }
     }
