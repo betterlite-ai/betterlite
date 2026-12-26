@@ -1,4 +1,3 @@
-kind: http_scenario
 name: upload-team-expiry-malformed-500
 config: |-
   model_list: []
@@ -46,9 +45,15 @@ database:
       - {token: sk-upload-bad, team_id: team-bad, user_id: owner, role: internal_user}
       - {token: sk-upload-override, team_id: team-override, user_id: owner, role: internal_user}
       - {token: sk-upload-null-expiry, team_id: team-null-expiry, user_id: owner, role: internal_user}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
 steps:
-  - name: anchor
-    request:
+  - request:
       method: POST
       path: /v1/files
       headers: {authorization: Bearer sk-upload-anchor}
@@ -64,8 +69,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  - name: seconds
-    request:
+  - request:
       method: POST
       path: /v1/files
       headers: {authorization: Bearer sk-upload-seconds}
@@ -81,8 +85,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  - name: bad
-    request:
+  - request:
       method: POST
       path: /v1/files
       headers: {authorization: Bearer sk-upload-bad}
@@ -98,8 +101,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-  - name: override
-    request:
+  - request:
       method: POST
       path: /v1/files
       headers: {authorization: Bearer sk-upload-override}
@@ -110,17 +112,12 @@ steps:
           - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
           - {name: "expires_after[anchor]", text: "created_at"}
           - {name: "expires_after[seconds]", text: "60"}
-    upstream:
-      - status: 200
-        headers: {content-type: application/json}
-        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
     compare:
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
       ignore: []
-  - name: null-expiry
-    request:
+  - request:
       method: POST
       path: /v1/files
       headers: {authorization: Bearer sk-upload-null-expiry}
@@ -131,10 +128,6 @@ steps:
           - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
           - {name: "expires_after[anchor]", text: "created_at"}
           - {name: "expires_after[seconds]", text: "60"}
-    upstream:
-      - status: 200
-        headers: {content-type: application/json}
-        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
     compare:
       headers: [content-type]
       headers_present: [x-litellm-version]
