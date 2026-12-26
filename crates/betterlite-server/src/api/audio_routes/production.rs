@@ -20,21 +20,15 @@ use super::calls::{
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::routing::simple_shuffle::pick_deployment;
 use async_trait::async_trait;
-use betterlite_config::sections::transcription_call::Settings;
-use betterlite_context::media_optional_params::transcription::{
-    TranscriptionRequest as ParamRequest, transcription_optional_params,
-};
-use betterlite_context::non_default_params::mapper::DropPolicy;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
-use betterlite_openai::groq_stt::GroqSttMapper;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};
+use betterlite_openai::transcription::call::TranscriptionCall;
 use betterlite_openai::transcription::error::TranscriptionError;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
@@ -50,6 +44,7 @@ const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
+    "groq",
     "hosted_vllm",
     "nvidia_riva",
     "soniox",
@@ -148,72 +143,26 @@ impl<Context> ProductionCalls<Context> {
                 .map_err(AudioFailure::Other)?;
             return transcription::served(answer, deployment);
         }
-        if let Some(model) = deployment.litellm_model.strip_prefix("groq/") {
-            let server = state.ok_or_else(|| unsupported(deployment))?;
-            let settings = &server.config.sections.transcription_call;
-            return openai_transcription(executor, deployment, model, call, Some(settings)).await;
-        }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return openai_transcription(executor, deployment, model, call, None).await;
+            return openai_transcription(executor, deployment, model, call).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await
     }
-}
-fn groq_options(
-    request: &mut TranscriptionRequest<'_>,
-    deployment: &ChatDeployment,
-) -> Result<(), AudioFailure> {
-    let params = serde_json::to_value(&request.optional_params)
-        .and_then(serde_json::from_value)
-        .map_err(|error| {
-            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-        })?;
-    let mapped = transcription_optional_params(&ParamRequest {
-        model: request.model,
-        custom_llm_provider: "groq",
-        params: &params,
-        drop_policy: DropPolicy {
-            drop_params: deployment.drop_policy.drop_params,
-            litellm_drop_params: deployment.global_drop_params,
-        },
-        mapper: Some(&GroqSttMapper {
-            global_drop_params: deployment.global_drop_params,
-        }),
-    })
-    .map_err(|error| {
-        let status = Some(error.status_code());
-        let mut failure = generic_failure(error.to_string(), None, None, status, None);
-        // UnsupportedParamsError inherits a null param, distinct from a missing attribute.
-        failure.param = None;
-        AudioFailure::Other(failure)
-    })?;
-    // Groq filters SDK fields without renaming them. Whisper's default would reinsert a dropped format.
-    request
-        .optional_params
-        .retain(|name, _| mapped.contains_key(name));
-    request.family = None;
-    Ok(())
 }
 async fn openai_transcription(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
     model: &str,
     call: TranscriptionCallInput<'_>,
-    groq: Option<&Settings>,
 ) -> Result<ServedTranscription, AudioFailure> {
-    let mut request = transcription_request(model, &call);
-    let mut connection = transcription_connection(deployment);
-    if let Some(settings) = groq {
-        groq_options(&mut request, deployment)?;
-        connection.api_key = connection.api_key.or_else(|| settings.api_key.clone());
-    }
+    let request = transcription_request(model, &call);
     let reply = run_transcription(
         executor,
         &TranscriptionCall {
             input: call.upload.filename.clone(),
             file: call.upload,
-            connection,
+            connection: transcription_connection(deployment),
             boundary: Uuid::new_v4(),
         },
         &request,
