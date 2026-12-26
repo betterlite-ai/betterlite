@@ -9,6 +9,7 @@ use betterlite_core::cost::recording::success::{record_success, success_response
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use betterlite_vertex::gemini_response::cost_conversion::ChatUsageConversion;
 use rust_decimal::Decimal;
@@ -27,10 +28,19 @@ pub(crate) struct RealtimeSuccessCost {
     pub(crate) ptu_cost_attribution: bool,
 }
 
-// The region ports borrow the engine's catalog and the session's Mantle settings for one call.
+// The region ports borrow the loaded cost map's catalog and the session's Mantle settings for one call.
 struct RegionPorts<'call> {
     vertex: CatalogRegions<'call>,
     mantle: MantleRegions<'call>,
+}
+
+impl<'call> RegionPorts<'call> {
+    const fn over(catalog: &'call ModelCatalog, globals: &'call MantleGlobals) -> Self {
+        Self {
+            vertex: CatalogRegions { catalog },
+            mantle: MantleRegions { globals },
+        }
+    }
 }
 
 #[async_trait]
@@ -40,12 +50,14 @@ impl SuccessCost for RealtimeSuccessCost {
         state: &mut LoggingState,
         result: &SuccessResult,
     ) -> Option<Decimal> {
-        let ports = self.ports();
+        let loaded = self.engine.settings.lookup.model_cost.load();
+        let ports = RegionPorts::over(&loaded.catalog, &self.mantle);
         record_success(&self.recorder(&ports), state, result).await
     }
 
     fn hidden_cost(&self, state: &mut LoggingState, result: &SuccessResult, cost: Decimal) {
-        let ports = self.ports();
+        let loaded = self.engine.settings.lookup.model_cost.load();
+        let ports = RegionPorts::over(&loaded.catalog, &self.mantle);
         let call_type = state.call_type.clone();
         let response = success_response(&call_type, result);
         record_hidden(&self.recorder(&ports), state, response, cost);
@@ -66,17 +78,6 @@ impl RealtimeSuccessCost {
             mantle: sections.cost.mantle.clone(),
             ptu_cost_attribution: sections.cost.ptu_cost_attribution,
         })
-    }
-
-    fn ports(&self) -> RegionPorts<'_> {
-        RegionPorts {
-            vertex: CatalogRegions {
-                catalog: self.engine.settings.lookup.resolution().catalog,
-            },
-            mantle: MantleRegions {
-                globals: &self.mantle,
-            },
-        }
     }
 
     // The engine's lookup prices and names the provider, and the engine itself is the calculator.

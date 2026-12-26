@@ -1,11 +1,9 @@
-use std::sync::Arc;
-
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     CharacterPriceRequest, TokenPriceRequest, VertexRoute,
 };
 use betterlite_core::routes::CallType;
-use betterlite_models::catalog::{BundledCatalog, CatalogEntry, ModelCatalog};
+use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
@@ -28,7 +26,7 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
-// The installed Google policy: B1319's formulas price Vertex and Gemini calls from B068's calculator over the bundled map.
+// The installed Google policy: B1319's formulas price Vertex and Gemini calls from B068's calculator over the catalog the call loaded.
 pub(super) fn token_cost(
     request: &TokenPriceRequest<'_>,
 ) -> Result<GenericCostResult, PolicyError> {
@@ -55,10 +53,12 @@ fn require_vertex(provider: &str) -> Result<(), PolicyError> {
     Err(PolicyError::UnavailableAdapter(provider.to_owned()))
 }
 
-pub(super) fn vertex_route(model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    if record_entry(&catalog, model, Some("vertex_ai")).is_none() {
+pub(super) fn vertex_route(
+    model: &str,
+    call_type: CallType,
+    catalog: &ModelCatalog,
+) -> Result<VertexRoute, PolicyError> {
+    if record_entry(catalog, model, Some("vertex_ai")).is_none() {
         return Err(PolicyError::UnavailableAdapter("vertex_ai".to_owned()));
     }
     Ok(
@@ -83,13 +83,20 @@ struct GooglePriceInput<'request> {
     prompt_extras: &'request PromptExtras,
     usage: GoogleUsage,
     characters: Option<(Option<i64>, Option<i64>)>,
+    catalog: &'request ModelCatalog,
 }
 
 fn vertex_cost(price: &VertexPrice<'_, '_>) -> Result<GenericCostResult, PolicyError> {
     let input = prepare_input(price);
-    let delegate = bundled_delegate(input.prompt_extras);
-    let Some(entry) = record_entry(&delegate.lookup.catalog, input.model, Some(input.provider))
-    else {
+    let delegate = GoogleDelegate {
+        lookup: GoogleLookup {
+            catalog: input.catalog,
+        },
+        prompt_extras: input.prompt_extras,
+        database: TimeZoneDatabase::none(),
+        moment: Utc::now(),
+    };
+    let Some(entry) = record_entry(input.catalog, input.model, Some(input.provider)) else {
         return Err(PolicyError::UnavailableAdapter(input.provider.to_owned()));
     };
     let formula = match input.characters {
@@ -132,6 +139,7 @@ fn prepare_input<'request>(price: &VertexPrice<'_, 'request>) -> GooglePriceInpu
             prompt_extras: request.prompt_extras,
             usage: google_usage(request.usage),
             characters: None,
+            catalog: request.catalog,
         },
         VertexPrice::Character(request) => GooglePriceInput {
             model: request.model,
@@ -141,35 +149,30 @@ fn prepare_input<'request>(price: &VertexPrice<'_, 'request>) -> GooglePriceInpu
             prompt_extras: request.prompt_extras,
             usage: google_usage(request.usage),
             characters: Some((request.prompt_characters, request.completion_characters)),
+            catalog: request.catalog,
         },
     }
 }
 
 fn studio_token_cost(request: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
-    let delegate = bundled_delegate(request.prompt_extras);
+    let delegate = GoogleDelegate {
+        lookup: GoogleLookup {
+            catalog: request.catalog,
+        },
+        prompt_extras: request.prompt_extras,
+        database: TimeZoneDatabase::none(),
+        moment: Utc::now(),
+    };
     let usage = google_usage(request.usage);
     studio::cost_per_token(&delegate, request.model, &usage, request.service_tier)
         .map_err(|error| pricing_failure(request.provider, &error))
 }
 
 struct GoogleDelegate<'request> {
-    lookup: GoogleLookup,
+    lookup: GoogleLookup<'request>,
     prompt_extras: &'request PromptExtras,
     database: TimeZoneDatabase,
     moment: DateTime<Utc>,
-}
-
-// The pricing seam hands the policy no lookup, so the delegate reads the bundled model cost map the server embeds.
-fn bundled_delegate(prompt_extras: &PromptExtras) -> GoogleDelegate<'_> {
-    let mut bundled = BundledCatalog::default();
-    GoogleDelegate {
-        lookup: GoogleLookup {
-            catalog: bundled.get(),
-        },
-        prompt_extras,
-        database: TimeZoneDatabase::none(),
-        moment: Utc::now(),
-    }
 }
 
 impl GenericTokenPricing for GoogleDelegate<'_> {
@@ -206,8 +209,8 @@ impl GenericTokenPricing for GoogleDelegate<'_> {
     }
 }
 
-struct GoogleLookup {
-    catalog: Arc<ModelCatalog>,
+struct GoogleLookup<'request> {
+    catalog: &'request ModelCatalog,
 }
 
 // get_model_info resolves the vertex aliases, the -NNN strip and the provider-filtered candidates before the cost map
@@ -229,13 +232,13 @@ fn price_record(entry: &CatalogEntry) -> Option<PriceRecord> {
     Some(record)
 }
 
-impl PriceLookup for GoogleLookup {
+impl PriceLookup for GoogleLookup<'_> {
     fn effective_model_info(
         &self,
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        price_record(record_entry(&self.catalog, model, custom_llm_provider)?)
+        price_record(record_entry(self.catalog, model, custom_llm_provider)?)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {

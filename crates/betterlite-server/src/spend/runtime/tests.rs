@@ -54,6 +54,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
@@ -923,10 +924,10 @@ async fn runtime_pricing_builds_from_the_cost_recipe() {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
     let http = ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client");
     let environment = BTreeMap::new();
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let inputs = CostInputs {
         environment: &environment,
-        bundled_catalog: &catalog,
+        model_cost: &model_cost,
         http: &http,
     };
     let service = build_cost_service(&config, inputs, TimeZoneDatabase::none())

@@ -55,7 +55,7 @@ pub fn build(inputs: &BuildInputs<'_>) -> Result<SdkCallbackEntry, RegistryError
     let sections = &inputs.config.sections;
     let logger = from_config_yaml(
         &sections.code_interpreter_interception,
-        Arc::clone(&shared.bundled_catalog),
+        Arc::clone(&shared.model_cost.load().catalog),
     );
     let callback = Arc::new(CodeInterpreterCallback {
         logger: Mutex::new(logger),

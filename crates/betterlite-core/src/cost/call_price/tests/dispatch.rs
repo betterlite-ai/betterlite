@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
 use betterlite_models::token_cost::GenericCostResult;
@@ -332,6 +333,7 @@ fn unavailable(error: PolicyError) -> String {
 fn default_token_and_character_policies_report_their_provider() {
     let usage = CostUsage::from(&Usage::default());
     let extras = PromptExtras::default();
+    let catalog = ModelCatalog::default();
     let token = TokenPriceRequest {
         provider: "p-token",
         model: "m",
@@ -339,6 +341,7 @@ fn default_token_and_character_policies_report_their_provider() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     let character = CharacterPriceRequest {
         provider: "p-character",
@@ -349,6 +352,7 @@ fn default_token_and_character_policies_report_their_provider() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     assert_eq!(
         unavailable(Silent.token_cost(&token).unwrap_err()),
@@ -361,7 +365,7 @@ fn default_token_and_character_policies_report_their_provider() {
 }
 
 #[test]
-fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider() {
+fn default_search_rerank_vector_and_lyria_policies_report_their_provider() {
     let search = SearchPriceRequest {
         provider: "p-search",
         model: "m",
@@ -397,8 +401,17 @@ fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider()
         unavailable(Silent.lyria_cost("p-lyria", "m").unwrap_err()),
         "p-lyria"
     );
+}
+
+#[test]
+fn default_vertex_route_policy_reports_vertex_ai() {
+    let catalog = ModelCatalog::default();
     assert_eq!(
-        unavailable(Silent.vertex_route("m", CallType::Completion).unwrap_err()),
+        unavailable(
+            Silent
+                .vertex_route("m", CallType::Completion, &catalog)
+                .unwrap_err()
+        ),
         "vertex_ai"
     );
 }

@@ -127,7 +127,7 @@ impl StreamOptionsCheck for StreamOptions {
         if subscription {
             return true;
         }
-        let resolution = router.lookup.resolution();
+        let resolution = router.lookup.resolution(&router.lookup_snapshot);
         let parameters = ChatParams {
             resolution: &resolution,
             cost_map: &router.cost_map_snapshot(),

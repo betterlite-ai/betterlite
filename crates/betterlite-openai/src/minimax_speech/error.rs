@@ -1,5 +1,8 @@
 use thiserror::Error;
 
+// the ValueError text validate_environment raises when no key reaches it
+pub const MISSING_API_KEY_MESSAGE: &str = "MiniMax API key is required. Set MINIMAX_API_KEY environment variable or pass api_key parameter.";
+
 #[derive(Debug, Error)]
 pub enum MinimaxSpeechError {
     #[error("MiniMax API key is required. Set MINIMAX_API_KEY or pass api_key")]

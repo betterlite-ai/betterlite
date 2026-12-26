@@ -134,12 +134,15 @@ scope:
     - crates/betterlite-core/src/api/polly/speech/region.rs
     - crates/betterlite-core/src/api/polly/speech/request.rs
     - crates/betterlite-core/src/api/deepgram/transcription/request.rs
+    - crates/betterlite-config/src/providers.rs
     - crates/betterlite-config/src/providers/elevenlabs.rs
     - crates/betterlite-config/src/providers/soniox.rs
     - crates/betterlite-server/src/api/audio_routes/production.rs
     - crates/betterlite-server/src/api/audio_routes/production/**
     - crates/betterlite-server/src/api/audio_routes/tests.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/live_calls.rs
     - crates/betterlite-server/src/api/audio_routes/tests/provider_reads.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/watsonx_reads.rs
     - tools/oracle/cases/secret-managers/speech-providers/**
   lint_tables: false
 references:

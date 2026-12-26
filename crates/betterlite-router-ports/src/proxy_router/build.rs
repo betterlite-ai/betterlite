@@ -9,12 +9,12 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
@@ -140,7 +140,8 @@ fn model_cost_lookup(
 // litellm's inferred_provider behind the wildcard lookup's closure.
 pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
     Box::new(move |model: &str| {
-        let resolution = lookup.resolution();
+        let loaded = lookup.model_cost.load();
+        let resolution = lookup.resolution(&loaded);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
@@ -152,25 +153,25 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
     }
 }
 
-// The bundled asset tables every build seeds from: the raw catalog, its cost map, lookup and seeded registry.
+// The bundled asset tables every build seeds from: the raw catalog, its lookup and that lookup's one snapshot, and the seeded registry.
 pub(super) struct BundledTables {
     pub(super) bytes: Vec<u8>,
-    pub(super) cost_map: ModelCostMap,
     pub(super) lookup: Arc<ModelCostLookup>,
+    pub(super) lookup_snapshot: Arc<CatalogSnapshot>,
     pub(super) registry: ModelRegistry,
 }
 
 impl BundledTables {
     pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
         let bytes = (BundledCatalog::default().asset)()?;
-        let cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
         let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
+        let lookup_snapshot = lookup.model_cost.load();
         let registry = seeded_registry(&bytes)?;
         Ok(Self {
             bytes,
-            cost_map,
             lookup,
+            lookup_snapshot,
             registry,
         })
     }

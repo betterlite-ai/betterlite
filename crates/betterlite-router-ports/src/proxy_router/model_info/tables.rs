@@ -61,7 +61,7 @@ pub async fn live_registration_info(
     model_cost: &JsonObject,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
-    let resolution = router.lookup.resolution();
+    let resolution = router.lookup.resolution(&router.lookup_snapshot);
     let snapshot = router.live_snapshot();
     let cost_map = router.cost_map_snapshot();
     let lookup = RouterModelInfo {

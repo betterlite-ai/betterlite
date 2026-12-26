@@ -14,9 +14,10 @@ use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::provider_fields::provider_body;
 
+use super::cached::cached_call;
 use super::error::{internal_failure, pre_call_failure, render, request_failure};
 use super::options::parse_input;
-use super::{CompletionState, execute, read_through};
+use super::{CompletionState, read_through};
 
 pub(super) struct StepRequest<'req> {
     pub(super) parts: &'req Parts,
@@ -97,5 +98,5 @@ async fn routed_completion(
         include_call_id: include,
         stepped: Some(hooked),
     };
-    Box::pin(execute(state, parsed, &deployment, call)).await
+    Box::pin(cached_call(state, parsed, &deployment, call)).await
 }

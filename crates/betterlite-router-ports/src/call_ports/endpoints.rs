@@ -36,7 +36,7 @@ impl EndpointModels for EndpointModelsAdapter {
         if endpoint.is_empty() {
             return endpoint.to_owned();
         }
-        let resolution = router.lookup.resolution();
+        let resolution = router.lookup.resolution(&router.lookup_snapshot);
         let replacement = strip_provider(
             model_name,
             text_of(request, "custom_llm_provider"),

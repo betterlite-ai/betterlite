@@ -212,8 +212,8 @@ async fn the_generator_pings_at_the_configured_interval(
 async fn stream_cost_is_injected_only_with_the_flag(#[case] yaml: &str, #[case] injects: bool) {
     let state = state_for(&config(yaml));
     let client = Arc::new(state.shared.client.clone());
-    let counter =
-        Arc::new(runtime_counter(&state.config, &client, &state.shared.bundled_catalog).unwrap());
+    let snapshot = state.shared.model_cost.load();
+    let counter = Arc::new(runtime_counter(&state.config, &client, &snapshot.catalog).unwrap());
     let injection = cost_injection(&state, Some(&counter), false);
     assert_eq!(injection.is_some(), injects);
 }

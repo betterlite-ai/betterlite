@@ -1,0 +1,48 @@
+kind: http_scenario
+name: response-cache-calls-text-completion-stream-miss-then-hit
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: text-cache-stream
+      litellm_params: {model: openai/gpt-3.5-turbo-instruct, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: streamed-call-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: text-cache-stream, prompt: Once upon a time, stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"id":"cmpl-oracle-stream","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"Cached","index":0,"logprobs":null,"finish_reason":null}]}'
+          - '{"id":"cmpl-oracle-stream","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"Stream","index":0,"logprobs":null,"finish_reason":null}]}'
+          - '{"id":"cmpl-oracle-stream","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"","index":0,"logprobs":null,"finish_reason":"stop"}]}'
+          - '[DONE]'
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: LiteLLM timestamps every stream chunk.}
+        - {pointer: /1/created, why: LiteLLM timestamps every stream chunk.}
+        - {pointer: /2/created, why: LiteLLM timestamps every stream chunk.}
+  - name: streamed-repeat-replays-the-cached-answer
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: text-cache-stream, prompt: Once upon a time, stream: true}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/id, why: the replayed chunk carries the id of the answer assembled on the first step.}
+        - {pointer: /0/created, why: a replayed chunk is timestamped when it is replayed.}

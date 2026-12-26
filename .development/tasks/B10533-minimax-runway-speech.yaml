@@ -58,6 +58,14 @@ scope:
     - crates/betterlite-core/src/api/speech_providers/tests/**
     - crates/betterlite-server/src/api/audio_routes/production/speech.rs
     - tools/oracle/cases/audio/speech-providers/**
+    - crates/betterlite-core/src/api/speech_providers/live_reads.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/elevenlabs.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/transport.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/transport/tests.rs
+    - crates/betterlite-openai/src/minimax_speech/error.rs
+    - crates/betterlite-openai/src/minimax_speech/params.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/speech.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/http.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8590-L8650

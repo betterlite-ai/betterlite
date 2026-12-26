@@ -1,0 +1,28 @@
+# A minimax deployment's speech call posts MiniMax's t2a_v2 body with Bearer the deployment key, and answers the hex audio decoded to bytes.
+kind: http_scenario
+name: audio-speech-providers-minimax-speech
+config: |-
+  model_list:
+    - model_name: minimax-voice
+      litellm_params:
+        model: minimax/speech-02-hd
+        api_base: "{{upstream}}"
+        api_key: oracle-minimax-key
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: speech-with-key-and-base
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: minimax-voice, input: hello, voice: alloy, response_format: mp3, speed: 1.5}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: {audio: "617564696f"}, status: 0, extra_info: {audio_format: mp3}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []

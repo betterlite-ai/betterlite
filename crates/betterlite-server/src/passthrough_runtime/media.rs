@@ -179,7 +179,8 @@ impl DeepgramListenLogger for B068Costs {
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)
             .map_err(|error| ProviderLogError::handler(ProviderBranch::DeepgramListen, error))?;
-        let resolution = self.service.lookup.resolution();
+        let loaded = self.service.lookup.model_cost.load();
+        let resolution = self.service.lookup.resolution(&loaded);
         let image = SyncImage {
             build: |lookup, database, at| ProviderImagePricing {
                 lookup,

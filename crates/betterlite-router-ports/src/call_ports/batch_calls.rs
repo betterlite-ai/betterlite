@@ -48,7 +48,7 @@ impl LlmProviderLookup for LlmProviderAdapter {
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &router.lookup.resolution()).map_err(|error| {
+        resolve(&request, &router.lookup.resolution(&router.lookup_snapshot)).map_err(|error| {
             let failure = error.get_llm_provider_failure(model);
             let details = ResponseDetails::for_provider(failure.message, Some(failure.model), "");
             RouterError::from(ErrorClass::BadRequest(Box::new(details)))

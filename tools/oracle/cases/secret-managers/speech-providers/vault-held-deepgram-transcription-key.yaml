@@ -1,0 +1,52 @@
+# DEEPGRAM_API_KEY lives only in Vault, so the transcription's validate_environment reads it through the manager at the call and Deepgram sees it as the Token authorization.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-deepgram-transcription-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - DEEPGRAM_API_KEY
+    model_list:
+      - model_name: transcript
+        litellm_params:
+          model: deepgram/nova-2
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-deepgram-key
+  - status: 200
+    headers: {content-type: application/json}
+    body: {metadata: {duration: 1}, results: {channels: [{alternatives: [{transcript: hello, confidence: 0.9}]}]}}
+request:
+  method: POST
+  path: /v1/audio/transcriptions
+  headers:
+    authorization: Bearer oracle-master
+  body_kind: multipart
+  body:
+    parts:
+      - {name: model, text: transcript}
+      - {name: response_format, text: json}
+      - {name: file, filename: audio.wav, content_type: audio/wav, text: wave}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

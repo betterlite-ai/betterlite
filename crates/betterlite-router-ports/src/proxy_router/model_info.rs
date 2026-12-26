@@ -128,7 +128,7 @@ impl<'router> InstalledRouter<'router> {
             .unwrap_or_else(PoisonError::into_inner);
         Self {
             snapshot: router.catalog_snapshot(),
-            resolution: router.lookup.resolution(),
+            resolution: router.lookup.resolution(&router.lookup_snapshot),
             discovery: &router.discovery,
             source: RouterModelMetadata { router },
             registry,
@@ -191,7 +191,7 @@ async fn router_model_info(
     custom_llm_provider: Option<&str>,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
-    let resolution = router.lookup.resolution();
+    let resolution = router.lookup.resolution(&router.lookup_snapshot);
     let request = MetadataRequest {
         model,
         custom_llm_provider,

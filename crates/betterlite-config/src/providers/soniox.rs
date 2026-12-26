@@ -5,8 +5,8 @@ use crate::loader::EnvironmentLookup;
 use crate::types::GeneralSettings;
 
 const DEFAULT_API_BASE: &str = "https://api.soniox.com";
-const API_KEY_VAR: &str = "SONIOX_API_KEY";
-const API_BASE_VAR: &str = "SONIOX_API_BASE";
+pub const API_KEY_VAR: &str = "SONIOX_API_KEY";
+pub const API_BASE_VAR: &str = "SONIOX_API_BASE";
 
 // clippy's multiple_inherent_impl gives each provider's resolver a config type of its own; nimble holds ModelDeployment
 impl GeneralSettings {

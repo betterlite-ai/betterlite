@@ -120,7 +120,8 @@ impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &self.resolution())
+        let loaded = self.model_cost.load();
+        resolve(&request, &self.resolution(&loaded))
     }
 }
 
@@ -128,7 +129,8 @@ impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
     type Failure = NoProvider;
 
     fn inferred_provider(&self, model: &str) -> Result<ProviderIdentity, NoProvider> {
-        inferred_provider(model, &self.resolution()).ok_or(NoProvider)
+        let loaded = self.model_cost.load();
+        inferred_provider(model, &self.resolution(&loaded)).ok_or(NoProvider)
     }
 }
 fn request_target(

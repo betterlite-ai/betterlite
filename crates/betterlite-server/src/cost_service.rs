@@ -29,6 +29,7 @@ use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_models::tool_fees::prices::ToolPrices;
 use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{
@@ -129,7 +130,7 @@ where
         database: TimeZoneDatabase,
     ) -> Result<Self, CostServiceError> {
         let mut models = ProviderModelSets::default();
-        models.add_known_models(lookup.resolution().catalog);
+        models.add_known_models(&lookup.model_cost.load().catalog);
         Ok(Self {
             hf: None,
             tiers: TogetherLimits::default(),
@@ -201,6 +202,7 @@ where
         model_key: Option<&'call str>,
         moment: DateTime<Utc>,
         reads: Arc<ToolReads>,
+        loaded: &'call CatalogSnapshot,
     ) -> Bound<'call, Formulas> {
         Bound {
             image: SyncImage {
@@ -217,7 +219,7 @@ where
                 formulas: self.policies.formulas,
                 model_key,
             },
-            resolution: self.lookup.resolution(),
+            resolution: self.lookup.resolution(loaded),
             full: response::FullPrices(&self.lookup, None),
             tool_source: RecordedSource {
                 source: &self.lookup,
@@ -248,7 +250,8 @@ where
             Arc::clone(&reads),
         );
         let pricing = Box::pin(async move {
-            let bound = self.bound_at(call.args.billing.model, moment?, reads);
+            let loaded = self.lookup.model_cost.load();
+            let bound = self.bound_at(call.args.billing.model, moment?, reads, &loaded);
             let calculator = self.calculator(&bound, call);
             completion_stage(&calculator, call.args, clock, target).await
         });

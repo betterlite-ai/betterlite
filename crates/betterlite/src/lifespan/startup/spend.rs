@@ -81,7 +81,7 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     let chat = inputs.selecting.chat;
     let cost_inputs = CostInputs {
         environment,
-        bundled_catalog: &chat.bundled_catalog,
+        model_cost: &chat.model_cost,
         http: &chat.client,
     };
     let pricing = build_cost_service(config, cost_inputs, runner.inputs.startup.timezones())

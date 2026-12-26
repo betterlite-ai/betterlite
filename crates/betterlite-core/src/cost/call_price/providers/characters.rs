@@ -17,6 +17,7 @@ pub(super) fn vertex_characters(
         prompt_extras: &call.view.extras,
         service_tier: call.input.service_tier,
         vertex_location: call.input.vertex_location,
+        catalog: call.env.resolution.catalog,
     };
     Ok(call.env.policy.character_cost(&request)?)
 }

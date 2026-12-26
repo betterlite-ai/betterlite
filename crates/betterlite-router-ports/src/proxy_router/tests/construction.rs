@@ -430,7 +430,7 @@ fn json_endpoint_deployment_stays_in_the_catalog() {
             api_base: Some(CORTECS),
             api_key: None,
         },
-        &router.lookup.resolution(),
+        &router.lookup.resolution(&router.lookup_snapshot),
     )
     .expect("the cortecs base names its provider");
     assert_eq!(
@@ -455,7 +455,7 @@ fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>
             api_base: None,
             api_key: None,
         },
-        &router.lookup.resolution(),
+        &router.lookup.resolution(&router.lookup_snapshot),
     )
     .expect("hosted_vllm resolves");
     let api_key = resolved

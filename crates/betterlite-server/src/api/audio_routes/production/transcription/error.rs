@@ -6,6 +6,7 @@ use betterlite_core::api::transcription_call::error::{
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_pyhost::host::HostError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
@@ -52,6 +53,14 @@ pub(super) fn soniox_failure(error: &PipelineError) -> DispatchFailure {
 }
 
 pub(super) fn host_failure(error: &HostError) -> DispatchFailure {
+    DispatchFailure::Provider {
+        status: None,
+        message: error.to_string(),
+    }
+}
+
+// the lookup error names the variable and never its value
+pub(super) fn lookup_failure(error: &SecretLookupError) -> DispatchFailure {
     DispatchFailure::Provider {
         status: None,
         message: error.to_string(),

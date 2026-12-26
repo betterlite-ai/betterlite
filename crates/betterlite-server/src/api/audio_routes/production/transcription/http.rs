@@ -1,4 +1,10 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_core::api::speech_providers::live_reads::{
+    AudioProvider, CallValues, provider_answers,
+};
+use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -7,6 +13,7 @@ use betterlite_core::api::transcription_call::target::{
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
+use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
@@ -24,7 +31,7 @@ use secrecy::ExposeSecret;
 
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
-use super::error::{DispatchFailure, dispatch_encode};
+use super::error::{DispatchFailure, dispatch_encode, lookup_failure};
 
 pub(super) async fn openai(
     server: &ServerTranscription<'_>,
@@ -33,8 +40,9 @@ pub(super) async fn openai(
     if !server.model.starts_with("hosted_vllm/") {
         return Err(DispatchFailure::Unsupported);
     }
+    // get_llm_provider filled the call's key and base, so the handler reads no HOSTED_VLLM name of its own
     let config = HostedVllmTranscription {
-        api_key: server.providers.hosted_vllm_api_key.clone(),
+        api_key: resolved_api_key(None, &BTreeMap::<String, String>::new()),
     };
     post(server, &config, &operation.input, "hosted_vllm").await
 }
@@ -43,20 +51,47 @@ pub(super) async fn native(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
-    match operation.config {
-        Some(AudioTranscriptionConfigTag::ElevenLabs) => {
+    let Some(provider) = native_provider(operation.config) else {
+        return Err(DispatchFailure::Unsupported);
+    };
+    let input = &operation.input;
+    let call = CallValues {
+        api_key: input.api_key,
+        api_base: input.api_base,
+        settings_keys: [None, None],
+        explicit_region: false,
+    };
+    let answers = provider_answers(provider, &call, &server.state.shared.live_secrets)
+        .await
+        .map_err(|source| lookup_failure(&source))?;
+    let providers = SpeechProviderSettings::load(&answers);
+    match provider {
+        AudioProvider::ElevenLabsTranscription => {
             let config = ElevenLabsTranscription {
-                api_key: server.providers.elevenlabs_api_key.clone(),
-                api_base: server.providers.elevenlabs_api_base.clone(),
+                api_key: providers.elevenlabs_api_key,
+                api_base: providers.elevenlabs_api_base,
             };
-            post(server, &config, &operation.input, "elevenlabs").await
+            post(server, &config, input, "elevenlabs").await
         }
-        Some(AudioTranscriptionConfigTag::Deepgram) => {
+        AudioProvider::Deepgram => {
             let config = DeepgramTranscription {
-                settings: server.providers.deepgram.clone(),
+                settings: providers.deepgram,
             };
-            post(server, &config, &operation.input, "deepgram").await
+            post(server, &config, input, "deepgram").await
         }
+        AudioProvider::ElevenLabsSpeech | AudioProvider::Soniox | AudioProvider::AwsPolly => {
+            Err(DispatchFailure::Unsupported)
+        }
+    }
+}
+
+// the native configs this route serves, named by the provider whose key and base names their call reads
+const fn native_provider(config: Option<AudioTranscriptionConfigTag>) -> Option<AudioProvider> {
+    match config {
+        Some(AudioTranscriptionConfigTag::ElevenLabs) => {
+            Some(AudioProvider::ElevenLabsTranscription)
+        }
+        Some(AudioTranscriptionConfigTag::Deepgram) => Some(AudioProvider::Deepgram),
         Some(
             AudioTranscriptionConfigTag::AzureSpeech
             | AudioTranscriptionConfigTag::XAI
@@ -74,7 +109,7 @@ pub(super) async fn native(
             | AudioTranscriptionConfigTag::Gemini
             | AudioTranscriptionConfigTag::EdenAI,
         )
-        | None => Err(DispatchFailure::Unsupported),
+        | None => None,
     }
 }
 

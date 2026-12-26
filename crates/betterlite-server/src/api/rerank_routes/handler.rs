@@ -16,6 +16,7 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
 
+use super::cached::{cached_rerank, hooked_attempt};
 use super::failure::RerankFailure;
 use super::success::answered;
 use super::{RerankRouteState, decode::decode_rerank_route};
@@ -67,7 +68,7 @@ async fn execute(
     let prepared = state
         .preparation
         .prepare(caller, &encoded)
-        .map_err(|failure| Box::new((failure, attached.clone())))?;
+        .map_err(|failure| Box::new((RerankFailure::from_intake(failure), attached.clone())))?;
     let hook_input = prepared.clone();
     let hooked = match state
         .hooks
@@ -81,11 +82,12 @@ async fn execute(
         .map_err(|error| Box::new((RerankFailure::internal(&error), hooked.clone())))?;
     let outcome = match &state.router {
         Some(router) => router.route(args, auth_is_proxy_admin(key)).await,
-        None => state
-            .sdk
-            .arerank(args)
-            .await
-            .map_err(RerankFailure::from_exception),
+        None => {
+            let attempt = hooked_attempt(state.cache.as_ref(), &hooked, &args.model).await;
+            cached_rerank(attempt, state.sdk.as_ref(), args)
+                .await
+                .map_err(RerankFailure::from_exception)
+        }
     };
     let response = outcome.map_err(|failure| Box::new((failure, hooked.clone())))?;
     state

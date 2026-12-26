@@ -135,8 +135,9 @@ impl Regions<'_> {
                     .ok()
                     .map(|resolved| resolved.provider.slug().to_owned())
             });
+        let loaded = lookup.model_cost.load();
         let catalog = CatalogRegions {
-            catalog: lookup.resolution().catalog,
+            catalog: &loaded.catalog,
         };
         let vertex_location = resolve_vertex_location(
             provider.as_deref(),
