@@ -6,6 +6,12 @@ use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::{OptionalParams, SizePattern};
 use betterlite_core::cost::image_dispatch::policy::{ImageResponseView, ImageRoute, PricedImage};
 use betterlite_core::cost::image_dispatch::route::{ImageCall, route_image_cost};
+use betterlite_core::cost::recording::{
+    CostRequest,
+    answer_parts::{AnswerParts, answer_view},
+};
+use betterlite_core::cost::special::request::LoggingView;
+use betterlite_core::cost::usage::ResponseKind;
 use betterlite_models::decisions::Json;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::image_cost::error::ImageCostError;
@@ -31,8 +37,8 @@ impl PriceLookup for Catalog {
         self.0.get(model).cloned()
     }
 
-    fn raw_cost_map_entry(&self, _key: &str) -> Option<PriceRecord> {
-        None
+    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+        self.0.get(key).cloned()
     }
 
     fn effective_priced_model(
@@ -317,4 +323,62 @@ fn the_default_calculator_refuses_a_route_that_is_not_the_default_one() {
         policy.default_price(&route),
         Err(ImagePolicyError::UnavailableAdapter("gpt_image"))
     ));
+}
+
+#[rstest]
+#[case::pixel("fal-ai/flux/dev", r#"{"width":1920,"height":1080}"#, "0.05")]
+#[case::keyed("openai/gpt-image-2", r#"{"width":1024,"height":1024}"#, "0.211")]
+fn fal_returned_dimensions(#[case] model: &str, #[case] dimensions: &str, #[case] expected: &str) {
+    let catalog = Catalog(BTreeMap::from([
+        (
+            "fal-ai/flux/dev".to_owned(),
+            record(
+                r#"{"output_cost_per_image":0.025,"output_cost_per_pixel":2.384185791015625e-08}"#,
+            ),
+        ),
+        (
+            "fal_ai/high/1024-x-768/openai/gpt-image-2".to_owned(),
+            record(r#"{"output_cost_per_image":0.145}"#),
+        ),
+        (
+            "fal_ai/high/1024-x-1024/openai/gpt-image-2".to_owned(),
+            record(r#"{"output_cost_per_image":0.211}"#),
+        ),
+    ]));
+    let body: Json = serde_json::from_str(&format!(
+        r#"{{"data":[{{"url":"image","provider_specific_fields":{dimensions}}}]}}"#
+    ))
+    .unwrap();
+    let options = OptionalParams::from([("quality".to_owned(), Json::Text("high".to_owned()))]);
+    let view = answer_view(ResponseKind::Image, &body).unwrap();
+    let request = CostRequest {
+        model,
+        cache_hit: None,
+        custom_llm_provider: Some("fal_ai"),
+        base_model: None,
+        call_type: "image_generation",
+        optional_params: &options,
+        custom_pricing: false,
+        prompt: "",
+        standard_built_in_tools_params: &OptionalParams::new(),
+        router_model_id: None,
+        data_residency: None,
+        vertex_location: None,
+        region_name: None,
+        body: Some(&body),
+        logging: LoggingView {
+            model: Some(model),
+            params: Some(&options),
+            timing: None,
+        },
+        response: &view,
+    };
+    let parts = AnswerParts::read(&request).unwrap();
+    let charge = parts.completion_args(&request).charge;
+    let mut call = image_call("fal_ai", model, charge.response.image.response);
+    call.optional_params = Some(&options);
+    assert_eq!(
+        price(&call, &catalog).unwrap(),
+        expected.parse::<Decimal>().unwrap()
+    );
 }
