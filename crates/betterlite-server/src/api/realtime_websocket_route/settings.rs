@@ -4,17 +4,12 @@ use betterlite_config::api::realtime_connect::{
 };
 use betterlite_env::{EnvError, number};
 use betterlite_models::decisions::Json;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 use crate::state::ServerState;
 
 pub(super) fn settings(server: &ServerState) -> Result<RealtimeConnectionSettings, EnvError> {
     let nonempty = |value: Option<&str>| value.filter(|text| !text.is_empty()).map(str::to_owned);
-    let secret = |value: Option<&SecretString>| {
-        value
-            .filter(|text| !text.expose_secret().is_empty())
-            .cloned()
-    };
     let resource = &server.config.sections.resource_sdk_settings;
     let xai = &server.config.sections.xai_identity;
     let environment = &server.shared.environment;
@@ -28,9 +23,6 @@ pub(super) fn settings(server: &ServerState) -> Result<RealtimeConnectionSetting
         xai_key: xai.xai_key.clone(),
         vertex_project: resource.vertex_project.clone(),
         vertex_location: resource.vertex_location.clone(),
-        azure_api_base: nonempty(resource.azure_api_base.as_deref()),
-        azure_api_key: secret(resource.azure_api_key.as_ref()),
-        openai_api_key: secret(resource.openai_api_key.as_ref()),
         xai_api_base: xai.api_base.clone(),
         xai_api_key: xai.environment_key.clone(),
         vertexai_credentials: resource

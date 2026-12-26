@@ -9,6 +9,7 @@ use crate::budget_services::tests::support::{cache, counter, seed_spend, service
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -54,6 +55,7 @@ const PROTOCOL: &str = "sec-websocket-protocol";
 const URL: &str = "/v1/realtime?model=realtime-a";
 const CREATED: &str = r#"{"type":"session.created"}"#;
 const UPDATE: &str = r#"{"type":"session.update"}"#;
+const GA_UPDATE: &str = r#"{"type":"session.update","session":{"type":"realtime"}}"#;
 const LIMIT: Duration = Duration::from_secs(12);
 
 struct CaptureRequest<'call>(&'call mut Option<server::Request>);
@@ -71,12 +73,14 @@ impl server::Callback for CaptureRequest<'_> {
 
 fn gateway_config(base: SocketAddr) -> Config {
     let yaml = format!("general_settings: {{master_key: sk-test}}
-litellm_settings: {{gemini_live_defer_setup: true}}
+litellm_settings: {{gemini_live_defer_setup: true, ssl_verify: false}}
 model_list:
   - model_name: live
     litellm_params: {{model: gemini/gemini-2.5-flash, api_base: 'http://{base}', api_key: sk-studio}}
   - model_name: realtime-a
     litellm_params: {{model: openai/realtime-a, api_base: 'http://{base}', api_key: sk-provider}}
+  - model_name: live-key
+    litellm_params: {{model: openai/realtime-a, api_base: 'http://{base}'}}
   - model_name: gpt-realtime-whisper
     litellm_params: {{model: openai/gpt-realtime-whisper, api_base: 'http://{base}', api_key: sk-whisper}}
 ");
@@ -90,6 +94,7 @@ model_list:
 struct Gateway {
     addr: SocketAddr,
     provider: TcpListener,
+    state: Arc<ServerState>,
     tasks: JoinSet<()>,
 }
 impl Gateway {
@@ -102,7 +107,7 @@ impl Gateway {
         let config = gateway_config(base);
         let state = state_for(&config);
         let app = if step.is_none() && key.is_none() {
-            router(state, Router::new(), Router::new())
+            router(Arc::clone(&state), Router::new(), Router::new())
         } else {
             let pre_call = step.unwrap_or_else(|| pre_call_step(&state));
             let mut mounted = mount(Arc::clone(&state), pre_call);
@@ -120,6 +125,7 @@ impl Gateway {
         Self {
             addr,
             provider,
+            state,
             tasks,
         }
     }
@@ -193,7 +199,7 @@ impl Gateway {
         client.send(Message::text(UPDATE)).await.unwrap();
         assert_eq!(
             upstream.next().await.unwrap().unwrap(),
-            Message::text(UPDATE)
+            Message::text(GA_UPDATE)
         );
         let close = Message::Close(Some(CloseFrame {
             code: CloseCode::Normal,
@@ -542,7 +548,7 @@ async fn reservation_handoff(
 ) {
     let store = cache();
     let config = empty_config();
-    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     shared.budget = Arc::new(services(&store, true));
     let state = Arc::new(ServerState::new(
         &config,
@@ -583,7 +589,7 @@ async fn reservation_handoff(
 async fn cancelled_upgrade() {
     let store = cache();
     let config = empty_config();
-    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     shared.budget = Arc::new(services(&store, true));
     let state = Arc::new(ServerState::new(
         &config,
@@ -597,30 +603,39 @@ async fn cancelled_upgrade() {
     parts.extensions.insert(slot);
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     drop(Resources::take(&state, key, &parts));
-    let tracker = &state.shared.http.tracker;
-    tracker.close();
-    timeout(LIMIT, tracker.wait()).await.unwrap();
+    drain_tasks(&state).await;
     assert!(handle.0.lock().unwrap().finalized);
 }
 
 #[tokio::test]
 async fn configured_credentials() {
     let lookup = BTreeMap::from([
-        (
-            "AZURE_API_BASE".to_owned(),
-            "https://example.test".to_owned(),
-        ),
-        ("OPENAI_API_KEY".to_owned(), "sk-provider".to_owned()),
+        ("VERTEXAI_PROJECT".to_owned(), "project".to_owned()),
         ("VERTEXAI_CREDENTIALS".to_owned(), "test".to_owned()),
     ]);
     let config = ConfigLoader { lookup }.load("model_list: []").unwrap();
     let resolved = settings(&state_for(&config)).unwrap();
-    assert_eq!(
-        resolved.azure_api_base.as_deref(),
-        Some("https://example.test")
-    );
-    assert!(resolved.openai_api_key.is_some());
+    assert_eq!(resolved.vertexai_project.as_deref(), Some("project"));
     assert!(resolved.vertexai_credentials.is_some());
+}
+
+#[tokio::test]
+async fn live_provider_key_after_mount() {
+    let gateway = Gateway::start(None, None).await;
+    gateway
+        .state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("OPENAI_API_KEY".to_owned(), "sk-provider".to_owned());
+    timeout(
+        LIMIT,
+        gateway.relay("/realtime?model=live-key", &[KEY], None, "model=realtime-a"),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

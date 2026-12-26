@@ -13,7 +13,7 @@ use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_connect::dispatch::arealtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_core::api::realtime_connect::{
-    RealtimeConnectCall, RealtimeConnectError, RealtimeConnection,
+    ConnectSources, RealtimeConnectCall, RealtimeConnectError, RealtimeConnection,
 };
 use betterlite_core::api::realtime_session_logging::queue::{RealtimeLogJob, RealtimeLogQueue};
 use betterlite_core::api::realtime_session_logging::{
@@ -172,7 +172,11 @@ impl Provider {
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
         };
-        arealtime(&self.dispatch, &self.settings, state, &resolution, call).await
+        let sources = ConnectSources {
+            settings: &self.settings,
+            secrets: &server.shared.live_secrets,
+        };
+        arealtime(&self.dispatch, sources, state, &resolution, call).await
     }
 
     fn log_ports(
