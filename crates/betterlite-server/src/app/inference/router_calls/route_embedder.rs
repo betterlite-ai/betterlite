@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use betterlite_models::decisions::Json;
 use betterlite_router::semantic_router::service::{CallerContext, RouteEmbedder};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::SyncAnswer;
+use betterlite_sdk::router_completion::types::{AttemptScope, SyncAnswer};
 use betterlite_sdk::router_single_calls::{AsyncCall, BlockingCall, RouterSingleCalls};
 use betterlite_semantic::{EmbedError, Vector};
 
@@ -87,7 +87,12 @@ pub async fn route_embed(
         Embed::Query { text, request } => {
             let input = Json::List(vec![Json::Text(text)]);
             let answered = single
-                .async_call(model, AsyncCall::Embedding(input), *request)
+                .async_call(
+                    model,
+                    AsyncCall::Embedding(input),
+                    *request,
+                    &AttemptScope::default(),
+                )
                 .await;
             answered.map(async_body)
         }
