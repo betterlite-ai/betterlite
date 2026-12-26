@@ -1,0 +1,12 @@
+kind: websocket
+name: realtime-model-missing-403
+path: /realtime?intent=conversation
+headers:
+  Authorization: Bearer sk-test
+requested_subprotocols: []
+expected_http_status: 403
+negotiated_subprotocol: null
+execution_seconds: 10
+env:
+  LITELLM_MASTER_KEY: sk-test
+frames: []
