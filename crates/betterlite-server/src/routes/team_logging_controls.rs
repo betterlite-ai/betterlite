@@ -53,7 +53,7 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 use self::path::{CallbackPath, callback_path};
 use super::team_callbacks::ports::team_callback_audit;
 
-// What both handlers read once per build: the routed store, the configured cipher, the roster lookup and the team audit
+// Both handlers share the routed store, configured cipher, roster lookup and team audit.
 #[derive(Clone)]
 struct TeamLoggingState {
     store: Option<Arc<dyn TeamLoggingStore>>,

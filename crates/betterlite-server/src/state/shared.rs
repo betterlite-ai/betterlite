@@ -31,7 +31,8 @@ use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::{PodLockManager, cache::RedisLockCache};
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
@@ -94,16 +95,15 @@ use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
-use crate::state::{audit_sink, auth_key_lookup::failure_hook::DbFailureAlerts};
+use crate::state::audit_sink;
+use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
-// the lifespan's Redis clients; a part that needs its own client builds it with this factory
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
     pub usage: Option<Arc<RedisCache>>,
     pub buffer: Option<Arc<RedisCache>>,
 }
 
-// the lifespan's model sync values: the one deployment sync, read-through, cost map and beta loader every route reads
 #[derive(Clone)]
 pub struct SharedModelSync {
     pub deployment_sync: Arc<dyn DeploymentSyncPort>,
@@ -132,7 +132,6 @@ pub struct SharedConfigSync {
     pub runtime_overrides: Arc<RuntimeOverrides>,
     // the overlay's live ProxyConfigState behind its one lock, so a settings write and the next reload see the same config
     pub live_config: Arc<AsyncMutex<ProxyConfigState>>,
-    // litellm_config_cache and the cipher every LiteLLM_Config write seals its values with
     pub cipher: Arc<DbCipher>,
     pub config_cache: Arc<DualCache<LocalMemoryOps>>,
     pub config_ttl_seconds: f64,
@@ -178,7 +177,6 @@ pub struct Shared {
     pub db: Option<Arc<PostgresStore>>,
     // the reconnect the startup database opened with, so every server retry shares its cooldown; None exactly when db is
     pub db_reconnect: Option<Arc<ServingReconnect>>,
-    // the startup database's writer, reader and shared flags; routed_stores reads it
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
@@ -223,7 +221,6 @@ pub struct Shared {
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<SharedAgents>,
     pub mcp_registry: Arc<McpRegistry>,
-    // the one vector store and index registry config boot and the database loaders fill
     pub vector_stores: Arc<VectorStores>,
     pub budget: Arc<BudgetServices>,
     // the one proxy_config the config, pass-through and settings routes read and save general_settings through
@@ -251,7 +248,6 @@ pub struct Shared {
 #[derive(Default)]
 pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
 
-// the strategy registration slot, empty until server start registers the loaded config
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 // prisma_client.db for every server read: the startup database, or the CLI writer alone when the proxy started without one

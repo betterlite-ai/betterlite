@@ -111,7 +111,7 @@ fn update_state(
     writes: CacheWrites,
     cipher: Arc<DbCipher>,
 ) -> CacheSettingsUpdateState {
-    let audit = Arc::clone(&state.audit_sink.parts);
+    let audit = &state.audit_sink.parts;
     CacheSettingsUpdateState {
         repository: writes.repository,
         cipher,

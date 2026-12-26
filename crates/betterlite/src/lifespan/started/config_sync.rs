@@ -13,8 +13,8 @@ pub struct ConfigSync {
     pub overlay: Arc<AsyncMutex<OverlayState>>,
     pub route_installer: Arc<RouteInstaller>,
     pub object_sync: Arc<DbObjectSync>,
-    // the timer's LiteLLM_Config rows for the reload routes; None without a database, as prisma_client None
-    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
     // the group the server reads, built once so StartupOutputs hands over these same Arcs
     pub shared: SharedConfigSync,
+    // the timer's LiteLLM_Config rows for the reload routes; None without a database, as prisma_client None
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
 }

@@ -351,37 +351,6 @@ async fn inputs_model_sync_in_memory_group_is_offline() {
 }
 
 #[tokio::test]
-async fn inputs_model_cost_is_the_executor_store() {
-    let config = empty_config();
-    let chat = executor(&config);
-    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
-    let shared = shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
-        .await
-        .unwrap();
-    assert!(Arc::ptr_eq(&shared.model_cost, &chat.model_cost));
-    let current = &shared.model_sync.cost_map.current;
-    assert!(Arc::ptr_eq(current, &chat.model_cost));
-    assert!(!chat.model_cost.load().catalog.entries.is_empty());
-}
-
-#[tokio::test]
-async fn inputs_model_sync_offline_catalog_reload_reads_the_offline_cost_map() {
-    let chat = executor(&empty_config());
-    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
-    let group = &outputs.model_sync;
-    assert!(group.reload_config.is_none());
-    assert!(Arc::ptr_eq(
-        &group.catalog_reload.current(),
-        &group.cost_map.current.load()
-    ));
-    let ReloadOutcome::Reloaded(snapshot) = group.catalog_reload.reload().await else {
-        panic!("the offline cost map is local and reloads without a network");
-    };
-    assert!(Arc::ptr_eq(&group.cost_map.current.load(), &snapshot));
-    assert!(Arc::ptr_eq(&group.catalog_reload.current(), &snapshot));
-}
-
-#[tokio::test]
 async fn inputs_config_sync_is_the_outputs_group() {
     let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let group = outputs.config_sync.clone();
@@ -419,6 +388,37 @@ async fn inputs_config_sync_in_memory_group_is_empty() {
         .serve_pass_through_endpoints(&[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn inputs_model_cost_is_the_executor_store() {
+    let config = empty_config();
+    let chat = executor(&config);
+    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
+    let shared = shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&shared.model_cost, &chat.model_cost));
+    let current = &shared.model_sync.cost_map.current;
+    assert!(Arc::ptr_eq(current, &chat.model_cost));
+    assert!(!chat.model_cost.load().catalog.entries.is_empty());
+}
+
+#[tokio::test]
+async fn inputs_model_sync_offline_catalog_reload_reads_the_offline_cost_map() {
+    let chat = executor(&empty_config());
+    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
+    let group = &outputs.model_sync;
+    assert!(group.reload_config.is_none());
+    assert!(Arc::ptr_eq(
+        &group.catalog_reload.current(),
+        &group.cost_map.current.load()
+    ));
+    let ReloadOutcome::Reloaded(snapshot) = group.catalog_reload.reload().await else {
+        panic!("the offline cost map is local and reloads without a network");
+    };
+    assert!(Arc::ptr_eq(&group.cost_map.current.load(), &snapshot));
+    assert!(Arc::ptr_eq(&group.catalog_reload.current(), &snapshot));
 }
 
 #[tokio::test]

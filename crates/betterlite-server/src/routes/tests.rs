@@ -76,7 +76,7 @@ fn assembled(
     ))
 }
 
-// the executor and the in-memory Shared state_over builds over this process environment, so a test can set a Shared field before the state exists
+// the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
 #[must_use]
 pub(crate) fn executor_and_shared(
     config: &Config,

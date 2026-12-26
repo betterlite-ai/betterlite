@@ -130,7 +130,6 @@ fn build_sync(
         overlay: overlay.state,
         route_installer: overlay.installer,
         object_sync,
-        reload_config,
         shared: SharedConfigSync {
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,
@@ -140,6 +139,7 @@ fn build_sync(
             config_cache: Arc::clone(&values.config_cache),
             config_ttl_seconds: values.config_ttl_seconds,
         },
+        reload_config,
     }
 }
 

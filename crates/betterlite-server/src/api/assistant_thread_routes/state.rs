@@ -88,6 +88,7 @@ where
         let dispatcher = AssistantDispatcher {
             settings: &state.config.sections.assistant_settings,
             resources: &state.config.sections.resource_sdk_settings,
+            secrets: &state.shared.live_secrets,
             azure: &state.config.sections.azure_endpoints,
             environment: &state.shared.environment,
             sources: NoSources,
