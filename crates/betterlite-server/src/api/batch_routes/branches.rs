@@ -1,6 +1,7 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_read_routes::BatchReadIds;
+use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::batch_route_support::runner::DATABASE_REQUIRED_MESSAGE;
 use betterlite_core::api::batch_routes::{
     BATCH_ID, MODEL_CONTEXT, PROVIDER, ProviderHints, fallback, model_data,
@@ -17,6 +18,7 @@ use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::GenericOutcome;
+use secrecy::SecretString;
 
 use super::Call;
 use crate::api::batch_create_route::answer::{hidden_params, split_answer};
@@ -52,7 +54,7 @@ impl Call<'_> {
             model_data(data, &credentials, &original);
             let name = text_of(&credentials, PROVIDER)
                 .ok_or_else(|| raised(&"missing custom_llm_provider", None))?;
-            let mut answer = self.direct(data, &name, &original).await?;
+            let mut answer = self.direct(data, &name, &original, None).await?;
             encode_batch_response_ids(&mut answer.batch, model);
             tracing::debug!("Cancelled batch using model: {model}, original_id: {original}");
             return Ok(answer);
@@ -61,11 +63,14 @@ impl Call<'_> {
             data.shift_remove(PROVIDER);
             return Box::pin(self.routed(ids, decoded, data)).await;
         }
-        let provider = self.fallback_provider(data)?;
-        self.direct(data, &provider, self.batch_id).await
+        let (provider, key) = self.fallback_provider(data)?;
+        self.direct(data, &provider, self.batch_id, key).await
     }
 
-    fn fallback_provider(&self, data: &mut JsonObject) -> Result<String, TuningError> {
+    fn fallback_provider(
+        &self,
+        data: &mut JsonObject,
+    ) -> Result<(String, Option<SecretString>), TuningError> {
         let query = self.parts.uri.query();
         let hints = ProviderHints {
             path: self
@@ -75,13 +80,16 @@ impl Call<'_> {
             header: header_text(&self.parts.headers, "custom-llm-provider"),
             query: last_query_value(query, PROVIDER),
         };
-        let access = &self.route.access;
+        let settings = &self.route.server.config.sections.batch_route_support;
         let missing = format!("No batch found with id '{}'.", self.batch_id);
         fallback(
             data,
             hints,
-            |fields, name| access.apply_team(fields, self.principal, name),
-            |fields, requested| access.unservable(fields, requested, &missing),
+            |fields, name| self.apply_team(fields, name),
+            |key, requested| {
+                check_fallback_unservable(requested, key, settings, &missing)
+                    .map_err(TuningError::Proxy)
+            },
         )
     }
 
@@ -90,8 +98,9 @@ impl Call<'_> {
         data: &JsonObject,
         provider: &str,
         id: &str,
+        team_key: Option<SecretString>,
     ) -> Result<Answer, TuningError> {
-        let call = self.route.provider.execute(data, provider, id);
+        let call = self.route.provider.execute(data, provider, id, team_key);
         let batch = Box::pin(call)
             .await
             .map_err(|error| raised(&error, error.status()))?;

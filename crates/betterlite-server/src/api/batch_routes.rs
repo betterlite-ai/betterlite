@@ -2,14 +2,30 @@ mod branches;
 mod provider;
 mod reply;
 mod router;
+mod team;
 mod tests;
 
+use self::provider::Cancellation;
+use super::batch_create_route::access::ModelAccess;
+use super::batch_create_route::failure::{managed_error, pre_call_error, raised};
+use super::batch_create_route::provider::BatchExecutor;
+use super::batch_list_route::request::request_body;
+use super::fine_tuning_reply::unauthenticated;
+use super::fine_tuning_routes::ports::TuningError;
+use super::request_intake::IntakeCaller;
+use super::{proxy_endpoint_support, request_setup};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::management_effects::wrapper::default_management_auth;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::{PreCall, PreCallInput};
+use crate::state::ServerState;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -23,22 +39,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use serde::Deserialize;
 use std::sync::Arc;
-
-use self::provider::Cancellation;
-use super::batch_create_route::access::ModelAccess;
-use super::batch_create_route::failure::{managed_error, pre_call_error, raised};
-use super::batch_create_route::provider::BatchExecutor;
-use super::batch_list_route::request::request_body;
-use super::fine_tuning_reply::unauthenticated;
-use super::fine_tuning_routes::ports::TuningError;
-use super::proxy_endpoint_support::CREDENTIAL_FIELDS;
-use super::request_intake::IntakeCaller;
-use super::request_setup;
-use crate::app::inference::pre_call::pre_call_step;
-use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCall, PreCallInput};
-use crate::state::ServerState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -195,10 +195,10 @@ impl Call<'_> {
             .map_err(|error| raised(&error.message, Some(error.status.as_u16())))?;
         let mut fields = prepared.data;
         let result = Box::pin(self.dispatch(ids, &mut fields)).await;
-        // Deployment credentials belong only to the provider call, never to the hook payload.
+        // Strip deployment and team credentials before either hook path or custom headers.
         for name in CREDENTIAL_FIELDS
             .into_iter()
-            .chain(["azure_ad_token", "aws_session_token"])
+            .chain(proxy_endpoint_support::CREDENTIAL_FIELDS)
         {
             fields.shift_remove(name);
         }

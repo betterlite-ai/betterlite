@@ -2,6 +2,7 @@ mod tests;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use secrecy::SecretString;
 
 use crate::api::batch_create_route::DEFAULT_PROVIDER;
 use crate::api::batch_provider_cancel::{BatchProviderCancelInput, CancelBatchCall, CancelCall};
@@ -23,10 +24,10 @@ pub fn fallback<Apply, Check, Error>(
     hints: ProviderHints,
     apply_team: Apply,
     check_key: Check,
-) -> Result<String, Error>
+) -> Result<(String, Option<SecretString>), Error>
 where
-    Apply: FnOnce(&mut JsonObject, &str) -> Result<(), Error>,
-    Check: FnOnce(&JsonObject, Option<&str>) -> Result<(), Error>,
+    Apply: FnOnce(&mut JsonObject, &str) -> Result<Option<SecretString>, Error>,
+    Check: FnOnce(Option<&SecretString>, Option<&str>) -> Result<(), Error>,
 {
     let body = match data.shift_remove(PROVIDER) {
         Some(Json::Text(name)) => Some(name),
@@ -41,9 +42,9 @@ where
         .find(|value| !value.is_empty());
     let provider = requested.as_deref().unwrap_or(DEFAULT_PROVIDER);
     data.shift_remove(BATCH_ID);
-    apply_team(data, provider)?;
-    check_key(data, requested.as_deref())?;
-    Ok(provider.to_owned())
+    let key = apply_team(data, provider)?;
+    check_key(key.as_ref(), requested.as_deref())?;
+    Ok((provider.to_owned(), key))
 }
 
 pub fn model_data(data: &mut JsonObject, credentials: &JsonObject, original: &str) {
@@ -77,6 +78,7 @@ pub fn cancel_input(
     data: &JsonObject,
     provider: &str,
     batch_id: &str,
+    team_key: Option<SecretString>,
 ) -> Result<BatchProviderCancelInput, serde_json::Error> {
     let select = |name: &str| Some((name.to_owned(), data.get(name)?.clone()));
     let params = PARAMS.into_iter().filter_map(select).collect();
@@ -88,6 +90,7 @@ pub fn cancel_input(
     fields.insert(BATCH_ID.to_owned(), Json::Text(batch_id.to_owned()));
     fields.insert("params".to_owned(), Json::Object(params));
     let mut call: CancelBatchCall = serde_json::from_value(serde_json::to_value(fields)?)?;
+    call.params.api_key = team_key.or(call.params.api_key);
     call.call = CancelCall::Async {
         model_in_kwargs: None,
     };

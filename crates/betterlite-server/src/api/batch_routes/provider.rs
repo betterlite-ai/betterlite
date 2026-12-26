@@ -28,7 +28,7 @@ use betterlite_vertex::vertex_batch_lifecycle::error::VertexBatchLifecycleError;
 use betterlite_vertex::vertex_batch_lifecycle::execution::BatchLifecycleRequest;
 use chrono::Utc;
 use jiff::tz::TimeZone;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::Arc;
 
 use crate::api::batch_create_route::provider::{ProviderBatchCall, batch_transport};
@@ -95,8 +95,9 @@ impl Cancellation {
         data: &JsonObject,
         provider: &str,
         id: &str,
+        team_key: Option<SecretString>,
     ) -> Result<BatchObject, CancelError> {
-        let input = cancel_input(data, provider, id).map_err(CancelError::Input)?;
+        let input = cancel_input(data, provider, id, team_key).map_err(CancelError::Input)?;
         let result = Box::pin(self.service.run(&input)).await;
         result
             .map(|output| output.batch)
@@ -113,7 +114,7 @@ impl ProviderBatchCall for Cancellation {
         provider: &str,
     ) -> Result<BatchObject, CancelError> {
         let id = text_of(data, BATCH_ID).ok_or(CancelError::MissingId)?;
-        self.execute(data, provider, &id).await
+        self.execute(data, provider, &id, None).await
     }
     fn failure_status(error: &CancelError) -> u16 {
         error.status().unwrap_or(500)

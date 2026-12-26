@@ -25,7 +25,7 @@ async fn router_provider_errors() {
     assert_eq!(Cancellation::failure_status(&invalid), 500);
     let wrong = serde_json::from_str(r#"{"api_key":false}"#).unwrap();
     let bad_input = service
-        .execute(&wrong, "openai", "batch_a")
+        .execute(&wrong, "openai", "batch_a", None)
         .await
         .unwrap_err();
     assert_eq!(bad_input.status(), Some(400));
@@ -70,7 +70,10 @@ async fn azure_authorization(#[case] version: &str, #[case] auth: &str, #[case] 
     );
     let service = Cancellation::new(&state_for(&config("")));
     let data = serde_json::from_str(&fields).unwrap();
-    let answer = service.execute(&data, "azure", "batch_a").await.unwrap();
+    let answer = service
+        .execute(&data, "azure", "batch_a", None)
+        .await
+        .unwrap();
     assert_eq!(answer.id, "batch_a");
     assert_eq!(seen_lines(&seen), [format!("POST {path} {auth}")]);
 }
@@ -82,13 +85,13 @@ async fn azure_failures() {
     let data =
         serde_json::from_str(&format!(r#"{{"api_base":"{base}","api_key":"sk-azure"}}"#)).unwrap();
     let error = service
-        .execute(&data, "azure", "batch_a")
+        .execute(&data, "azure", "batch_a", None)
         .await
         .unwrap_err();
     assert_eq!(error.status(), Some(409));
     assert_eq!(error.to_string(), "already done");
     let missing = service
-        .execute(&JsonObject::new(), "azure", "batch_a")
+        .execute(&JsonObject::new(), "azure", "batch_a", None)
         .await
         .unwrap_err();
     assert_eq!(missing.status(), Some(400));
@@ -102,7 +105,7 @@ async fn vertex_invalid_credentials() {
         serde_json::from_str(r#"{"vertex_credentials":"{\"type\":\"gdch_service_account\"}"}"#)
             .unwrap();
     let error = service
-        .execute(&data, "vertex_ai", "batch_a")
+        .execute(&data, "vertex_ai", "batch_a", None)
         .await
         .unwrap_err();
     assert_eq!(error.status(), Some(400));
@@ -130,7 +133,7 @@ async fn bedrock_params() {
     let service = Cancellation::new(&state_for(&config("")));
     let data = serde_json::from_str(source).unwrap();
     let error = service
-        .execute(&data, "bedrock", "batch_a")
+        .execute(&data, "bedrock", "batch_a", None)
         .await
         .unwrap_err();
     assert_eq!(error.status(), None);
