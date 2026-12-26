@@ -15,13 +15,17 @@ use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::Executor;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
+use betterlite_sdk::router_completion::{
+    RouterCompletion,
+    types::{AsyncAnswer, AttemptScope, SyncAnswer},
+};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
+use betterlite_sdk::router_single_calls::support::JsonStream;
 use betterlite_sdk::router_single_calls::{
     AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
 };
@@ -75,6 +79,7 @@ pub(super) struct Services {
 #[pyclass(frozen, module = "betterlite._native")]
 struct NativeRouterEndpoints(Endpoints);
 struct Endpoints {
+    completion: RouterCompletion,
     single: Arc<RouterSingleCalls>,
     batch: Arc<RouterBatchCalls>,
     factory: Arc<RouterCallTypes>,
@@ -138,10 +143,10 @@ impl Endpoints {
         match call {
             Call::Embedding(model, input) => sync(&model, Sync::Embedding(input), args).await,
             Call::Image(model, text) => sync(&model, Sync::ImageGeneration(&text), args).await,
-            Call::Text(model, text) => sync(&model, Sync::TextCompletion(&text), args).await,
+            Call::Text(model, text) => self.text(model, &text, args, false).await,
             Call::Aembedding(model, input) => send(&model, Embedding(input), args).await,
             Call::Aimage(model, prompt) => send(&model, ImageGeneration(&prompt), args).await,
-            Call::Atext(model, prompt) => send(&model, TextCompletion(&prompt), args).await,
+            Call::Atext(model, prompt) => self.text(model, &prompt, args, true).await,
             Call::Rerank(model) => send(&model, Rerank, args).await,
             Call::Transcribe(model, file) => send(&model, Transcription(file), args).await,
             Call::Speech(model, input, voice) => {
@@ -152,11 +157,71 @@ impl Endpoints {
                 send(&model, speech, args).await
             }
             Call::Adapter(model, id) => send(&model, AdapterCompletion(&id), args).await,
-            Call::Routed(other) => {
-                let outcome = self.route(other, args).await?;
-                Python::attach(|py| generic_answer(py, outcome))
-            }
+            Call::Routed(other) => self.routed_answer(other, args).await,
         }
+    }
+
+    async fn text(
+        &self,
+        model: String,
+        prompt: &str,
+        mut args: RequestMap,
+        asynchronous: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let messages = if asynchronous {
+            let scope = AttemptScope::default();
+            let answer = self
+                .single
+                .async_call(&model, TextCompletion(prompt), args.clone(), &scope)
+                .await
+                .map_err(Error::Call)?;
+            if let AsyncAnswer::Response(body) = &answer
+                && let Some(messages) = chat_messages(body)
+            {
+                messages
+            } else {
+                return Python::attach(|py| async_answer(py, answer));
+            }
+        } else {
+            let answer = self
+                .single
+                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
+                .await
+                .map_err(Error::Call)?;
+            if let SyncAnswer::Response(body) = &answer
+                && let Some(messages) = chat_messages(body)
+            {
+                messages
+            } else {
+                return Python::attach(|py| sync_answer(py, answer));
+            }
+        };
+        args.insert("messages".to_owned(), messages);
+        args.insert("model".to_owned(), Json::Text(model));
+        self.chat_text(args).await
+    }
+
+    async fn chat_text(&self, args: RequestMap) -> PyResult<Py<PyAny>> {
+        let answer = self
+            .completion
+            .acompletion(args, None, None)
+            .await
+            .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
+        Python::attach(|py| async_answer(py, answer))
+    }
+
+    async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {
+        let responses = matches!(
+            call,
+            Routed::Factory(RouterCallType::Responses | RouterCallType::Aresponses)
+        );
+        let outcome = self.route(call, args).await?;
+        Python::attach(|py| {
+            if responses && let GenericOutcome::Stream(source) = outcome {
+                return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));
+            }
+            generic_answer(py, outcome)
+        })
     }
 
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
@@ -185,6 +250,13 @@ impl Endpoints {
         }
         Ok(outcome)
     }
+}
+
+fn chat_messages(body: &Json) -> Option<Json> {
+    let Json::Object(fields) = body else {
+        return None;
+    };
+    fields.get("router_chat_messages").cloned()
 }
 
 fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {

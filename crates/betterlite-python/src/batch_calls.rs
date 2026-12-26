@@ -1,7 +1,7 @@
-mod convert;
-mod error;
-mod payload;
-mod session;
+pub(crate) mod convert;
+pub(crate) mod error;
+pub(crate) mod payload;
+pub(crate) mod session;
 mod tests;
 
 use self::error::NativeBatchError;

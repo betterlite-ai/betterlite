@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -9,20 +10,21 @@ use super::arguments::{merge_router_defaults, text_arguments};
 use super::attempts::{prepare_request, run_attempt};
 use super::ports::BlockingFallbacks;
 use super::support::{
-    bind_arguments, carry_json, generic_from_router, merge_metadata_into, retry_skip_id,
-    router_from_generic, take_specific, user_message,
+    JsonStream, bind_arguments, carry_json, generic_from_router, merge_metadata_into,
+    retry_skip_id, router_from_generic, take_specific, user_message,
 };
 use super::types::{CallType, CallValues};
 use super::{
     BlockingResult, MODEL, MODEL_GROUP, NUM_RETRIES, PROMPT, RouterSingleCalls, TEXT_COMPLETION,
 };
 use crate::call_setup::RequestMap;
-use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
 use crate::router_completion::ports::Routing;
 use crate::router_completion::types::{
-    AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
+    AttemptScope, Deployment, RouterError, RouterStream as _, Selection, SyncAnswer, SyncAttempt,
+    SyncChunkStream,
 };
 
 // Router.text_completion: one pick, the router's defaults filled in, and one call, no retries.
@@ -56,6 +58,9 @@ pub(super) async fn text_completion(
         caller: None,
     };
     let outcome = executor.call(call).await?;
+    if let GenericOutcome::Stream(stream) = outcome {
+        return buffered_text(JsonStream(stream), model).await;
+    }
     let body = carry_json(TEXT_COMPLETION, outcome)?;
     Ok(SyncAnswer::Response(Box::new(body)))
 }
@@ -154,5 +159,49 @@ impl SyncAttempt for SyncExecutorAttempt {
             .map_err(router_from_generic)?;
         let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
         Ok(SyncAnswer::Response(Box::new(body)))
+    }
+}
+
+struct TextChunks {
+    model: String,
+    chunks: IntoIter<Json>,
+    hidden: JsonObject,
+}
+
+// The blocking caller cannot poll an async provider after returning to Python.
+async fn buffered_text(mut source: JsonStream, model: &str) -> BlockingResult {
+    let mut chunks = Vec::new();
+    let result = loop {
+        match source.next_chunk().await {
+            Ok(Some(chunk)) => chunks.push(chunk),
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(generic_from_router(error, None)),
+        }
+    };
+    let hidden = source.hidden_params();
+    source.close().await;
+    result?;
+    Ok(SyncAnswer::Stream(Box::new(TextChunks {
+        model: model.to_owned(),
+        chunks: chunks.into_iter(),
+        hidden,
+    })))
+}
+
+impl SyncChunkStream for TextChunks {
+    fn next_chunk(&mut self) -> Option<Result<Json, RouterError>> {
+        self.chunks.next().map(Ok)
+    }
+    fn close(&mut self) {
+        self.chunks = Vec::new().into_iter();
+    }
+    fn hidden_params(&self) -> JsonObject {
+        self.hidden.clone()
+    }
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn provider(&self) -> Option<&str> {
+        None
     }
 }

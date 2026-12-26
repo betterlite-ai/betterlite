@@ -1,4 +1,10 @@
+use crate::responses::session::SessionState;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
+use rand::SeedableRng as _;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -18,7 +24,7 @@ use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants};
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
-use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services, provider};
+use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services};
 
 pub(super) struct AssistantCalls;
 
@@ -75,15 +81,14 @@ impl Services {
             self.batch_ports(),
             self.entries.clone(),
         )?);
-        let client = router.client.clone();
-        let defaults = router.defaults.clone();
+        let session = Arc::clone(&router.session);
         let owners = Owners {
             fallbacks: Arc::clone(&self.fallbacks),
             assistants: Arc::new(AssistantCalls),
             embeddings: Arc::new(VectorAdapter {
                 source: Arc::clone(&self.source),
                 single: Arc::clone(&single),
-                direct: Arc::new(move || provider::direct(&client, defaults.clone())),
+                direct: Arc::new(move || Ok(direct(&session))),
             }),
         };
         let factory = call_types(
@@ -94,9 +99,40 @@ impl Services {
             owners,
         )?;
         Ok(NativeRouterEndpoints(Endpoints {
+            completion: self.parts.completion.clone(),
             single,
             batch,
             factory,
         }))
+    }
+}
+
+pub(super) fn direct(session: &SessionState) -> DirectEmbeddingExecutor {
+    let base = &session.executor;
+    let executor = ChatExecutor {
+        vertex_dispatch_settings: base.vertex_dispatch_settings.clone(),
+        vertex_chat: base.vertex_chat.clone(),
+        client: base.client.clone(),
+        deployments: Vec::new(),
+        catalog: base.catalog.clone(),
+        random: Mutex::new(
+            base.random
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .fork(),
+        ),
+        clock: base.clock,
+        next_id: base.next_id,
+        mock: base.mock.clone(),
+        mock_chat: base.mock_chat,
+        mock_embedding: base.mock_embedding,
+        redactor: base.redactor.clone(),
+        model_cost: Arc::clone(&base.model_cost),
+    };
+    DirectEmbeddingExecutor {
+        executor,
+        deployments: Vec::new(),
+        defaults: session.defaults.clone(),
+        catalog: Arc::clone(&session.catalog),
     }
 }

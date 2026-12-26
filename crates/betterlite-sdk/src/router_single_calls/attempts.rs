@@ -7,8 +7,8 @@ use betterlite_models::model_registration::JsonObject;
 use super::arguments::attempt_arguments;
 use super::ports::PreCallChecks;
 use super::support::{
-    bind, carry_json, generic_from_router, keep_client, merge_metadata_into, retry_skip_id,
-    router_from_generic, stamp_retry_skip,
+    JsonStream, bind, carry_json, generic_from_router, keep_client, merge_metadata_into,
+    retry_skip_id, router_from_generic, stamp_retry_skip,
 };
 use super::types::{
     Bound, CallType, ClientKind, DeploymentModel, FallbackUpdate, SelectionMode, SlotHold,
@@ -267,6 +267,11 @@ impl AsyncAttempt for AsyncExecutorAttempt {
         let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope)
             .await
             .map_err(router_from_generic)?;
+        if self.call.executor == CallType::A_TEXT_COMPLETION.executor
+            && let GenericOutcome::Stream(stream) = outcome
+        {
+            return Ok(AsyncAnswer::Stream(Box::new(JsonStream(stream))));
+        }
         let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
         Ok(AsyncAnswer::Response(Box::new(body)))
     }

@@ -4454,6 +4454,7 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
  "aws-types",
+ "base64 0.23.1",
  "betterlite-a2a",
  "betterlite-anthropic",
  "betterlite-auth",

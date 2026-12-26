@@ -1,9 +1,9 @@
-mod convert;
-mod error;
+pub(crate) mod convert;
+pub(crate) mod error;
 mod moderate;
 mod native;
-mod session;
-mod text;
+pub(crate) mod session;
+pub(crate) mod text;
 
 use self::error::NativeTextError;
 use self::native::NativeTextSession;

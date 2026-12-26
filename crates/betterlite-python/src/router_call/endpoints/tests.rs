@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::completion::ports::SystemClock;
+use crate::responses::tool_calls::NativeToolCalls;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
+};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -22,9 +25,14 @@ use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 
 use super::request::{Call, Request, Routed};
-use super::wiring::AssistantCalls;
+use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
+use super::{NativeRouter, NativeRouterEndpoints, chat_messages};
 use crate::completion::setup::outbound_client;
+use async_trait::async_trait;
+use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
+use betterlite_sdk::router_completion::types::{AttemptScope, SyncAnswer};
+use betterlite_sdk::router_single_calls::{AsyncCall, BlockingCall, RouterSingleCalls};
 
 #[rstest]
 #[case::embedding("embedding", r#"{"model":"m","input":[]}"#, Call::Embedding("m".to_owned(), Json::List(Vec::new())))]
@@ -117,8 +125,9 @@ fn endpoint_batches() {
 fn registry() -> GenericExecutors {
     let client = outbound_client(&BTreeMap::new()).unwrap();
     let clock = Arc::new(SystemClock::new());
-    let entries = provider::entries(&client, clock, BTreeMap::new()).unwrap();
-    GenericExecutors::new(entries).unwrap()
+    let tools = NativeToolCalls::new().unwrap();
+    let ports = provider::entries(&client, clock, BTreeMap::new(), tools.cache).unwrap();
+    GenericExecutors::new(ports.entries).unwrap()
 }
 
 fn dispatch(name: &str, args: RequestMap) -> Result<GenericOutcome, GenericError> {
@@ -145,7 +154,7 @@ const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","resu
 #[rstest]
 #[case::embed(
     "embedding",
-    r#"{"model":"openai/small","input":["hi"],"dimensions":1}"#,
+    r#"{"model":"openai/text-embedding-3-small","input":["hi"],"dimensions":1}"#,
     EMBEDDING,
     "POST /v1/embeddings",
     "dimensions"
@@ -156,6 +165,13 @@ const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","resu
     EMBEDDING,
     "POST /v1/embeddings",
     "input"
+)]
+#[case::headers(
+    "aembedding",
+    r#"{"model":"openai/text-embedding-3-small","input":["hi"],"extra_headers":{"x-sample":"beta"},"extra_body":{"note":"test"}}"#,
+    EMBEDDING,
+    "POST /v1/embeddings",
+    "note"
 )]
 #[case::image(
     "image_generation",
@@ -180,7 +196,7 @@ const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","resu
 )]
 #[case::extra(
     "aembedding",
-    r#"{"model":"openai/small","input":["hi"],"extra_body":{"note":"kept","dimensions":2},"dimensions":1,"input_type":"query","organization":"org-test","timeout":8,"optional":null}"#,
+    r#"{"model":"openai/text-embedding-3-small","input":["hi"],"extra_body":{"note":"kept","dimensions":2},"dimensions":1,"input_type":"query","organization":"org-test","timeout":8,"optional":null}"#,
     EMBEDDING,
     "POST /v1/embeddings",
     "note"
@@ -218,7 +234,9 @@ fn endpoint_transport(
     assert!(!request.body.contains("sk-test"));
     assert!(!request.body.contains("private"));
     assert!(!request.body.contains("extra_body"));
-    if name == "aembedding" && key == "note" {
+    if args.contains("extra_headers") {
+        assert!(request.head.contains("x-sample: beta"));
+    } else if name == "aembedding" && key == "note" {
         check_embedding_fields(&request.body);
     }
 }
@@ -246,7 +264,7 @@ fn check_embedding_fields(body: &str) {
 }
 
 #[rstest]
-#[case::headers("embedding", "extra_headers")]
+#[case::headers("embedding", "default_headers")]
 #[case::query("aembedding", "extra_query")]
 #[case::moderation_headers("moderation", "headers")]
 #[case::moderation("moderation", "extra_body")]
@@ -305,6 +323,11 @@ fn endpoint_register() {
 
 #[rstest]
 #[case::allm_passthrough_route("allm_passthrough_route")]
+#[case::acreate_file("acreate_file")]
+#[case::acreate_batch("acreate_batch")]
+#[case::avector_store_create("avector_store_create")]
+#[case::acancel_batch("acancel_batch")]
+#[case::alist_batches("alist_batches")]
 #[case::aretrieve_batch("aretrieve_batch")]
 #[case::vector_store_search("vector_store_search")]
 #[case::avector_store_search("avector_store_search")]
@@ -381,4 +404,348 @@ fn endpoint_invalid_target() {
     let args = serde_json::from_str(r#"{"model":true}"#).unwrap();
     let error = failure("embedding", args);
     assert!(error.to_string().contains("router endpoint request failed"));
+}
+
+#[rstest]
+#[case::input("400 Bad Request", "BadRequestError", 400)]
+#[case::limited("429 Too Many Requests", "RateLimitError", 429)]
+fn endpoint_provider_failure(#[case] status: &str, #[case] kind: &str, #[case] code: u16) {
+    let body = r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#;
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"model":"openai/small","api_key":"sk-test","input":"hi"}"#)
+            .unwrap();
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let error = failure("embedding", args);
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, kind);
+    assert_eq!(payload.status_code, Some(code));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("missing error body")
+    };
+    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+    assert_eq!(fields.get("param"), Some(&Json::Text("input".to_owned())));
+    server.finish().unwrap();
+}
+
+#[rstest]
+#[case::generation("avideo_generation", "POST /v1/videos ")]
+#[case::list("video_list", "GET /v1/videos?limit=2 ")]
+#[case::status("avideo_status", "GET /v1/videos/vid-1 ")]
+#[case::remix("video_remix", "POST /v1/videos/vid-1/remix ")]
+#[case::edit("avideo_edit", "POST /v1/videos/edits ")]
+#[case::extend("video_extension", "POST /v1/videos/extensions ")]
+#[case::create_character("avideo_create_character", "POST /v1/videos/characters ")]
+#[case::character("video_get_character", "GET /v1/videos/characters/char-1 ")]
+#[case::content("avideo_content", "GET /v1/videos/vid-1/content ")]
+fn endpoint_video(#[case] name: &str, #[case] path: &str) {
+    let body = if name == "video_list" {
+        r#"{"object":"list","data":[]}"#
+    } else {
+        r#"{"id":"vid-1","object":"video","status":"queued"}"#
+    };
+    let server = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
+    let mut args:RequestMap=serde_json::from_str(r#"{"model":"openai/sora-2","api_key":"sk-test","video_id":"vid-1","character_id":"char-1","prompt":"cat","limit":2}"#).unwrap();
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let answer = dispatch(name, args).unwrap();
+    if name == "avideo_content" {
+        assert!(matches!(answer, GenericOutcome::Bytes(data) if data==body.as_bytes()));
+    } else {
+        assert!(matches!(answer, GenericOutcome::Json(Json::Object(_))));
+    }
+    let request = server.finish().unwrap();
+    assert!(request.line.starts_with(path), "{}", request.line);
+    assert!(!request.body.contains("sk-test"));
+    assert!(request.head.contains("Bearer sk-test"));
+    if name == "avideo_generation" {
+        assert!(request.head.contains("multipart/form-data"));
+        assert!(request.body.contains("cat"));
+    }
+}
+
+#[test]
+fn endpoint_events() {
+    let source = PrefetchedSource::new(vec![
+        Ok(Vec::new()),
+        Ok(b"true".to_vec()),
+        Ok(b"[DONE]".to_vec()),
+        Ok(b"false".to_vec()),
+    ]);
+    let mut relay = Relay::Events(Box::new(source));
+    let runtime = get_runtime();
+    assert_eq!(
+        runtime.block_on(relay.next_chunk()).unwrap(),
+        Some(b"true".to_vec())
+    );
+    assert_eq!(runtime.block_on(relay.next_chunk()).unwrap(), None);
+    runtime.block_on(relay.close());
+    assert_eq!(runtime.block_on(relay.next_chunk()).unwrap(), None);
+}
+
+fn resource(
+    name: &str,
+    args: &str,
+    body: &str,
+    status: &str,
+) -> (Result<GenericOutcome, GenericError>, String, String) {
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut fields: RequestMap = serde_json::from_str(args).unwrap();
+    fields.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
+    fields.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let result = dispatch(name, fields);
+    let request = server.finish().unwrap();
+    (result, request.line, request.body)
+}
+
+#[test]
+fn endpoint_edit() {
+    let args = r#"{"model":"openai/dall-e-2","image":["YQ==",{"filename":"lake.png","data_base64":"Yg==","content_type":"image/webp"}],"prompt":"cat"}"#;
+    let (result, line, body) = resource("aimage_edit", args, IMAGE, "200 OK");
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    assert!(line.starts_with("POST /v1/images/edits"));
+    assert!(body.contains("lake.png"));
+    assert!(body.contains("image/webp"));
+    assert!(body.contains("image.png"));
+}
+
+#[test]
+fn endpoint_upload() {
+    let args = r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"batch"}"#;
+    let response = r#"{"id":"file-1","bytes":3,"created_at":1,"filename":"data.txt","object":"file","purpose":"batch","status":"processed"}"#;
+    let (result, line, body) = resource("acreate_file", args, response, "200 OK");
+    assert!(line.starts_with("POST /v1/files"));
+    assert!(body.contains("data.txt"));
+    assert!(body.contains("abc"));
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+}
+
+#[rstest]
+#[case::search(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs-1","query":"trees"}"#,
+    "/vs-1/search",
+    "trees"
+)]
+#[case::create("avector_store_create", r#"{"name":"docs"}"#, "", "docs")]
+fn endpoint_store(
+    #[case] name: &str,
+    #[case] args: &str,
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    let (result, line, body) = resource(name, args, r#"{"data":[]}"#, "200 OK");
+    assert!(line.starts_with(&format!("POST /v1/vector_stores{path} ")));
+    assert!(body.contains(expected));
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected store")
+    };
+    assert_eq!(
+        fields,
+        RequestMap::from([("data".to_owned(), Json::List(Vec::new()))])
+    );
+}
+
+#[test]
+fn endpoint_native_text() {
+    let args = r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#;
+    let answer = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+    let (result, line, body) = resource("text_completion", args, answer, "200 OK");
+    assert!(line.starts_with("POST /v1/completions"));
+    assert!(body.contains("cat"));
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+}
+
+#[rstest]
+#[case::create("acreate_batch",r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","model":"openai/gpt-4o"}"#,"POST /v1/batches ")]
+#[case::retrieve(
+    "aretrieve_batch",
+    r#"{"batch_id":"batch-1"}"#,
+    "GET /v1/batches/batch-1 "
+)]
+#[case::list("alist_batches", r#"{"limit":3}"#, "GET /v1/batches?limit=3 ")]
+#[case::cancel(
+    "acancel_batch",
+    r#"{"batch_id":"batch-1"}"#,
+    "POST /v1/batches/batch-1/cancel "
+)]
+#[case::responses(
+    "aresponses",
+    r#"{"model":"openai/gpt-4o","input":"hello"}"#,
+    "POST /v1/responses "
+)]
+#[case::image(
+    "image_generation",
+    r#"{"model":"openai/dall-e-3","prompt":"cat"}"#,
+    "POST /v1/images/generations "
+)]
+fn endpoint_remote_failure(#[case] name: &str, #[case] args: &str, #[case] path: &str) {
+    let (result, line, _body) = resource(
+        name,
+        args,
+        r#"{"error":{"message":"no credentials","type":"authentication_error","code":"invalid_api_key"}}"#,
+        "401 Unauthorized",
+    );
+    assert!(line.starts_with(path), "{line}");
+    let Err(error) = result else {
+        panic!("expected provider failure")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.status_code, Some(401), "{error}");
+}
+
+#[test]
+fn endpoint_direct() {
+    let env = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "key".to_owned())]);
+    let client = outbound_client(&env).unwrap();
+    let tools = NativeToolCalls::new().unwrap();
+    let entries =
+        provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
+    let adapter = direct(&entries.state);
+    assert!(Arc::ptr_eq(&adapter.catalog, &entries.state.catalog));
+    assert!(Arc::ptr_eq(
+        &adapter.executor.model_cost,
+        &entries.state.executor.model_cost
+    ));
+}
+
+struct StreamCall;
+#[async_trait]
+impl GenericCallExecutor for StreamCall {
+    async fn call(&self, _request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        Ok(GenericOutcome::Stream(Box::new(SampleStream(2))))
+    }
+}
+struct SampleStream(u8);
+#[async_trait]
+impl GenericStream for SampleStream {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        if self.0 == 0 {
+            return Ok(None);
+        }
+        self.0 = self.0.saturating_sub(1);
+        Ok(Some(b"true".to_vec()))
+    }
+    async fn close(&mut self) {
+        self.0 = 0;
+    }
+    fn hidden_params(&self) -> RequestMap {
+        RequestMap::from([("tag".to_owned(), Json::Bool(true))])
+    }
+    fn has_buffered_provider_output(&self) -> bool {
+        false
+    }
+    fn messages(&self) -> Option<Vec<Json>> {
+        None
+    }
+    fn model(&self) -> Option<String> {
+        None
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        None
+    }
+}
+
+fn text_router() -> Arc<RouterSingleCalls> {
+    Python::initialize();
+    Python::attach(|py| {
+        let config = r#"{"model_list":[{"model_name":"public","litellm_params":{"model":"openai/gpt-3.5-turbo-instruct","api_key":"sk-test"}}],"num_retries":0}"#;
+        let tools = Py::new(py, NativeToolCalls::new().unwrap()).unwrap();
+        let router = py
+            .get_type::<NativeRouter>()
+            .call1((config, tools))
+            .unwrap();
+        let mut native = router.extract::<PyRefMut<'_, NativeRouter>>().unwrap();
+        for (name, executor) in &mut native.endpoints.entries {
+            if name.ends_with("text_completion") {
+                *executor = Arc::new(StreamCall);
+            }
+        }
+        let endpoints = NativeRouterEndpoints::new(&native).unwrap();
+        endpoints.0.single
+    })
+}
+
+#[test]
+fn endpoint_text_streams() {
+    let calls = text_router();
+    let args = RequestMap::from([("stream".to_owned(), Json::Bool(true))]);
+    let runtime = get_runtime();
+    let sync = calls.blocking_call("public", BlockingCall::TextCompletion("hi"), args.clone());
+    let SyncAnswer::Stream(mut chunks) = runtime.block_on(sync).unwrap() else {
+        panic!("expected blocking stream")
+    };
+    assert_eq!(chunks.model(), "public");
+    assert_eq!(chunks.hidden_params().get("tag"), Some(&Json::Bool(true)));
+    assert_eq!(chunks.provider(), None);
+    assert_eq!(chunks.next_chunk().unwrap().unwrap(), Json::Bool(true));
+    chunks.close();
+    assert!(chunks.next_chunk().is_none());
+    let scope = AttemptScope::default();
+    let send = calls.async_call("public", AsyncCall::TextCompletion("hi"), args, &scope);
+    let AsyncAnswer::Stream(mut source) = runtime.block_on(send).unwrap() else {
+        panic!("expected async stream")
+    };
+    assert_eq!(
+        runtime.block_on(source.next_chunk()).unwrap(),
+        Some(Json::Bool(true))
+    );
+    runtime.block_on(source.close());
+    assert!(runtime.block_on(source.next_chunk()).unwrap().is_none());
+}
+
+#[test]
+fn endpoint_text_chat() {
+    let args = serde_json::from_str(r#"{"model":"openai/gpt-4o","prompt":"cat"}"#).unwrap();
+    let GenericOutcome::Json(body) = dispatch("atext_completion", args).unwrap() else {
+        panic!("expected chat request")
+    };
+    let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"cat"}]"#).unwrap();
+    assert_eq!(chat_messages(&body), Some(messages));
+    assert_eq!(chat_messages(&Json::Bool(true)), None);
+}
+
+#[test]
+fn endpoint_image_error() {
+    let args = r#"{"model":"openai/dall-e-3","prompt":"cat"}"#;
+    let (result, _line, _request) = resource(
+        "image_generation",
+        args,
+        r#"{"error":{"message":"slow down","type":"rate_limit_error","code":"denied","param":"input"}}"#,
+        "429 Too Many Requests",
+    );
+    let Err(error) = result else {
+        panic!("expected rate limit")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.status_code, Some(429));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("missing body")
+    };
+    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
 }

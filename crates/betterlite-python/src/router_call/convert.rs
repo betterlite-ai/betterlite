@@ -201,6 +201,7 @@ impl NativeErrorPayload {
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
+        let body = provider_body(class);
         let metadata = class.metadata();
         let mut headers = BTreeMap::new();
         if let ErrorClass::RateLimit(details) = class {
@@ -212,7 +213,7 @@ impl NativeErrorPayload {
             status_code: class_status(class),
             llm_provider: metadata.provider,
             model: metadata.model,
-            body: None,
+            body,
             headers,
             num_retries: num_retries.or_else(|| metadata.retry.num_retries.map(i64::from)),
             max_retries: metadata.retry.max_retries.map(i64::from),
@@ -233,4 +234,67 @@ impl NativeErrorPayload {
         fields.insert(String::from("error"), Json::Bool(true));
         Ok(Json::Object(fields))
     }
+}
+
+fn provider_body(class: &ErrorClass) -> Option<Json> {
+    let fields = match class {
+        ErrorClass::BadRequest(details)
+        | ErrorClass::ContextWindowExceeded(details)
+        | ErrorClass::ContentPolicyViolation(details) => {
+            (&details.body_type, &details.body_param, &details.body_code)
+        }
+        ErrorClass::RateLimit(limit) => {
+            let details = &limit.context;
+            (&details.body_type, &details.body_param, &details.body_code)
+        }
+        ErrorClass::InternalServer(details) => {
+            (&details.body_type, &details.body_param, &details.body_code)
+        }
+        ErrorClass::UnprocessableEntity(details) => {
+            (&details.body_type, &details.body_param, &details.body_code)
+        }
+        ErrorClass::Api(api) => {
+            let context = &api.context;
+            (&context.body_type, &context.body_param, &context.body_code)
+        }
+        ErrorClass::Authentication(_)
+        | ErrorClass::NotFound(_)
+        | ErrorClass::PermissionDenied(_)
+        | ErrorClass::Timeout(_)
+        | ErrorClass::BudgetExceeded(_)
+        | ErrorClass::ServiceUnavailable(_)
+        | ErrorClass::BadGateway(_)
+        | ErrorClass::ApiConnection(_)
+        | ErrorClass::ApiResponseValidation(_)
+        | ErrorClass::JsonSchemaValidation(_)
+        | ErrorClass::UnsupportedParams(_)
+        | ErrorClass::GuardrailRaised(_)
+        | ErrorClass::MidStreamFallback(_)
+        | ErrorClass::Unclassified(_) => return None,
+    };
+    body_object(
+        class,
+        fields.0.as_deref(),
+        fields.1.as_deref(),
+        fields.2.as_deref(),
+    )
+}
+
+fn body_object(
+    class: &ErrorClass,
+    kind: Option<&str>,
+    param: Option<&str>,
+    code: Option<&str>,
+) -> Option<Json> {
+    let mut body = JsonObject::new();
+    for (name, value) in [("type", kind), ("param", param), ("code", code)] {
+        if let Some(text) = value {
+            body.insert(name.to_owned(), Json::Text(text.to_owned()));
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    body.insert("message".to_owned(), Json::Text(class_message(class)));
+    Some(Json::Object(body))
 }
