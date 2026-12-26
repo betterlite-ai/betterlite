@@ -16,12 +16,7 @@ use super::{Installed, Providers, Runtime, Slot, fill, period_inputs};
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
-// Router clients need to publish catalog changes without taking ownership of server resources.
-pub(super) trait Registration: Send + Sync {
-    fn registered(&self, id: &str, spec: &DeploymentSpec);
-}
-
-struct Owner {
+pub(super) struct Owner {
     state: Weak<ServerState>,
     tasks: TaskTracker,
     clock: Clock,
@@ -89,7 +84,7 @@ impl Slot {
             clock,
             runtime: Handle::current(),
         });
-        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = Some(owner);
+        self.owner.store(Some(owner));
     }
 
     pub(super) fn begin(&self) -> bool {
@@ -125,13 +120,8 @@ impl Slot {
         let Some(id) = spec.id() else {
             return;
         };
-        let owner = self
-            .owner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(handler) = owner {
-            handler.registered(id, spec);
+        if let Some(owner) = self.owner.load_full() {
+            owner.registered(id, spec);
         }
     }
 
@@ -175,7 +165,7 @@ impl Slot {
     }
 }
 
-impl Registration for Owner {
+impl Owner {
     fn registered(&self, id: &str, spec: &DeploymentSpec) {
         let Some(state) = self.state.upgrade() else {
             return;
