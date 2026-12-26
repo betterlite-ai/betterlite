@@ -60,7 +60,10 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     });
     let document =
         openapi::document_router(resolved.openapi_url.as_deref(), &server_root_path, &title);
-    let public = router.merge(providers_routes()).merge(docs).merge(document);
+    let public = lens::mount_public(router, state)
+        .merge(providers_routes())
+        .merge(docs)
+        .merge(document);
     let with_metrics = metrics::mount(public, state);
     ui::mount(with_metrics, &environment, &server_root_path)
 }

@@ -3,4 +3,16 @@ deviations:
   - what: With CLICKHOUSE_URL and general_settings.tracing set, the Lens routes still behave as if tracing were off, so availability answers both flags false, agents answers an empty list, and the preview and evidence routes answer 501.
     why: No task builds the ClickHouse trace storage or its Lens queries yet (LiteLLM's litellm-rust traces crate), so the Lens state is mounted with no storage.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L30-L32
+  - what: The ClickHouse spend row of a Lens analysis call carries litellm_lens_internal false, where LiteLLM marks it true inside lens_analysis().
+    why: The ClickHouse logger registry builds its own LensAnalysis context, and nothing hands the Lens mount that instance yet, so the worker routes enter a context the logger never reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/clickhouse/clickhouse_spend_logger.py#L147
+  - what: The Lens billing call runs the chat route without the gateway compaction executor LiteLLM installs around base_process_llm_request.
+    why: B9810's GatewayCompaction is not on main yet, so there is no executor to install; the call goes out uncompacted.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L75
+  - what: The Lens billing call reads no x-litellm-response-cost header, so analyze prices the reply itself with completion_charge instead of taking the cost the chat pipeline billed.
+    why: The proxy's chat route does not write x-litellm-response-cost on its own reply yet, and the Lens runner takes the header only when the route sends it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/billing.py#L87
+  - what: Without general_settings.master_key, a Lens analysis call answers 500 "Lens analysis needs general_settings.master_key", where LiteLLM authorizes the analysis key without one.
+    why: The key layer's internal job path checks every resolved key against the configured master key and has no branch without one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3938-L3977
 kept_bugs: []

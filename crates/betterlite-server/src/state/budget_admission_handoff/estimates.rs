@@ -97,22 +97,30 @@ impl Debug for RequestEstimates<'_> {
 }
 
 impl ModelInfoSource for RequestEstimates<'_> {
-    // litellm.get_model_info: the installed router's cost map with the deployments it registered, else the public lookup
     fn get_model_info(&self, model: &str) -> Result<Option<JsonObject>, ModelInfoError> {
-        if let Some(view) = &self.router {
-            return Ok(view.router.model_info(model, None));
-        }
-        let Some(record) = self.lookup.and_then(|lookup| lookup.resolved(model, None)) else {
-            return Ok(None);
-        };
-        // the raw record keeps array fields such as tiered_pricing, which the scalar price record drops
-        serde_json::from_str::<JsonObject>(record.get())
-            .map(Some)
-            .map_err(|error| {
+        model_info(self.router.as_ref(), self.lookup, model)
+    }
+}
+
+// litellm.get_model_info: the installed router's cost map with the deployments it registered, else the public lookup
+pub(crate) fn model_info(
+    router: Option<&RouterView>,
+    lookup: Option<&CatalogLookup>,
+    model: &str,
+) -> Result<Option<JsonObject>, ModelInfoError> {
+    if let Some(view) = router {
+        return Ok(view.router.model_info(model, None));
+    }
+    let Some(record) = lookup.and_then(|lookup| lookup.resolved(model, None)) else {
+        return Ok(None);
+    };
+    // the raw record keeps array fields such as tiered_pricing, which the scalar price record drops
+    serde_json::from_str::<JsonObject>(record.get())
+        .map(Some)
+        .map_err(|error| {
             tracing::debug!(%error, model, "the public price record is not a model info object");
             ModelInfoError::Unavailable
         })
-    }
 }
 
 #[async_trait]

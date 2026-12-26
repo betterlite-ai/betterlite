@@ -1,5 +1,5 @@
 pub(crate) mod counters;
-mod estimates;
+pub(crate) mod estimates;
 mod tests;
 
 use std::sync::Arc;

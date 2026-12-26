@@ -6,9 +6,11 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::StageFailure;
@@ -75,6 +77,7 @@ impl InternalAdmission for RecordingAdmission {
         _state: &Arc<ServerState>,
         route: &str,
         _request_data: &JsonObject,
+        _reservation: &ReservationSlot<ReservationHandle>,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         *self.route.lock().expect("the route slot locks") = Some(route.to_owned());

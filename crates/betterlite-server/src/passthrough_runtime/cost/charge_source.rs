@@ -1,6 +1,7 @@
 use super::super::rates::usage_from_body;
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{CostRequest, CostResponse};
 use crate::pass_through_logging::response_costing::ResponseCostRequest;
+use betterlite_core::cost::call_price::CustomCostPerToken;
 use betterlite_core::cost::special::request::VideoUsage;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::openai_pricing::CompletionCostRequest as OpenAiCostRequest;
@@ -41,6 +42,32 @@ pub(super) trait ChargeSource {
     // completion_cost's service_tier argument, which only the stream fallback passes
     fn service_tier(&self) -> Option<&str> {
         None
+    }
+    // completion_cost's custom_cost_per_token argument, which only the Lens charge passes
+    fn custom_cost_per_token(&self) -> Option<CustomCostPerToken> {
+        None
+    }
+}
+
+// inference.completion_charge: the analysis reply under its own model, or under its one deployment's custom rates
+pub(super) struct LensReply<'reply> {
+    pub(super) model: &'reply str,
+    pub(super) usage: Usage,
+    pub(super) custom: Option<CustomCostPerToken>,
+}
+
+impl ChargeSource for LensReply<'_> {
+    fn model(&self) -> &str {
+        self.model
+    }
+    fn provider(&self) -> Option<&str> {
+        None
+    }
+    fn usage(&self) -> Usage {
+        self.usage.clone()
+    }
+    fn custom_cost_per_token(&self) -> Option<CustomCostPerToken> {
+        self.custom
     }
 }
 

@@ -6,10 +6,12 @@ use axum::http::HeaderMap;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::request_state::{ReceivedClock, RequestTelemetry};
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use secrecy::SecretString;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -64,6 +66,7 @@ pub(crate) trait InternalAdmission: Send + Sync {
         state: &Arc<ServerState>,
         route: &str,
         request_data: &JsonObject,
+        reservation: &ReservationSlot<ReservationHandle>,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure>;
 }
 pub(crate) trait IdentitySeal: Send + Sync {

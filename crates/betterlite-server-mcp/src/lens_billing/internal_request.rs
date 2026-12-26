@@ -2,8 +2,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_redis::request_batch::lock;
+use betterlite_server_base::auth_context::AuthContext;
 
 use crate::lens_inference::request_body::AnalysisBody;
 
@@ -74,7 +76,7 @@ impl Drop for MessagePrivacyScope {
 
 // LiteLLM's request.state.budget_reservation: authorize stamps what it reserved, complete releases it afterwards
 #[derive(Clone, Debug, Default)]
-pub struct ReservationCell(pub(crate) Arc<Mutex<Option<ReservationHandle>>>);
+pub struct ReservationCell(pub Arc<Mutex<Option<ReservationHandle>>>);
 
 impl ReservationCell {
     pub fn set(&self, reservation: ReservationHandle) {
@@ -86,6 +88,17 @@ impl ReservationCell {
         }
     }
 }
+
+// the UserAPIKeyAuth authorize_internal_virtual_key returns and its request.state.principal, which the chat call runs under
+#[derive(Clone, Debug)]
+pub struct InternalCaller {
+    pub token: UserAPIKeyAuth,
+    pub principal: AuthContext,
+}
+
+// authorize writes the caller and the chat runner reads it, each locking the cell itself, so there is no one-line wrapper
+#[derive(Clone, Debug, Default)]
+pub struct CallerCell(pub Arc<Mutex<Option<InternalCaller>>>);
 
 // the Request complete hands the chat pipeline, with the ASGI parts the pipeline reads
 #[derive(Clone, Debug)]
@@ -99,6 +112,7 @@ pub struct InternalRequest {
     pub client: Option<(String, u16)>,
     pub body: Vec<u8>,
     pub reservation: ReservationCell,
+    pub caller: CallerCell,
     pub privacy: MessagePrivacy,
 }
 
@@ -130,6 +144,7 @@ pub fn build_request(
         client,
         body: serde_json::to_vec(data).map_err(RequestBuildError::Body)?,
         reservation: ReservationCell::default(),
+        caller: CallerCell::default(),
         privacy: incoming.privacy.clone(),
     })
 }

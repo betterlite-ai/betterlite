@@ -29,6 +29,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyA
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -632,5 +633,6 @@ pub(super) fn job<'request>(
         uri,
         headers,
         bytes,
+        reservation: ReservationSlot::default(),
     }
 }

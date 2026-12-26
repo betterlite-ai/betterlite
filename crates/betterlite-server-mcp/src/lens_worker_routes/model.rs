@@ -30,13 +30,13 @@ use crate::lens_worker_routes::lease::assigned;
 // the analysis ports owned together, because InferencePorts only borrows and the state must be Clone
 #[derive(Clone)]
 pub struct Inference {
-    pub(crate) billing: Arc<Billing>,
-    pub(crate) keys: Arc<dyn KeyResolver>,
-    pub(crate) models: Arc<dyn ModelCatalog>,
-    pub(crate) prices: Arc<dyn ModelInfoSource>,
-    pub(crate) costs: Arc<dyn CostCalculator>,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) lens_analysis: LensAnalysis,
+    pub billing: Arc<Billing>,
+    pub keys: Arc<dyn KeyResolver>,
+    pub models: Arc<dyn ModelCatalog>,
+    pub prices: Arc<dyn ModelInfoSource>,
+    pub costs: Arc<dyn CostCalculator>,
+    pub clock: Arc<dyn Clock>,
+    pub lens_analysis: LensAnalysis,
 }
 
 impl Inference {

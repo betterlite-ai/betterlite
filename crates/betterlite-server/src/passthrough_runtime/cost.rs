@@ -192,7 +192,7 @@ fn charge_inputs<'input>(
         total_time: None,
         data_residency: None,
         vertex_location: source.vertex_location(),
-        custom_cost_per_token: None,
+        custom_cost_per_token: source.custom_cost_per_token(),
         custom_cost_per_second: None,
         logging: LoggingView {
             model: None,

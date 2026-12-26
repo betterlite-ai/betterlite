@@ -19,9 +19,11 @@ use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
 use betterlite_auth::master_database_auth::MasterDatabaseRequest;
 use betterlite_auth::master_database_auth::ports::{MasterKeyResolver, PresentedCredential};
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::atomic::Ordering;
@@ -32,6 +34,8 @@ pub struct Job<'request> {
     pub uri: &'request Uri,
     pub headers: &'request HeaderMap,
     pub bytes: &'request [u8],
+    // request.state.budget_reservation: the admission stamps the reservation it makes here
+    pub reservation: ReservationSlot<ReservationHandle>,
 }
 #[derive(Debug)]
 pub struct Authorized {
@@ -41,7 +45,7 @@ pub struct Authorized {
 #[derive(Debug, thiserror::Error)]
 #[error("internal job authentication failed")]
 pub struct InternalJobError {
-    pub(super) failure: Box<StageFailure>,
+    pub(crate) failure: Box<StageFailure>,
 }
 
 pub async fn authorize(
@@ -85,7 +89,7 @@ async fn complete_identity(
     *request_identity(&mut token).reservation = None;
     if let Some(port) = state.virtual_key_auth.internal_admission.as_deref()
         && let Some(recovered) = port
-            .admit(&mut token, state, &route, &request_data)
+            .admit(&mut token, state, &route, &request_data, &job.reservation)
             .await
             .map_err(|failure| InternalJobError {
                 failure: Box::new(failure),
@@ -102,23 +106,33 @@ async fn complete_identity(
         Some(job.headers),
     );
     *request_identity(&mut token).route = Some(route);
-    let principal_request = PrincipalRequest {
-        peer: None,
-        scheme: job.uri.scheme_str().unwrap_or("http"),
-        headers: job.headers,
-        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
-    };
-    let principal = state
-        .virtual_key_auth
-        .principal
-        .project(&principal_request, &token)
-        .map_err(|_error| InternalJobError {
-            failure: Box::new(StageFailure::Unhandled),
-        })?;
+    let principal = job_principal(state, job.uri, job.headers, &token)?;
     Ok(Authorized {
         token,
         principal: Some(principal),
     })
+}
+
+// _resolve_request_principal over the job's own request, which a recovered key has not run yet
+pub(crate) fn job_principal(
+    state: &Arc<ServerState>,
+    uri: &Uri,
+    headers: &HeaderMap,
+    token: &UserAPIKeyAuth,
+) -> Result<AuthContext, InternalJobError> {
+    let principal_request = PrincipalRequest {
+        peer: None,
+        scheme: uri.scheme_str().unwrap_or("http"),
+        headers,
+        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
+    };
+    state
+        .virtual_key_auth
+        .principal
+        .project(&principal_request, token)
+        .map_err(|_error| InternalJobError {
+            failure: Box::new(StageFailure::Unhandled),
+        })
 }
 
 async fn resolve_identity(
@@ -162,8 +176,9 @@ impl InternalAdmission for ProductionAdmission {
         state: &Arc<ServerState>,
         route: &str,
         request_data: &JsonObject,
+        reservation: &ReservationSlot<ReservationHandle>,
     ) -> Result<Option<UserAPIKeyAuth>, StageFailure> {
-        let rule = Box::pin(admit_job(state, auth, route, request_data)).await?;
+        let rule = Box::pin(admit_job(state, auth, route, request_data, reservation)).await?;
         let Some(applied) = rule
             .applied
             .lock()
@@ -185,12 +200,14 @@ async fn admit_job(
     auth: &UserAPIKeyAuth,
     route: &str,
     request_data: &JsonObject,
+    reservation: &ReservationSlot<ReservationHandle>,
 ) -> Result<Arc<AuthAdmissionRule>, StageFailure> {
     let bytes = Bytes::new();
     let mut request = Request::new(Body::empty());
     *request.method_mut() = Method::POST;
     *request.uri_mut() = route.parse().unwrap_or_else(|_error| Uri::from_static("/"));
     request.extensions_mut().insert(Arc::clone(state));
+    request.extensions_mut().insert(reservation.clone());
     let (parts, body) = request.into_parts();
     let context = super::lifecycle::context(state, &parts, auth);
     let mut staged_request = Request::from_parts(parts, body);
