@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use axum::Router;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -23,6 +22,7 @@ use crate::cache_settings_update::store::CacheConfigRepository;
 use crate::shared_ports::cache::ResponseCacheReinit;
 use crate::state::ServerState;
 use crate::state::audit_sink;
+use crate::state::shared::shared_stores;
 
 // LiteLLM's route tables leave out the paths the four cache routers serve, so the route-match stage admits them from here
 pub const CACHE_PATHS: [&str; 6] = [
@@ -53,12 +53,8 @@ impl StoreModelInDbSettings for LoadedStoreModelInDb {
 }
 
 pub fn cache_routes(state: &Arc<ServerState>) -> Router {
-    let database = state.shared.db.as_ref().map(|store| {
-        Arc::new(DatabaseCacheConfigStore {
-            store: Arc::clone(store),
-            availability: Availability::default(),
-        })
-    });
+    let database =
+        shared_stores(&state.shared).map(|stores| Arc::new(DatabaseCacheConfigStore { stores }));
     let writes = CacheWrites {
         repository: database
             .as_ref()

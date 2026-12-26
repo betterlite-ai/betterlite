@@ -63,7 +63,7 @@ fn shared_with(source: &str, environment: &[(&str, &str)]) -> (Config, Shared) {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -287,7 +287,6 @@ async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
 #[case::websearch_interception("", "websearch_interception")]
 #[case::code_interpreter_interception("", "code_interpreter_interception")]
 #[case::dynamic_rate_limiter("", "dynamic_rate_limiter")]
-#[case::dynamic_rate_limiter_v3("", "dynamic_rate_limiter_v3")]
 #[case::anthropic_cache_control_hook("", "anthropic_cache_control_hook")]
 #[case::vector_store_pre_call_hook("", "vector_store_pre_call_hook")]
 #[case::compression_interception("", "compression_interception")]

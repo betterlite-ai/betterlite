@@ -640,7 +640,10 @@ fn interception_rejects_unknown() {
 #[case::presidio("presidio")]
 fn hook_name_loads_in_callbacks_only(#[case] name: &str) {
     assert!(CallbackName::from_name(name).is_none());
-    let source = format!("litellm_settings:\n  callbacks: [{name}, prometheus, {name}]\n");
+    // azure_content_safety stops startup without its params, and the other names never read them
+    let source = format!(
+        "litellm_settings:\n  callbacks: [{name}, prometheus, {name}]\n  azure_content_safety_params: {{endpoint: 'https://safety.example.com', api_key: oracle-azure-key}}\n"
+    );
     let settings = load(&source, &[]).unwrap();
     assert_eq!(settings.callbacks, [name, "prometheus", name]);
     let lists =

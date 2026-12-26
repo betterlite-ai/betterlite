@@ -11,7 +11,7 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_core::skills::store::{HostedSkillStore, SkillIdSource, SkillPage};
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::skills::SkillTable;
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
@@ -79,10 +79,9 @@ async fn close(fixture: PostgresFixture, pool: Pool) {
 
 fn owned_repository(pool: &Pool, lookup_timeout: Duration) -> OwnedSkillRepository {
     OwnedSkillRepository {
-        database: Some(Arc::new(PostgresStore {
+        stores: Some(RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        })),
-        replica_availability: Availability::default(),
+        }))),
         lookup_timeout,
     }
 }

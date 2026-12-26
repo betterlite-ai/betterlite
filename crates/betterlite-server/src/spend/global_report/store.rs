@@ -59,7 +59,7 @@ impl GlobalReportStore for PostgresGlobalReportStore {
         branch: ReportBranch<'_>,
         window: ReportWindow<'_>,
     ) -> Result<GlobalReport, ScopedReportError> {
-        let store = &self.reports.store;
+        let store = self.reports.stores.read_target();
         match branch {
             ReportBranch::Scoped { column, value } => {
                 scoped_rows(&self.reports, column, value, window).await

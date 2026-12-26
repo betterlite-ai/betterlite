@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::credentials::CredentialItem as ConfigCredential;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::postgres_store::errors::is_unique_violation;
 use betterlite_db::resource_repository::credential::{CredentialError, CredentialsRepository};
 use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
 use betterlite_db::resource_rows::credential::CredentialItem;
@@ -18,26 +17,18 @@ use betterlite_server_management::credential_store::{CredentialStore, Credential
 use crate::credentials::encryption::decrypt_credential_values;
 
 pub(super) struct Store {
-    pub(super) db: Arc<PostgresStore>,
-    pub(super) availability: Availability,
+    pub(super) stores: RoutedStores,
     pub(super) publish: PublishChange<TableError>,
 }
 
 impl Store {
-    fn repository(&self) -> CredentialsRepository<'_> {
-        let client = PrismaClient {
-            writer: &self.db,
-            reader: &self.db,
-            availability: &self.availability,
-        };
-        CredentialsRepository::new(Some(client), Arc::clone(&self.publish))
-    }
-
     pub(super) async fn load(
         &self,
         cipher: &DbCipher,
     ) -> Result<Vec<ConfigCredential>, CredentialError> {
-        let table = self.repository().table()?;
+        let table =
+            CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
+                .table()?;
         let rows: Vec<CredentialItem> = table.as_ref().find(KeyFilter::All).await?;
         Ok(rows
             .iter()
@@ -46,9 +37,10 @@ impl Store {
     }
 }
 
-fn write(item: &CredentialItem, actor: Option<&str>) -> RowWrite {
+// create stamps created_by and updated_by with the caller, update only updated_by
+fn write(item: &CredentialItem, actor: Option<&str>, actor_columns: &[&str]) -> RowWrite {
     let fields = &item.fields;
-    RowWrite(BTreeMap::from([
+    let mut row = BTreeMap::from([
         (
             "credential_name".to_owned(),
             JsonData::String(fields.base.credential_name.clone()),
@@ -61,11 +53,14 @@ fn write(item: &CredentialItem, actor: Option<&str>) -> RowWrite {
             "credential_info".to_owned(),
             JsonData::Object(fields.base.credential_info.0.clone()),
         ),
-        (
-            "updated_by".to_owned(),
+    ]);
+    for column in actor_columns {
+        row.insert(
+            (*column).to_owned(),
             actor.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
-        ),
-    ]))
+        );
+    }
+    RowWrite(row)
 }
 
 #[async_trait]
@@ -75,17 +70,17 @@ impl CredentialStore for Store {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        let mut data = write(credential, actor);
-        data.0.insert(
-            "created_by".to_owned(),
-            actor.map_or(JsonData::Null, |id| JsonData::String(id.to_owned())),
-        );
+        let repository =
+            CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish));
+        let data = write(credential, actor, &["created_by", "updated_by"]);
         // Let the unique index arbitrate concurrent creates before updating the registry.
-        match self.repository().create(data).await {
+        match repository.create(data).await {
             Ok(_) => Ok(()),
-            Err(CredentialError::Table(TableError::Database(DbError::UniqueViolation {
-                ..
-            }))) => Err(CredentialStoreError::Duplicate),
+            Err(CredentialError::Table(TableError::Database(error)))
+                if is_unique_violation(&error) =>
+            {
+                Err(CredentialStoreError::Duplicate)
+            }
             Err(source) => Err(CredentialStoreError::Repository { source }),
         }
     }
@@ -94,7 +89,7 @@ impl CredentialStore for Store {
         &self,
         credential_name: &str,
     ) -> Result<Option<CredentialItem>, CredentialStoreError> {
-        self.repository()
+        CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
             .find_by_name(credential_name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })
@@ -106,12 +101,12 @@ impl CredentialStore for Store {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        let changes = write(credential, actor);
-        let saved = self
-            .repository()
-            .update_by_name(credential_name, changes)
-            .await
-            .map_err(|source| CredentialStoreError::Repository { source })?;
+        let changes = write(credential, actor, &["updated_by"]);
+        let saved =
+            CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
+                .update_by_name(credential_name, changes)
+                .await
+                .map_err(|source| CredentialStoreError::Repository { source })?;
         // A concurrent delete must not leave the registry with a successful-looking patch.
         if saved.is_none() {
             return Err(CredentialStoreError::Repository {
@@ -122,8 +117,7 @@ impl CredentialStore for Store {
     }
 
     async fn delete(&self, credential_name: &str) -> Result<bool, CredentialStoreError> {
-        let row = self
-            .repository()
+        let row = CredentialsRepository::new(Some(self.stores.client()), Arc::clone(&self.publish))
             .delete_by_name(credential_name)
             .await
             .map_err(|source| CredentialStoreError::Repository { source })?;

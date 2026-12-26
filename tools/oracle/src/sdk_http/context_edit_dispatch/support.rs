@@ -73,7 +73,7 @@ pub(super) fn executor() -> Result<ChatExecutor, SdkHttpError> {
         mock_chat,
         mock_embedding,
         redactor,
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     })
 }
 

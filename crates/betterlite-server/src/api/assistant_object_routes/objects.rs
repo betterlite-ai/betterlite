@@ -107,9 +107,10 @@ where
         let config = &self.server.config;
         let environment = &self.server.shared.environment;
         let names: BTreeSet<String> = BTreeSet::new();
+        let snapshot = self.server.shared.model_cost.load();
         // the dispatcher resolves the provider exactly as the chat dispatcher does
         let resolution = ResolutionContext {
-            catalog: self.server.shared.bundled_catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &names,
             custom_providers: &names,
             environment,

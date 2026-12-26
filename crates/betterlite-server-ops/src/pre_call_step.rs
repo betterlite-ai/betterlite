@@ -2,7 +2,7 @@ mod call_logging;
 pub mod fallbacks;
 mod guardrail_phase;
 mod json;
-mod logging;
+pub mod logging;
 mod request_setup;
 mod router_branch;
 mod standalone;

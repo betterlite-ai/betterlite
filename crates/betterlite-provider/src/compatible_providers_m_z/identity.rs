@@ -3,17 +3,16 @@ use betterlite_config::sections::compatible_providers_m_z::Settings;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::{
-    environment::EnvironmentLookup as DefaultsEnvironment,
     model::{DefaultsProvider, ProviderDefaultsRequest},
     policies::ProviderPolicies,
     resolve::resolve_provider_defaults,
 };
 use betterlite_models::provider_defaults_b::{
-    environment::EnvironmentLookup as OtherDefaultsEnvironment, globals::GlobalCredentials,
-    model::ProviderDefaultsRequest as OtherRequest,
+    globals::GlobalCredentials, model::ProviderDefaultsRequest as OtherRequest,
     resolve::resolve_provider_defaults as resolve_other,
 };
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
+use std::collections::BTreeMap;
 
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
@@ -60,23 +59,6 @@ const SAMBANOVA: Custom = Custom {
     base: "SAMBANOVA_API_BASE",
     default_base: "https://api.sambanova.ai/v1",
 };
-
-struct Environment<'settings>(&'settings Settings);
-
-impl DefaultsEnvironment for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0
-            .environment
-            .get(name)
-            .map(|value| value.expose_secret().to_owned())
-    }
-}
-
-impl OtherDefaultsEnvironment for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        DefaultsEnvironment::lookup(self, name)
-    }
-}
 
 type Credentials = (Option<String>, Option<SecretString>);
 
@@ -139,7 +121,8 @@ fn standard_resolution(
     let model = deployment.model.clone();
     let api_base = explicit.map(str::to_owned);
     let api_key = deployment.api_key.clone();
-    let environment = Environment(settings);
+    // the router attempt already resolved the row through the live secrets, so the rerun reads no variable
+    let environment = BTreeMap::<String, String>::new();
     let outcome = if is_other_defaults(provider) {
         resolve_other(
             OtherRequest {

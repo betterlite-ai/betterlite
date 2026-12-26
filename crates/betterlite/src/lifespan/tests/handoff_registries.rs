@@ -106,7 +106,7 @@ async fn handoff_mcp_registry() {
     assert!(Arc::ptr_eq(registry, &started.mcp_registry));
     assert!(Arc::ptr_eq(registry, &started.outputs().mcp_registry));
     assert!(Arc::ptr_eq(
-        registry.parts.database.get().unwrap(),
+        &registry.parts.database.get().unwrap().writer,
         &started.database.as_ref().unwrap().store
     ));
     let held = registry.servers.read().await;

@@ -77,7 +77,7 @@ pub(crate) fn state_with(source: &str, environment: &BTreeMap<String, String>) -
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(1)).unwrap();
     let shared_state = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             environment.clone(),
         )

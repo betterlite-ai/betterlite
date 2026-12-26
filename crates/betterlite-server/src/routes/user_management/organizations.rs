@@ -36,7 +36,7 @@ impl OrganizationMemberAdder for Effects<'_> {
                 .default_internal_user_params
                 .clone(),
         };
-        let store = PostgresMemberStore::new(self.stores.writer.as_ref());
+        let store = PostgresMemberStore::new(self.stores);
         let context = AddContext {
             store: Some(&store),
             access: self,

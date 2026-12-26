@@ -50,7 +50,9 @@ impl TeamUpdateRouteState {
         let stores = routed_stores(state);
         let parts = audit_sink::Slot::parts(state);
         let budget = stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(&routed.writer)))
+            Arc::new(PostgresBudgetStore {
+                stores: routed.clone(),
+            })
         });
         let access = state
             .auth_key_validation
@@ -73,7 +75,7 @@ impl TeamUpdateRouteState {
             budget,
             access,
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             router_configured: !state.executor.deployments.is_empty(),
             member_defaults: member_defaults(state),
             invalidation: Slot::composed(&state.auth_key_lookup)

@@ -7,8 +7,8 @@ use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_db::daily_activity_contracts::DailyActivityScope;
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 
 use crate::daily_activity::rollups::{EntityMetadata, get_daily_activity_aggregated};
@@ -18,10 +18,10 @@ use crate::daily_activity_common::dependencies::{
 
 use super::error::{RouteError, dependency_failure};
 
-// what B8482 hands the routes: the writer pool and the user lookup, plus a reporter only tests can replace
+// what B8482 hands the routes: prisma_client.db and the user lookup, plus a reporter only tests can replace
 #[derive(Clone)]
 pub struct AggregateActivityState {
-    pub(super) database: Option<Arc<PostgresStore>>,
+    pub(super) database: Option<RoutedStores>,
     pub(super) lookup: Option<Arc<UserLookup>>,
     reporter: Option<Arc<dyn ActivityReports>>,
     history: Arc<SpendLogHistory>,
@@ -29,7 +29,7 @@ pub struct AggregateActivityState {
 
 impl AggregateActivityState {
     #[must_use]
-    pub fn new(database: Option<Arc<PostgresStore>>, lookup: Option<Arc<UserLookup>>) -> Self {
+    pub fn new(database: Option<RoutedStores>, lookup: Option<Arc<UserLookup>>) -> Self {
         Self {
             database,
             lookup,
@@ -127,12 +127,7 @@ fn report_source(state: &AggregateActivityState) -> Result<ReportSource<'_>, Rou
     if let Some(reports) = state.reporter.as_deref() {
         return Ok(ReportSource::Given(reports));
     }
-    let store = state.database.as_ref().map_or_else(
-        || PostgresStore { pool: None },
-        |database| database.as_ref().clone(),
-    );
-    let daily =
-        daily_activity_dependencies(state.database.as_ref(), store, Arc::clone(&state.history))
-            .map_err(|error| dependency_failure(&error))?;
+    let daily = daily_activity_dependencies(state.database.as_ref(), Arc::clone(&state.history))
+        .map_err(|error| dependency_failure(&error))?;
     Ok(ReportSource::Database(daily))
 }

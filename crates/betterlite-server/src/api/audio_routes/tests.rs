@@ -7,6 +7,7 @@ mod formats;
 mod media;
 mod models;
 mod support;
+mod watsonx_reads;
 
 use std::fs;
 use std::path::PathBuf;

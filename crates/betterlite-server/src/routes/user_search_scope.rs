@@ -9,8 +9,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::key_info::access_support::team_lookup;
 use betterlite_server_management::ui_settings_state::repository::DatabaseUiSettingsRepository;
 use betterlite_server_management::user_search_scope::answer::{SearchResponse, answer};
@@ -22,11 +21,11 @@ use betterlite_server_management::user_search_scope::{SearchDeps, SearchParams, 
 use tokio_util::task::TaskTracker;
 
 use self::query::decode_query;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod query;
 
@@ -34,7 +33,7 @@ mod query;
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 struct UserSearchState {
-    store: Option<Arc<PostgresStore>>,
+    stores: Option<RoutedStores>,
     users: Option<Arc<UserLookup>>,
     cache: DualCache<LocalMemoryOps>,
     deadline_seconds: f64,
@@ -53,7 +52,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
         .route("/user/filter/ui", get(search_route))
         .with_state(Arc::new(UserSearchState {
-            store: cli_writer_store(state),
+            stores: routed_stores(state),
             users: state.auth_key_validation.user_lookup(state, None),
             cache,
             deadline_seconds: state.config.sections.database_failures.deadline_seconds,
@@ -99,13 +98,11 @@ async fn search(
     params: &SearchParams,
     tasks: TaskTracker,
 ) -> SearchResponse {
-    let Some(store) = state.store.as_deref() else {
+    let Some(stores) = state.stores.as_ref() else {
         return answer(Err(UserSearchError::DatabaseNotConnected));
     };
-    let availability = Availability::default();
     let repository = DatabaseUiSettingsRepository {
-        store,
-        availability: &availability,
+        client: stores.client(),
     };
     let settings = CachedScopeSettings {
         cache: &state.cache,
@@ -114,11 +111,14 @@ async fn search(
     let users = LookupScopeUsers {
         lookup: state.users.as_deref(),
     };
-    let team = team_lookup(store, state.deadline_seconds, tasks);
+    let team = team_lookup(stores, state.deadline_seconds, tasks);
     let team_scope = LookupScopeTeams {
         lookup: Some(&team),
     };
-    let database = PostgresScopeSearch { store: Some(store) };
+    // ui_view_users pages through prisma_client.db, so the replica answers it while it is available
+    let database = PostgresScopeSearch {
+        store: Some(stores.read_target()),
+    };
     let deps = SearchDeps {
         database_connected: true,
         settings: &settings,

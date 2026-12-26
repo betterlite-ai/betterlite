@@ -7,7 +7,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 
 use super::Slot;
 use crate::server::shared_state::shared;
@@ -23,7 +23,7 @@ async fn spend_runtime_slot_reads_the_shared_runtime() {
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let shared = shared(BundledCatalog::default().get(), client, BTreeMap::new()).unwrap();
+    let shared = shared(Arc::new(CatalogStore::bundled()), client, BTreeMap::new()).unwrap();
     let empty = Slot::new(&config, &shared);
     assert!(empty.runtime.get().is_none());
     let environment = BTreeMap::new();

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use axum::http::request::Parts;
 use betterlite_core::api::container_ownership::access::assert_container_access;
 use betterlite_core::api::container_ownership::errors::ContainerOwnershipError;
 use betterlite_core::api::container_ownership::forwarding::forwarding_params as get_forwarding_params;
@@ -35,6 +36,7 @@ pub trait ContainerAccess: Send + Sync {
 pub trait RequestProcessing: Send + Sync {
     async fn process(
         &self,
+        request: &Parts,
         data: &ContainerRequestData,
         route_type: &str,
         caller: &AuthContext,
@@ -42,6 +44,7 @@ pub trait RequestProcessing: Send + Sync {
 
     async fn handle_exception(
         &self,
+        request: &Parts,
         failure: RequestFailure,
         caller: &AuthContext,
         data: &ContainerRequestData,

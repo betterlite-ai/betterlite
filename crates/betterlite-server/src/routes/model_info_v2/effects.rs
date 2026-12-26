@@ -2,6 +2,7 @@ use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{
@@ -88,12 +89,15 @@ fn scope_inputs<'view>(
     view: &'view RequestWorld,
     caller: &UserAPIKeyAuth,
 ) -> Result<(ManagementScopeReads<'view>, ScopeCaller), ModelInfoV2Error> {
-    let Some(client) = view.world.client() else {
+    let Some(stores) = view.world.stores.as_ref() else {
         return Err(ModelInfoV2Error::database_not_connected());
     };
     let scope_caller =
         ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
-    Ok((ManagementScopeReads { client }, scope_caller))
+    let reads = ManagementScopeReads {
+        client: stores.client(),
+    };
+    Ok((reads, scope_caller))
 }
 
 fn loaded_router(view: &RequestWorld) -> Result<&ProxyRouter, ModelInfoV2Error> {
@@ -143,7 +147,7 @@ async fn scope(
 #[async_trait]
 impl Effects for RequestWorld {
     fn database_connected(&self) -> bool {
-        self.world.store.is_some()
+        self.world.stores.is_some()
     }
 
     async fn by_id(
@@ -170,7 +174,7 @@ impl Effects for RequestWorld {
         call: &SearchCall<'_>,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let database = PostgresSearchDatabase {
-            client: self.world.client(),
+            client: self.world.stores.as_ref().map(RoutedStores::client),
         };
         let reads = self.world.team_reads();
         let decrypt = self.world.decryption(&self.tasks);

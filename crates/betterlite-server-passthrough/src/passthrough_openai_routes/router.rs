@@ -16,11 +16,11 @@ use super::socket::{
 };
 use super::websocket::{OpenAiWebSocketDeps, openai_websocket_route};
 use super::{OpenAiProxyRouteArgs, openai_proxy_route};
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 
 pub struct OpenAiRouterDeps {
     pub handler: Arc<dyn PassThroughRoutePort>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub sockets: Arc<dyn SocketServePort>,
     pub relay: Arc<dyn WebSocketRelayPort>,
     pub allowlists: Arc<dyn ModelAllowlistPort>,

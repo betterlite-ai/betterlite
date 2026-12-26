@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
 use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::key_rotation::manager::KeyRotationManager;
 use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
 use betterlite_server_management::key_rotation::postgres::PostgresRotationStore;
@@ -16,7 +16,7 @@ use super::deps_job;
 use crate::job_scheduler::JobFn;
 
 struct RotationDeps {
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     regenerator: Arc<dyn KeyRegenerator>,
     settings: KeyRotationSettings,
     reset: RotationResetSettings,
@@ -28,7 +28,7 @@ pub(in crate::background_jobs::bodies) fn key_rotation_factory(
     inputs: &JobBodyInputs,
 ) -> LockedJobFactory {
     let factory_deps = Arc::new(RotationDeps {
-        store: Arc::clone(&inputs.database.store),
+        stores: RoutedStores::from(&inputs.database),
         regenerator: Arc::clone(&inputs.key_regenerator),
         settings: inputs.key_rotation_settings.clone(),
         reset: inputs.rotation_reset_settings.clone(),
@@ -49,7 +49,7 @@ fn rotation_job(deps: Arc<RotationDeps>, lock: Arc<dyn SpendLockManager>) -> Job
 
 async fn run_rotation_job(deps: &RotationDeps, lock: Arc<dyn SpendLockManager>) {
     let rows = PostgresRotationStore {
-        store: deps.store.as_ref(),
+        stores: &deps.stores,
     };
     let shared = SharedJobLock(lock);
     let manager = KeyRotationManager {

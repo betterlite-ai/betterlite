@@ -612,7 +612,7 @@ async fn layers_optional_metrics() {
 
 async fn multiprocess(folder: &TempDir) -> Arc<ServerState> {
     let writer = MultiProcessWriter::new(folder.path().to_path_buf(), 15).unwrap();
-    let mut startup = StartupOutputs::in_memory().unwrap();
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     startup.prometheus_registry = Arc::new(CollectorRegistry::multiprocess(writer));
     with_startup(SCRAPE, startup).await
 }
@@ -685,7 +685,7 @@ async fn layers_shared_counts(
     #[case] successes: i64,
     #[case] failures: i64,
 ) {
-    let mut startup = StartupOutputs::in_memory().unwrap();
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     if database {
         startup.db = Some(Arc::new(PostgresStore { pool: None }));
     }
@@ -715,7 +715,7 @@ async fn layers_shared_counts(
 #[case::outer_layer(true)]
 #[tokio::test]
 async fn layers_release_reservation(#[case] preinstalled: bool) {
-    let mut startup = StartupOutputs::in_memory().unwrap();
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     startup.db = Some(Arc::new(PostgresStore { pool: None }));
     let state = with_startup("", startup).await;
     let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);

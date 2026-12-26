@@ -23,6 +23,7 @@ use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
 use super::super::success::now_seconds;
+use super::EditCatalog;
 use super::handler::{OwnedEdit, handled};
 
 const API_KEY_SECRET: &str = "STABILITY_API_KEY";
@@ -31,6 +32,7 @@ const API_BASE_SECRET: &str = "STABILITY_API_BASE";
 // StabilityImageEditConfig through B2451's handler, its key and base read through LiveSecrets when the call leaves them unset
 pub(super) struct StabilityEdits<'call> {
     pub(super) calls: &'call ImageCalls,
+    pub(super) catalog: EditCatalog<'call>,
 }
 
 impl ImageEditProvider for StabilityEdits<'_> {
@@ -100,7 +102,7 @@ impl StabilityEdits<'_> {
             auth,
             mask,
             prices: CatalogPrices {
-                catalog: &self.calls.executor.bundled_catalog,
+                catalog: &self.catalog.snapshot.catalog,
             },
         })
     }

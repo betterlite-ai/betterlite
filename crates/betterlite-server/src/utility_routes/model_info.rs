@@ -55,9 +55,9 @@ pub(super) async fn lookup(
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
     let metadata = MetadataState::build(
         &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
+        &state.executor.model_cost.load(),
         state.shared.router.get().as_deref(),
-    )?;
+    );
     let missing = || not_in_map(model, custom_llm_provider);
     let mut typed = cached_record(state, &metadata, model, custom_llm_provider)
         .await

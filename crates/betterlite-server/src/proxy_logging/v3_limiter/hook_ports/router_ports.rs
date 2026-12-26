@@ -60,8 +60,8 @@ impl DeploymentHealthSource for HandleDeploymentHealth {
     }
 }
 
-pub(super) struct HandleProviderResolution {
-    pub(super) router: Arc<RouterHandle>,
+pub(crate) struct HandleProviderResolution {
+    pub(crate) router: Arc<RouterHandle>,
 }
 
 impl ProviderResolution for HandleProviderResolution {
@@ -82,8 +82,8 @@ impl ProviderResolution for HandleProviderResolution {
     }
 }
 
-pub(super) struct HandleDeploymentSnapshot {
-    pub(super) router: Arc<RouterHandle>,
+pub(crate) struct HandleDeploymentSnapshot {
+    pub(crate) router: Arc<RouterHandle>,
 }
 
 impl DeploymentSnapshot for HandleDeploymentSnapshot {
@@ -107,8 +107,8 @@ impl DeploymentSnapshot for HandleDeploymentSnapshot {
     }
 }
 
-pub(super) struct HandleModelGroups {
-    pub(super) router: Arc<RouterHandle>,
+pub(crate) struct HandleModelGroups {
+    pub(crate) router: Arc<RouterHandle>,
 }
 
 impl ModelGroupResolver for HandleModelGroups {

@@ -75,7 +75,7 @@ impl GoogleSdkCall {
             vertex: sections.vertex_credential_sources.clone(),
             schema: sections.vertex_schema_shaping.clone(),
             request_timeout: sections.routing_timeouts.global,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             clients: NativeClients::new(state.shared.client.clone(), user_agent(environment)),
             clock: Arc::new(SystemClock),
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,

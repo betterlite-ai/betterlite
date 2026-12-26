@@ -5,7 +5,7 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
@@ -19,13 +19,13 @@ use tokio_util::task::TaskTracker;
 
 use super::health::{BufferCapture, CipherDecryptor, CompletionProbe, TokioTimer};
 use crate::api::proxy_diagnostics::BugReportNotices;
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 
 pub(in crate::routes) struct KeyBlockState {
-    pub(super) database: Option<Arc<PostgresStore>>,
+    pub(super) database: Option<RoutedStores>,
     pub(super) teams: TeamTable,
     pub(super) access: Arc<TeamAccess>,
     pub(super) audit: Arc<KeyEventAudit>,
@@ -94,8 +94,8 @@ impl OrgRoles for DenyAllOrgRoles {
 
 #[cfg_attr(test, mutants::skip)]
 pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
-    let database = cli_writer_store(state);
-    let teams = team_table(state, database.as_deref());
+    let database = routed_stores(state);
+    let teams = team_table(state, database.as_ref());
     let access = team_access(state);
     let parts = audit_sink::Slot::parts(state);
     let buffers = Arc::new(Mutex::new(Vec::new()));
@@ -124,15 +124,15 @@ pub(in crate::routes) fn build(state: &Arc<ServerState>) -> Arc<KeyBlockState> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn team_table(state: &Arc<ServerState>, database: Option<&PostgresStore>) -> TeamTable {
-    let Some(store) = database else {
+fn team_table(state: &Arc<ServerState>, database: Option<&RoutedStores>) -> TeamTable {
+    let Some(stores) = database else {
         return TeamTable {
             lookup: empty_team_lookup(),
         };
     };
     TeamTable {
         lookup: team_lookup(
-            store,
+            stores,
             state.config.sections.database_failures.deadline_seconds,
             TaskTracker::new(),
         ),

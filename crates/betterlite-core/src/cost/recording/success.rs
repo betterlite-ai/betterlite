@@ -49,15 +49,15 @@ pub fn success_response<'result>(
     result: &'result SuccessResult,
 ) -> RecordResponse<'result> {
     match result {
-        SuccessResult::Chat(body) | SuccessResult::Embeddings(body) => {
-            match CallType::from_str(call_type) {
-                Ok(call) => RecordResponse::Body {
-                    kind: answer_kind(call),
-                    body,
-                },
-                Err(_unknown) => RecordResponse::Json(body),
-            }
-        }
+        SuccessResult::Chat(body)
+        | SuccessResult::Embeddings(body)
+        | SuccessResult::Typed(body) => match CallType::from_str(call_type) {
+            Ok(call) => RecordResponse::Body {
+                kind: answer_kind(call),
+                body,
+            },
+            Err(_unknown) => RecordResponse::Json(body),
+        },
         SuccessResult::Chunk(body) => RecordResponse::Body {
             kind: ResponseKind::ChatStream,
             body,

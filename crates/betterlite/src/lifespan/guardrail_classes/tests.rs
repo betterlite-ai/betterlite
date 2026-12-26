@@ -23,6 +23,7 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::error::ClassPortsError;
+use super::mcp_ports::McpSlot;
 use super::{ClassInputs, build_classes};
 use crate::config_boot::test_support::managed_state;
 use crate::lifespan::ports::Env;
@@ -53,6 +54,7 @@ fn ports_for(
         worker_prompt: false,
         tool_calls: &started.tool_calls,
         python_hooks: &started.python_hooks,
+        mcp: &McpSlot::default(),
     })
 }
 
@@ -77,7 +79,7 @@ fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Starte
         &ports.client.deployments,
         &chat.client.deployments
     ));
-    assert!(Arc::ptr_eq(&ports.catalog, &chat.bundled_catalog));
+    assert!(Arc::ptr_eq(&ports.catalog, &chat.model_cost.load().catalog));
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &started.proxy_logging.internal_usage_cache()

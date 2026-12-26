@@ -136,7 +136,7 @@ fn persistence(state: &Arc<ServerState>) -> Option<Arc<dyn Persistence>> {
     let routed = routed_stores(state)?;
     let store = RagIngestStore {
         rows: Arc::new(PostgresVectorStoreRows {
-            database: PostgresVectorDatabase::new(routed.writer),
+            database: PostgresVectorDatabase { stores: routed },
         }),
         clock: Arc::new(SystemClock),
     };

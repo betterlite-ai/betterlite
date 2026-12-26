@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod leg_logging;
 mod support;
 
 use std::collections::BTreeMap;

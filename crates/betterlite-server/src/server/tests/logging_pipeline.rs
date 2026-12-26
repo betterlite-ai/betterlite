@@ -166,12 +166,13 @@ async fn start(source: &str) -> Running {
     handoff.disable_budget_reservation = true;
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(7)).unwrap();
     let mut served = JoinSet::new();
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let inputs = ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port: address.port(),
-        startup: StartupOutputs::in_memory().unwrap(),
+        startup,
     };
     served.spawn(run_with_listener(inputs, listener));
     Running {

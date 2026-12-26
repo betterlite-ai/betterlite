@@ -16,7 +16,9 @@ use betterlite_provider::api::rerank_operations::choice::{
 };
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
+use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
+use secrecy::SecretString;
 
 use super::session::RerankSession;
 
@@ -61,13 +63,31 @@ impl<'call> Operations<'call> {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    fn family(&self, family_kind: RerankConfig) -> FamilyRerankConfig<'_> {
+    const fn family(
+        &self,
+        family_kind: RerankConfig,
+        key: Option<SecretString>,
+    ) -> FamilyRerankConfig<'_> {
         FamilyRerankConfig {
             config: family_kind,
             cohere: self.cohere,
             host: self.host,
-            environment: &self.session.environment,
+            environment_key: key,
         }
+    }
+
+    // validate_environment reads its own names only when the dispatcher handed it no key
+    #[cfg_attr(test, mutants::skip)]
+    async fn send_family(
+        &self,
+        family_kind: RerankConfig,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
+        let key = send_key(family_kind, &request, &self.session.secrets).await?;
+        let config = self.family(family_kind, key);
+        let client = &self.session.client;
+        send_via(&config, request, logging, client, &self.session.redactor).await
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -80,10 +100,7 @@ impl<'call> Operations<'call> {
         let client = &self.session.client;
         let redactor = &self.session.redactor;
         let outcome = match family_choice(request.config, request.provider) {
-            FamilyChoice::Family(kind) => {
-                let config = self.family(kind);
-                send_via(&config, request, logging, client, redactor).await
-            }
+            FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,
             // the Python package's rerank surface has no hosted_vllm config of its own
             FamilyChoice::HostedVllm => Err(Box::new(refusal(
                 request.model,
@@ -117,7 +134,9 @@ impl RerankOperations for Operations<'_> {
         let (params, config, model, provider) = optional_params(request);
         *self.provider.lock().unwrap_or_else(PoisonError::into_inner) = Some(provider.to_owned());
         match family_choice(config, provider) {
-            FamilyChoice::Family(kind) => map_with(&self.family(kind), params, model, provider),
+            FamilyChoice::Family(kind) => {
+                map_with(&self.family(kind, None), params, model, provider)
+            }
             FamilyChoice::HostedVllm => {
                 Err(Box::new(refusal(model, provider, FamilyRefusal::NotWired)))
             }

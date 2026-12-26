@@ -7,16 +7,16 @@ use betterlite_server_ops::tool_policy_routes::routes::routes as mount_tool_poli
 use betterlite_server_ops::tool_policy_routes::state::{STATEMENT_DEADLINE, ToolPolicyState};
 use chrono::Utc;
 
-use crate::app::spend::cli_writer_store;
 use crate::spend::runtime::canceller::statement_canceller;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let environment = process_environment();
     let canceller = statement_canceller(&state.config, &environment, &state.shared.secrets);
     mount_tool_policy(ToolPolicyState {
-        store: cli_writer_store(state),
+        store: routed_stores(state),
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller,
         deadline: STATEMENT_DEADLINE,

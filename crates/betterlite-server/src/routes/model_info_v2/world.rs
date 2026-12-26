@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -16,21 +14,20 @@ use betterlite_server_mcp::agent_endpoints::agent_models::{
 };
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::db_row_decrypt::warnings::Warnings;
 use crate::model_team_scope::lookup::Decryption;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use super::overlay::PendingConfigOverlay;
 
 // Everything GET /v2/model/info answers from: the proxy's router handle, its rows' decryption inputs and the config reload port.
 pub(super) struct World {
     pub(super) routers: Arc<RouterHandle>,
-    pub(super) store: Option<Arc<PostgresStore>>,
-    pub(super) availability: Availability,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) cipher: Arc<DbCipher>,
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<BTreeMap<String, String>>,
@@ -42,8 +39,7 @@ impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
             routers: Arc::clone(&state.shared.router),
-            store: cli_writer_store(state),
-            availability: Availability::default(),
+            stores: routed_stores(state),
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),
             secrets: Arc::clone(&state.shared.secrets),
             environment: Arc::new(state.shared.environment.clone()),
@@ -52,19 +48,10 @@ impl World {
         }
     }
 
-    pub(super) fn client(&self) -> Option<PrismaClient<'_>> {
-        let store = self.store.as_deref()?;
-        Some(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.availability,
-        })
-    }
-
     // B1216's reads over the proxy's store, absent when no database is configured.
     pub(super) fn team_reads(&self) -> PostgresScopeReads<'_> {
         PostgresScopeReads {
-            client: self.client(),
+            client: self.stores.as_ref().map(RoutedStores::client),
         }
     }
 

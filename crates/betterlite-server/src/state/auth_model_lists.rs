@@ -54,7 +54,7 @@ pub(crate) struct CatalogModels {
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared) -> Self {
         let mut sets = ProviderModelSets::default();
-        sets.add_known_models(&shared.bundled_catalog);
+        sets.add_known_models(&shared.model_cost.load().catalog);
         Self {
             models_by_provider: sets
                 .models_by_provider

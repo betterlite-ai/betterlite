@@ -3,9 +3,8 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
@@ -13,7 +12,6 @@ use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp::table_access::user_tables::db_find_dcr_client_blob;
 use betterlite_db::mcp::table_access::{db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_mcp::config_loader::ports::{
@@ -43,7 +41,7 @@ use tokio::time;
 
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
-pub type DatabaseSlot = Arc<OnceCell<Arc<PostgresStore>>>;
+pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
 pub type ListedTools<'call> =
     Pin<Box<dyn Future<Output = Result<Vec<McpTool>, ToolListError>> + Send + 'call>>;
 
@@ -55,16 +53,10 @@ pub struct DbServerRows {
 
 impl ServerRows for DbServerRows {
     async fn find_active(&self) -> Result<Vec<McpServerTable>, McpTableError> {
-        let Some(store) = self.db.get() else {
+        let Some(stores) = self.db.get() else {
             return Ok(Vec::new());
         };
-        let availability = Availability::default();
-        let client = PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &availability,
-        };
-        let table = McpTableStore::new(Some(client), redis_config_change_publisher(None))?;
+        let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))?;
         let mut rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
         // The MCP migration left mcp_access_groups nullable. Prisma reads a null scalar list as empty.
         for row in &mut rows {
@@ -191,10 +183,10 @@ impl DcrClientStore for DbClientStore {
         &self,
         server_id: &str,
     ) -> Result<Option<JsonValue>, StoreReadError<McpTableError>> {
-        let Some(store) = self.db.get() else {
+        let Some(stores) = self.db.get() else {
             return Ok(None);
         };
-        db_find_dcr_client_blob(store, server_id)
+        db_find_dcr_client_blob(stores.read_target(), server_id)
             .await
             .map_err(|source| StoreReadError::Read { source })
     }

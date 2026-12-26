@@ -8,7 +8,6 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_management::model_public_settings::error::UpdateError;
@@ -24,12 +23,12 @@ use betterlite_server_management::model_public_settings::store::{
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::denial_response;
 use crate::error_body::unauthenticated;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_server_base::json_body::decode_body;
 
 mod tests;
@@ -64,11 +63,8 @@ fn build(state: &Arc<ServerState>) -> Arc<ModelPublicSettings> {
         public_model_groups: settings.public_model_groups.clone(),
         useful_links: IndexMap::new(),
     };
-    let store: Arc<dyn SettingsStore> = match cli_writer_store(state) {
-        Some(store) => Arc::new(DatabaseSettingsStore {
-            store,
-            availability: Availability::default(),
-        }),
+    let store: Arc<dyn SettingsStore> = match routed_stores(state) {
+        Some(stores) => Arc::new(DatabaseSettingsStore { stores }),
         None => Arc::new(DisconnectedStore),
     };
     Arc::new(ModelPublicSettings::new(

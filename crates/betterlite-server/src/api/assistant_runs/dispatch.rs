@@ -8,6 +8,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::assistant_run_sdk::service::RunOutcome;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -66,13 +67,15 @@ pub(crate) struct ProductionDispatch {
 }
 
 impl ProductionDispatch {
+    // the caller loads the cost map once per dispatch and holds it while the context borrows its catalog
     fn resolution<'server>(
         &'server self,
+        catalog: &'server ModelCatalog,
         known_model_names: &'server BTreeSet<String>,
         custom_providers: &'server BTreeSet<String>,
     ) -> ResolutionContext<'server> {
         ResolutionContext {
-            catalog: self.server.shared.bundled_catalog.as_ref(),
+            catalog,
             known_model_names,
             custom_providers,
             environment: &self.server.shared.environment,
@@ -89,7 +92,8 @@ impl ProductionDispatch {
     ) -> Result<AssistantOutcome<RunStream<ProxiedClient>>, AssistantDispatchError> {
         let known_model_names = BTreeSet::new();
         let custom_providers = BTreeSet::new();
-        let resolution = self.resolution(&known_model_names, &custom_providers);
+        let snapshot = self.server.shared.model_cost.load();
+        let resolution = self.resolution(&snapshot.catalog, &known_model_names, &custom_providers);
         let dispatcher = AssistantDispatcher {
             settings: &self.server.config.sections.assistant_settings,
             resources: &self.server.config.sections.resource_sdk_settings,

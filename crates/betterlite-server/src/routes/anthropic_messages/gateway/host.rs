@@ -186,7 +186,7 @@ fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewayS
         settings: anthropic_settings(config),
         client: state.executor.client.clone(),
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(GatewaySetupError::Redactor)?,
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         map,
         source,
         patterns,

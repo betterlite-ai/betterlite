@@ -76,6 +76,7 @@ pub(super) async fn answered(server: &ServerState, caught: Caught<'_>) -> Respon
         redactor: &server.executor.redactor,
         notices: &server.proxy_diagnostics.notices,
         timing: server.config.sections.detailed_timing,
+        logging: None,
     };
     let handled =
         handle_llm_api_exception(caught.failure, call, &server.shared.proxy_logging).await;

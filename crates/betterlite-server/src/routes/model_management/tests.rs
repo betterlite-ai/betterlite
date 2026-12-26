@@ -332,7 +332,7 @@ async fn live_router_bodies_never_carry_the_api_key(#[case] uri: &str) {
 // Every cerebras model of the bundled cost map, the set LiteLLM's get_known_models_from_wildcard gives cerebras/*.
 fn cerebras_models(state: &ServerState) -> BTreeSet<String> {
     let mut sets = ProviderModelSets::default();
-    sets.add_known_models(&state.shared.bundled_catalog);
+    sets.add_known_models(&state.shared.model_cost.load().catalog);
     let models = sets
         .models_by_provider
         .remove("cerebras")

@@ -24,9 +24,9 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
-mod database;
+pub(in crate::api) mod database;
 
-const MASTER: &str = "batch-read-test-key";
+pub(in crate::api) const MASTER: &str = "batch-read-test-key";
 const IN_PROGRESS: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","completion_window":"24h","status":"in_progress","created_at":1700000000}"#;
 const WITH_FILES: &str = r#"{"id":"batch_a","object":"batch","endpoint":"/v1/chat/completions","input_file_id":"file-in","output_file_id":"file-out","error_file_id":"file-err","completion_window":"24h","status":"completed","created_at":1700000000}"#;
 // an in-progress batch whose input id has a managed mapping in the database tests and whose output id has none
@@ -38,7 +38,7 @@ const EXECUTED_BATCH: &str = "litellm_proxy;model_id:deploy_a;llm_batch_id:litel
 const OTHER_KEY: &str = r#"{"api_key":"sk-other","models":["other"]}"#;
 const TEAM_KEY: &str = r#"{"api_key":"sk-team","team_id":"team-1","models":["team-model"]}"#;
 
-fn config(source: &str) -> Config {
+pub(in crate::api) fn config(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::default(),
     }
@@ -49,18 +49,18 @@ fn config(source: &str) -> Config {
 }
 
 // one deployment with its own id, so a unified batch id can address it
-fn deployment(name: &str, id: &str, api_base: &str) -> String {
+pub(in crate::api) fn deployment(name: &str, id: &str, api_base: &str) -> String {
     format!(
         "model_list:\n  - model_name: {name}\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {api_base}\n      api_key: sk-batch-read\n    model_info:\n      id: {id}\n"
     )
 }
 
 // the provider fallback's OpenAI base and key, from litellm_settings
-fn openai_fallback(api_base: &str) -> String {
+pub(in crate::api) fn openai_fallback(api_base: &str) -> String {
     format!("litellm_settings:\n  api_base: {api_base}\n  api_key: sk-env\n")
 }
 
-fn unified(text: &str) -> String {
+pub(in crate::api) fn unified(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(text)
 }
 
@@ -113,7 +113,7 @@ async fn fetch_as(server: &Arc<ServerState>, key: &str, path: &str) -> (StatusCo
     answer_of(response).await
 }
 
-fn header_text<'map>(headers: &'map HeaderMap, name: &str) -> &'map str {
+pub(in crate::api) fn header_text<'map>(headers: &'map HeaderMap, name: &str) -> &'map str {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())

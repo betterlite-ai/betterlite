@@ -228,18 +228,16 @@ async fn run_delete(
     let (Some(stores), Some(jwt)) = (state.database.as_ref(), state.jwt.as_ref()) else {
         return Err(KeyDeleteError::NoDatabase);
     };
-    let store = stores.writer.as_ref();
     let Some(shared) = state.invalidation.as_deref() else {
         return Err(KeyDeleteError::NoDatabase);
     };
     let clock = &SystemArchiveClock;
-    let tables = PostgresKeyDelete { store, clock };
+    let tables = PostgresKeyDelete { stores, clock };
     let invalidation = AuthStoreInvalidation {
         invalidation: shared,
     };
     let groups = PostgresKeyGroups {
-        store,
-        availability: &stores.availability,
+        stores,
         cache: shared,
     };
     let service = KeyDeleteService {

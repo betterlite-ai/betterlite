@@ -1,7 +1,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -58,7 +58,7 @@ impl CaptureRatePublisher for PrometheusLoggers {
 
 struct BudgetJob {
     loggers: Arc<PrometheusLoggers>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     lock: Arc<PodLockManager<RedisLockCache>>,
     default_budget_id: Option<String>,
 }
@@ -72,7 +72,7 @@ impl BudgetJob {
             return;
         };
         let target = BudgetRefreshTarget {
-            store: self.store.as_ref(),
+            stores: &self.stores,
             lock: Some(self.lock.as_ref()),
             default_budget_id: self.default_budget_id.as_deref(),
         };
@@ -85,7 +85,7 @@ impl BudgetJob {
 pub fn prometheus_budget(
     settings: PrometheusBudgetSettings,
     loggers: Arc<PrometheusLoggers>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     lock: Arc<PodLockManager<RedisLockCache>>,
     default_budget_id: Option<String>,
 ) -> PrometheusBudget {
@@ -97,7 +97,7 @@ pub fn prometheus_budget(
     }
     let job = Arc::new(BudgetJob {
         loggers,
-        store,
+        stores,
         lock,
         default_budget_id,
     });

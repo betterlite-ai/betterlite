@@ -49,7 +49,7 @@ pub fn server_decisions(state: &ServerState) -> Result<ServerDecisions, TlsPolic
     let shared = &state.shared;
     let sections = &state.config.sections;
     Ok(ServerDecisions {
-        catalog: Arc::clone(&shared.bundled_catalog),
+        catalog: Arc::clone(&shared.model_cost.load().catalog),
         // chat_executor resolves the deployments with no configured names or custom providers either
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),

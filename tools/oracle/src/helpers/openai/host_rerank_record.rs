@@ -101,11 +101,18 @@ impl Helper for Op {
         let key = input.api_key.clone().map(SecretString::from);
         let mapped = map_params(provider, &input.options, &input.non_default);
         let fail = |error: HostRerankError| failure(provider, &error);
+        // get_secret_str("INFINITY_API_KEY") over the case env, an empty answer falling through to litellm.infinity_key
+        let environment_key = input
+            .env
+            .get("INFINITY_API_KEY")
+            .filter(|value| !value.is_empty())
+            .map(|value| SecretString::from(value.as_str()));
         let headers = match provider {
             HostProvider::Jina => jina_request_headers(key.as_ref()),
             HostProvider::Infinity => Ok(infinity_request_headers(
                 &input.headers,
                 key.as_ref(),
+                environment_key.as_ref(),
                 &settings(input)?,
             )),
         }

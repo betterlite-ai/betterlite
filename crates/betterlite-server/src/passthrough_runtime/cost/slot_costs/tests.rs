@@ -21,7 +21,12 @@ const GPT_4O_REPLY: &str = r#"{"id":"chat-1","object":"chat.completion","model":
 
 fn counter_for(state: &ServerState) -> Arc<dyn BillingTokenCounter> {
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog).unwrap();
+    let counter = runtime_counter(
+        &state.config,
+        &client,
+        &state.shared.model_cost.load().catalog,
+    )
+    .unwrap();
     Arc::new(TokenizerCounter {
         counter: Arc::new(counter),
     })
@@ -41,9 +46,10 @@ fn chat_request(body: &Json) -> ResponseCostRequest<'_> {
 fn slot_costs_price_a_chat_reply_as_b068_costs_do() {
     let state = state_for(&empty_config());
     let counter = counter_for(&state);
+    let snapshot = state.shared.model_cost.load();
     let inputs = CostInputs {
         environment: &state.shared.environment,
-        bundled_catalog: &state.shared.bundled_catalog,
+        bundled_catalog: &snapshot.catalog,
         http: &state.shared.http,
     };
     let service = build_cost_service(&state.config, inputs, TimeZoneDatabase::from_env()).unwrap();

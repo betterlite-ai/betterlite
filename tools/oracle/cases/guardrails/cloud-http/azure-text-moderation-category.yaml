@@ -1,0 +1,61 @@
+# a per-category threshold of 6 lets a Hate severity of 4 through, and the model answers
+name: guardrails-cloud-http-azure-text-moderation-category
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: text-moderation
+      litellm_params:
+        guardrail: azure/text_moderations
+        mode: pre_call
+        api_key: oracle-azure-key
+        api_base: "{{upstream}}"
+        severity_threshold_by_category: {Hate: 6}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-azure-text-moderation-category
+  body:
+    model: chat
+    guardrails: [text-moderation]
+    messages:
+      - {role: user, content: I dislike people from that town.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 4}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-azure-text-moderation-category
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Every town has kind people., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, ocp-apim-subscription-key]
+  ignore: []

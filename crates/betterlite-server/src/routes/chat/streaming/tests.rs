@@ -96,7 +96,7 @@ async fn routed_at_with_headers(
         .body(Body::from(body.to_owned()))
         .expect("request");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

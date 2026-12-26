@@ -46,7 +46,7 @@ impl Effects {
                 Arc::clone(&spawner),
             )),
             repository: Arc::new(PostgresAuditLogRepository {
-                store: backend.store.as_ref().clone(),
+                store: backend.stores.writer.as_ref().clone(),
             }),
             clock: Arc::new(SystemAuditClock),
             new_id: Arc::new(|| Uuid::new_v4().to_string()),

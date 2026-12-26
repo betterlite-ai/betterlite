@@ -63,8 +63,9 @@ pub(crate) async fn send(
         state: &state.server,
     };
     let custom_providers: BTreeSet<String> = BTreeSet::new();
+    let snapshot = state.server.shared.model_cost.load();
     let resolution = ResolutionContext {
-        catalog: state.server.shared.bundled_catalog.as_ref(),
+        catalog: snapshot.catalog.as_ref(),
         known_model_names: &state.known_models,
         custom_providers: &custom_providers,
         environment: &state.server.shared.environment,

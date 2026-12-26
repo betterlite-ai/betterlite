@@ -226,9 +226,10 @@ impl StreamAssembler for FakeAssembler {
         }
         match result {
             SuccessResult::Chunk(_) => self.complete.clone(),
-            SuccessResult::Chat(_) | SuccessResult::Embeddings(_) | SuccessResult::Other(_) => {
-                Some(result.response().clone())
-            }
+            SuccessResult::Chat(_)
+            | SuccessResult::Embeddings(_)
+            | SuccessResult::Typed(_)
+            | SuccessResult::Other(_) => Some(result.response().clone()),
         }
     }
 }

@@ -24,8 +24,11 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankDocument;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::{RouteConfig, authenticate, map_options, send};
 use crate::api::rerank_contracts::{
@@ -41,6 +44,15 @@ fn proxied() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
         .expect("the proxy policy resolves");
     ProxiedClient::outbound(&Arc::new(policy)).expect("the proxied client builds")
+}
+
+// WATSONX_TOKEN in the live map, read with no manager configured
+fn token_secrets() -> LiveSecrets {
+    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    }
 }
 
 fn logging_state(redactor: &Redactor) -> LoggingState {
@@ -88,12 +100,10 @@ fn documents() -> Vec<RerankDocument> {
 
 #[test]
 fn maps_watsonx_rerank_options() {
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
     let docs = documents();
     let mut non_default =
         Params::from([(String::from("project_id"), Json::Text(String::from("p-1")))]);
     let mapped = map_options(
-        &environment,
         proxied(),
         options(&docs, &mut non_default),
         MODEL,
@@ -131,12 +141,11 @@ async fn sends_watsonx_rerank_and_transforms_the_reply() {
     let answer = reply("200 OK", &[("content-type", "application/json")], REPLY);
     let serving = serve(answer, Duration::ZERO).expect("the fixture serves");
     let base = format!("http://{}", serving.address);
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    let secrets = token_secrets();
     let docs = documents();
     let mut non_default =
         Params::from([(String::from("project_id"), Json::Text(String::from("p-1")))]);
     let mapped = map_options(
-        &environment,
         proxied(),
         options(&docs, &mut non_default),
         MODEL,
@@ -170,7 +179,7 @@ async fn sends_watsonx_rerank_and_transforms_the_reply() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
     let mut state = logging_state(&redactor);
     let client = proxied();
-    let response = send(&environment, &client, &redactor, request, &mut state)
+    let response = send(&secrets, &client, &redactor, request, &mut state)
         .await
         .expect("the call succeeds");
     assert_eq!(response.id.as_deref(), Some("rerank-fixed"));
@@ -227,11 +236,10 @@ async fn sends_watsonx_rerank_and_transforms_the_reply() {
 async fn missing_project_or_space_fails_with_401_before_the_request() {
     let serving = serve(reply("200 OK", &[], REPLY), Duration::ZERO).expect("the fixture serves");
     let base = format!("http://{}", serving.address);
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    let secrets = token_secrets();
     let docs = documents();
     let mut non_default = Params::new();
     let mapped = map_options(
-        &environment,
         proxied(),
         options(&docs, &mut non_default),
         MODEL,
@@ -265,7 +273,7 @@ async fn missing_project_or_space_fails_with_401_before_the_request() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
     let mut state = logging_state(&redactor);
     let client = proxied();
-    let failure = send(&environment, &client, &redactor, request, &mut state)
+    let failure = send(&secrets, &client, &redactor, request, &mut state)
         .await
         .expect_err("the call refuses without an id");
     assert_eq!(failure.status_code, Some(401));
@@ -287,12 +295,11 @@ async fn upstream_provider_error_keeps_its_status_and_type() {
     );
     let serving = serve(answer, Duration::ZERO).expect("the fixture serves");
     let base = format!("http://{}", serving.address);
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    let secrets = token_secrets();
     let docs = documents();
     let mut non_default =
         Params::from([(String::from("project_id"), Json::Text(String::from("p-1")))]);
     let mapped = map_options(
-        &environment,
         proxied(),
         options(&docs, &mut non_default),
         MODEL,
@@ -326,7 +333,7 @@ async fn upstream_provider_error_keeps_its_status_and_type() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
     let mut state = logging_state(&redactor);
     let client = proxied();
-    let failure = send(&environment, &client, &redactor, request, &mut state)
+    let failure = send(&secrets, &client, &redactor, request, &mut state)
         .await
         .expect_err("the provider refuses");
     assert_eq!(failure.status_code, Some(400));
@@ -342,12 +349,11 @@ async fn upstream_provider_error_keeps_its_status_and_type() {
 async fn invalid_api_version_fails_before_the_request() {
     let serving = serve(reply("200 OK", &[], REPLY), Duration::ZERO).expect("the fixture serves");
     let base = format!("http://{}", serving.address);
-    let environment = BTreeMap::from([(String::from("WATSONX_TOKEN"), String::from("envtoken"))]);
+    let secrets = token_secrets();
     let docs = documents();
     let mut non_default =
         Params::from([(String::from("project_id"), Json::Text(String::from("p-1")))]);
     let mut mapped = map_options(
-        &environment,
         proxied(),
         options(&docs, &mut non_default),
         MODEL,
@@ -385,7 +391,7 @@ async fn invalid_api_version_fails_before_the_request() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
     let mut state = logging_state(&redactor);
     let client = proxied();
-    let failure = send(&environment, &client, &redactor, request, &mut state)
+    let failure = send(&secrets, &client, &redactor, request, &mut state)
         .await
         .expect_err("the version is refused");
     assert_eq!(failure.exception_type, "ValueError");

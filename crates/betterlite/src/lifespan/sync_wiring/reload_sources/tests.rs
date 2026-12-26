@@ -10,9 +10,11 @@ use betterlite_config::sections::catalog_source::{
     LOCAL_MODEL_COST_MAP_ENV, MODEL_COST_MAP_URL_ENV,
 };
 use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::SourceKind;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -117,25 +119,27 @@ async fn observed_route(
         format!("http://{target_address}/unreachable"),
     );
     let config = load_config(config_source, &environment);
-    let client = proxied_client();
-    let build = reload_sources(ReloadSourceInputs {
-        config: &config,
-        environment: &environment,
-        client: &client,
-    })
-    .expect("the reload sources build");
+    let build = sources_over(&config, &environment);
     run_observers(&build, target, proxy).await
 }
 
-fn local_build(environment: &BTreeMap<String, String>) -> ReloadBuild {
-    let config = local_config(environment);
+// start's service over a fresh store and its fetch over the config's proxy trust, as resolve builds them
+fn sources_over(config: &Config, environment: &BTreeMap<String, String>) -> ReloadBuild {
     let client = proxied_client();
+    let cost_map = catalog_service(&config.sections.catalog_source, Arc::default());
+    let fetch = HttpFetch::new(config.litellm_settings.proxy_trust, environment)
+        .expect("the catalog fetch builds");
     reload_sources(ReloadSourceInputs {
-        config: &config,
-        environment,
+        config,
         client: &client,
+        cost_map: &cost_map,
+        fetch: &Arc::new(fetch),
     })
     .expect("the reload sources build")
+}
+
+fn local_build(environment: &BTreeMap<String, String>) -> ReloadBuild {
+    sources_over(&local_config(environment), environment)
 }
 
 #[tokio::test]

@@ -45,6 +45,11 @@ pub trait VendorHook: Send + Sync {
         false
     }
 
+    // a v1 class's own moderation_check attribute, which during_call_hook reads only when no event_hook is set
+    fn moderation_check(&self) -> Option<&'static str> {
+        None
+    }
+
     fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
         BTreeMap::new()
     }

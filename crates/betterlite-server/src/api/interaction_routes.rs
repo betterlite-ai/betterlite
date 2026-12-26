@@ -87,7 +87,7 @@ where
             studio: sections.studio_identity.clone(),
             vertex: sections.vertex_credential_sources.clone(),
             mint: Arc::new(vertex_credential_cache(server)),
-            tables: CatalogTables::new(Arc::clone(&shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&shared.model_cost.load().catalog)),
             model_alias_map: sections
                 .bedrock_services_batch_records
                 .model_alias_map

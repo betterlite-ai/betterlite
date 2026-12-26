@@ -9,6 +9,7 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -365,7 +366,9 @@ pub(crate) struct PostgresCase {
 impl PostgresCase {
     pub(crate) async fn provision() -> Self {
         let database = Database::provision().await;
-        let store = PostgresBudgetStore::new(Arc::clone(&database.store));
+        let store = PostgresBudgetStore {
+            stores: RoutedStores::writer_only(Arc::clone(&database.store)),
+        };
         Self {
             database,
             store,

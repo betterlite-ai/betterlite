@@ -2,14 +2,12 @@ use betterlite_core::skills::store::SkillPage;
 use betterlite_core::skills::store::repository::{
     PrismaSkillRepository, SkillRepository, SkillWrite,
 };
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::skills::SkillTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use deadpool_postgres::Client;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::{Error, Row};
 pub(super) const SKILL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -18,26 +16,22 @@ const FIND_ONE_SQL: &str = concat!(
     "FROM \"LiteLLM_SkillsTable\" AS row WHERE row.skill_id = $1"
 );
 pub struct OwnedSkillRepository {
-    pub(super) database: Option<Arc<PostgresStore>>,
-    pub(super) replica_availability: Availability,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) lookup_timeout: Duration,
 }
 impl OwnedSkillRepository {
     #[must_use]
-    pub fn new(database: Option<Arc<PostgresStore>>) -> Self {
+    pub const fn new(stores: Option<RoutedStores>) -> Self {
         Self {
-            database,
-            replica_availability: Availability::default(),
+            stores,
             lookup_timeout: SKILL_LOOKUP_TIMEOUT,
         }
     }
     fn repository(&self) -> PrismaSkillRepository<'_> {
-        let client = self.database.as_deref().map(|store| PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.replica_availability,
-        });
-        PrismaSkillRepository::new(client, redis_config_change_publisher(None))
+        PrismaSkillRepository::new(
+            self.stores.as_ref().map(RoutedStores::client),
+            redis_config_change_publisher(None),
+        )
     }
 }
 impl SkillRepository for OwnedSkillRepository {
@@ -51,10 +45,10 @@ impl SkillRepository for OwnedSkillRepository {
         Ok(plain_base64_row(row))
     }
     async fn find_unique(&self, skill_id: &str) -> Result<Option<SkillTable>, TableError> {
-        let Some(store) = self.database.as_deref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Err(TableError::Database(DbError::NoDbConnected));
         };
-        let mut client = store.session().await?;
+        let mut client = stores.writer.session().await?;
         let found = query_skill(&mut client, skill_id, self.lookup_timeout).await?;
         Ok(found.map(plain_base64_row))
     }

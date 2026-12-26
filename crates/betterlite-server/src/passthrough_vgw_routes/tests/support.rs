@@ -38,6 +38,7 @@ use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -473,7 +474,7 @@ impl Fixture {
             );
         let deps = VgwRouteDeps {
             routes: Arc::<RecordingRoutes>::clone(&routes),
-            credentials: Arc::new(credentials),
+            credentials: Arc::new(SharedEndpointRouter::from(credentials)),
             catalog: self.catalog(),
             router: passthrough_router_port,
             processor: Arc::clone(&processor),

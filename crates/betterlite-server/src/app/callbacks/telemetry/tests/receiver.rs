@@ -131,7 +131,7 @@ fn application(source: &str, receiver: Option<Arc<dyn TraceRuntime>>) -> Router 
     }
     .load(source)
     .unwrap();
-    let (executor, mut values) = executor_and_shared(&config);
+    let (executor, mut values) = executor_and_shared(&config, BTreeMap::new());
     values.trace_receiver = receiver;
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(values));
     router(Arc::new(state), Router::new(), Router::new())

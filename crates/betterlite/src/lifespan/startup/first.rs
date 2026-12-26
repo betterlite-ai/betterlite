@@ -18,6 +18,7 @@ use betterlite_server_ops::coord_redis_boot::attach::CLI_SSO_SESSION_TTL_SECONDS
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::guardrail_classes::mcp_ports::McpSlot;
 use crate::proxy_state::ProxyState;
 
 // betterlite-cache's MEMORY_MAX_SIZE_PER_ITEM_KIB, which is crate-private there
@@ -30,6 +31,8 @@ pub(super) struct First {
     pub(super) store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub(super) reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub(super) availability: Arc<Availability>,
+    // the MCP guardrail ports, filled once the registry and the database exist
+    pub(super) mcp_reads: McpSlot,
     pub(super) failure_alerts: Arc<DbFailureAlerts>,
     pub(super) proxy_state: Arc<ProxyState>,
     pub(super) spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
@@ -62,6 +65,7 @@ pub(super) fn made_first(spend_runtime: SpendRuntimeSlot) -> Result<First, Lifes
         store_slot: Arc::new(OnceLock::new()),
         reader_slot: Arc::new(OnceLock::new()),
         availability: Arc::new(Availability::default()),
+        mcp_reads: McpSlot::default(),
         failure_alerts: Arc::new(DbFailureAlerts::default()),
         proxy_state: Arc::new(ProxyState::default()),
         spend_counter_cache,
