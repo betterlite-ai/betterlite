@@ -218,6 +218,7 @@ pub(super) fn harness(answer: Answer, reject: Option<Reject>) -> Harness {
         router: None,
         detailed_timing: DetailedTiming::default(),
         limits: ApiLimits::default(),
+        cache: None,
     };
     Harness { recorder, state }
 }

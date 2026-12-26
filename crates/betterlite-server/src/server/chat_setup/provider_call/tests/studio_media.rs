@@ -88,6 +88,7 @@ fn audio_application(source: &str) -> Router {
     let calls = Arc::new(ProductionCalls {
         executor: executor(&loaded),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     });
     audio_router(AudioState {
         config: Arc::clone(&loaded),

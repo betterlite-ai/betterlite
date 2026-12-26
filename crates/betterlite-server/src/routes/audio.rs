@@ -20,6 +20,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         calls: Arc::new(ProductionCalls {
             executor: Arc::clone(state),
             vertex_mint: vertex_credential_cache(state),
+            cache: Arc::default(),
         }),
         preparation: Arc::new(ServerPreparation {
             server: Arc::clone(state),

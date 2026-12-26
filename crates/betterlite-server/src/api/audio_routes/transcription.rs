@@ -131,6 +131,7 @@ async fn successful_response(
         call_id: &call.call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
+        cache_key: served.cache_key.as_deref(),
     };
     let additional = additional_headers(&served.additional_headers);
     let mut response_headers = success_headers(

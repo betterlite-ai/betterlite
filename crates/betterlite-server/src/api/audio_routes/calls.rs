@@ -40,6 +40,8 @@ pub(crate) struct ServedTranscription {
     pub(crate) additional_headers: AdditionalHeaders,
     pub(crate) model_id: String,
     pub(crate) api_base: String,
+    // the key a cache hit carries for x-litellm-cache-key; a provider answer has none
+    pub(crate) cache_key: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) enum AudioFailure {

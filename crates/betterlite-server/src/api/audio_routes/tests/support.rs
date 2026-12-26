@@ -359,6 +359,7 @@ impl AudioCalls for FakeCalls {
                 additional_headers: answer.additional_headers,
                 model_id: answer.model_id,
                 api_base: answer.api_base,
+                cache_key: None,
             })
     }
 }

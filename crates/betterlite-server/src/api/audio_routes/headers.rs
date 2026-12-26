@@ -36,6 +36,7 @@ pub(super) struct ServedTarget<'served> {
     pub(super) call_id: &'served str,
     pub(super) model_id: &'served str,
     pub(super) api_base: &'served str,
+    pub(super) cache_key: Option<&'served str>,
 }
 pub(super) fn success_headers(
     timing: DetailedTiming,
@@ -59,7 +60,7 @@ pub(super) fn success_headers(
             key,
             call_id: Some(target.call_id.to_owned()),
             model_id: Some(target.model_id.to_owned()),
-            cache_key: None,
+            cache_key: target.cache_key.map(str::to_owned),
             api_base: Some(target.api_base.to_owned()),
             version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             model_region,
