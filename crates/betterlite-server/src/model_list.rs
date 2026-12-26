@@ -1,35 +1,38 @@
-use crate::auth::auth_identity::AuthContext;
-use crate::error_body::{ModelError, denial_response};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::management_effects::wrapper::default_management_auth;
-use crate::model_query::read_query;
-use crate::proxy_logging::state::callbacks::callbacks;
-use crate::saml_entrypoints::error::internal_error;
-use crate::state::ServerState;
-use crate::utility_routes::listing::ListingFilters;
-use axum::extract::{Path, RawQuery, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+mod caller;
+pub(crate) mod live;
+mod tests;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use axum::extract::{Path, RawQuery, Request};
+use axum::http::{StatusCode, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
-use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
-use betterlite_auth::auth_model_lists::key_models::get_key_models;
-use betterlite_auth::auth_model_lists::team_models::get_team_models;
-use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
+use betterlite_auth::auth_model_lists::complete_list::ListingFlags;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::ModelDeployment;
-use betterlite_router::model_group_lookups::access_groups::AccessGroupMap;
-use betterlite_server_management::model_listing::ModelListingError;
-use betterlite_server_management::model_listing::access::{KeyModelFields, model_names};
-use serde::Serialize;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-mod tests;
-// LiteLLM's DEFAULT_MODEL_CREATED_AT_TIME
-const MODEL_CREATED_AT: u64 = 1_677_610_602;
-// the Google GenAI routes share this template for their unversioned prefix, since axum merges only identical paths
+use betterlite_server_management::model_listing::access::ListingRouter;
+use betterlite_server_management::model_listing::available::AvailableModelsRequest;
+use betterlite_server_management::model_listing::listing_view::{
+    Candidates, View, ViewError, rows,
+};
+use betterlite_server_management::model_visibility::healthy::hidden_unhealthy_model_names;
+
+use self::caller::Caller;
+use self::live::{Live, Sources};
+use crate::error_body::{ModelError, denial_response};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::post_call_hooks::listing::hidden_by_listing_callbacks;
+use crate::model_query::read_query;
+use crate::proxy_logging::state::callbacks::callbacks;
+use crate::saml_entrypoints::error::internal_error;
+use crate::state::ServerState;
+
+// The Google GenAI routes share the unversioned template because axum merges only identical paths.
 pub(crate) const MODEL_INFO_PATH: &str = "/models/{model_id}";
-// in the order of LiteLLM's model_list signature, the order its validation errors follow
 const LIST_FLAGS: [&str; 5] = [
     "return_wildcard_routes",
     "include_model_access_groups",
@@ -37,200 +40,231 @@ const LIST_FLAGS: [&str; 5] = [
     "include_metadata",
     "healthy_only",
 ];
-struct ModelGroup {
-    name: String,
-    first_model: Option<String>,
-}
-#[derive(Serialize)]
-struct ModelObject<'group> {
-    id: &'group str,
-    object: &'static str,
-    created: u64,
-    owned_by: &'group str,
-}
-#[derive(Serialize)]
-struct ModelListBody<'group> {
-    data: Vec<ModelObject<'group>>,
-    object: &'static str,
-}
-pub(crate) fn model_routes(deployments: &[ModelDeployment]) -> Router {
-    let mut seen = BTreeSet::new();
-    let mut groups = Vec::new();
-    let mut access = AccessGroupMap::new();
-    for deployment in deployments {
-        for name in &deployment.model_info.access_groups {
-            access
-                .entry(name.clone())
-                .or_default()
-                .push(deployment.model_name.clone());
-        }
-        if seen.insert(&deployment.model_name) {
-            let first_model = deployment.litellm_params.model.clone();
-            groups.push(ModelGroup {
-                name: deployment.model_name.clone(),
-                first_model,
-            });
-        }
-    }
+
+pub(crate) fn model_routes(_deployments: &[ModelDeployment]) -> Router {
     Router::new()
-        .route("/models", get(list_models))
-        .route("/v1/models", get(list_models))
-        .with_state(Arc::new(access))
-        .route(MODEL_INFO_PATH, get(retrieve_model))
-        .route("/v1/models/{model_id}", get(retrieve_model))
-        .with_state(Arc::<[ModelGroup]>::from(groups))
+        .route("/models", get(models))
+        .route("/v1/models", get(models))
+        .route(MODEL_INFO_PATH, get(models))
+        .route("/v1/models/{model_id}", get(models))
+}
+
+#[derive(Default)]
+enum Scope {
+    #[default]
+    Caller,
+    Expand,
+}
+
+#[derive(Default)]
+struct ListOptions {
+    scope: Scope,
+    return_wildcard_routes: bool,
+    groups: AccessGroupScope,
+    include_metadata: bool,
+    fallback_type: Option<String>,
 }
 
 struct Options {
+    model_id: Option<String>,
     team_id: Option<String>,
-    expand: bool,
-    return_wildcard_routes: bool,
-    groups: AccessGroupScope,
+    healthy_only: bool,
+    list: ListOptions,
 }
 
-fn options(query: Option<&str>, headers: &HeaderMap) -> Result<Options, ModelError> {
-    let (values, [return_wildcard_routes, include, only, include_metadata, _]) =
-        read_query(query, LIST_FLAGS)?;
-    if let Some(scope) = values.get("scope").filter(|scope| *scope != "expand") {
-        let detail = format!("scope must be expand, got {scope}");
-        return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
-    }
-    if include_metadata {
-        return Err(ModelError::Unsupported("include_metadata".to_owned()));
-    }
-    if headers.contains_key("anthropic-version") {
-        let feature = "the Anthropic model list".to_owned();
-        return Err(ModelError::Unsupported(feature));
-    }
-    Ok(Options {
-        team_id: values.get("team_id").cloned(),
-        expand: values.contains_key("scope"),
-        return_wildcard_routes,
-        groups: AccessGroupScope { include, only },
-    })
+pub(crate) struct Grants<'request> {
+    pub(crate) state: &'request Arc<ServerState>,
+    pub(crate) auth: &'request UserAPIKeyAuth,
+    pub(crate) router: Option<&'request dyn ListingRouter>,
+    pub(crate) expanded: bool,
+    pub(crate) request: AvailableModelsRequest<'request>,
 }
 
-fn authorized_names(
-    state: &ServerState,
-    auth: &UserAPIKeyAuth,
-    groups: &AccessGroupMap,
-    query: &Options,
-) -> Result<Vec<String>, ModelListingError> {
-    let expanded = query.expand && user_api_key_has_admin_view(auth);
-    let fields = if expanded {
-        KeyModelFields::default()
-    } else {
-        KeyModelFields::from_key(auth)?
-    };
-    let proxy = state.auth_model_lists.service.proxy_model_list();
-    let team = model_names(&fields.team_models);
-    let key_models = get_key_models(
-        &model_names(&fields.models),
-        &team,
-        proxy,
-        groups,
-        query.groups,
-    );
-    let team_models = get_team_models(&team, proxy, groups, query.groups.include);
-    let request = ListingRequest {
-        key_models: &key_models,
-        team_models: &team_models,
-        user_model: None,
-        team_id: query.team_id.as_deref().or(fields.team_id.as_deref()),
-        model_access_groups: groups,
-        flags: ListingFlags {
-            infer_model_from_keys: !expanded
-                && state.config.sections.model_info_v1.infer_model_from_keys,
-            return_wildcard_routes: query.return_wildcard_routes,
-            groups: query.groups,
-        },
-    };
-    Ok(state.auth_model_lists.authorized_models(&request)?)
-}
-
-async fn list_models(
-    State(groups): State<Arc<AccessGroupMap>>,
+async fn models(
     Extension(state): Extension<Arc<ServerState>>,
-    RawQuery(raw_query): RawQuery,
+    path: Option<Path<String>>,
+    RawQuery(raw): RawQuery,
     request: Request,
 ) -> Result<Response, ModelError> {
-    let (parts, _body) = request.into_parts();
-    let query = options(raw_query.as_deref(), &parts.headers)?;
-    let source = parts.extensions.get::<UserAPIKeyAuth>().or_else(|| {
-        parts
-            .extensions
-            .get::<AuthContext>()?
-            .principal
-            .source_key
-            .0
+    let (mut values, healthy_only, list) = if path.is_some() {
+        let (params, [healthy]) = read_query(raw.as_deref(), ["healthy_only"])?;
+        (params, healthy, ListOptions::default())
+    } else {
+        let (mut params, [wildcards, include, only, include_metadata, healthy]) =
+            read_query(raw.as_deref(), LIST_FLAGS)?;
+        let scope = match params.get("scope").map(String::as_str) {
+            None => Scope::Caller,
+            Some("expand") => Scope::Expand,
+            Some(invalid) => {
+                let detail = format!("scope must be expand, got {invalid}");
+                return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
+            }
+        };
+        let options = ListOptions {
+            scope,
+            return_wildcard_routes: wildcards,
+            groups: AccessGroupScope { include, only },
+            include_metadata,
+            fallback_type: params.remove("fallback_type"),
+        };
+        (params, healthy, options)
+    };
+    let query = Options {
+        model_id: path.map(|Path(id)| id),
+        team_id: values.remove("team_id"),
+        healthy_only,
+        list,
+    };
+    answer(&state, &query, request.into_parts().0).await
+}
+
+async fn answer(
+    state: &Arc<ServerState>,
+    query: &Options,
+    parts: Parts,
+) -> Result<Response, ModelError> {
+    let caller = Caller::read(state, &parts, query).await.map_err(failure)?;
+    let live = Live::current(state);
+    let visibility = state.config.sections.model_visibility;
+    let sources = Sources {
+        state,
+        live: live.as_ref(),
+    };
+    let view = View {
+        auth: &caller.auth,
+        team_id: caller.team_id.as_deref(),
+        aliases: &caller.aliases,
+        deployments: live
             .as_ref()
-    });
-    // Configured public routes skip the auth stage and have no source key.
-    let auth = match default_management_auth(source) {
-        Ok(key) => key,
+            .map_or(&[], |installed| installed.snapshot.models.as_slice()),
+        public_names: visibility.use_team_public_model_name,
+    };
+    let mut candidates = prepare(state, query, &caller, &sources, &view)
+        .await
+        .map_err(failure)?;
+    let hidden = match callback_hidden(state, &caller.auth, &candidates.response_ids()).await {
+        Ok(hidden) => hidden,
+        Err(ProxyHookError::Proxy(exception)) => return Ok(denial_response(&exception)),
         Err(error) => {
-            tracing::error!(%error, "could not read the model listing caller");
+            tracing::error!(%error, "model listing callback failed");
             return Ok(internal_error());
         }
     };
-    let names = authorized_names(&state, &auth, &groups, &query)
-        .map_err(|error| ModelError::Detail(error.status(), error.to_string()))?;
-    let entries: Vec<_> = names.into_iter().map(|name| (name.clone(), name)).collect();
+    candidates.apply_callbacks(
+        hidden,
+        live.as_ref().map(|installed| &installed.router.aliases),
+    );
+    if let Some(id) = &query.model_id {
+        return retrieve(id, &sources, &view, &candidates);
+    }
+    listing(query, &sources, &caller, candidates).map_err(failure)
+}
+
+async fn prepare(
+    state: &Arc<ServerState>,
+    query: &Options,
+    caller: &Caller,
+    sources: &Sources<'_>,
+    view: &View<'_>,
+) -> Result<Candidates, ViewError> {
+    let grants = Grants {
+        state,
+        auth: &caller.auth,
+        router: sources.live.map(|live| -> &dyn ListingRouter { live }),
+        expanded: caller.expanded,
+        request: AvailableModelsRequest {
+            user_model: state.shared.cli.user_model.as_deref(),
+            team_id: query.team_id.as_deref(),
+            flags: ListingFlags {
+                infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
+                return_wildcard_routes: query.list.return_wildcard_routes,
+                groups: query.list.groups,
+            },
+        },
+    };
+    let names = grants.names().await?;
+    let Ok(unhealthy) = hidden_unhealthy_model_names(
+        Some(query.healthy_only),
+        state.config.sections.model_visibility,
+        sources.live.map(|_| sources),
+    )
+    .await;
+    let lookup = sources.lookup();
+    Ok(view.candidates(names, lookup.as_ref(), unhealthy, query.model_id.is_some())?)
+}
+
+async fn callback_hidden(
+    state: &ServerState,
+    auth: &UserAPIKeyAuth,
+    ids: &[String],
+) -> Result<BTreeSet<String>, ProxyHookError> {
     let logging = &state.shared.proxy_logging;
     let active = callbacks(logging).await;
-    let filters = ListingFilters::new(
-        logging.core.capability_cache.capabilities(&active),
-        &state.config.sections.deployment_catalog.model_group_alias,
-    );
-    match filters.kept_listing_entries(&auth, &entries).await {
-        Ok(kept) => Ok(list_response(&kept)),
-        Err(ProxyHookError::Proxy(exception)) => Ok(denial_response(&exception)),
-        Err(error) => {
-            tracing::error!(%error, "model listing callback failed");
-            Ok(internal_error())
-        }
-    }
+    let capabilities = logging.core.capability_cache.capabilities(&active);
+    hidden_by_listing_callbacks(auth, ids, &capabilities).await
 }
 
-fn list_response(entries: &[(String, String)]) -> Response {
-    // LiteLLM lists every model as owned by openai, whatever its provider
-    let data = entries
-        .iter()
-        .map(|(id, _)| ModelObject {
-            id,
-            object: "model",
-            created: MODEL_CREATED_AT,
-            owned_by: "openai",
-        })
-        .collect();
-    Json(ModelListBody {
-        data,
-        object: "list",
-    })
-    .into_response()
+fn listing(
+    query: &Options,
+    sources: &Sources<'_>,
+    caller: &Caller,
+    candidates: Candidates,
+) -> Result<Response, ViewError> {
+    let aliases = (!caller.expanded).then_some(&caller.aliases);
+    let entries = candidates.listing(aliases);
+    let info = sources.info();
+    let body = rows::list(
+        &entries,
+        &info,
+        query.list.include_metadata,
+        query.list.fallback_type.as_deref(),
+    )?;
+    let global = &sources.state.config.sections.pre_call.model_alias_map;
+    let Some(client) = caller.client(sources.live, global) else {
+        return Ok(Json(body).into_response());
+    };
+    let lookup = sources.lookup();
+    let anthropic = body.anthropic(&entries, &client, &info, lookup.as_ref())?;
+    Ok(Json(anthropic).into_response())
 }
 
-async fn retrieve_model(
-    State(groups): State<Arc<[ModelGroup]>>,
-    Path(model_id): Path<String>,
-    RawQuery(raw_query): RawQuery,
+fn retrieve(
+    id: &str,
+    sources: &Sources<'_>,
+    view: &View<'_>,
+    candidates: &Candidates,
 ) -> Result<Response, ModelError> {
-    // health checks that could hide a model are not in the config yet
-    read_query(raw_query.as_deref(), ["healthy_only"])?;
-    let Some(group) = groups.iter().find(|group| group.name == model_id) else {
-        let detail = format!("model {model_id} is not configured");
+    let lookup = sources.lookup();
+    let resolved = view
+        .resolve(id, candidates, lookup.as_ref())
+        .map_err(failure)?;
+    let Some((live, catalog)) = sources.live.zip(lookup) else {
+        return Err(ModelError::Detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Router not initialized".to_owned(),
+        ));
+    };
+    let resolution = live.router.lookup.resolution();
+    let row = rows::retrieve(resolved, &catalog, &resolution, &sources.info()).map_err(failure)?;
+    let Some(body) = row else {
+        let detail = format!("Model '{id}' not found in router configuration");
         return Err(ModelError::Detail(StatusCode::NOT_FOUND, detail));
     };
-    let model = group.first_model.as_deref().unwrap_or_default();
-    let Some((provider, _)) = model.split_once('/') else {
-        let feature = format!("the model {model} without a provider prefix");
-        return Err(ModelError::Unsupported(feature));
-    };
-    let body = ModelObject {
-        id: &group.name,
-        object: "model",
-        created: MODEL_CREATED_AT,
-        owned_by: provider,
-    };
     Ok(Json(body).into_response())
+}
+
+fn failure(error: ViewError) -> ModelError {
+    match error {
+        ViewError::Listing(issue) => ModelError::Detail(issue.status(), issue.to_string()),
+        ViewError::Provider(issue) => {
+            ModelError::Detail(StatusCode::BAD_REQUEST, issue.to_string())
+        }
+        ViewError::Timestamp(_) | ViewError::Lookup(_) | ViewError::Auth(_) => {
+            tracing::error!(%error, "could not read model listing");
+            ModelError::Detail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Model listing failed".to_owned(),
+            )
+        }
+    }
 }

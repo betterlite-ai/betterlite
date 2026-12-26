@@ -1,0 +1,16 @@
+name: models-include-metadata-bad-fallback-type
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+env: {}
+request:
+  method: GET
+  path: /models?include_metadata=true&fallback_type=bogus
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /detail, why: "betterlite writes its own HTTP error message"}]
