@@ -102,17 +102,13 @@ async fn only_hook_metadata_supplies_headers() {
     assert_eq!(headers["x-enabled"], "True");
     assert_eq!(headers["x-disabled"], "False");
     assert_eq!(headers["x-cost"], "1e-05");
-    for name in [
-        "x-empty",
-        "x-none",
-        "x-unused",
-        "x-bad",
-        "x-list",
-        "x-map",
-        "x-litellm-key-spend",
-    ] {
-        assert!(!headers.contains_key(name), "{name}");
-    }
+    assert!(!headers.contains_key("x-empty"));
+    assert!(!headers.contains_key("x-none"));
+    assert!(!headers.contains_key("x-unused"));
+    assert!(!headers.contains_key("x-bad"));
+    assert!(!headers.contains_key("x-list"));
+    assert!(!headers.contains_key("x-map"));
+    assert!(!headers.contains_key("x-litellm-key-spend"));
 }
 
 // precise_minute as the legacy handler formats it, from a moment with at least 15 seconds left in the minute
