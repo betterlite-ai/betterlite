@@ -8,7 +8,6 @@ config: |-
         model: cohere/rerank-english-v3.0
         api_base: "{{upstream}}"
         api_key: oracle-cohere-key
-        guardrails: [rerank-output]
     # Cohere drops the instruction from its request, and hosted vLLM forwards it, so this deployment shows the rewritten instruction upstream
     - model_name: vllm-rerank
       litellm_params:
