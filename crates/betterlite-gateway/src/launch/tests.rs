@@ -221,9 +221,30 @@ fn keep_alive_flag_survives_config_load() {
     );
 }
 
+#[test]
+fn keep_alive_flag_preserves_config_references() {
+    let cli = Cli::try_parse_from([
+        "betterlite-gateway",
+        "--config",
+        "config.yaml",
+        "--timeout-keep-alive=30",
+    ])
+    .unwrap();
+    let mut lookup = environment(&[("KEEPALIVE_TIMEOUT", "75")]);
+    let args = component_args(&cli, &mut lookup).unwrap();
+    assert_eq!(args.keepalive_timeout, Some(30_i64));
+    let config = ConfigLoader { lookup }
+        .load("litellm_settings:\n  num_retries: os.environ/KEEPALIVE_TIMEOUT\n")
+        .unwrap();
+    assert_eq!(config.litellm_settings.num_retries, Some(75_u32));
+}
+
 #[rstest]
 #[case::default(&[], &[], 5_i64)]
 #[case::env(&[], &[("KEEPALIVE_TIMEOUT", " 75 ")], 75_i64)]
+#[case::valid_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", " +075 ")], 30_i64)]
+#[case::empty_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", "")], 30_i64)]
+#[case::blank_env(&["--timeout-keep-alive=30"], &[("KEEPALIVE_TIMEOUT", "  ")], 30_i64)]
 #[case::negative(&["--timeout-keep-alive", "-1"], &[], -1_i64)]
 #[case::zero(&["--timeout-keep-alive=0"], &[], 0_i64)]
 fn keep_alive_component_value(

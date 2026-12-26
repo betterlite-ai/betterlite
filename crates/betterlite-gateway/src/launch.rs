@@ -222,12 +222,15 @@ pub fn component_args<'cli>(
             "betterlite-gateway serves every request from one process, so the workers setting has no effect"
         );
     }
-    // The config loader parses this variable independently, before the proxy CLI applies its overrides.
+    // Keep os.environ references intact unless the worker settings parser would reject the overridden value.
     if let (Some(seconds), Some(value)) = (
         cli.launch.timeout_keep_alive,
         environment.get_mut(KEEPALIVE_TIMEOUT),
     ) {
-        *value = seconds.to_string();
+        let text = value.trim();
+        if !text.is_empty() && text.parse::<i64>().is_err() {
+            *value = seconds.to_string();
+        }
     }
     Ok(ComponentArgs {
         config: &cli.config,
