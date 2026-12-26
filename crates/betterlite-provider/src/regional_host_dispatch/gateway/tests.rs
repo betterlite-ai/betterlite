@@ -145,6 +145,7 @@ fn built_members_prepare_a_chat_call(#[case] member: Regional) {
             &config(),
             &client(),
             Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),
@@ -169,6 +170,7 @@ fn gigachat_without_an_id_answers_unavailable() {
             &config(),
             &client(),
             Arc::new(ModelCatalog::default()),
+            Arc::new(config().sections.user_url_policy.clone()),
             LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::default(),
@@ -194,6 +196,7 @@ fn one_uploader_per_deployment() {
         &config(),
         &client(),
         Arc::new(ModelCatalog::default()),
+        Arc::new(config().sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),
@@ -219,6 +222,7 @@ fn debug_text_names_only_the_runtime() {
         &config(),
         &client(),
         Arc::new(ModelCatalog::default()),
+        Arc::new(config().sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),
@@ -243,6 +247,7 @@ fn the_cost_map_answers_supports_reasoning() {
         &config(),
         &client(),
         Arc::new(catalog),
+        Arc::new(config().sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),

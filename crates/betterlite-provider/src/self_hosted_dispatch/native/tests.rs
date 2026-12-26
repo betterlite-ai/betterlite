@@ -52,7 +52,16 @@ fn server_runtime(source: &str, environment: &[(&str, &str)]) -> Arc<SelfHostedR
     .expect("the config");
     let client = Arc::new(client());
     let catalog = Arc::new(ModelCatalog::default());
-    Arc::new(SelfHostedRuntime::new(&config, variables, &client, &catalog).expect("the runtime"))
+    Arc::new(
+        SelfHostedRuntime::new(
+            &config,
+            variables,
+            &client,
+            &catalog,
+            Arc::new(config.sections.user_url_policy.clone()),
+        )
+        .expect("the runtime"),
+    )
 }
 
 fn deployment(

@@ -85,6 +85,7 @@ fn runtime_with(entries: &[(&str, &str)]) -> Arc<RegionalRuntime> {
             &config,
             &client(),
             Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
             secrets,
         )
         .unwrap(),

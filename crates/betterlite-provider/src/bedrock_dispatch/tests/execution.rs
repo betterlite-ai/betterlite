@@ -11,7 +11,7 @@ use super::super::{
 };
 use super::catalog;
 use super::requests::with_params;
-use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, LiveSources, beta_config};
 use crate::anthropic_dispatch::tests::gateway::support::environment_secrets;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
@@ -105,7 +105,10 @@ pub(super) fn configured_with(
         &client,
         Arc::new(ModelCatalog::default()),
         Arc::new(beta_config(&config, &client)),
-        secrets,
+        LiveSources {
+            secrets,
+            urls: Arc::new(config.sections.user_url_policy.clone()),
+        },
     )
     .unwrap();
     let deployments = resolved_deployments(&config);

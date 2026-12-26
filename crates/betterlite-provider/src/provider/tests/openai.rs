@@ -71,6 +71,7 @@ fn experimental_deployment() -> Deployment {
         &config,
         &client,
         Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),

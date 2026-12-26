@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::failures::fail;
@@ -16,6 +17,7 @@ use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::success_logging::FullReply;
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
@@ -126,15 +128,7 @@ async fn prepare_message(
     body: JsonMap,
     inputs: &mut AnswerInputs,
 ) -> Result<MessageAnswer, HookError> {
-    let mut updated = pipeline
-        .hooks
-        .post_call_success_hook(SuccessfulCall {
-            key,
-            data: &mut inputs.data,
-            route_type: ROUTE_TYPE,
-            body,
-        })
-        .await?;
+    let mut updated = logged_hook(pipeline, key, body, inputs).await?;
     restamp::override_model(
         &mut updated,
         &inputs.hidden,
@@ -148,6 +142,32 @@ async fn prepare_message(
         body: updated,
         headers,
     })
+}
+
+// wrapper_async logs the call's own body, before the post-call hook or after it as the guardrail deferral says
+async fn logged_hook(
+    pipeline: &MessagesPipeline,
+    key: &MessagesKey,
+    body: JsonMap,
+    inputs: &mut AnswerInputs,
+) -> Result<JsonMap, HookError> {
+    let response = serde_json::to_value(&body)
+        .and_then(serde_json::from_value)
+        .map_err(|error| HookError::Other {
+            message: format!("the messages answer is not JSON: {error}"),
+        })?;
+    let reply = FullReply {
+        result: SuccessResult::Other(response),
+        answered_at: inputs.log.answered_at,
+    };
+    let post_call = pipeline.hooks.post_call_success_hook(SuccessfulCall {
+        key,
+        data: &mut inputs.data,
+        route_type: ROUTE_TYPE,
+        body,
+    });
+    let log = &inputs.log;
+    log.exit.log_around_hook(&log.state, reply, post_call).await
 }
 
 struct MessageAnswer {

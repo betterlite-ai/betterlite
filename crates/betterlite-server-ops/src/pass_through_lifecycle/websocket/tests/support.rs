@@ -41,6 +41,7 @@ use super::super::{
     ClientFrame, ClientSocket, ConnectError, SocketError, UpstreamConnector, UpstreamEvent,
     UpstreamSocket, WebSocketArgs, WebSocketDeps, WebSocketRelay, WebSocketRelayError,
 };
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use crate::pass_through_lifecycle::request_prep::errors::{
     HookError, LoggingFailure, PassThroughError,
 };
@@ -318,6 +319,8 @@ impl Harness {
             completion: Arc::clone(&self.completion),
             binder: reservation_binder,
             connector: upstream_connector,
+            redactor: Arc::new(Redactor::new(16).unwrap()),
+            destinations: LiveProviderHosts::default(),
         }
     }
 

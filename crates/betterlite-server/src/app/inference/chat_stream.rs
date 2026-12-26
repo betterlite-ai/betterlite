@@ -208,7 +208,7 @@ fn stream_source(
     logging: Arc<ChatRequestLogging>,
     tracker: TaskTracker,
 ) -> (StreamSource, Parts) {
-    let log = chunk_log(&input.caller.data, input.deployment);
+    let log = chunk_log(&input.caller.data, &input.deployment.litellm_model);
     let hidden = hidden_params(input.deployment, input.upstream_headers);
     let snapshot: Arc<dyn StreamSnapshot> = Arc::new(log.clone());
     let request = input.request;

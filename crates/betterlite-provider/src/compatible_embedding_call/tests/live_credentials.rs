@@ -41,11 +41,13 @@ async fn upstream() -> (TcpListener, String) {
 // a self-hosted member's deployment carries the self-hosted runtime prepare reads beside the gateway runtime the stage reads
 fn member_entry(api_key: Option<&str>, runtime: &Arc<RegionalRuntime>) -> Deployment {
     let mut call = entry(MODEL, api_key, runtime);
+    let settings = config(NO_SETTINGS);
     let built = SelfHostedRuntime::new(
-        &config(NO_SETTINGS),
+        &settings,
         BTreeMap::new(),
         &Arc::new(client()),
         &Arc::new(ModelCatalog::default()),
+        Arc::new(settings.sections.user_url_policy.clone()),
     )
     .expect("the self-hosted runtime");
     call.self_hosted = Some(Arc::new(built));

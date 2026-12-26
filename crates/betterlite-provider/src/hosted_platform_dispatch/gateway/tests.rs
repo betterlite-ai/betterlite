@@ -109,7 +109,14 @@ fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime>
         environment: Arc::new(AsyncMutex::new(lookup)),
     };
     Arc::new(
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap(),
+        RegionalRuntime::new(
+            &config,
+            &client,
+            Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
+            secrets,
+        )
+        .unwrap(),
     )
 }
 

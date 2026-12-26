@@ -20,7 +20,7 @@ use url::Url;
 
 use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
-use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use crate::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, LiveSources, beta_config};
 use crate::anthropic_dispatch::native::tests::support::wire;
 use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
@@ -177,7 +177,11 @@ pub(crate) fn live_runtime(
     secrets: LiveSecrets,
 ) -> AnthropicRuntime {
     let beta = Arc::new(beta_config(config, client));
-    AnthropicRuntime::new(config, client, catalog, beta, secrets).expect("the anthropic runtime")
+    let live = LiveSources {
+        secrets,
+        urls: Arc::new(config.sections.user_url_policy.clone()),
+    };
+    AnthropicRuntime::new(config, client, catalog, beta, live).expect("the anthropic runtime")
 }
 
 // no secret manager: every name reads the given map, as the setup wizard's probe reads its own

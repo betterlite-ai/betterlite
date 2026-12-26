@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
@@ -14,6 +13,7 @@ use betterlite_core::api::messages_reasoning_route::seams::{
 };
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -29,16 +29,16 @@ use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolv
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 
+use super::exchange::record_request;
 use super::failure::{FailureContext, MessagesFailure};
-use super::send::{AnthropicTarget, MessagesTarget, prepared_request, reply};
+use super::send::{MessagesTarget, prepared_request, reply};
 use super::stream::stream_answer;
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
 pub const ANTHROPIC: &str = "anthropic";
 
-// One Anthropic messages host: the client, catalogs and credentials every call of it sends with.
+// One Anthropic messages host: the client and catalogs every call of it sends with; its target holds the credentials.
 pub struct AnthropicMessagesHost {
-    pub settings: AnthropicSettings,
     pub client: ProxiedClient,
     pub redactor: Redactor,
     pub catalog: Arc<ModelCatalog>,
@@ -96,30 +96,13 @@ impl AnthropicMessagesHost {
         }
     }
 
-    // The provider half of anthropic_messages_handler: validate, transform, send, and hand back the body or its stream.
-    #[cfg_attr(test, mutants::skip)]
-    pub async fn send<C>(
-        &self,
-        call: NativeMessagesCall<C>,
-    ) -> Result<MessagesEntryResult, MessagesFailure>
-    where
-        C: Send + Sync,
-    {
-        self.send_to(
-            call,
-            &AnthropicTarget {
-                settings: &self.settings,
-            },
-        )
-        .await
-    }
-
-    // The same request over any messages target: the step split that lets a provider subclass the environment and url.
+    // The provider half of anthropic_messages_handler over a messages target, the step split that lets a provider subclass the environment and url.
     #[cfg_attr(test, mutants::skip)]
     pub async fn send_to<C>(
         &self,
         call: NativeMessagesCall<C>,
         target: &dyn MessagesTarget,
+        logging: Option<&Mutex<LoggingState>>,
     ) -> Result<MessagesEntryResult, MessagesFailure>
     where
         C: Send + Sync,
@@ -130,15 +113,16 @@ impl AnthropicMessagesHost {
             redactor: &self.redactor,
         };
         let request = prepared_request(self, &call, &context, target).await?;
+        record_request(logging, &request);
         let response = self
             .client
             .send_following(request)
             .await
             .map_err(|error| context.transport(&error))?;
         if call.stream {
-            stream_answer(&self.client.limits, response, &context).await
+            stream_answer(&self.client.limits, response, &context, logging).await
         } else {
-            reply(&self.client.limits, response, &context).await
+            reply(&self.client.limits, response, &context, logging).await
         }
     }
 }

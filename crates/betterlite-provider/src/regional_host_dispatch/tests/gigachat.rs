@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::validate::UserUrlPolicySource;
 use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
 use betterlite_openai::gigachat_files::{GigachatFileUploader, GigachatFilesConfig};
 use betterlite_openai::gigachat_utils::UuidIds;
@@ -73,6 +74,7 @@ async fn gigachat_token_bearer_maps_a_missing_credentials_error() {
 #[tokio::test]
 async fn the_uploader_reuses_its_cache_across_requests() {
     let (client, policy) = outbound_client();
+    let urls: Arc<dyn UserUrlPolicySource> = Arc::new(policy);
     let transport = FakeTransport::new();
     let uploads = transport.counter();
     let bearer: Arc<dyn GigachatBearer> = Arc::new(GigachatTokenBearer {
@@ -84,7 +86,7 @@ async fn the_uploader_reuses_its_cache_across_requests() {
         credentials: None,
         api_base: Some(String::from("https://gigachat.example/v1")),
         api_base_env: None,
-        downloader: image_downloader(&client, &policy),
+        downloader: image_downloader(&client, &urls),
     };
     let uploader = GigachatFileUploader::new(transport, config, 8);
     let first = uploader.upload(IMAGE).await;
@@ -98,16 +100,42 @@ async fn the_uploader_reuses_its_cache_across_requests() {
 fn the_image_downloader_takes_the_policy_validation_flag() {
     let (client, mut policy) = outbound_client();
     policy.user_url_validation = false;
-    let downloader = image_downloader(&client, &policy);
-    assert!(!downloader.urls.validation);
+    let urls: Arc<dyn UserUrlPolicySource> = Arc::new(policy);
+    let downloader = image_downloader(&client, &urls);
+    assert!(!downloader.urls.validator.validation_on(true));
     assert!(Arc::ptr_eq(&downloader.client.policy, &client.policy));
 }
 
 #[test]
 fn the_image_downloader_reads_a_policy_with_validation_on() {
     let (client, policy) = outbound_client();
-    let downloader = image_downloader(&client, &policy);
-    assert!(downloader.urls.validation);
+    let urls: Arc<dyn UserUrlPolicySource> = Arc::new(policy);
+    let downloader = image_downloader(&client, &urls);
+    assert!(downloader.urls.validator.validation_on(false));
+}
+
+// a policy row stored after the uploader cached its downloader
+struct StoredPolicy {
+    policy: Mutex<UserUrlPolicy>,
+}
+
+impl UserUrlPolicySource for StoredPolicy {
+    fn current(&self) -> UserUrlPolicy {
+        self.policy.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn a_built_downloader_reads_the_policy_stored_after_it() {
+    let (client, policy) = outbound_client();
+    let store = Arc::new(StoredPolicy {
+        policy: Mutex::new(policy),
+    });
+    let urls: Arc<dyn UserUrlPolicySource> = Arc::<StoredPolicy>::clone(&store);
+    let downloader = image_downloader(&client, &urls);
+    assert!(downloader.urls.validator.validation_on(false));
+    store.policy.lock().unwrap().user_url_validation = false;
+    assert!(!downloader.urls.validator.validation_on(true));
 }
 
 struct RecordingUploader;

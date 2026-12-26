@@ -14,7 +14,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenA
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseError;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -42,8 +42,6 @@ pub(crate) enum SetupError {
     Transport(#[from] Box<ChatCallsError>),
     #[error("could not initialize the random source")]
     Random(#[from] SysError),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
 }
 
 #[derive(Debug, Error)]
@@ -129,7 +127,7 @@ impl Client {
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            redactor: Redactor::clone(&state.redactor),
         })
     }
 
@@ -244,6 +242,6 @@ fn direct_executor(server: &ChatExecutor) -> Result<ChatExecutor, SetupError> {
         random: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
         clock: server.clock,
         next_id: server.next_id,
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        redactor: Redactor::clone(&server.redactor),
     })
 }

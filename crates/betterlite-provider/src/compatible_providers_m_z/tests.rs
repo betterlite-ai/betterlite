@@ -44,10 +44,12 @@ fn deployment_with_catalog(
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let urls = Arc::new(config.sections.user_url_policy.clone());
     let runtime = RegionalRuntime::new(
         &config,
         &client,
         catalog,
+        urls,
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::new(AsyncMutex::new(lookup)),

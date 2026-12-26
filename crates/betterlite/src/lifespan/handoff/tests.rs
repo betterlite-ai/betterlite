@@ -285,6 +285,23 @@ async fn handoff_outputs_model_sync_read_through_is_the_one_start_made() {
 }
 
 #[tokio::test]
+async fn handoff_outputs_config_sync_shares_the_arcs() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let group = &started.config_sync;
+    let shared = &outputs.config_sync;
+    assert!(Arc::ptr_eq(&shared.pass_through, &group.pass_through));
+    assert!(Arc::ptr_eq(&shared.config_overlay, &group.config_overlay));
+    assert!(Arc::ptr_eq(
+        &shared.runtime_overrides,
+        &group.runtime_overrides
+    ));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_outputs_model_sync_catalog_reload_is_the_timer_source() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();

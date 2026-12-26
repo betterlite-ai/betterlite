@@ -12,6 +12,7 @@ use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -43,7 +44,7 @@ pub(super) fn finish_success(
     end_time: DateTime<FixedOffset>,
 ) -> Result<(), SessionFailure> {
     let url_route = call.args.endpoint.as_deref().unwrap_or("");
-    let job = success_job(session, target, end_time, url_route)?;
+    let job = success_job(session, target, end_time, url_route, &relay.deps.redactor)?;
     enqueue_success(
         job,
         relay.deps.worker.as_ref(),
@@ -67,6 +68,7 @@ fn success_job(
     target: &RunTarget,
     end_time: DateTime<FixedOffset>,
     url_route: &str,
+    redactor: &Redactor,
 ) -> Result<SuccessJob, SessionFailure> {
     let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
     locked.state.payload.response_body = serde_json::to_value(&locked.messages).ok();
@@ -74,7 +76,7 @@ fn success_job(
     let snapshot = recorded.ok_or_else(|| {
         SessionFailure::Unexpected("the logging object holds no state to log".to_owned())
     })?;
-    let call_log = build_call_log(snapshot).map_err(SessionFailure::from)?;
+    let call_log = build_call_log(snapshot, redactor).map_err(SessionFailure::from)?;
     Ok(SuccessJob {
         logging_obj: Arc::clone(&locked.logging.object),
         call_log,

@@ -20,6 +20,7 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::bedrock_dispatch::runtime::media_fetcher;
 use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
@@ -42,6 +43,7 @@ use tokio_util::task::TaskTracker;
 use super::provider_call::vertex_entry;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
+use crate::state::user_url_policy::live_policy;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
 use pins::pinned_deployments;
@@ -112,11 +114,13 @@ fn chat_composition(
     shared: &Shared,
 ) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
+    let fetcher = media_fetcher(config, &chat.client, live_policy(shared, config))
+        .map_err(|source| VertexEmbeddingSetupError::Fetch { source })?;
     #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
-        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        transport: chat.client.clone(), fetcher, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
         legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
         secrets: shared.live_secrets.clone(),

@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use betterlite_logging::logging_state::correlation::{
@@ -41,7 +42,7 @@ async fn logging_object_update() {
     let messages = vec![json_value(r#"{"role":"user","content":"Hi"}"#)];
     let mut extras = IndexMap::new();
     extras.insert(LOGGING_OBJECT.to_owned(), Json::Object(IndexMap::new()));
-    let mut state = logging_state();
+    let state = Mutex::new(logging_state());
     let completion = Completion::failing();
     let dispatcher = RecordingDispatch::new(None);
     let quiet = Quiet::new();
@@ -56,11 +57,12 @@ async fn logging_object_update() {
     );
     let mut message_call = messages_call(&messages, extras, None);
     message_call.arguments.stream = Some(true);
-    message_call.logging = Some(&mut state);
+    message_call.logging = Some(&state);
     run_sync(&mut message_call, &deps, &translated())
         .await
         .err()
         .expect("the failing stream stops the call");
-    assert_eq!(state.call_type, ANTHROPIC_MESSAGES_CALL_TYPE);
-    assert_eq!(state.stream_options, Some(include_usage()));
+    let updated = state.lock().unwrap();
+    assert_eq!(updated.call_type, ANTHROPIC_MESSAGES_CALL_TYPE);
+    assert_eq!(updated.stream_options, Some(include_usage()));
 }

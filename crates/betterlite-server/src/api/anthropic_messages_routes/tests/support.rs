@@ -41,6 +41,8 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
+use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
@@ -49,11 +51,13 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCall
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::tests::state_for;
 use crate::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 pub(crate) const CALL_ID: &str = "call_fixed";
@@ -219,6 +223,8 @@ pub(crate) struct FakeDispatch {
     reply: DispatchReply,
     events: Events,
     calls: Mutex<Vec<JsonMap>>,
+    // the litellm_call_id of the state each call was handed, None for a call that got no state
+    states: Mutex<Vec<Option<String>>>,
 }
 
 impl FakeDispatch {
@@ -227,11 +233,19 @@ impl FakeDispatch {
             reply,
             events,
             calls: Mutex::new(Vec::new()),
+            states: Mutex::new(Vec::new()),
         })
     }
 
     pub(crate) fn calls(&self) -> Vec<JsonMap> {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn states(&self) -> Vec<Option<String>> {
+        self.states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -264,8 +278,20 @@ fn delayed_source(item: StreamItem, delay: Duration) -> SharedSource {
 
 #[async_trait]
 impl MessagesDispatch for FakeDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         record(&self.events, "dispatch".to_owned());
+        let state = logging.map(|shared| {
+            let held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.litellm_call_id.clone()
+        });
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(state);
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -462,6 +488,7 @@ impl MessagesRouting for FakeRouting {
         &self,
         _data: JsonMap,
         _specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         Err(MessagesCallError::MissingModel)
     }
@@ -616,6 +643,8 @@ impl MessagesHooks for FakeHooks {
 
 pub(crate) struct Harness {
     pub(crate) services: Arc<MessagesRouteServices>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) seen: Arc<SeenSuccesses>,
     pub(crate) dispatch: Arc<FakeDispatch>,
     pub(crate) pre_call: Arc<FakePreCall>,
     pub(crate) hooks: Arc<FakeHooks>,
@@ -647,6 +676,9 @@ pub(crate) fn harness_with(
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
+    let server = state_for(&auth_config());
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&server, &seen);
     let calls = MessagesCallParts {
         dispatch: dispatch_port,
         routing,
@@ -663,10 +695,13 @@ pub(crate) fn harness_with(
         calls,
         router_slot: None,
         hooks: hooks_port,
+        success: SuccessExit::for_server(&server),
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
         services,
+        server,
+        seen,
         dispatch,
         pre_call,
         hooks,

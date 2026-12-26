@@ -1,6 +1,7 @@
 mod eden;
 pub mod error;
 mod json;
+pub mod live;
 mod native;
 mod steps;
 mod tests;
@@ -21,6 +22,7 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_call::MessagesConfigSelector;
 use crate::edenai_messages::descriptor;
 use crate::json_messages_policy::JsonMessagesPolicy;
+use live::HostEnvironment;
 
 // the native /v1/messages configs: the four arms ProviderConfigManager names directly, its JSON registry tail and a deployment's pass-through
 #[derive(Clone, Debug)]
@@ -73,9 +75,10 @@ impl MessagesConfigSelector<MessagesHostConfig> for MessagesHostSelector {
     }
 }
 
-// the four settings and the environment lookup a config reads its key, base and beta headers from
+// the global key, the selected host's per-call values and the lookup a config reads its key, base and beta headers from
 pub struct MessagesHostSources<'call> {
     pub hosts: &'call HostSettings,
+    pub host: &'call HostEnvironment,
     pub anthropic: &'call AnthropicSettings,
     pub eden: &'call EdenAiEnv,
     pub lookup: &'call dyn EnvironmentLookup,

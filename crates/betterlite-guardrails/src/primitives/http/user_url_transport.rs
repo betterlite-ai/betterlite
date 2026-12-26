@@ -32,7 +32,9 @@ pub struct UserUrlTransport {
 
 impl OutboundHttp for UserUrlTransport {
     fn user_url_validation(&self) -> bool {
-        self.fetcher.validation
+        self.fetcher
+            .validator
+            .validation_on(self.fetcher.validation)
     }
 
     async fn validate_url(&self, url: &str) -> Result<ValidatedDestination, TransportFailure> {

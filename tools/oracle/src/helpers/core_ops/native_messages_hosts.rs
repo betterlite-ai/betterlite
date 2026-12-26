@@ -2,13 +2,11 @@ mod plain;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
-use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
-use betterlite_config::sections::native_messages_hosts_settings::{
-    HostEnvironment, Settings as HostSettings,
-};
 use betterlite_core::api::messages_native_transform::capabilities::ThinkingCapabilities;
+use betterlite_core::messages_host_binding::live::{CallSources, SourcesRequest, read_sources};
+use betterlite_core::messages_host_binding::{MessagesHostConfig, NativeHost};
 use betterlite_core::native_messages_hosts::deepseek;
 use betterlite_core::native_messages_hosts::error::HostError;
 use betterlite_core::native_messages_hosts::keys::BaseSources;
@@ -18,11 +16,15 @@ use betterlite_core::native_messages_hosts::request::{
 };
 use betterlite_core::native_messages_hosts::tencent;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
-use serde_json::{Number, Value, json};
+use serde_json::{Number, json};
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -100,45 +102,67 @@ impl Helper for Op {
 
 fn answer(step: &Step, runtime: &Runtime) -> HelperResult {
     match step {
-        Step::Url(call) => Ok(url(call)),
-        Step::Environment(call) => environment(call),
+        Step::Url(call) => url(call, runtime),
+        Step::Environment(call) => environment(call, runtime),
         Step::Transform(call) => transform(call, runtime),
     }
 }
 
-const fn environment_of(host: Host, settings: &HostSettings) -> &HostEnvironment {
+const fn host_config(host: Host) -> MessagesHostConfig {
     match host {
-        Host::Deepseek => &settings.deepseek,
-        Host::Tencent => &settings.tencent,
-        Host::Minimax => &settings.minimax,
+        Host::Deepseek => MessagesHostConfig::Native(NativeHost::DeepSeek),
+        Host::Tencent => MessagesHostConfig::Native(NativeHost::Tencent),
+        Host::Minimax => MessagesHostConfig::Native(NativeHost::MiniMax),
     }
 }
 
-fn url(call: &UrlCall) -> Value {
-    let settings = HostSettings::resolve_environment(&call.environment);
-    let host = environment_of(call.host, &settings);
-    let urls: Vec<String> = call
-        .api_bases
-        .iter()
-        .map(|api_base| {
-            let sources = BaseSources {
-                explicit: api_base.as_deref(),
-                environment: host.api_base.as_deref(),
-                fallback_environment: host.fallback_api_base.as_deref(),
-            };
-            match call.host {
-                Host::Deepseek => deepseek::complete_url(sources),
-                Host::Tencent => tencent::complete_url(sources),
-                Host::Minimax => minimax::complete_url(sources),
-            }
-        })
-        .collect();
-    json!({ "urls": urls })
+// the gateway's per-call reads over a lookup with no manager, so every name answers from the case environment; b8580 reads through it too
+pub(crate) async fn case_sources(
+    config: &MessagesHostConfig,
+    request: &SourcesRequest<'_>,
+    environment: &BTreeMap<String, String>,
+) -> Result<CallSources, SecretLookupError> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
+    read_sources(&secrets, config, request).await
 }
 
-fn environment(call: &EnvironmentCall) -> HelperResult {
-    let settings = HostSettings::resolve_environment(&call.environment);
-    let host = environment_of(call.host, &settings);
+fn url(call: &UrlCall, runtime: &Runtime) -> HelperResult {
+    let headers = IndexMap::new();
+    let mut urls = Vec::with_capacity(call.api_bases.len());
+    for api_base in &call.api_bases {
+        let request = SourcesRequest {
+            api_key: None,
+            api_base: api_base.as_deref(),
+            headers: &headers,
+            global_api_key: None,
+            use_bearer_for_custom_base: false,
+        };
+        let host = runtime
+            .block_on(case_sources(
+                &host_config(call.host),
+                &request,
+                &call.environment,
+            ))
+            .map_err(|error| invalid(error.to_string()))?
+            .host;
+        let sources = BaseSources {
+            explicit: api_base.as_deref(),
+            environment: host.api_base.as_deref(),
+            fallback_environment: host.fallback_api_base.as_deref(),
+        };
+        urls.push(match call.host {
+            Host::Deepseek => deepseek::complete_url(sources),
+            Host::Tencent => tencent::complete_url(sources),
+            Host::Minimax => minimax::complete_url(sources),
+        });
+    }
+    Ok(json!({ "urls": urls }))
+}
+
+fn environment(call: &EnvironmentCall, runtime: &Runtime) -> HelperResult {
     let explicit = call
         .explicit_api_key
         .as_deref()
@@ -147,11 +171,25 @@ fn environment(call: &EnvironmentCall) -> HelperResult {
         .global_api_key
         .as_deref()
         .map(|key| SecretString::from(key.to_owned()));
+    let sources_request = SourcesRequest {
+        api_key: explicit.as_ref(),
+        api_base: call.api_base.as_deref(),
+        headers: &call.headers,
+        global_api_key: global.as_ref(),
+        use_bearer_for_custom_base: false,
+    };
+    let reads = runtime
+        .block_on(case_sources(
+            &host_config(call.host),
+            &sources_request,
+            &call.environment,
+        ))
+        .map_err(|error| invalid(error.to_string()))?;
     let mut headers = call.headers.clone();
     let request = EnvironmentRequest {
         headers: &mut headers,
         explicit_key: explicit.as_ref(),
-        environment_key: host.api_key.as_ref(),
+        environment_key: reads.host.api_key.as_ref(),
         global_key: global.as_ref(),
         api_base: call.api_base.as_deref(),
         optional_params: &call.optional_params,
@@ -159,9 +197,7 @@ fn environment(call: &EnvironmentCall) -> HelperResult {
     };
     let api_base = match call.host {
         Host::Deepseek => deepseek::validate_environment(request),
-        Host::Tencent | Host::Minimax => {
-            validate_inherited_environment(request, &credentials(&call.environment)?)
-        }
+        Host::Tencent | Host::Minimax => validate_inherited_environment(request, &reads.anthropic),
     }
     .map_err(|error| host_failure(&error))?;
     Ok(json!({ "headers": headers, "api_base": api_base }))
@@ -208,20 +244,6 @@ where
         Host::Tencent => tencent::transform_request(capabilities, request).await,
         Host::Minimax => minimax::transform_request(capabilities, request).await,
     }
-}
-
-fn credentials(
-    environment: &BTreeMap<String, String>,
-) -> Result<AnthropicSettings, Box<HelperError>> {
-    let resolved = CredentialSettings::resolve_environment(environment)
-        .map_err(|error| invalid(error.to_string()))?;
-    Ok(AnthropicSettings {
-        api_key: resolved.api_key,
-        auth_token: resolved.auth_token,
-        api_base: resolved.api_base,
-        use_bearer_for_custom_base: resolved.use_bearer_for_custom_base,
-        anthropic_version: ANTHROPIC_VERSION.to_owned(),
-    })
 }
 
 fn host_failure(error: &HostError) -> Box<HelperError> {

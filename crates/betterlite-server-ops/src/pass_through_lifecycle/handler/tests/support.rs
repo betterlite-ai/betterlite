@@ -16,6 +16,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -32,6 +33,7 @@ use super::super::super::request_prep::types::{
 use super::super::errors::HandlerFailure;
 use super::super::{HandlerDeps, HandlerSettings, PassThroughHandler, ReplyBody};
 use super::collaborators::*;
+use crate::config_overlay_port::runtime_overrides::url_policy::LiveProviderHosts;
 use betterlite_server_passthrough::pass_through_logging::success_completion::testing::{
     SilentEarlyExits, completion,
 };
@@ -202,6 +204,8 @@ impl Harness {
                 client_pool: Arc::<RecordingPool>::clone(&self.pool),
                 config: RequestSettings::default(),
                 logs: Arc::<RecordingFactory>::clone(&self.factory),
+                redactor: Arc::new(Redactor::new(16).unwrap()),
+                destinations: LiveProviderHosts::default(),
             }),
             sender: UpstreamSender { client: client() },
             hooks: Arc::<RecordingHooks>::clone(&self.hooks),

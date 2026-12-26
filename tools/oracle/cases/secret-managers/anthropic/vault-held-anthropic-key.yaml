@@ -1,0 +1,65 @@
+# The Anthropic row names no api_key and ANTHROPIC_API_KEY lives only in Vault, so the /v1/messages call reads it through the manager and sends it as x-api-key.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-anthropic-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: sk-route-test
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - ANTHROPIC_API_KEY
+    model_list:
+      - model_name: vault-claude
+        litellm_params:
+          model: anthropic/claude-3-haiku-20240307
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-anthropic-secret
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_vault_held
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage:
+        input_tokens: 2
+        output_tokens: 1
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: sk-route-test
+    anthropic-version: "2023-06-01"
+  body:
+    model: vault-claude
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key]
+  ignore: []

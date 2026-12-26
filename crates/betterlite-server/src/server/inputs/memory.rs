@@ -56,7 +56,7 @@ use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeE
 use crate::state::end_user_identity::production_cache;
 use crate::state::shared::offline::{self, OfflineError};
 use crate::state::shared::{
-    CacheEvents, SharedCli, SharedGuardrails, SharedModelSync, SharedRedis,
+    CacheEvents, SharedCli, SharedConfigSync, SharedGuardrails, SharedModelSync, SharedRedis,
 };
 
 // LiteLLM's MAX_CALLBACKS default, the capacity of every callback list
@@ -88,7 +88,7 @@ pub enum InMemoryError {
     McpRegistry(#[source] Box<McpRegistryError>),
 }
 
-// what in_memory takes from the cache and logging values start makes
+// what in_memory takes from the cache, logging and reload values start makes
 struct MemoryValues {
     redis: SharedRedis,
     services: ClientServices,
@@ -124,6 +124,7 @@ impl StartupOutputs {
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
+            config_sync: SharedConfigSync::offline(),
             cli: SharedCli::default(),
             auth_cache: values.auth_cache,
             response_cache: values.cache.slot,

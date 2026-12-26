@@ -20,7 +20,9 @@ use betterlite_openai::chat::{
 };
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{
+    AnthropicRuntime, LiveSources, beta_config,
+};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
@@ -121,7 +123,10 @@ fn calls(
                 &client,
                 Arc::clone(catalog),
                 Arc::new(beta_config(config, &client)),
-                secrets,
+                LiveSources {
+                    secrets,
+                    urls: Arc::new(config.sections.user_url_policy.clone()),
+                },
             )
             .ok()?,
         ))

@@ -34,6 +34,7 @@ async fn host_capabilities_follow_the_catalog(#[case] supported: bool) {
         &config,
         &client,
         Arc::new(catalog),
+        Arc::new(config.sections.user_url_policy.clone()),
         LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
             environment: Arc::default(),

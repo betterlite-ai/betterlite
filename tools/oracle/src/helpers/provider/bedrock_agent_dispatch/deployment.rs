@@ -10,7 +10,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
 use betterlite_provider::{
-    anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config},
+    anthropic_dispatch::gateway::runtime::{AnthropicRuntime, LiveSources, beta_config},
     bedrock_dispatch::{
         Globals,
         runtime::{BedrockRuntime, Sources, user_urls},
@@ -59,8 +59,12 @@ pub(super) fn settings() -> Result<Deployment, Box<HelperError>> {
     .or_config_error()?;
     let beta = Arc::new(beta_config(&config, &client));
     let catalog = Arc::new(ModelCatalog::default());
+    let live = LiveSources {
+        secrets,
+        urls: Arc::new(config.sections.user_url_policy.clone()),
+    };
     let mut shared =
-        AnthropicRuntime::new(&config, &client, catalog, beta, secrets).or_config_error()?;
+        AnthropicRuntime::new(&config, &client, catalog, beta, live).or_config_error()?;
     shared.bedrock = Some(runtime(config, client, credentials));
     let mut deployment = Deployment::from_params(serde_json::from_str(r#"{"model":"fixture"}"#)?)
         .or_config_error()?;

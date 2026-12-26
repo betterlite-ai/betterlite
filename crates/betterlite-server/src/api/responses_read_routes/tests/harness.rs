@@ -25,6 +25,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -129,7 +130,10 @@ pub(super) struct RecordingPreCall {
 impl RecordingPreCall {
     fn new(settings: PreCallSettings) -> Arc<Self> {
         Arc::new(Self {
-            inner: PreCallStep::<MessagesKey>::standalone(settings),
+            inner: PreCallStep::<MessagesKey>::standalone(
+                settings,
+                Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+            ),
             calls: Mutex::new(Vec::new()),
         })
     }

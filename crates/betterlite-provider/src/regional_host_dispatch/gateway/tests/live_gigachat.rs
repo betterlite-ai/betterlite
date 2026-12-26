@@ -63,6 +63,7 @@ pub(crate) fn live_runtime(
             config,
             &client(),
             Arc::new(ModelCatalog::default()),
+            Arc::new(config.sections.user_url_policy.clone()),
             secrets,
         )
         .expect("the runtime"),

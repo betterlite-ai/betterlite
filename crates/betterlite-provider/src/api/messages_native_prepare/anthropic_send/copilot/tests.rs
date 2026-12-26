@@ -48,7 +48,7 @@ fn runtime(token_dir: &Path, device_url: &str) -> Arc<SubscriptionRuntime> {
     let config: Config = ConfigLoader { lookup }
         .load("")
         .expect("the empty config loads");
-    let client = host(CLOSED).client;
+    let client = host().client;
     Arc::new(SubscriptionRuntime::new(&config, &client))
 }
 
@@ -96,9 +96,9 @@ async fn send_posts_to_the_stored_copilot_endpoint_with_its_bearer() {
     let target = CopilotTarget {
         runtime: runtime(&tokens, CLOSED),
     };
-    let host = host(CLOSED);
+    let host = host();
     let Ok(MessagesEntryResult::Response(answer)) =
-        host.send_to(copilot_call(false), &target).await
+        host.send_to(copilot_call(false), &target, None).await
     else {
         panic!("a non-stream Copilot send answers with its body");
     };
@@ -123,7 +123,7 @@ async fn send_keeps_the_callers_headers_over_the_copilot_defaults() {
     let target = CopilotTarget {
         runtime: runtime(&tokens, CLOSED),
     };
-    let host = host(CLOSED);
+    let host = host();
     let mut call = copilot_call(false);
     call.optional_request_params =
         serde_json::from_str(r#"{"max_tokens":16,"speed":"fast"}"#).expect("the params parse");
@@ -131,7 +131,7 @@ async fn send_keeps_the_callers_headers_over_the_copilot_defaults() {
         r#"{"headers":{"authorization":"Bearer caller-key","editor-version":"caller-editor","x-caller":"caller","anthropic-beta":"existing-beta"}}"#,
     )
     .expect("the kwargs parse");
-    host.send_to(call, &target)
+    host.send_to(call, &target, None)
         .await
         .expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
@@ -161,10 +161,10 @@ async fn send_ignores_the_calls_api_base_and_its_key() {
     let target = CopilotTarget {
         runtime: runtime(&tokens, CLOSED),
     };
-    let host = host(CLOSED);
+    let host = host();
     let mut call = copilot_call(false);
     call.api_base = Some(format!("http://{}", elsewhere.address));
-    host.send_to(call, &target)
+    host.send_to(call, &target, None)
         .await
         .expect("the send succeeds");
     let request = serving.finish().expect("the fixture reads the request");
@@ -182,8 +182,8 @@ async fn send_refuses_a_call_without_a_stored_key() {
     let target = CopilotTarget {
         runtime: runtime(&tokens, CLOSED),
     };
-    let host = host(CLOSED);
-    let Err(failure) = host.send_to(copilot_call(false), &target).await else {
+    let host = host();
+    let Err(failure) = host.send_to(copilot_call(false), &target, None).await else {
         panic!("a call without a stored key is refused");
     };
     assert_eq!(failure.class, "AuthenticationError");
@@ -203,8 +203,8 @@ async fn send_maps_an_unopenable_token_directory_to_internal_server_error() {
     let target = CopilotTarget {
         runtime: runtime(&tokens, CLOSED),
     };
-    let host = host(CLOSED);
-    let Err(failure) = host.send_to(copilot_call(false), &target).await else {
+    let host = host();
+    let Err(failure) = host.send_to(copilot_call(false), &target, None).await else {
         panic!("an unopenable token directory is refused");
     };
     assert_eq!(failure.class, "InternalServerError");

@@ -14,7 +14,6 @@ use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -23,6 +22,7 @@ use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use crate::app::inference::success_logging::SuccessExit;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
 use crate::app::inference::pre_call::pre_call_step;
@@ -34,6 +34,7 @@ use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::state::ServerState;
+use crate::state::user_url_policy::live_policy;
 
 use self::gateway::GatewayMessagesDispatch;
 
@@ -50,12 +51,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         mock: config.sections.mock_testing_params,
         user_model: None,
     };
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
     let parts = MessagesRouteParts {
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
-            redactor,
+            redactor: Some(Arc::clone(&state.redactor)),
             ptu_cost_attribution: load_ptu_cost_flag(
                 &state.shared.secrets,
                 &state.shared.environment,
@@ -67,6 +67,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             logging: Arc::clone(&state.shared.proxy_logging),
             tasks: state.shared.http.tracker.clone(),
         }),
+        success: SuccessExit::for_server(state),
     };
     let route_services = MessagesRouteServices::new(
         parts,
@@ -85,11 +86,8 @@ fn dispatch_and_routing(
         dispatch: Arc::clone(&dispatch_slot),
         routing: Arc::clone(&routing_slot),
     });
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &state.config.sections.user_url_policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
+    let urls = live_policy(&state.shared, &state.config);
+    let validator = UrlValidator::live(SystemResolver, urls, &Verification::Enabled);
     let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
     let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
         settings: AdvisorSettings::from_config(&state.config),
@@ -175,9 +173,10 @@ impl AdvisorGateway {
                 serde_json::to_value(api_key.expose_secret()).map_err(TransformError::from)?;
             data.insert("api_key".to_owned(), exposed);
         }
+        // an advisor sub-call is its own anthropic_messages call, so the outer request's state stays out of it
         let outcome = match path {
-            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
+            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data, None).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false, None).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)

@@ -1,16 +1,21 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::try_join;
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
+use crate::api::anthropic_messages_routes::errors::{
+    FailureKind, MessagesFailure, OrdinaryFailure,
+};
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -19,6 +24,7 @@ use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::router_views::RouterViews;
+use crate::server::ServerError;
 use crate::sse_error_frames::SseFailure;
 
 mod answers;
@@ -40,6 +46,15 @@ pub(crate) struct MessagesPipeline {
     pub(crate) router_slot: Option<Arc<RouterViews>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) settings: Arc<MessagesSettings>,
+    // built once with the route; a logging wiring that failed to start fails each request before its call
+    pub(crate) success: Result<SuccessExit, ServerError>,
+}
+
+// the request's own logging state, the exit its success reaches and the instant its call answered
+struct RequestLog {
+    exit: SuccessExit,
+    state: Arc<Mutex<LoggingState>>,
+    answered_at: DateTime<FixedOffset>,
 }
 
 // Everything a success tail reads once the call produced an outcome
@@ -48,6 +63,7 @@ struct AnswerInputs {
     hidden: JsonMap,
     client_model: Option<String>,
     call_id: String,
+    log: RequestLog,
 }
 
 // What respond reads before the keepalive wrap starts the call: the client's model name and the call steps over the routing it saw
@@ -112,16 +128,12 @@ impl MessagesPipeline {
             Ok(ready) => ready,
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
-        let call_id = output.logging.litellm_call_id;
-        let (outcome, data) = match run_call(
-            Arc::clone(&self.hooks),
-            call.steps,
-            caller.clone(),
-            output.data,
-        )
-        .await
+        let call_id = output.logging.litellm_call_id.clone();
+        let (outcome, data, log) = match self
+            .call(&caller, call.steps, output.data, output.logging)
+            .await
         {
-            Ok(finished) => finished,
+            Ok(answered) => answered,
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         self.hooks.update_request_status(&call_id, "success");
@@ -130,6 +142,7 @@ impl MessagesPipeline {
             hidden: JsonMap::new(),
             client_model: call.client_model,
             call_id,
+            log,
         };
         match outcome {
             MessagesOutcome::Stream { source, hidden } => {
@@ -141,6 +154,43 @@ impl MessagesPipeline {
                 Box::pin(message_answer(self, caller, body, answer, request_parts)).await
             }
         }
+    }
+
+    // _process_llm_request sets the deferral before the call, so the success exit is read before anything is sent
+    async fn call(
+        &self,
+        caller: &MessagesKey,
+        steps: Arc<MessagesCallSteps>,
+        data: JsonMap,
+        logging: LoggingState,
+    ) -> Result<(MessagesOutcome, JsonMap, RequestLog), MessagesFailure> {
+        let exit = self.success.as_ref().map_err(|error| MessagesFailure {
+            kind: FailureKind::Ordinary(Box::new(OrdinaryFailure {
+                status: 500_u16,
+                message: error.to_string(),
+                error_type: None,
+                param: None,
+                timeout: None,
+            })),
+            data: data.clone(),
+        })?;
+        let state = Arc::new(Mutex::new(logging));
+        let streaming = data.get("stream") == Some(&JsonValue::Bool(true));
+        exit.defer_for_guardrails(&state, streaming).await;
+        let (outcome, hooked) = run_call(
+            Arc::clone(&self.hooks),
+            steps,
+            caller.clone(),
+            data,
+            Arc::clone(&state),
+        )
+        .await?;
+        let log = RequestLog {
+            exit: exit.clone(),
+            state,
+            answered_at: Utc::now().fixed_offset(),
+        };
+        Ok((outcome, hooked, log))
     }
 
     async fn run_pre_call(
@@ -188,12 +238,13 @@ impl MessagesPipeline {
     }
 }
 
-// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data.
+// LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
     hooks: Arc<dyn MessagesHooks>,
     calls: Arc<MessagesCallSteps>,
     key: MessagesKey,
     data: JsonMap,
+    logging: Arc<Mutex<LoggingState>>,
 ) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
     let is_proxy_admin = key.is_proxy_admin;
     let mut during_data = data.clone();
@@ -215,7 +266,7 @@ async fn run_call(
     };
     let call = async move {
         calls
-            .call(data.clone(), is_proxy_admin)
+            .call(data.clone(), is_proxy_admin, Some(&logging))
             .await
             .map_err(|error| MessagesFailure::from_call(error, data))
     };

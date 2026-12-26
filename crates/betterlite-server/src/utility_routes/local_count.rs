@@ -81,9 +81,7 @@ pub(super) async fn count_local(
         .map_err(LocalCountError::into_route)
 }
 
-struct Prepared<'scope> {
-    config: &'scope Config,
-    client: Arc<ProxiedClient>,
+struct Prepared {
     service: Arc<CountingService>,
     counter: Counter,
     selected: SelectedTokenizer,
@@ -120,20 +118,19 @@ async fn count(
         max_exact_chars: prepared.max_exact_chars,
     };
     let total = prepared.counter.count(&token_request).await?;
-    let total_tokens =
-        media_total(&texter, prepared.config, &prepared.client, media, total).await?;
+    let total_tokens = media_total(&texter, state, media, total).await?;
     Ok(LocalCount {
         total_tokens,
         tokenizer_type: prepared.tokenizer_type,
     })
 }
 
-async fn prepare<'scope>(
-    config: &'scope Config,
+async fn prepare(
+    config: &Config,
     client: &ProxiedClient,
     catalog: &Arc<ModelCatalog>,
     model: &str,
-) -> Result<Prepared<'scope>, LocalCountError> {
+) -> Result<Prepared, LocalCountError> {
     let settings = CountSettings::from_config(&config.sections.token_counting);
     let service = Arc::new(CountingService::new(
         TOKEN_COUNT_CONCURRENCY,
@@ -157,8 +154,6 @@ async fn prepare<'scope>(
         settings,
     );
     Ok(Prepared {
-        config,
-        client: owned_client,
         service,
         counter,
         selected,

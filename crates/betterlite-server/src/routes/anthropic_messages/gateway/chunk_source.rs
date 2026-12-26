@@ -1,7 +1,10 @@
+use std::sync::PoisonError;
+
 use async_trait::async_trait;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_http::error::HttpError;
+use betterlite_models::model_registration::JsonObject as LoggedChunk;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::text_completion_transport::sdk::{ByteStream, SdkError};
 use betterlite_openai::text_completion_transport::stream::{
@@ -16,18 +19,23 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use uuid::Uuid;
 
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+
 const DEFAULT_PROVIDER: &str = "openai";
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
     ended: bool,
+    // the request's end-of-stream log; an upstream error drops it, so a failed stream logs no success
+    end: Option<StreamEnd>,
 }
 impl GatewayChunkSource {
     pub(super) fn new(
         fields: &Object,
         request: &ChatRequest,
         body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+        end: Option<StreamEnd>,
     ) -> Self {
         let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);
         let stream_options = request
@@ -60,6 +68,7 @@ impl GatewayChunkSource {
         Self {
             chunks,
             ended: false,
+            end,
         }
     }
 }
@@ -93,9 +102,37 @@ impl AsyncChunkSource for GatewayChunkSource {
         }
         let Some(item) = self.chunks.next().await else {
             self.ended = true;
+            if let Some(end) = self.end.take() {
+                finish_stream(&end).await;
+            }
             return Ok(None);
         };
-        item.map(Some)
+        match item {
+            Ok(chunk) => {
+                if let Some(end) = &self.end {
+                    record_chunk(end, &chunk);
+                }
+                Ok(Some(chunk))
+            }
+            Err(failure) => {
+                self.end = None;
+                Err(failure)
+            }
+        }
+    }
+}
+
+// the chunk as CustomStreamWrapper keeps it for stream_chunk_builder
+fn record_chunk(end: &StreamEnd, chunk: &StreamChunk) {
+    match serde_json::to_value(chunk).and_then(serde_json::from_value::<LoggedChunk>) {
+        Ok(body) => end
+            .log
+            .stream
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .chunks
+            .push(body),
+        Err(error) => tracing::warn!(%error, "the bridged chunk is not logged"),
     }
 }
 

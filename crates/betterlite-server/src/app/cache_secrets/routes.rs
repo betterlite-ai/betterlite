@@ -102,6 +102,7 @@ pub fn routes_over(
     let live: Arc<dyn LiveResponseCache> = Arc::new(SlotCache {
         get: move || response_cache.live(),
         clock: Arc::clone(&state.shared.cache_reinit.env.clock),
+        redactor: Arc::clone(&state.redactor),
     });
     Router::new()
         .merge(settings_read_router(read))

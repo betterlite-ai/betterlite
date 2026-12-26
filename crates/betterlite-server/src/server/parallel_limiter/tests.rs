@@ -149,6 +149,14 @@ async fn parallel_limiter_inputs_are_the_shared_instances() {
 }
 
 #[tokio::test]
+async fn port_inputs_carry_the_server_catalog() {
+    let config = config_over(BTreeMap::new());
+    let (state, calls) = bare_state(&config, true);
+    let inputs = port_inputs(&state, &calls.counter).unwrap();
+    assert!(Arc::ptr_eq(&inputs.catalog, &state.shared.bundled_catalog));
+}
+
+#[tokio::test]
 async fn parallel_limiter_counts_with_the_chat_tokenizer() {
     let lookup = BTreeMap::from([("LITELLM_RATE_LIMIT_WINDOW_SIZE".to_owned(), "17".to_owned())]);
     let config = config_over(lookup);

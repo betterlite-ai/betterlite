@@ -61,16 +61,16 @@ impl MessagesHostConfig {
         }
     }
 
-    // the native configs read their own environment; Eden's key comes from its own settings
+    // the native configs read their own key names per call; Eden's key comes from its own settings
     pub fn api_key(
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
         let hosts = call.sources.hosts;
         let (environment, global) = match self {
-            // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
-            Self::Native(host) => (
-                host.environment(hosts).api_key.as_ref(),
+            // the base config's get_api_key: an explicit key, then the host's own key name read for this call, then litellm.api_key
+            Self::Native(_) => (
+                call.sources.host.api_key.as_ref(),
                 hosts.global_api_key.as_ref(),
             ),
             // OpenAILikeAnthropicMessagesConfig reads no environment, so only the caller's key counts

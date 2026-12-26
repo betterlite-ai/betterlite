@@ -414,6 +414,7 @@ pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
         request_params: DeploymentRequestParams::default(),
+        use_xai_oauth: false,
     }
 }
 

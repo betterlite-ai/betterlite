@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_models::model_capability_predicates::CapabilityPredicates;
 
@@ -100,7 +102,7 @@ where
 
 // The kwargs become a completion, whose answer or stream the adapter translates back to Anthropic.
 async fn execute<Completion, Dispatcher, Translation, Predicates, Ids>(
-    call: &mut MessagesChatCall<'_>,
+    call: &MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, Completion, Dispatcher>,
     translation: &Translation,
     predicates: &mut Predicates,
@@ -116,8 +118,8 @@ where
     let arguments = effective_arguments(call.arguments, run.context.as_ref());
     let prepared =
         prepare_arguments(call, &deps.policies, translation, predicates, arguments).await?;
-    if let (Some(state), Some(update)) = (call.logging.as_deref_mut(), prepared.logging) {
-        update.apply(state);
+    if let (Some(state), Some(update)) = (call.logging, prepared.logging) {
+        update.apply(&mut state.lock().unwrap_or_else(PoisonError::into_inner));
     }
     let completion = CompletionArguments {
         fields: prepared.kwargs,
@@ -188,7 +190,7 @@ where
 }
 
 async fn stream_outcome<Completion, Dispatcher, Ids>(
-    call: &mut MessagesChatCall<'_>,
+    call: &MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, Completion, Dispatcher>,
     tool_name_mapping: &ToolNameMapping,
     run: Run<Ids>,
@@ -208,15 +210,20 @@ where
         call.arguments.model,
         text_field(call.extras.get("custom_llm_provider")),
     );
+    let mut held = call
+        .logging
+        .map(|state| state.lock().unwrap_or_else(PoisonError::into_inner));
     let options = StreamOptions {
         model,
         tool_name_mapping: Some(tool_name_mapping),
         polyfill_result: run.context.as_ref(),
-        logging: call.logging.as_deref_mut(),
+        logging: held.as_deref_mut(),
         limits: deps.policies.settings.limits,
         is_async: run.is_async,
     };
-    let Some(output) = call.output.translate_stream(source, options, run.ids) else {
+    let translated = call.output.translate_stream(source, options, run.ids);
+    drop(held);
+    let Some(output) = translated else {
         return Err(MessagesChatCallError::StreamTranslation);
     };
     Ok(ChatCallOutcome::Stream(output))

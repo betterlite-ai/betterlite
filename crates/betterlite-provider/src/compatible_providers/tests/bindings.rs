@@ -43,8 +43,14 @@ pub(super) fn deployment(source: &str, environment: &[(&str, &str)], params: &st
         lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::new(AsyncMutex::new(lookup)),
     };
-    let runtime =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), secrets).unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        Arc::new(config.sections.user_url_policy.clone()),
+        secrets,
+    )
+    .unwrap();
     let mut resolved = Deployment::from_params(serde_json::from_str(params).unwrap()).unwrap();
     resolved.regional = Some(Arc::new(runtime));
     resolved
