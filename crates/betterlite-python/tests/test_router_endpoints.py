@@ -465,9 +465,11 @@ def test_calls_container() -> None:
 def test_calls_batch_groups() -> None:
     with RouterServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        first = [{"role": "user", "content": "first"}]
-        second = [{"role": "user", "content": "fail"}]
-        succeeded, failed = asyncio.run(router.abatch_completion(["public"], [first, second]))
+        messages: JsonValue = [
+            [{"role": "user", "content": "first"}],
+            [{"role": "user", "content": "fail"}],
+        ]
+        succeeded, failed = asyncio.run(router.abatch_completion(["public"], messages))
         match succeeded, failed:
             case [ModelResponse() as answer], [BadRequestError()]:
                 assert answer.choices[0].message.content == "first"
