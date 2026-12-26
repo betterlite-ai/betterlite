@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod adapters;
+mod relay;
 mod url_guard_config;
 
 use std::collections::BTreeMap;

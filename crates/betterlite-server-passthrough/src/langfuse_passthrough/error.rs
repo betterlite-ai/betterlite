@@ -14,6 +14,7 @@ use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use serde::Serialize;
 use thiserror::Error;
 
+use super::LoggingSettingsError;
 use super::basic_auth::BasicAuthError;
 use super::credentials::CredentialsError;
 use super::target::TargetError;
@@ -25,6 +26,8 @@ const INTERNAL_TYPE: &str = "internal_server_error";
 pub(crate) enum LangfuseError {
     #[error(transparent)]
     BasicAuth(Box<BasicAuthError>),
+    #[error(transparent)]
+    LoggingSettings(Box<LoggingSettingsError>),
     #[error(transparent)]
     Credentials(Box<CredentialsError>),
     #[error(transparent)]
@@ -61,6 +64,7 @@ impl IntoResponse for LangfuseError {
     fn into_response(self) -> Response {
         match self {
             Self::BasicAuth(error) => internal_failure(&error),
+            Self::LoggingSettings(error) => internal_failure(&error),
             Self::Credentials(error) => credentials_response(&error),
             Self::Target(error) => target_response(&error),
             Self::Auth(exception) | Self::Relay(exception) => proxy_exception_response(&exception),

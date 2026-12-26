@@ -36,6 +36,30 @@ async fn route_answers_500_for_a_secret_lookup_error() {
     assert!(harness.relay.relay_calls().is_empty());
 }
 
+// _get_dynamic_logging_metadata raises a ValueError for an unknown stored callback var, which Starlette answers as 500
+#[tokio::test]
+async fn route_answers_500_when_the_logging_settings_fail() {
+    let harness = Harness::default();
+    harness.logging.fail("not_a_callback_param");
+    let authorization = basic("pk-lf:sk-lf");
+    let (status, _, body) = call(
+        harness.router(),
+        request(
+            Method::GET,
+            "/langfuse/api/public/projects",
+            Some(&authorization),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        "{\"error\":{\"message\":\"Internal server error\",\"type\":\"internal_server_error\"}}"
+    );
+    assert!(harness.secrets.lookup_calls().is_empty());
+    assert!(harness.relay.relay_calls().is_empty());
+}
+
 #[tokio::test]
 async fn route_answers_500_for_an_unusable_host_header() {
     let harness = dynamic_harness();
