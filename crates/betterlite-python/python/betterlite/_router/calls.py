@@ -71,6 +71,15 @@ def request_text(model: str, messages: JsonValue, kwargs: dict[str, CallValue]) 
     return json.dumps(request)
 
 
+def restore_retries(mapped: Exception | RetryText, payload: RouterFailure) -> None:
+    match mapped:
+        case RetryText():
+            mapped.num_retries = payload.get("num_retries")
+            mapped.max_retries = payload.get("max_retries")
+        case Exception():
+            pass
+
+
 def router_error(error: NativeError) -> Exception:
     payload = FAILURE.validate_json(str(error))
     if payload["type"] == "ValueError":
@@ -80,12 +89,7 @@ def router_error(error: NativeError) -> Exception:
     except Exception as mapped:
         if mapped.__cause__ is not error:
             raise
-        match mapped:
-            case RetryText() as retried:
-                retried.num_retries = payload.get("num_retries")
-                retried.max_retries = payload.get("max_retries")
-            case Exception():
-                pass
+        restore_retries(mapped, payload)
         return mapped
 
 
