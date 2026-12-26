@@ -1,0 +1,25 @@
+# _read_admin admits only the two proxy admin roles, so an internal user's key answers 403.
+kind: http_scenario
+name: roi-settings-get-non-admin-403
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-member
+  keys:
+    - token: sk-roi-member
+      user_id: roi-member
+      role: internal_user
+steps:
+  - name: internal user read
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer sk-roi-member
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

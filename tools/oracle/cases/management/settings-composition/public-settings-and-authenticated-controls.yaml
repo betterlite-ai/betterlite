@@ -1,0 +1,20 @@
+# settings_api keeps a public and a keyed half. GET /get/ui_theme_settings answers with no key, as the login shell
+# calls it, while GET /get/internal_user_settings sits behind user_api_key_auth: the admin reads the signup defaults
+# and a caller without a key gets the 401.
+name: settings-composition-public-settings-and-authenticated-controls
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /get/ui_theme_settings, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/internal_user_settings, headers: {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/internal_user_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: the authentication diagnostic text is not part of the error contract}]

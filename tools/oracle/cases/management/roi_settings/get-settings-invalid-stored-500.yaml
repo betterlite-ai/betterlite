@@ -1,0 +1,48 @@
+# A save strips one .git, so acme/.git.git is stored as acme/.git; the read strips it again to acme/, and the owner/repo check refuses the stored settings.
+kind: http_scenario
+name: roi-settings-get-invalid-stored-500
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: save a repository that normalizes twice
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        repos: [acme/.git.git]
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: view-only admin read
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer sk-roi-viewer
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: master key read
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

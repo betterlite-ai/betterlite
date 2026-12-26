@@ -24,7 +24,7 @@ use std::future::Future;
 use betterlite_core::agents::AgentConfig;
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::agents::PatchAgentRequest;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redact::structured::SensitiveDataMasker;
 use chrono::Utc;
 
@@ -49,7 +49,7 @@ pub trait AgentChangePublisher: Send + Sync {
 }
 
 pub struct AgentStore<P: AgentChangePublisher> {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
     pub masker: SensitiveDataMasker,
     pub max_json_depth: usize,
     pub publisher: P,
@@ -105,7 +105,7 @@ impl<P: AgentChangePublisher> AgentStore<P> {
         updated_by: &str,
     ) -> Result<AgentResponse, AgentPersistenceError> {
         if agent.agent_card_params.is_some() {
-            let existing = existing_agent(&self.store, agent_id).await?;
+            let existing = existing_agent(&self.stores.writer, agent_id).await?;
             self.commit(
                 agent_id,
                 &ConfigSource {
@@ -131,7 +131,7 @@ impl<P: AgentChangePublisher> AgentStore<P> {
     ) -> Result<AgentResponse, AgentPersistenceError> {
         let source = PatchSource { agent };
         let missing = source.not_found(agent_id);
-        let existing = existing_agent(&self.store, agent_id).await?;
+        let existing = existing_agent(&self.stores.writer, agent_id).await?;
         let Some(stored) = existing else {
             return Err(AgentPersistenceError::NotFound(missing));
         };
@@ -141,7 +141,7 @@ impl<P: AgentChangePublisher> AgentStore<P> {
 
     pub async fn delete_agent_from_db(&self, agent_id: &str) -> Result<(), AgentPersistenceError> {
         let missing = format!("Agent not found, passed agent_id={agent_id}");
-        let mut client = self.store.session().await.map_err(open_failure)?;
+        let mut client = self.stores.writer.session().await.map_err(open_failure)?;
         delete_agent(&mut client, agent_id, &missing).await
     }
 }

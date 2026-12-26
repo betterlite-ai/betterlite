@@ -15,6 +15,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{ANSWER, CHAT_ANSWER, CHAT_STREAM, STREAM};
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyHookError};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, clause_step_exception, hook_exception};
@@ -251,8 +252,33 @@ fn a_completion_step_rate_limit_answers_429() {
         llm_provider: None,
     })
     .unwrap();
-    let raised = clause_step_exception(PreCallFailure::RateLimited(Box::new(limited)));
+    let step = PreCallFailure::RateLimited(Box::new(limited));
+    let raised = clause_step_exception(step.clone());
     assert_eq!(raised.code, "429");
+    // the failure hook is handed the same ProxyException the clause raises
+    let handed = ProxyHookError::from(&LlmApiFailure::from(step));
+    assert_eq!(handed, ProxyHookError::Proxy(Box::new(raised)));
+}
+
+// post_call_failure_hook is handed an HTTPException with its detail text and a ProxyException as raised
+#[rstest]
+#[case::http_text(
+    PreCallFailure::Http { status: 403, detail: json!("denied") },
+    ProxyHookError::Http { status: 403, detail: String::from("denied") }
+)]
+#[case::http_error_object(
+    PreCallFailure::Http { status: 401, detail: json!({"error": "no key"}) },
+    ProxyHookError::Http { status: 401, detail: String::from("no key") }
+)]
+#[case::proxy(
+    PreCallFailure::Proxy(Box::new(raised_conflict())),
+    ProxyHookError::Proxy(Box::new(raised_conflict()))
+)]
+fn a_completion_step_failure_reaches_the_failure_hook_as_its_exception(
+    #[case] step: PreCallFailure,
+    #[case] expected: ProxyHookError,
+) {
+    assert_eq!(ProxyHookError::from(&LlmApiFailure::from(step)), expected);
 }
 
 #[rstest]

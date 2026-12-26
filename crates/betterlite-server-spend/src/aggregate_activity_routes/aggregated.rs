@@ -1,5 +1,4 @@
 use std::mem;
-use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
 use axum::response::Response;
@@ -7,7 +6,7 @@ use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
@@ -90,7 +89,7 @@ async fn wrapped(
 async fn report(
     entity: Entity,
     auth: &UserAPIKeyAuth,
-    database: Option<&Arc<PostgresStore>>,
+    database: Option<&RoutedStores>,
     prepared: &Prepared<'_>,
     api_key_limit: i64,
 ) -> Result<DailySpendPage, RouteError> {

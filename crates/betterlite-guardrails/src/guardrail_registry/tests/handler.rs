@@ -734,7 +734,7 @@ impl ClassBuilder for CountBuilds {
 fn counted(calls: &Arc<CountBuilds>) -> RwLock<InMemoryGuardrailHandler> {
     RwLock::new(InMemoryGuardrailHandler::new(
         factories().with_classes(Arc::<CountBuilds>::clone(calls)),
-        Box::new(BTreeMap::<String, String>::new()),
+        map_secrets(BTreeMap::new()),
         HandlerSettings::default(),
     ))
 }

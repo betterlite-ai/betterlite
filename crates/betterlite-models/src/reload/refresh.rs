@@ -8,6 +8,7 @@ use crate::fetch_policy::encoding::{DecodeError, decode_json_bytes};
 use crate::fetch_policy::integrity::{IntegrityError, IntegrityPolicy, validate_model_cost_map};
 use crate::fetch_policy::outcome::{FetchResult, FetchedCatalog, Unavailable};
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource, fetch_with_retry};
+use crate::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
 use crate::reload::{CatalogService, FetchLimits, ReloadOutcome};
 use crate::source::{CatalogProvenance, CatalogSnapshot, SourceKind};
 
@@ -30,6 +31,12 @@ pub(crate) enum AdoptionError {
         url: String,
         #[source]
         source: CatalogError,
+    },
+    #[error("model cost map from {url} failed to load its raw entries: {source}")]
+    CostMap {
+        url: String,
+        #[source]
+        source: ModelCostMapError,
     },
 }
 
@@ -125,8 +132,29 @@ where
             source,
         }
     })?;
+    let cost_map =
+        ModelCostMap::parse(text.as_bytes()).map_err(|source| AdoptionError::CostMap {
+            url: url.to_owned(),
+            source,
+        })?;
     log_unknown_fields(url, &parsed);
-    let provenance = CatalogProvenance {
+    let catalog = Arc::new(parsed);
+    let snapshot = Arc::new(CatalogSnapshot {
+        catalog: Arc::clone(&catalog),
+        cost_map: Arc::new(cost_map),
+        provenance: remote_provenance(url, fetched, loaded_at),
+    });
+    service.current.store(Arc::clone(&snapshot));
+    service.registrations.reapply(&catalog);
+    Ok(snapshot)
+}
+
+fn remote_provenance(
+    url: &str,
+    fetched: &FetchedCatalog,
+    loaded_at: DateTime<Utc>,
+) -> CatalogProvenance {
+    CatalogProvenance {
         kind: SourceKind::Remote,
         url: Some(url.to_owned()),
         is_env_forced: false,
@@ -134,15 +162,7 @@ where
         loaded_at: Some(loaded_at),
         source_revision: Some(fetched.revision.clone()),
         etag: fetched.etag.clone(),
-    };
-    let catalog = Arc::new(parsed);
-    let snapshot = Arc::new(CatalogSnapshot {
-        catalog: Arc::clone(&catalog),
-        provenance,
-    });
-    service.current.store(Arc::clone(&snapshot));
-    service.registrations.reapply(&catalog);
-    Ok(snapshot)
+    }
 }
 
 fn log_unknown_fields(url: &str, catalog: &ModelCatalog) {

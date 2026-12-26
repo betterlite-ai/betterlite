@@ -6,7 +6,7 @@ deviations:
       Every betterlite setting resolves references through the shared rule, so a mistyped variable is named at startup instead of silently turning pings off. The test is sections::anthropic_sse_ping::tests::a_missing_environment_reference_fails_the_load.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5787
   - what: >-
-      litellm_settings.include_cost_in_streaming_usage is ignored on /v1/messages streams: their usage carries no cost, where LiteLLM's shared generator runs every chunk through _process_chunk_with_cost_injection.
+      With include_cost_in_streaming_usage on, a /v1/messages stream prices its usage chunk from the model catalog by the request model only, without the deployment's own prices that LiteLLM's logging object would apply first.
     why: >-
-      B8930's StreamCostInjector prices through a StreamCostRecorder, and no production runtime builds one yet (only test doubles exist, and passthrough_runtime takes the recorder as an input), so shared_stream_generator passes no cost injection until B8640's recorder lands. The flag is off by default.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3943-L3946
+      The /v1/messages route keeps no per-call logging state for its stream, so the builder has none to hand the injector, and the state is a constructor argument here, not an attribute read off request_data. The flag is off by default, and a caller that holds the state can pass it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4069-L4110

@@ -1,0 +1,102 @@
+# The Mantle and Nova rows name no api_key, and only Vault holds BEDROCK_MANTLE_API_KEY and AMAZON_NOVA_API_KEY, so each chat reads its key through the manager and the upstream sees it as the bearer token.
+# LiteLLM's Router reads the Mantle key once while it builds the deployment (get_llm_provider runs the Mantle provider info) and betterlite reads it on the first call, so on both sides the KV read comes right before the Mantle chat; the Nova key is read in main.py's call on both sides.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-mantle-and-nova-keys
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-mantle-and-nova-keys
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - BEDROCK_MANTLE_API_KEY
+          - AMAZON_NOVA_API_KEY
+    model_list:
+      - model_name: mantle-vault-model
+        litellm_params:
+          model: bedrock_mantle/openai.gpt-oss-20b
+          api_base: "{{upstream}}/v1"
+      - model_name: nova-vault-model
+        litellm_params:
+          model: amazon_nova/nova-micro-v1
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-mantle-key
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-mantle
+      object: chat.completion
+      created: 1700000000
+      model: openai.gpt-oss-20b
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from mantle, refusal: null}
+          finish_reason: stop
+          logprobs: null
+      usage: {prompt_tokens: 4, completion_tokens: 3, total_tokens: 7}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-nova-key
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-nova
+      object: chat.completion
+      created: 1700000000
+      model: nova-micro-v1
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from nova, refusal: null}
+          finish_reason: stop
+          logprobs: null
+      usage: {prompt_tokens: 4, completion_tokens: 3, total_tokens: 7}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-vault-held-mantle-and-nova-keys
+      body:
+        model: mantle-vault-model
+        messages:
+          - {role: user, content: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-vault-held-mantle-and-nova-keys
+      body:
+        model: nova-vault-model
+        messages:
+          - {role: user, content: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

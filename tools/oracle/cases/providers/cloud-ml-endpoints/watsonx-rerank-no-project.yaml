@@ -1,0 +1,38 @@
+kind: http_scenario
+name: watsonx-rerank-no-project
+config: |-
+  model_list:
+    - model_name: cloud-rerank
+      litellm_params:
+        model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+        api_base: "{{upstream}}"
+        api_key: sk-watsonx-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env:
+  WATSONX_TOKEN: watsonx-fixture-token
+setup: {}
+steps:
+  - name: absent-project-and-space-is-unauthorized
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-rerank-no-project
+      body:
+        model: cloud-rerank
+        query: q
+        documents: [a, b]
+    upstream: []
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: []
+      ignore: []

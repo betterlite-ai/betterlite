@@ -1,0 +1,45 @@
+name: guardrails-third-party-a-l-http-guardrails-ai-fail
+# validationPassed false from the guard's validate endpoint answers 400 before any model call
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: guardrails-ai-guard
+      litellm_params:
+        guardrail: guardrails_ai
+        mode: pre_call
+        guard_name: gibberish-guard
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-guardrails-ai-fail
+  body:
+    model: gpt-4o
+    guardrails: [guardrails-ai-guard]
+    messages:
+      - {role: user, content: asdf qwer zxcv uiop}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      callId: call-oracle-guardrails-ai
+      rawLlmOutput: asdf qwer zxcv uiop
+      validatedOutput: null
+      validationPassed: false
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore:
+    - {pointer: /error/message, why: LiteLLM renders the HTTPException detail mapping as Python text}

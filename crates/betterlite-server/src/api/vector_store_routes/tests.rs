@@ -448,7 +448,7 @@ vector_store_registry:
         "/nonexistent/ca-for-vector-stores".to_owned(),
     )]);
     let injected = shared(
-        Arc::clone(&state.executor.bundled_catalog),
+        Arc::clone(&state.executor.model_cost),
         state.shared.client.clone(),
         env,
     )

@@ -10,6 +10,7 @@ use betterlite_openai::threads::error::ThreadsError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 use super::params::ThreadParamsError;
@@ -27,6 +28,8 @@ pub enum ThreadError {
     Params(#[from] ThreadParamsError),
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error("{message}")]
     Provider {
         message: String,
@@ -157,7 +160,7 @@ impl ThreadError {
             }
             Self::ProviderTimeout(_) => status_failure("APITimeoutError", 408, &raised),
             // every other call failure carries no status, which exception_type() reads as APIConnectionError
-            Self::Threads(_) | Self::Definitions(_) => {
+            Self::Threads(_) | Self::Definitions(_) | Self::Secret(_) => {
                 status_failure("APIConnectionError", 500, &raised)
             }
             Self::Reply => status_failure("APIError", 500, &raised),
@@ -193,7 +196,7 @@ impl ThreadError {
                 original_status: TimeoutStatus(408),
             })),
             // no status reached exception_type(), which falls back to APIConnectionError
-            Self::Threads(_) | Self::Definitions(_) => {
+            Self::Threads(_) | Self::Definitions(_) | Self::Secret(_) => {
                 ErrorClass::ApiConnection(Box::new(self.context(provider, None, None)))
             }
             Self::Reply => ErrorClass::InternalServer(Box::new(self.context(provider, None, None))),

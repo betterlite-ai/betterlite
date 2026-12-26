@@ -39,6 +39,7 @@ use crate::background_jobs::ports::{
     WorkerHeartbeat,
 };
 use crate::background_jobs::register::register_on;
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::ports::CleanupScheduler;
 use crate::deployment_sync::ports::{ConfigParamError, ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
@@ -558,7 +559,10 @@ impl LockRegistry {
 pub(super) async fn register(
     harness: &Harness,
     sample: u64,
-) -> (RecordingScheduler, Result<(), BackgroundJobError>) {
+) -> (
+    RecordingScheduler,
+    Result<CleanupScheduleState, BackgroundJobError>,
+) {
     let mut scheduler = recording(harness);
     let inputs = harness.inputs();
     let mut rng = FixedRng(sample);
@@ -888,8 +892,6 @@ impl Harness {
             spend_logs_monitor: self.monitor(),
             periodic_reload: self.tick("periodic_reload"),
             fallback_stats: self.factory("fallback_stats"),
-            key_rotation: self.factory("key_rotation"),
-            ui_session_cleanup: self.factory("ui_session_cleanup"),
             cleanup: self.tick("cleanup"),
         }
     }

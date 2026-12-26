@@ -18,6 +18,7 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_config::sections::team_limits::Settings as TeamLimitSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -173,7 +174,9 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
     let engine = run.engine;
     let parts = wiring::parts(engine)?;
     let now = Utc::now();
-    let budget_store = PostgresBudgetStore::new(Arc::clone(&parts.stores.writer));
+    let budget_store = PostgresBudgetStore {
+        stores: parts.stores.clone(),
+    };
     let selection = TeamBudgetSelection {
         client: parts.stores.client(),
         clock: wiring::reset_clock(engine, now),
@@ -195,6 +198,7 @@ async fn finish(
 ) -> Result<LiteLLMTeamTable, TeamCreateError> {
     // the service takes the cipher by reference and the model repository by value, so each call builds its own
     let cipher = engine::fresh_cipher(&run.engine.cipher_settings);
+    let users = run.engine.defaults.users();
     let models = ModelRepository::new(
         Some(parts.stores.client()),
         redis_config_change_publisher::<TableError>(None),
@@ -203,9 +207,10 @@ async fn finish(
     );
     let backend = PostgresTeamCreate {
         store: parts.stores.writer.as_ref(),
+        reader: parts.stores.reader.as_ref(),
         cache: run.engine.invalidation.as_deref(),
         member_settings: &run.engine.member_settings,
-        member_params: run.engine.member_params.as_ref(),
+        member_params: users.params.as_ref(),
         member_budget: selection,
         availability: parts.stores.availability.as_ref(),
         timeout: run.engine.timeout,
@@ -227,8 +232,13 @@ async fn run_service(
     models: &ModelRepository<'_>,
     now: DateTime<Utc>,
 ) -> Result<LiteLLMTeamTable, TeamCreateError> {
+    // new_team reads litellm.default_team_params per call, which a stored litellm_settings row sets
+    let team_limits = TeamLimitSettings {
+        default_team_params: run.engine.defaults.team_params(),
+        disable_admin_auto_add: run.engine.disable_admin_auto_add,
+    };
     let settings = TeamCreateSettings {
-        team_limits: &run.engine.team_limits,
+        team_limits: &team_limits,
         legacy_defaults: &run.engine.legacy,
         budget_reset: &run.engine.budget_reset,
         clocks: ResetClocks {

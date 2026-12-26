@@ -142,10 +142,11 @@ pub(super) async fn vertex_count(
     let lists = request_lists(request)?;
     let call = count_call(counter, deployment, model_to_use, request, &lists);
     let (cache, refresh, fetcher) = route_runtime(state)?;
+    let snapshot = state.shared.model_cost.load();
     let runtime = CountRuntime {
         transport: &state.shared.client,
         refresh: &refresh,
-        catalog: state.shared.bundled_catalog.as_ref(),
+        catalog: snapshot.catalog.as_ref(),
         mint: cache.as_ref(),
         fetcher: &fetcher,
     };

@@ -378,7 +378,7 @@ pub(crate) fn executor() -> ChatExecutor {
         mock_chat: chat::response,
         mock_embedding: embedding::response,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     }
 }
 
@@ -414,6 +414,7 @@ pub(crate) fn deployment(api_base: &str) -> ChatDeployment {
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
         request_params: DeploymentRequestParams::default(),
+        use_xai_oauth: false,
     }
 }
 

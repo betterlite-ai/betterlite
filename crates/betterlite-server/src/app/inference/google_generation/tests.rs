@@ -43,12 +43,12 @@ use tracing::subscriber::set_default;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
-use super::pipeline::{VERSION, logged_model_id};
+use super::pipeline::VERSION;
 use crate::api::genai_routes::ports::{
     GenaiRoutesState, TokenCountRequest, TokenCountResponse, TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
-use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_calls::router_calls;
@@ -298,7 +298,7 @@ fn configured(gemini: &Serving, extra: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -327,7 +327,9 @@ fn generation(state: &Arc<ServerState>, pre_call: &Arc<FakePreCall>) -> GoogleGe
     GoogleGeneration {
         state: Arc::clone(state),
         pre_call: Arc::<FakePreCall>::clone(pre_call),
-        sdk_call: Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         generic: Arc::clone(&calls.generic),
     }
 }
@@ -879,11 +881,14 @@ async fn a_dispatch_finds_no_logging_state_once_it_is_lent_out() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = configured(&gemini, "");
     let direct = DirectCall {
-        sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(&state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         entry: Entry::Await,
         logging: Arc::new(Mutex::new(None)),
     };
-    let Err(MessagesCallError::Context(context)) = direct.dispatch(JsonMap::new()).await else {
+    let Err(MessagesCallError::Context(context)) = direct.dispatch(JsonMap::new(), None).await
+    else {
         panic!("a dispatch without its logging state did not fail");
     };
     assert_eq!(context.status, 500);
@@ -896,7 +901,9 @@ async fn a_dispatch_hands_the_logging_state_back_after_the_call() {
     let state = configured(&gemini, "");
     let logging = Arc::new(Mutex::new(Some(logging_state(LOGGING))));
     let direct = DirectCall {
-        sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(&state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         entry: Entry::Await,
         logging: Arc::clone(&logging),
     };
@@ -905,7 +912,7 @@ async fn a_dispatch_hands_the_logging_state_back_after_the_call() {
         "model".to_owned(),
         JsonValue::from("gemini/gemini-2.0-flash"),
     );
-    let outcome = direct.dispatch(data).await.unwrap();
+    let outcome = direct.dispatch(data, None).await.unwrap();
     assert!(matches!(outcome, MessagesOutcome::Message { .. }));
     assert!(
         logging

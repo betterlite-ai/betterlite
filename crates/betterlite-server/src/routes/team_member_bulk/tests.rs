@@ -53,13 +53,13 @@ struct Environment {
     url: Option<String>,
 }
 
-const fn empty_state() -> BulkState {
+fn empty_state() -> BulkState {
     BulkState {
         lookup: None,
         tables: None,
         member_add: None,
         access: None,
-        available_teams: AvailableTeams::Absent,
+        defaults: Arc::default(),
     }
 }
 
@@ -303,14 +303,9 @@ fn management_call_carries_the_function_and_source() {
 
 #[test]
 fn team_permissions_copies_the_state() {
-    let state = BulkState {
-        lookup: None,
-        tables: None,
-        member_add: None,
-        access: None,
-        available_teams: AvailableTeams::Configured(vec![String::from("team-a")]),
-    };
-    let service = team_permissions(&state);
+    let state = empty_state();
+    let available_teams = AvailableTeams::Configured(vec![String::from("team-a")]);
+    let service = team_permissions(&state, &available_teams);
     assert_eq!(
         *service.available_teams,
         AvailableTeams::Configured(vec![String::from("team-a")])

@@ -31,9 +31,11 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -56,7 +58,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
 use crate::db_config_overlay::environ::Workers;
-use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
+use crate::deployment_sync::DeploymentSync;
+use crate::deployment_sync::ports::{CleanupSchedulerSlot, DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, TracingSession};
@@ -108,6 +111,8 @@ pub struct Started {
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers load_config imported, which the server serves custom providers from
+    pub legacy_providers: Arc<LegacyProviders>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub config_sync: ConfigSync,
@@ -121,6 +126,10 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    // the ROI slot the refresh job reads and mount_roi fills
+    pub roi: Arc<RoiSlot>,
+    // the slot the deployment sync reads the scheduler from, set once with the Arc stop keeps
+    pub cleanup_scheduler: Arc<CleanupSchedulerSlot>,
     pub tool_calls: Arc<ToolCallStore>,
     pub stop: StopParts,
 }
@@ -130,7 +139,8 @@ pub struct StopParts {
     pub(crate) audit: Arc<AuditService>,
     pub(crate) running: Option<Running>,
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
-    pub(crate) scheduler: Option<ProxyScheduler>,
+    // the one proxy scheduler, shared with the deployment sync through its cleanup slot
+    pub(crate) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
     pub(crate) model_info: Option<ModelInfoRefresh>,
     pub(crate) tracing: Option<Box<dyn TracingSession>>,
     pub(crate) jwt_handler: JwtHandler,

@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
+use betterlite_db::postgres_store::session::DbSession;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -36,7 +37,7 @@ const DELETE_MEMBERS_SQL: &str =
 const DELETE_KEYS_SQL: &str = r#"DELETE FROM "LiteLLM_VerificationToken" WHERE "team_id" = $1 AND "user_id" = ANY($2::TEXT[])"#;
 
 pub struct PostgresTeamRemoval<'deps> {
-    pub store: &'deps PostgresStore,
+    pub stores: &'deps RoutedStores,
     pub clock: &'deps dyn ArchiveClock,
     pub timeout: Duration,
 }
@@ -65,8 +66,8 @@ impl TeamRemovalSession for PostgresTeamRemoval<'_> {
     async fn find_team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, BulkRemovalError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: self.store,
-                writer_db: self.store,
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
             use_writer: false,
         };
@@ -83,7 +84,7 @@ impl TeamRemovalSession for PostgresTeamRemoval<'_> {
         caller: &CallerIdentity,
         jwt: &dyn JwtMappingSource,
     ) -> Result<TeamRemoval, BulkRemovalError> {
-        let mut client = self.store.session().await?;
+        let mut client = self.stores.writer.session().await?;
         let transaction = client.transaction().await.map_err(backend)?;
         let tables = PostgresRemovalTables {
             session: &transaction,

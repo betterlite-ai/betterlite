@@ -21,9 +21,9 @@ use std::future::{Future, ready};
 use std::time::Duration;
 use uuid::Uuid;
 
-struct Recorder {
-    status: u16,
-    authorization: &'static str,
+pub(super) struct Recorder {
+    pub(super) status: u16,
+    pub(super) authorization: &'static str,
 }
 
 impl TranscriptionTransport for Recorder {
@@ -77,7 +77,7 @@ fn assert_upload(body: &RequestBody) {
     assert_eq!(parts[4].content_type.as_deref(), Some("audio/wav"));
 }
 
-fn clip() -> ProcessedAudioFile {
+pub(super) fn clip() -> ProcessedAudioFile {
     ProcessedAudioFile {
         filename: String::from("clip.wav"),
         content_type: String::from("audio/wav"),
@@ -85,7 +85,7 @@ fn clip() -> ProcessedAudioFile {
     }
 }
 
-fn input(file: &ProcessedAudioFile) -> AudioCall<'_> {
+pub(super) fn input(file: &ProcessedAudioFile) -> AudioCall<'_> {
     AudioCall {
         file,
         params: serde_json::from_str(

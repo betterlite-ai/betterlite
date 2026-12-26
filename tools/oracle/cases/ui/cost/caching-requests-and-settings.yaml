@@ -1,0 +1,131 @@
+# The Cost Optimization prompt caching tab for 2026-01-14 to 2026-01-16: the requests table sends the ISO day bounds with filter all and page size 10, follows the returned cursor pair, then switches to injected and hits; the Prompt Caching panel on the same tab then reads the general settings, switches on Anthropic caching, picks the 1h TTL and system messages first, clears the TTL, and the page reloads the list.
+# Twelve rows match "all": an Anthropic row at the end bound injected for its own deployment with cache reads and writes, a write-only row injected for every deployment (the empty marker), a read-only row whose marker names a sibling deployment, an injected row with no usage_object (no savings), and eight OpenAI rows with prompt_tokens_details.cached_tokens, two of them sharing 12:00 so the page ends between them, the last one at the start bound.
+# Left out: a row 1 ms before the start, one at 2026-01-17 00:00, a cache_hit "True" row, a row with no cache tokens and a row whose marker is not a string. Hits holds exactly ten rows, so its page has no cursor. Deployment prices are binary fractions, so net savings come out exact.
+name: ui-cost-caching-requests-and-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: cache-claude
+      litellm_params:
+        model: anthropic/claude-3-5-haiku-20241022
+        api_key: oracle-key
+        input_cost_per_token: 0.5
+        output_cost_per_token: 1
+        cache_read_input_token_cost: 0.0625
+        cache_creation_input_token_cost: 0.625
+      model_info: {id: dep-claude}
+    - model_name: cache-gpt
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-key
+        input_cost_per_token: 0.5
+        output_cost_per_token: 1
+        cache_read_input_token_cost: 0.125
+      model_info: {id: dep-gpt}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+    dashboard:
+      logs:
+        - {request_id: claude-injected, call_type: acompletion, start_time: "2026-01-16 23:59:59", end_time: "2026-01-16 23:59:59", key_index: 0,
+          model: claude-3-5-haiku-20241022, model_id: dep-claude, model_group: cache-claude, custom_llm_provider: anthropic, status: success, spend: 0.5,
+          total_tokens: 1400, prompt_tokens: 1300, completion_tokens: 100,
+          metadata: {litellm_gateway_injected_cache: dep-claude, cost_breakdown: {input_cost: 0.375, output_cost: 0.125},
+            usage_object: {prompt_tokens: 1300, completion_tokens: 100, total_tokens: 1400, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200}}}
+        - {request_id: claude-every-leg, call_type: acompletion, start_time: "2026-01-16 17:00:00", end_time: "2026-01-16 17:00:02", key_index: 0,
+          model: claude-3-5-haiku-20241022, model_id: dep-claude, model_group: cache-claude, custom_llm_provider: anthropic, status: success, spend: 0.25,
+          total_tokens: 550, prompt_tokens: 500, completion_tokens: 50,
+          metadata: {litellm_gateway_injected_cache: "", cost_breakdown: {input_cost: 0.1875, output_cost: 0.0625},
+            usage_object: {prompt_tokens: 500, completion_tokens: 50, total_tokens: 550, cache_creation_input_tokens: 400}}}
+        - {request_id: claude-sibling-leg, call_type: acompletion, start_time: "2026-01-16 16:00:00", end_time: "2026-01-16 16:00:01", key_index: 0,
+          model: claude-3-5-haiku-20241022, model_id: dep-claude, model_group: cache-claude, custom_llm_provider: anthropic, status: success, spend: 0.125,
+          total_tokens: 440, prompt_tokens: 400, completion_tokens: 40,
+          metadata: {litellm_gateway_injected_cache: dep-claude-fallback,
+            usage_object: {prompt_tokens: 400, completion_tokens: 40, total_tokens: 440, cache_read_input_tokens: 300}}}
+        - {request_id: injected-no-usage, call_type: acompletion, start_time: "2026-01-16 15:00:00", end_time: "2026-01-16 15:00:01", key_index: 0,
+          model: gpt-4o-mini, model_id: dep-gpt, model_group: cache-gpt, custom_llm_provider: openai, status: success, spend: 0.0625,
+          metadata: {litellm_gateway_injected_cache: dep-gpt}}
+        - &gpt {request_id: gpt-1700, call_type: acompletion, start_time: "2026-01-14 17:00:00", end_time: "2026-01-14 17:00:01", key_index: 0,
+          model: gpt-4o-mini, model_id: dep-gpt, model_group: cache-gpt, custom_llm_provider: openai, status: success, spend: 0.25,
+          total_tokens: 850, prompt_tokens: 800, completion_tokens: 50,
+          metadata: {cost_breakdown: {input_cost: 0.1875, output_cost: 0.0625},
+            usage_object: {prompt_tokens: 800, completion_tokens: 50, total_tokens: 850, prompt_tokens_details: {cached_tokens: 512}}}}
+        - {<<: *gpt, request_id: gpt-1600, start_time: "2026-01-14 16:00:00", end_time: "2026-01-14 16:00:01"}
+        - {<<: *gpt, request_id: gpt-1500, start_time: "2026-01-14 15:00:00", end_time: "2026-01-14 15:00:01"}
+        - {<<: *gpt, request_id: gpt-1400, start_time: "2026-01-14 14:00:00", end_time: "2026-01-14 14:00:01"}
+        - {<<: *gpt, request_id: gpt-1300, start_time: "2026-01-14 13:00:00", end_time: "2026-01-14 13:00:01"}
+        # same start time: request_id breaks the tie, so the first page ends on gpt-tie-b and the cursor brings gpt-tie-a
+        - {<<: *gpt, request_id: gpt-tie-b, start_time: "2026-01-14 12:00:00", end_time: "2026-01-14 12:00:01"}
+        - {<<: *gpt, request_id: gpt-tie-a, start_time: "2026-01-14 12:00:00", end_time: "2026-01-14 12:00:02"}
+        - {<<: *gpt, request_id: gpt-start, start_time: "2026-01-14 00:00:00", end_time: "2026-01-14 00:00:01",
+          metadata: {usage_object: {prompt_tokens: 400, completion_tokens: 50, total_tokens: 450, prompt_tokens_details: {cached_tokens: 256}}}}
+        - {<<: *gpt, request_id: edge-before, start_time: "2026-01-13 23:59:59.999", end_time: "2026-01-14 00:00:00.500"}
+        - {<<: *gpt, request_id: edge-after, start_time: "2026-01-17 00:00:00", end_time: "2026-01-17 00:00:01"}
+        - {<<: *gpt, request_id: cache-hit-row, start_time: "2026-01-15 12:00:00", end_time: "2026-01-15 12:00:01", cache_hit: "True", spend: 0.0,
+          metadata: {litellm_gateway_injected_cache: dep-gpt,
+            usage_object: {prompt_tokens: 800, completion_tokens: 50, total_tokens: 850, prompt_tokens_details: {cached_tokens: 512}}}}
+        - {<<: *gpt, request_id: plain-row, start_time: "2026-01-15 13:00:00", end_time: "2026-01-15 13:00:01",
+          metadata: {usage_object: {prompt_tokens: 800, completion_tokens: 50, total_tokens: 850, prompt_tokens_details: {cached_tokens: 0}}}}
+        - {<<: *gpt, request_id: marker-not-text, start_time: "2026-01-15 14:00:00", end_time: "2026-01-15 14:00:01",
+          metadata: {litellm_gateway_injected_cache: true, usage_object: {prompt_tokens: 800, completion_tokens: 50, total_tokens: 850}}}
+steps:
+  - request:
+      method: GET
+      path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=all&page_size=10"
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: null
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the next-page button sends the returned next_cursor pair as it came back
+  - request:
+      method: GET
+      path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=all&page_size=10&cursor_start_time=2026-01-14T12%3A00%3A00Z&cursor_request_id=gpt-tie-b"
+      headers: *admin
+      body: null
+    compare: *same
+  # a new filter starts again from the first page
+  - request:
+      method: GET
+      path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=injected&page_size=10"
+      headers: *admin
+      body: null
+    compare: *same
+  - request:
+      method: GET
+      path: "/cost_optimization/prompt_caching/requests?start_date=2026-01-14T00%3A00%3A00.000Z&end_date=2026-01-16T23%3A59%3A59.999Z&filter=hits&page_size=10"
+      headers: *admin
+      body: null
+    compare: *same
+  - request: {method: GET, path: &list "/config/list?config_type=general_settings", headers: *admin, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: &field_update /config/field/update
+      headers: *admin
+      body: {field_name: enable_anthropic_prompt_caching, field_value: true, config_type: general_settings}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: anthropic_prompt_caching_ttl, field_value: 1h, config_type: general_settings}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: openai_system_messages_first, field_value: true, config_type: general_settings}
+    compare: *same
+  # the TTL Select back on "5m (default)" sends a delete with only the name and the config type
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {field_name: anthropic_prompt_caching_ttl, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *same

@@ -12,8 +12,11 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
+use serde_json::Value;
 
+use super::request_params::merged_request;
 use super::{ChatDeployment, DeploymentError, OpenAiDefaults, Provider};
+use crate::chat::ChatRequest;
 
 fn deployment(entry: &str) -> ModelDeployment {
     let loader = ConfigLoader {
@@ -500,4 +503,30 @@ fn a_deployment_takes_the_base_get_llm_provider_resolves(
         resolved.endpoint.as_str(),
         "http://env-provider/v1/chat/completions"
     );
+}
+
+// LiteLLM's router writes the deployment's litellm_params under the request's kwargs, so a request's own flag wins
+#[rstest]
+#[case::unset_request_takes_the_flag(true, r#"{"model":"g","messages":[]}"#, Some(true))]
+#[case::request_false_wins(
+    true,
+    r#"{"model":"g","messages":[],"use_xai_oauth":false}"#,
+    Some(false)
+)]
+#[case::false_flag_writes_nothing(false, r#"{"model":"g","messages":[]}"#, None)]
+fn merged_request_carries_the_deployment_oauth_flag(
+    #[case] flag: bool,
+    #[case] body: &str,
+    #[case] expected: Option<bool>,
+) {
+    let entry = "{model_name: g, litellm_params: {model: xai/grok-4}}";
+    let mut resolved = ChatDeployment::resolve(&deployment(entry), &defaults()).unwrap();
+    resolved.use_xai_oauth = flag;
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let merged = merged_request(&resolved, &request);
+    let written = merged
+        .passthrough
+        .get("use_xai_oauth")
+        .and_then(Value::as_bool);
+    assert_eq!(written, expected);
 }

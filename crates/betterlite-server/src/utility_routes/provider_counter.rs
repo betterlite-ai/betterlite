@@ -3,13 +3,11 @@ mod bedrock;
 pub(super) mod count;
 mod gemini;
 mod openai;
+mod tests;
 mod vertex;
-
-use std::sync::Arc;
 
 use betterlite_anthropic::count_tokens::counter::AnthropicTokenCounter;
 use betterlite_anthropic::count_tokens::handler::AnthropicCountTokensHandler;
-use betterlite_bedrock::count_call::factory::BedrockModelInfo;
 use betterlite_config::types::ModelDeployment;
 use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve};
 use betterlite_openai::count_tokens::counter::OpenAiTokenCounter;
@@ -20,6 +18,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use self::count::ProviderCounter;
 use self::vertex::VertexCounter;
 use super::metadata::MetadataState;
+use crate::app::pass_through::ports::bedrock_model_info;
 use crate::state::ServerState;
 
 #[derive(Default)]
@@ -72,13 +71,11 @@ pub(super) fn provider_token_counter(
 ) -> ProviderChoice {
     let params = &deployment.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
-    let Ok(metadata) = MetadataState::build(
+    let metadata = MetadataState::build(
         &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
+        &state.executor.model_cost.load(),
         state.shared.router.get().as_deref(),
-    ) else {
-        return anthropic_fallback(state, full, None);
-    };
+    );
     let custom = state
         .config
         .sections
@@ -137,7 +134,7 @@ fn counter_for(
                 .map(SecretString::from),
         ))),
         "bedrock" => {
-            let counter = BedrockModelInfo::default().get_token_counter(
+            let counter = bedrock_model_info(state).get_token_counter(
                 state.shared.client.clone(),
                 state.shared.aws_credentials.clone(),
             );

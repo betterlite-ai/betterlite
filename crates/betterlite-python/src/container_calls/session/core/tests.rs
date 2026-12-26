@@ -18,6 +18,7 @@ use betterlite_openai::containers::costs::ContainerCosts;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_wrapper::ports::WrapperClock as _;
+use betterlite_sdk::router_container::stack;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rust_decimal::Decimal;
@@ -29,7 +30,7 @@ use super::asynchronous;
 use super::{CollectionCall, SessionCore, encode, encode_created, resource_call_type};
 use crate::container_calls::convert::{CallWire, ConvertError, NativeContainerPayload, parse};
 use crate::container_calls::error::{SessionError, SessionFailure, native_error};
-use crate::container_calls::stack;
+use crate::container_calls::stack::CatalogCosts;
 
 const CONTAINER: &str = r#"{"id":"cntr_1","object":"container","created_at":1,"status":"running",
     "expires_after":null,"last_active_at":null,"name":"box"}"#;
@@ -210,7 +211,7 @@ fn init_carries_the_call_type_and_the_call_id() {
         "create_container",
         Some("call_1"),
         &stack::SessionIds,
-        &stack::SessionClock::new(),
+        &stack::SessionClock::start(),
     );
     assert_eq!(given.call_type, "create_container");
     assert_eq!(given.litellm_call_id, "call_1");
@@ -219,7 +220,7 @@ fn init_carries_the_call_type_and_the_call_id() {
         "list_containers",
         None,
         &stack::SessionIds,
-        &stack::SessionClock::new(),
+        &stack::SessionClock::start(),
     );
     assert_eq!(generated.call_type, "list_containers");
     assert_eq!(
@@ -232,7 +233,7 @@ fn init_carries_the_call_type_and_the_call_id() {
 
 #[test]
 fn session_clock_counts_the_time_since_it_was_built() {
-    let clock = stack::SessionClock::new();
+    let clock = stack::SessionClock::start();
     // the timer registers when it is first polled, so the sleep starts inside the runtime
     get_runtime().block_on(async {
         let started = clock.monotonic();
@@ -243,13 +244,13 @@ fn session_clock_counts_the_time_since_it_was_built() {
 
 #[test]
 fn catalog_costs_debug_names_the_type() {
-    let costs = stack::CatalogCosts::new(&BTreeMap::new()).unwrap();
+    let costs = CatalogCosts::new(&BTreeMap::new()).unwrap();
     assert!(format!("{costs:?}").contains("CatalogCosts"));
 }
 
 #[test]
 fn catalog_costs_reads_the_openai_code_interpreter_fee() {
-    let costs = stack::CatalogCosts::new(&BTreeMap::new()).unwrap();
+    let costs = CatalogCosts::new(&BTreeMap::new()).unwrap();
     assert_eq!(costs.code_interpreter_cost(1, "openai"), Decimal::new(3, 2));
 }
 

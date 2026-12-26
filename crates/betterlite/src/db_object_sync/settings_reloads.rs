@@ -33,7 +33,6 @@ use tokio::time::timeout;
 
 pub(crate) use self::beta_headers::ReloadPorts;
 use self::config_rows::ConfigReloadRows;
-use self::rows::availability_snapshot;
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -156,8 +155,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     pub async fn reload_cache_settings(&self) {
         let reloader = &mut *self.reloader.lock().await;
         let store = DatabaseCacheConfigStore {
-            store: Arc::clone(&self.handle.store),
-            availability: availability_snapshot(&self.handle.availability),
+            stores: RoutedStores::from(&self.handle),
         };
         let reload = self.cache_settings.init_from_db(
             &store,
@@ -210,11 +208,12 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
 
     pub async fn reload_beta_headers(&self) {
         let _guard = self.reloader.lock().await;
-        let rows = self.beta_header_rows();
+        let rows = self.reload_config_rows();
         self.periodic_checks.check_beta_headers_reload(&rows).await;
     }
 
-    fn beta_header_rows(&self) -> ConfigReloadRows<Memory> {
+    // the timer's rows over the one cache and TTL, which the reload routes read and write too
+    pub(crate) fn reload_config_rows(&self) -> ConfigReloadRows<Memory> {
         ConfigReloadRows {
             handle: self.handle.clone(),
             ports: ReloadPorts {

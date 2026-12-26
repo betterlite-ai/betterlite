@@ -33,7 +33,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
 use betterlite_server_guardrails::guardrail_dispatch::decisions::DecisionsSlot;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPorts, CustomCodeHosts, StreamPartsError, VertexCredentials, load_stream_parts,
+    ClassPorts, CustomCodeHosts, McpPorts, StreamPartsError, VertexCredentials, load_stream_parts,
 };
 use betterlite_server_guardrails::guardrail_dispatch::router_kinds::completion::CompletionSlot;
 use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
@@ -124,7 +124,6 @@ pub(super) fn ports(
         AwsCredentialChain::from_environment(environment.clone(), &client, Arc::clone(secrets))?;
     let (clock, executor) = credential_parts(&config, &client, &aws);
     let tls = TlsPolicy::resolve(&config, &environment, None)?;
-    let sections = config.sections;
     Ok(ClassPorts {
         stream_parts: load_stream_parts(Uuid::new_v4)?,
         token: PreCallToken(Uuid::new_v4().simple().to_string()),
@@ -145,15 +144,16 @@ pub(super) fn ports(
         sink: Arc::new(NoSpans),
         environment: Arc::new(environment),
         global_keys: GlobalApiKeys::default(),
-        strict_modes: sections.guardrail_modes.strict,
-        presidio: sections.presidio_runtime,
-        xecguard: sections.xecguard_runtime,
-        add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
-        legacy_guardrails: sections.legacy_guardrails,
+        strict_modes: config.sections.guardrail_modes.strict,
+        presidio: config.sections.presidio_runtime,
+        xecguard: config.sections.xecguard_runtime,
+        add_function_to_prompt: config.sections.legacy_guardrails.add_function_to_prompt,
+        legacy_guardrails: config.sections.legacy_guardrails,
         custom_code: CustomCodeHosts {
             module: Arc::new(Offline),
             sandbox: Arc::new(Offline),
         },
+        mcp: McpPorts::default(),
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     })
@@ -179,6 +179,7 @@ pub(crate) fn guardrails(
         slot: Arc::clone(jwt_signer),
         registered: Arc::default(),
     };
+    let live_secrets = built.secrets.clone();
     let store = Arc::new(ClassStore::new(built));
     let names = Arc::new(AuthToolNames::new()?);
     let tools = Arc::new(StoreToolPolicies {
@@ -187,8 +188,7 @@ pub(crate) fn guardrails(
     let factories = GuardrailFactories::new(tools, names)
         .with_hooks(hooks)
         .with_classes(Arc::<ClassStore>::clone(&store));
-    let env = Box::new(BTreeMap::<String, String>::new());
-    let handler = InMemoryGuardrailHandler::new(factories, env, settings);
+    let handler = InMemoryGuardrailHandler::new(factories, live_secrets, settings);
     let publish = redis_config_change_publisher(None);
     let rows = DatabaseGuardrailRows::new(Arc::default(), Arc::default(), Arc::default(), publish);
     let runtime = Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)));

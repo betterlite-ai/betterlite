@@ -1,16 +1,21 @@
 mod batch_calls;
+pub mod batch_cancel;
 pub mod batch_create;
 pub mod batch_retrieve;
+pub mod classifier;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
 pub(crate) mod executors;
 mod ports;
+pub mod route_embedder;
+pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
 
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -23,21 +28,29 @@ use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
+use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
+use crate::api::vector_search_routes::router_port::vector_store_executors;
+use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
+use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
+use crate::app::inference::route_ports::rerank_executor;
 // The batch builders also need the settings and counters kept alongside the shared parts.
 use crate::app::inference::router_completion::{
-    AssembledCompletion, router_completion as completion_parts,
+    AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
-type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
+pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
+#[derive(Clone)]
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
+    // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
+    pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
     pub decisions: Arc<ServerDecisions>,
     // the generate content session its executors hold, which the Google routes reuse
@@ -46,18 +59,40 @@ pub struct RouterCalls {
     pub single: Arc<RouterSingleCalls>,
 }
 
+// built once per process, so every route shares one router with its counters and scheduler
 pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCallsError> {
-    let genai =
-        GoogleSdkCall::new(state, &state.shared.environment).map_err(RouterCallsError::Genai)?;
+    let slot = &state.shared.router_calls;
+    if let Some(kept) = slot.get() {
+        return Ok(kept.clone());
+    }
+    let built = calls_over(state, &proxy_seam(state)?, completion_parts(state)?)?;
+    Ok(slot.get_or_init(|| built).clone())
+}
+
+// one router's calls over its seam: the slot passes config.yaml's router and its shared completion, a user_config build its own
+pub(crate) fn calls_over(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    assembled: AssembledCompletion,
+) -> Result<RouterCalls, RouterCallsError> {
+    let genai = GoogleSdkCall::new(
+        state,
+        &state.shared.environment,
+        Arc::clone(&seam.calls.executor),
+    )
+    .map_err(RouterCallsError::Genai)?;
     let sdk_call = Arc::new(genai);
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
-    let assembled = completion_parts(state)?;
-    assemble(state, assembled, executors, sdk_call)
+    executors.extend(fine_tuning_executors(state)?);
+    executors.push(rerank_executor(state)?);
+    executors.extend(vector_store_executors(state)?);
+    assemble(state, seam, assembled, executors, sdk_call)
 }
 
 fn assemble(
     state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
     assembled: AssembledCompletion,
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
@@ -66,22 +101,25 @@ fn assemble(
         completion,
         summary,
     } = assembled;
-    let ports = call_ports(state, &completion)?;
+    let ports = call_ports(state, seam, &completion)?;
     // built once: RouterCalls hands the client out, and its two executors lead the call type list
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     let mut listed = decisions_executors(&decisions);
     listed.extend(executors);
-    let batch = batch_calls(state, ports.generic.clone(), listed.clone())?;
+    let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
         RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
     summary.bind_generic(&generic);
+    let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
+        .map_err(RouterCallsError::Agents)?;
     let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
         .map_err(RouterCallsError::Executors)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
         completion: Arc::new(completion),
+        agents: Arc::new(agents),
         decisions,
         genai,
         generic,

@@ -3,7 +3,7 @@ pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
 pub(crate) mod snapshot;
-mod tests;
+pub(crate) mod tests;
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,8 @@ use tokio_util::task::TaskTracker;
 use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
-use self::snapshot::ChunkLog;
+use self::snapshot::chunk_log;
+use super::failure_logging::FailureExit;
 use super::response_cache::attempt::CacheAttempt;
 use super::stream_generator::stream_generator;
 use crate::api::proxy_endpoint_support::release_parallel_slot;
@@ -44,7 +45,7 @@ use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::server::ServerError;
-use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
+use crate::sse_data_generator::types::{StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
@@ -82,6 +83,7 @@ pub(crate) struct StreamCaller {
     pub(crate) logging: Option<Arc<Mutex<LoggingState>>>,
     // a cache miss stores the assembled stream once it ends; a hit or an uncached route has none
     pub(crate) cache: Option<Box<CacheAttempt>>,
+    pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
 pub(crate) struct ChatStreamInput<'input> {
@@ -109,6 +111,7 @@ impl SlotRelease<UserAPIKeyAuth> for ProxySlotRelease {
         key: &'call UserAPIKeyAuth,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
         Box::pin(async move {
+            let _released = self.logging.dynamic_stashes.remove(Some(&self.call_id));
             let limiter = self.logging.parallel_limiter();
             release_parallel_slot(&limiter, key, Some(&self.call_id))
                 .await
@@ -146,6 +149,7 @@ pub(crate) fn stream_caller(
         parts,
         logging: None,
         cache: None,
+        failure: None,
     })
 }
 
@@ -181,7 +185,7 @@ pub(crate) async fn chat_stream(
 }
 
 // the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
-fn logged_request(
+pub(crate) fn logged_request(
     server: &Arc<ServerState>,
     logging: Option<&Arc<Mutex<LoggingState>>>,
     parking: Option<&Arc<RequestParking>>,
@@ -224,6 +228,7 @@ fn stream_source(
             request_data: input.caller.data,
             tracker,
             cache: input.caller.cache,
+            failure: input.caller.failure,
         },
     };
     let generated = StreamSource {
@@ -256,26 +261,6 @@ where
         if let (Ok(header), Ok(text)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
             headers.insert(header, text);
         }
-    }
-}
-
-// CustomStreamWrapper keeps the messages when they are a list, and the model without its provider prefix
-fn chunk_log(data: &JsonObject, deployment: &ChatDeployment) -> ChunkLog {
-    let messages = match data.get("messages") {
-        Some(Json::List(messages)) => Some(messages.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
-        | None => None,
-    };
-    let litellm_model = deployment.litellm_model.as_str();
-    let model = litellm_model
-        .split_once('/')
-        .map_or(litellm_model, |(_, name)| name);
-    ChunkLog {
-        stream: Arc::new(Mutex::new(CollectedStream {
-            chunks: Vec::new(),
-            messages,
-            model: Some(model.to_owned()),
-        })),
     }
 }
 

@@ -15,6 +15,7 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
+use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
@@ -22,8 +23,10 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
 use super::cached::{Cached, cached_chat};
-use super::call_hooks::failure::{exception, exception_response, pre_call_response};
+use super::call_hooks::error::HookSetupError;
+use super::call_hooks::failure::{exception, exception_response};
 use super::call_hooks::{Hooked, RouteHooks};
+use super::failed_call::pre_call_failed;
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};
 use super::provider_fields::{REFUSED_KEYS, provider_body};
@@ -44,13 +47,13 @@ pub(super) async fn stepped_chat(
     started: Instant,
 ) -> Response {
     let include = state.include_call_id;
-    let hooks = match RouteHooks::new(&request.server, caller, CallType::Acompletion) {
-        Ok(hooks) => hooks,
+    let server = &request.server;
+    let (hooks, failure) = match route_parts(state, server, caller).await {
+        Ok(parts) => parts,
         Err(error) => {
             return exception_response(&exception(error.to_string(), 500), None, include);
         }
     };
-    let server = &request.server;
     let step = state
         .step
         .get_or_init(|| async { pre_call_step(server) })
@@ -66,7 +69,7 @@ pub(super) async fn stepped_chat(
     };
     let output = match step.pre_call(input).await {
         Ok(output) => output,
-        Err(error) => return pre_call_response(error, include),
+        Err(error) => return Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     };
     let (call_id, hooked) = hooks.attach(output);
     let mut stepped_call = CallContext {
@@ -75,7 +78,7 @@ pub(super) async fn stepped_chat(
         started,
         errors: &state.errors,
     };
-    match stepped_prepared(request, hooked, &mut stepped_call) {
+    match stepped_prepared(request, hooked, failure, &mut stepped_call) {
         Ok((prepared, view)) => {
             Box::pin(routed_chat(state, prepared, &view, caller, &stepped_call)).await
         }
@@ -87,6 +90,7 @@ pub(super) async fn stepped_chat(
 fn stepped_prepared(
     request: StepRequest,
     hooked: Hooked,
+    failure: Arc<FailureExit>,
     call: &mut CallContext<'_>,
 ) -> Result<(PreparedChat, RequestIntakeResult), Box<Response>> {
     let StepRequest {
@@ -112,23 +116,23 @@ fn stepped_prepared(
     let parsed = parsed_request(&encoded, call)?;
     let view = intake_view(&hooked.data).map_err(|error| internal(&error, call))?;
     let mut replayed =
-        replay(&view, &parsed).map_err(|failure| Box::new(intake_failure(&failure, call)))?;
+        replay(&view, &parsed).map_err(|rejected| Box::new(intake_failure(&rejected, call)))?;
     // _override_openai_response_model stamps the model the client asked for, not the alias the step routed on
     replayed.model.clone_from(&client_model);
     let exit = SuccessExit::for_server(&server).map_err(|error| internal(&error, call))?;
-    let stepped = Stepped {
-        hooked,
-        exit,
-        server,
-        parts,
-        client_model,
-        cache: None,
-    };
     let prepared = PreparedChat {
         request: replayed,
         has_content: first_message_has_content(&encoded),
         stream: None,
-        stepped: Some(stepped),
+        stepped: Some(Stepped {
+            hooked,
+            exit,
+            failure,
+            server,
+            parts,
+            client_model,
+            cache: None,
+        }),
     };
     Ok((prepared, view))
 }
@@ -186,4 +190,17 @@ async fn routed_chat(
         Cached::Answered(response) => response,
         Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
     }
+}
+
+// the route's hooks and its failure exit, both ready before a stepped request's pre-call step runs
+async fn route_parts(
+    state: &ChatRouteState,
+    server: &Arc<ServerState>,
+    caller: &IntakeCaller,
+) -> Result<(RouteHooks, Arc<FailureExit>), HookSetupError> {
+    let hooks = RouteHooks::new(server, caller, CallType::Acompletion)?;
+    let exit = route_exit(&state.failure, server)
+        .await
+        .map_err(|source| HookSetupError::Failure { source })?;
+    Ok((hooks, exit))
 }

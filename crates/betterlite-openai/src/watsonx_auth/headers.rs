@@ -1,6 +1,7 @@
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
+use super::credentials::param_set;
 use super::error::WatsonxError;
 use super::types::WatsonxParams;
 
@@ -16,16 +17,16 @@ pub(super) fn secret_from_params(
     } else {
         params.get(key).cloned()
     };
-    let requested = match value {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if text.is_empty() => None,
-        Some(Value::String(text)) => Some(SecretString::from(text)),
-        Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
-            return Err(WatsonxError::InvalidField { field: key });
-        }
-    };
-    let fallback = environment_secret
-        .filter(|candidate| !candidate.expose_secret().is_empty())
-        .cloned();
-    Ok(requested.or(fallback))
+    if !param_set(value.as_ref()) {
+        return Ok(environment_secret
+            .filter(|candidate| !candidate.expose_secret().is_empty())
+            .cloned());
+    }
+    match value {
+        Some(Value::String(text)) => Ok(Some(SecretString::from(text))),
+        None
+        | Some(
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_),
+        ) => Err(WatsonxError::InvalidField { field: key }),
+    }
 }

@@ -55,10 +55,9 @@ pub(super) fn lookup(
         .unwrap_or_else(|| model.to_owned());
     let metadata = MetadataState::build(
         &state.config,
-        Arc::clone(&state.executor.bundled_catalog),
+        &state.executor.model_cost.load(),
         state.shared.router.get().as_deref(),
-    )
-    .map_err(|_error| could_not_map(model))?;
+    );
     let resolution = metadata.resolution();
     let (litellm_model, provider) =
         if let Some(declared) = authenticating_provider(Some(&target), None) {

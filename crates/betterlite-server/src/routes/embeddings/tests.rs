@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::{EmbeddingError, dispatch_failure, embedding_port_failure, embedding_routes, render};
+use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::route_read_through::ModelReadThrough;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
@@ -343,7 +343,7 @@ async fn an_undispatchable_embedding_answers_internal_server_error(
     #[case] message: &str,
 ) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let response = dispatch_failure(error, "call-8", None, &redactor);
+    let response = render(failed_route(error, &redactor), "call-8", None, None);
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
@@ -553,7 +553,7 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let group = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -786,7 +786,7 @@ fn embedding_router(
     .load("model_list:\n")
     .expect("config");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -802,6 +802,9 @@ fn embedding_router(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
+            legacy: None,
+            system_messages_first: false,
         },
     )
 }
@@ -931,3 +934,4 @@ async fn unknown_model_redacts_a_key_like_model() {
 mod call_hooks;
 mod regional;
 mod subscription;
+mod success_log;

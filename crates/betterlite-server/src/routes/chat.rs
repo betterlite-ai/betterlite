@@ -24,7 +24,7 @@ use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,6 +32,7 @@ use tokio::sync::OnceCell;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
@@ -40,9 +41,9 @@ use crate::server::failure;
 use crate::state::ServerState;
 
 use self::answer::completion_response;
-use self::blocked::hook_answer;
 use self::cached::store_answer;
-use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
+use self::call_hooks::{Hooked, StepSlot, dispatch_call, request_data};
+use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
 use self::stepped::{StepRequest, stepped_chat};
@@ -51,8 +52,8 @@ pub(crate) fn chat_routes_with_call_id(
     calls: Arc<ChatCalls>,
     include_call_id: bool,
 ) -> Result<Router, EnvelopeError> {
-    let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
+    let errors = Arc::new(ErrorLayer::new(Redactor::clone(&executor.redactor))?);
     let counter = Arc::clone(&calls.counter);
     let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
@@ -71,6 +72,7 @@ pub(crate) fn chat_routes_with_call_id(
         errors,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
     }))
 }
 
@@ -80,9 +82,9 @@ pub(crate) struct ErrorLayer {
 }
 
 impl ErrorLayer {
-    pub(crate) fn new() -> Result<Self, EnvelopeError> {
+    pub(crate) fn new(redactor: Redactor) -> Result<Self, EnvelopeError> {
         Ok(Self {
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            redactor,
             normalizer: Normalizer::new()?,
         })
     }
@@ -128,6 +130,7 @@ pub(crate) struct ChatRouteState {
     errors: Arc<ErrorLayer>,
     step: StepSlot,
     cache: CacheStepSlot,
+    failure: FailureSlot,
 }
 
 #[derive(Clone)]
@@ -209,6 +212,7 @@ pub(crate) struct PreparedChat {
 pub(crate) struct Stepped {
     pub(crate) hooked: Hooked,
     pub(crate) exit: SuccessExit,
+    pub(crate) failure: Arc<FailureExit>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) parts: Parts,
     pub(crate) client_model: Option<String>,
@@ -231,6 +235,10 @@ async fn execute_chat(
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
+        logging: prepared
+            .stepped
+            .as_ref()
+            .map(|step| Arc::clone(&step.hooked.logging)),
     });
     if let Some(step) = &prepared.stepped {
         let streaming = prepared.request.stream;
@@ -253,13 +261,13 @@ async fn execute_chat(
             call,
             Some(deployment),
         ),
-        Err(CallFailure::Hook(error)) => hook_answer(error, &prepared.request, call),
-        Err(CallFailure::Call(error)) => dispatch_failure(error, call, Some(deployment)),
+        Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
     }
 }
 
 mod answer;
 mod cached;
+mod failed_call;
 mod failure;
 mod intake;
 mod stepped;

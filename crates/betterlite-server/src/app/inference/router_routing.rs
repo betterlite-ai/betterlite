@@ -1,16 +1,18 @@
 pub mod failure;
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -125,10 +127,12 @@ impl MessagesRouting for RouterRouting {
         })
     }
 
+    // the generic router call carries only the JSON request, so the route's state does not reach its provider call
     async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if specific_deployment {
@@ -136,7 +140,7 @@ impl MessagesRouting for RouterRouting {
         }
         let outcome = self
             .generic
-            .dispatch_generic_call_type(self.route_type, request)
+            .dispatch_generic_call_type(self.route_type, request, &AttemptScope::default())
             .await
             .map_err(generic_failure)?;
         routed(outcome)
@@ -157,13 +161,7 @@ impl MessagesRouting for RouterRouting {
 fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError> {
     match outcome {
         GenericOutcome::Json(Json::Object(mut fields)) => {
-            let hidden = match fields.shift_remove(HIDDEN_PARAMS) {
-                Some(Json::Object(params)) => params,
-                None
-                | Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                ) => HiddenParams::new(),
-            };
+            let hidden = take_hidden_params(&mut fields);
             Ok(MessagesOutcome::Message {
                 body: converted(fields).map_err(|class| class_failure(&class))?,
                 hidden: converted(hidden).map_err(|class| class_failure(&class))?,
@@ -188,6 +186,18 @@ fn routed(outcome: GenericOutcome) -> Result<MessagesOutcome, MessagesCallError>
         | GenericOutcome::Http(_) => Err(class_failure(&plain_error(
             "the router answered with neither a JSON object nor a stream",
         ))),
+    }
+}
+
+// get_hidden_params_dict: the response object's _hidden_params, taken off the body the route sends; any other value carries none
+#[must_use]
+pub fn take_hidden_params(fields: &mut HiddenParams) -> HiddenParams {
+    match fields.shift_remove(HIDDEN_PARAMS) {
+        Some(Json::Object(params)) => params,
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            HiddenParams::new()
+        }
     }
 }
 

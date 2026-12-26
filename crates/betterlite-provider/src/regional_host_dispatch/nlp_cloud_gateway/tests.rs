@@ -93,12 +93,15 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: Some(runtime()),
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-nlp-cloud")),
+        aws_environment: None,
     }
 }
 
