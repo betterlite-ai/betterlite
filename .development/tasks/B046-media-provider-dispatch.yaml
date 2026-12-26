@@ -67,6 +67,10 @@ scope:
     - crates/betterlite-provider/src/provider/media_providers/**
     - crates/betterlite-provider/src/dispatch.rs
     - crates/betterlite-provider/src/dispatch/**
+    - crates/betterlite-provider/src/pricing/image.rs
+    - crates/betterlite-provider/src/pricing/image/**
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/prepared.rs
     - crates/betterlite-server-ops/src/media_providers.rs
     - crates/betterlite-server-ops/src/media_providers/**
     - crates/betterlite-server/src/api/image_routes/operations/**
