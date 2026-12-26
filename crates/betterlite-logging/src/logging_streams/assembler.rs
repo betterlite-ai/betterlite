@@ -21,12 +21,15 @@ impl StreamAssembler for ChatStreamAssembler {
         }
         match result {
             SuccessResult::Chat(response) => Some(response.clone()),
-            SuccessResult::Other(response) if is_text_completion(response) => {
+            SuccessResult::Other(response) | SuccessResult::Typed(response)
+                if is_text_completion(response) =>
+            {
                 Some(response.clone())
             }
-            SuccessResult::Embeddings(_) | SuccessResult::Chunk(_) | SuccessResult::Other(_) => {
-                None
-            }
+            SuccessResult::Embeddings(_)
+            | SuccessResult::Chunk(_)
+            | SuccessResult::Typed(_)
+            | SuccessResult::Other(_) => None,
         }
     }
 }
