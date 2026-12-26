@@ -38,4 +38,9 @@ compare:
   upstream_headers: [authorization, content-type]
   ignore:
     - pointer: /error/message
-      why: The serialized message embeds HTTPX's 503 error text and request URL. The structured error_type and reason stay compared.
+      why: LiteLLM serializes the HTTPX 503 error and the mock URL into the message.
+    - pointer: /error/provider_specific_fields/reason
+      why: >-
+        raise_for_status runs before _handle_response, so LiteLLM uses HTTPX's 503 error text
+        with the mock URL and its per-run port. Another HTTP client does not reproduce that
+        wording or URL. The structured error_type stays compared.
