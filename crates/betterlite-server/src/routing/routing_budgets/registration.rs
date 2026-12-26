@@ -1,5 +1,5 @@
 use std::fmt::{self, Debug, Formatter};
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_router::budget_windows::budget::DeploymentLimits;
 use betterlite_router::budget_windows::service::BudgetWindows;
@@ -16,8 +16,11 @@ use super::{Installed, Providers, Runtime, Slot, fill, period_inputs};
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
+// The router may outlive the server. Only a registration needs to acquire its state.
+type ServerLookup = Box<dyn Fn() -> Option<Arc<ServerState>> + Send + Sync>;
+
 pub(super) struct Owner {
-    state: Weak<ServerState>,
+    server: ServerLookup,
     tasks: TaskTracker,
     clock: Clock,
     runtime: Handle,
@@ -46,9 +49,8 @@ impl<'slot> Selection<'slot> {
 }
 
 impl Debug for Slot {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Slot")
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Slot")
             .field("installed", &self.current().is_some())
             .finish_non_exhaustive()
     }
@@ -79,8 +81,9 @@ impl Slot {
     }
 
     pub(super) fn attach(&self, state: &Arc<ServerState>, tasks: &TaskTracker, clock: Clock) {
+        let server = Arc::downgrade(state);
         self.owner.store(Some(Arc::new(Owner {
-            state: Arc::downgrade(state),
+            server: Box::new(move || server.upgrade()),
             tasks: tasks.clone(),
             clock,
             runtime: Handle::current(),
@@ -98,21 +101,21 @@ impl Slot {
 
     pub(super) fn finish(&self, installed: Option<Arc<Installed>>) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let changes = pending.take();
-        if let (Some(active), Some(edits)) = (&installed, changes) {
-            active.runtime.windows.rcu(|initial| {
-                let mut windows = initial.as_ref().clone();
-                for limits in edits.values() {
-                    windows.sync_deployment_budget(limits);
-                }
-                windows
-            });
-            if self.borrowed.set(Arc::clone(active)).is_err() {
-                tracing::warn!("the router already has a budget limiter");
-                return;
+        let (Some(active), Some(edits)) = (installed, pending.take()) else {
+            return;
+        };
+        active.runtime.windows.rcu(|initial| {
+            let mut windows = initial.as_ref().clone();
+            for limits in edits.values() {
+                windows.sync_deployment_budget(limits);
             }
+            windows
+        });
+        if self.borrowed.set(Arc::clone(&active)).is_err() {
+            tracing::warn!("the router already has a budget limiter");
+            return;
         }
-        self.active.store(installed);
+        self.active.store(Some(active));
         drop(pending);
     }
 
@@ -123,7 +126,7 @@ impl Slot {
         let Some(owner) = self.owner.load_full() else {
             return;
         };
-        let Some(state) = owner.state.upgrade() else {
+        let Some(state) = (owner.server)() else {
             return;
         };
         let limits = read_limits(&state, spec);

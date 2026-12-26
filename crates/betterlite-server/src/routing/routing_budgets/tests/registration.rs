@@ -182,6 +182,19 @@ async fn missing_id_or_invalid_period_cannot_start_the_limiter() {
 }
 
 #[tokio::test]
+async fn late_registration_cannot_keep_the_server_alive() {
+    let (state, tasks) = installed_at("").await;
+    let router = Arc::clone(&state.shared.router);
+    let server = Arc::downgrade(&state);
+    drop(state);
+    assert!(server.upgrade().is_none());
+    router.budgets.registered(&budgeted("late"));
+    assert!(tasks.is_empty());
+    shutdown(&tasks).await;
+    assert!(router.budgets.current().is_none());
+}
+
+#[tokio::test]
 async fn invalid_duration_warns_and_removes_only_the_updated_budget() {
     let (state, tasks) = installed_at(ENABLED).await;
     let slot = &state.routing_budgets;
@@ -193,13 +206,13 @@ async fn invalid_duration_warns_and_removes_only_the_updated_budget() {
     updated
         .litellm_params
         .insert("budget_duration".to_owned(), Json::Text("bad".to_owned()));
-    {
+    let warning = {
         let (logs, _guard) = capture_logs(Level::WARN);
         slot.registered(&updated);
-        let warning = logs.contents();
-        assert!(warning.contains("invalid deployment budget duration"));
-        assert!(warning.contains("updated"));
-    }
+        logs.contents()
+    };
+    assert!(warning.contains("invalid deployment budget duration"));
+    assert!(warning.contains("updated"));
     let snapshot = windows.load_full();
     let remaining = snapshot.deployment.as_ref().unwrap();
     assert_eq!(remaining.len(), 1);
