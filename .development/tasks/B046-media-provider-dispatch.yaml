@@ -57,6 +57,10 @@ description: >-
   answers unavailable.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/video_content_remix.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/creation.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/**"
+    - "crates/betterlite-core/src/api/video_generation_call/call/prepare.rs"
     - crates/betterlite-core/src/api/media_providers.rs
     - crates/betterlite-core/src/api/media_providers/**
     - crates/betterlite-provider/src/provider/media_providers.rs
