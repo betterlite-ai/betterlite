@@ -1,0 +1,9 @@
+task: B8634
+deviations:
+  - what: The proxy checks grants for a search tool selected by model or by a fallback, even when the endpoint has already checked a different name.
+    why: A caller could otherwise use a configured tool's credentials without permission to use that tool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L137
+  - what: A direct search rejects a request-supplied api_base when the server has no CLI override.
+    why: Direct searches must use a server-controlled destination to keep the proxy from sending secrets to an arbitrary host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/search/main.py#L132
+kept_bugs: []

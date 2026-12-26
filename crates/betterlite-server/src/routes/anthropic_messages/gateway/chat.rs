@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use super::GatewaySetupError;
 use super::chunk_source::GatewayChunkSource;
+use crate::routes::chat::provider_fields::provider_body;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
@@ -22,24 +23,6 @@ use futures_util::stream::BoxStream;
 use secrecy::SecretString;
 use thiserror::Error;
 
-// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects, and the router's caching flag, which the response cache step owns as on the chat route
-const CALL_KEYS: [&str; 15] = [
-    "caching",
-    "custom_llm_provider",
-    "litellm_call_id",
-    "litellm_metadata",
-    "context_management",
-    "litellm_logging_obj",
-    "litellm_router",
-    "proxy_server_request",
-    "user_api_key_auth",
-    "is_async",
-    "_litellm_messages_presanitized",
-    "_skip_mcp_handler",
-    "enable_tag_filtering",
-    "api_base",
-    "api_key",
-];
 // a call control the chat call cannot apply is refused by name instead of reaching the provider body
 const REFUSED_KEYS: [&str; 9] = [
     "api_version",
@@ -167,8 +150,7 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     let mut kept = fields.clone();
     let timeout = take_timeout(&mut kept)?;
     let api_base = take_text(&mut kept, "api_base")?;
-    kept.shift_remove("api_key");
-    kept.shift_remove("metadata");
+    kept.shift_remove("context_management");
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}
@@ -190,15 +172,17 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
             }
         }
     }
-    for key in CALL_KEYS {
-        kept.shift_remove(key);
-    }
     if let Some(name) = REFUSED_KEYS.iter().find(|name| kept.contains_key(**name)) {
         return Err(GatewayChatError::Request(RequestError::Unsupported {
             name: (*name).to_owned(),
         }));
     }
-    let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
+    // The bridge has already translated the model and messages, so both come from the same call.
+    let data = serde_json::to_value(kept)
+        .and_then(serde_json::from_value)
+        .map_err(GatewayChatError::Encode)?;
+    let body = provider_body(&data, &data, []);
+    let bytes = serde_json::to_vec(&body).map_err(GatewayChatError::Encode)?;
     let mut request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
     strip_untrusted_root_controls(&mut request.passthrough);
     Ok((request, ChatOverrides { api_base, timeout }))

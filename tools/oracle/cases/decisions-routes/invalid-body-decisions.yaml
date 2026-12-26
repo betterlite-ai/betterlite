@@ -9,6 +9,8 @@ request:
   method: POST
   path: /v1/decisions
   headers:
+    # The oracle shares a client across cases. Uvicorn can close the socket after an exception.
+    connection: close
     authorization: Bearer oracle-master
     content-type: application/json
   body: [{"model": "decider", "input": "hello"}]
