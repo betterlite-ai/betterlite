@@ -782,10 +782,7 @@ async fn jwt_team_without_an_identity_store_fails_closed() {
     let state = state_for(&empty_config());
     let built = build(&state).unwrap();
     let backend = state.jwt_team_authorization.compose(&state, &built);
-    let reads = SubjectReads {
-        lookup: built.users,
-        teams: built.teams,
-    };
+    let reads = SubjectReads::new(built.users, built.teams);
     assert!(!reads.has_database());
     assert_eq!(
         reads.user_by_id("member", true).await.unwrap_err(),
@@ -804,6 +801,44 @@ async fn jwt_team_without_an_identity_store_fails_closed() {
     let public = error.into_proxy_exception();
     assert_eq!(public.code, "500");
     assert_eq!(public.error_type, "internal_server_error");
+}
+
+#[tokio::test]
+async fn fresh_permission_reads_replace_cached_grants() {
+    let database = AgentDatabase::start().await;
+    database.run(DELEGATED_GRANTS).await;
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
+    let state = state_over(&empty_config(), Some(stores));
+    let built = build(&state).unwrap();
+    let reads = SubjectReads::new(built.users, built.teams);
+    let original = reads
+        .object_permission("own", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.agents.0, Some(vec![String::from("personal")]));
+    database
+        .run(r#"UPDATE "LiteLLM_ObjectPermissionTable" SET agents = '{}' WHERE object_permission_id = 'own'"#)
+        .await;
+    let cached = reads
+        .object_permission("own", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.agents.0, original.agents.0);
+    let fresh = reads.object_permission("own", true).await.unwrap().unwrap();
+    assert_eq!(fresh.agents.0, Some(Vec::new()));
+    let refreshed = reads
+        .object_permission("own", false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.agents.0, fresh.agents.0);
+    assert_eq!(
+        reads.object_permission("missing", true).await.unwrap_err(),
+        ReadFault::Refused
+    );
+    database.close().await;
 }
 
 #[tokio::test]

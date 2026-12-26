@@ -87,10 +87,10 @@ impl AgentServices {
         max_recurse_depth: i64,
     ) -> Option<Arc<DelegatedAccess>> {
         let store = self.store.as_ref()?;
-        let reads = SubjectReads {
-            lookup: Arc::clone(self.callers.users.as_ref()?),
-            teams: Arc::clone(&self.callers.teams),
-        };
+        let reads = SubjectReads::new(
+            Arc::clone(self.callers.users.as_ref()?),
+            Arc::clone(&self.callers.teams),
+        );
         let humans = DelegatedSubjects {
             reload: AdmittedUserReload {
                 users: reads,
