@@ -59,11 +59,11 @@ async fn registry_invalidation_reaches_the_area_metadata_cache() {
         .parts
         .invalidator
         .invalidate_server(&key.server_id);
-    let stale = CacheFill {
+    let stale_fill = CacheFill {
         payload: None,
         ttl_seconds: NEGATIVE_TTL_SECONDS,
     };
-    assert!(!cache.store(&key, generation, stale, Instant::now()));
+    assert!(!cache.store(&key, generation, stale_fill, Instant::now()));
     drop(slot);
 }
 
