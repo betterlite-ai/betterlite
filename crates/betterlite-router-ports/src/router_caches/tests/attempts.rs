@@ -17,7 +17,7 @@ use betterlite_router::router_observations::keys::{UsageKeys, usage_keys};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
-use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
@@ -82,8 +82,12 @@ struct Provider {
 
 impl Provider {
     fn respond(&self, request: &RequestMap, retry: bool) -> Result<CallOutcome, CallError> {
-        assert_eq!(request.get("model"), Some(&Json::Text("chat".to_owned())));
-        assert_eq!(request.get("retry"), retry.then_some(&Json::Bool(true)));
+        if request.get("model") != Some(&Json::Text("chat".to_owned())) {
+            return Err(CallError::from(plain_error("unexpected attempt model")));
+        }
+        if request.get("retry") != retry.then_some(&Json::Bool(true)) {
+            return Err(CallError::from(plain_error("unexpected retry marker")));
+        }
         if model_info_id(request) == Some(FIRST) || request.contains_key("fail") {
             return Err(self.failure.clone());
         }
