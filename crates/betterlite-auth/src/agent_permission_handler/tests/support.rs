@@ -21,9 +21,6 @@ use crate::agent_permission_handler::error::GrantError;
 use crate::agent_permission_handler::reads::AgentTableReads;
 use crate::agent_policy::caller::AgentCaller;
 use crate::agent_registry::{AgentRegistry, AgentRegistryApi as _};
-use crate::auth_model_patterns::access_groups::{
-    AccessGroupError, AccessGroupLookup, AccessGroupResources,
-};
 use crate::auth_prefetch::permission::lookup::{
     ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
 };
@@ -134,7 +131,7 @@ pub(crate) fn handler(
         AgentAccessGroups {
             reads: world.clone(),
         },
-        teams,
+        Arc::new(teams),
         database.then_some(world.clone()),
         world.clone(),
     )
@@ -308,25 +305,6 @@ impl AgentTableReads for World {
         } else {
             ready(Ok(rows))
         }
-    }
-}
-
-impl AccessGroupLookup for World {
-    fn access_group(
-        &self,
-        access_group_id: &str,
-    ) -> Result<AccessGroupResources, AccessGroupError> {
-        let found = self.lock().groups.get(access_group_id).cloned();
-        let Some(group) = found else {
-            return Err(AccessGroupError::Unavailable {
-                access_group_id: access_group_id.to_owned(),
-            });
-        };
-        Ok(AccessGroupResources {
-            model_names: Vec::new(),
-            mcp_server_ids: Vec::new(),
-            agent_ids: group.access_agent_ids,
-        })
     }
 }
 

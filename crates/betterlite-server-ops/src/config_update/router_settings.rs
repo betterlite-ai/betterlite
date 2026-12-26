@@ -122,12 +122,7 @@ fn check_groups(value: Option<&JsonValue>) -> Result<(), ConfigUpdateError> {
     let mut parsed: Vec<JsonMap> = Vec::with_capacity(groups.len());
     for entry in groups {
         match entry {
-            JsonValue::Object(fields) => parsed.push(
-                fields
-                    .iter()
-                    .map(|(key, field)| (key.clone(), decision(field)))
-                    .collect(),
-            ),
+            JsonValue::Object(fields) => parsed.push(json_map(fields)),
             JsonValue::Null
             | JsonValue::Bool(_)
             | JsonValue::Number(_)
@@ -176,11 +171,17 @@ fn decision(value: &JsonValue) -> Json {
         JsonValue::Number(number) => Json::Number(number.clone()),
         JsonValue::String(text) => Json::Text(text.clone()),
         JsonValue::Array(items) => Json::List(items.iter().map(decision).collect()),
-        JsonValue::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(key, field)| (key.clone(), decision(field)))
-                .collect(),
-        ),
+        JsonValue::Object(fields) => Json::Object(json_map(fields)),
     }
+}
+
+// an object, sent or decoded as a settings map, in the decisions form the routing_groups parser reads
+pub(crate) fn json_map<'fields, Fields>(fields: Fields) -> JsonMap
+where
+    Fields: IntoIterator<Item = (&'fields String, &'fields JsonValue)>,
+{
+    fields
+        .into_iter()
+        .map(|(key, field)| (key.clone(), decision(field)))
+        .collect()
 }

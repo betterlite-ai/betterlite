@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-mod agents;
 mod budget_reset;
 mod deadlines;
 mod health;

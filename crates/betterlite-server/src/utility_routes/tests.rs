@@ -47,7 +47,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
-fn request(model: &str) -> TokenCountRequest {
+pub(super) fn request(model: &str) -> TokenCountRequest {
     TokenCountRequest {
         model: model.to_owned(),
         prompt: None,
@@ -58,7 +58,7 @@ fn request(model: &str) -> TokenCountRequest {
     }
 }
 
-fn message(role: &str, content: &str) -> JsonObject {
+pub(super) fn message(role: &str, content: &str) -> JsonObject {
     IndexMap::from([
         (String::from("role"), Json::Text(role.to_owned())),
         (String::from("content"), Json::Text(content.to_owned())),
@@ -91,7 +91,7 @@ fn tool() -> JsonObject {
     ])
 }
 
-fn config(yaml: &str) -> Config {
+pub(super) fn config(yaml: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -743,15 +743,18 @@ const PROVIDER_REPLY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: 
 
 const OPENAI_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"input_tokens\": 42}";
 
-async fn serve_once(listener: TcpListener, reply: &'static [u8]) {
+// answers one request with the reply and hands back the request head it read
+pub(super) async fn serve_once(listener: TcpListener, reply: &'static [u8]) -> String {
     let (mut socket, _) = listener.accept().await.expect("the test request arrives");
     let mut buffer = [0_u8; 2048];
-    let _read = socket
+    let read = socket
         .read(&mut buffer)
         .await
         .expect("the request head is read");
     socket.write_all(reply).await.expect("the reply is written");
     socket.shutdown().await.expect("the reply is closed");
+    let head = buffer.get(..read).expect("the read fits the buffer");
+    String::from_utf8(head.to_vec()).expect("the request head is UTF-8")
 }
 
 fn openai_config(address: SocketAddr, disabled: bool) -> Config {

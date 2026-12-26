@@ -4,9 +4,7 @@ use betterlite_azure::fine_tuning::ensure_training_type;
 use betterlite_core::api::fine_tuning_cancel_call::{
     AzureFineTuningCancel, FineTuningCancelTarget, OpenAiFineTuningCancel,
 };
-use betterlite_core::api::fine_tuning_create::{
-    AzureCreateCall, FineTuningCreateTarget, OpenAiCreateCall,
-};
+use betterlite_core::api::fine_tuning_create::{AzureCreateCall, OpenAiCreateCall};
 use betterlite_core::api::fine_tuning_read::{
     AzureReadCall, OpenAiReadCall, ReadOperation, ReadTarget,
 };
@@ -46,17 +44,6 @@ pub(super) enum WireCall<'call> {
     AzureRead(&'call AzureReadCall<'call>),
     OpenAiCancel(&'call OpenAiFineTuningCancel<'call>),
     AzureCancel(&'call AzureFineTuningCancel<'call>),
-}
-
-// The create target's two supported providers; the vertex gap stays the caller's to answer.
-pub(super) const fn create_call(
-    call: &FineTuningCreateTarget,
-) -> Result<WireCall<'_>, FineTuningDispatchError> {
-    match call {
-        FineTuningCreateTarget::OpenAi(inner) => Ok(WireCall::OpenAiCreate(inner)),
-        FineTuningCreateTarget::Azure(inner) => Ok(WireCall::AzureCreate(inner)),
-        FineTuningCreateTarget::Vertex(_) => Err(FineTuningDispatchError::Vertex),
-    }
 }
 
 pub(super) const fn read_call<'call>(call: &'call ReadTarget<'call>) -> WireCall<'call> {
