@@ -1,0 +1,130 @@
+kind: http_scenario
+name: runway-job-polling
+config: |-
+  model_list:
+    - model_name: gen4_turbo
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-0}
+  general_settings:
+    master_key: sk-test
+    completion_model: gen4_turbo
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: short-create
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: gen4_turbo, prompt: waves, seconds: "5"}
+    capture: [{name: short, pointer: /body/id}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, status: PENDING}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: short-status
+    request:
+      method: GET
+      path: /videos/${capture.short}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: RUNNING, id: job}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: short-complete
+    request:
+      method: GET
+      path: /videos/${capture.short}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, id: job, output: ["{{upstream}}/artifacts/movie.mp4"]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: short-content
+    request:
+      method: GET
+      path: /videos/${capture.short}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, id: job, output: ["{{upstream}}/artifacts/movie.mp4"]}
+      - status: 200
+        headers: {content-type: application/octet-stream}
+        body: movie
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: versioned-create
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: gen4_turbo, prompt: waves, seconds: "5"}
+    capture: [{name: versioned, pointer: /body/id}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, status: PENDING}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: versioned-status
+    request:
+      method: GET
+      path: /v1/videos/${capture.versioned}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: RUNNING, id: job}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: versioned-complete
+    request:
+      method: GET
+      path: /v1/videos/${capture.versioned}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, id: job, output: ["{{upstream}}/artifacts/movie.mp4"]}
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: versioned-content
+    request:
+      method: GET
+      path: /v1/videos/${capture.versioned}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, id: job, output: ["{{upstream}}/artifacts/movie.mp4"]}
+      - status: 200
+        headers: {content-type: application/octet-stream}
+        body: movie
+    compare:
+      headers: [content-type]
+      body: whole
+      upstream_headers: [authorization, content-type, x-runway-version]
