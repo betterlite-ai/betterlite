@@ -4,7 +4,7 @@ use crate::api::responses_read_routes::{
 };
 use crate::api::responses_routes::handler::CreateState;
 use crate::api::vector_file_routes::failure::exception_response;
-use crate::app::inference::failure_logging::{FailureExit, HookStep, route_exit};
+use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step, route_exit};
 use crate::routes::chat::call_hooks::failure::{RaisedAt, hook_exception};
 use async_trait::async_trait;
 use axum::{
@@ -69,8 +69,9 @@ impl FailureDispatch for FailureReporter {
             key: request.auth,
             route: Some("/v1/responses"),
         };
+        let logging = Some(request.exit.logging(request.logging));
         // the create handler awaits post_call_failure_hook and drops what it answers
-        let _replacement = Box::pin(request.exit.hook(step, request.logging)).await;
+        let _replacement = Box::pin(hook_step(&request.exit.proxy_logging, step, logging)).await;
         Ok(())
     }
 }

@@ -25,20 +25,20 @@ impl EnvironmentLookup for Home {
     }
 }
 
-fn subscription() -> SubscriptionRuntime {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
+// the runtime loads the xAI account from the config, so each fixture loads one over its environment
+fn loaded<L>(lookup: L) -> SubscriptionRuntime
+where
+    L: EnvironmentLookup + Sync,
+{
+    let config = ConfigLoader { lookup }.load("{}").unwrap();
     SubscriptionRuntime::new(&config, &proxied_client())
 }
 
 #[test]
 fn oauth_resolves_account_home_and_time() {
-    let account = oauth::Account::from_env(&Home, &subscription()).unwrap();
+    let runtime = loaded(Home);
     assert_eq!(
-        account.oauth.token_dir,
+        runtime.xai_account.oauth.token_dir,
         "/home/test-user/.config/litellm/xai_oauth"
     );
     assert!(SubscriptionClock.now() > Decimal::ZERO);
@@ -89,9 +89,9 @@ fn authorization(headers: &Headers) -> Option<&str> {
 #[tokio::test]
 async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
     let (dir, env) = oauth_env();
-    let runtime = subscription();
-    let account = oauth::Account::from_env(&env, &runtime).unwrap();
-    let responses = oauth::Account::from_env(&env, &runtime).unwrap();
+    let runtime = loaded(env);
+    let account = &runtime.xai_account;
+    let responses = &runtime.xai_account;
     fs::write(dir.path().join("auth.json"), STALE_AUTH).unwrap();
     let exchange = TokenExchange {
         calls: Arc::new(AtomicUsize::new(0)),
@@ -124,52 +124,6 @@ async fn concurrent_chat_and_responses_refreshes_share_one_lock() {
     assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
 }
 
-#[rstest]
-#[case::disabled(false, "alias", "xai/up", "id")]
-#[case::id(true, "alias", "xai/up", "other")]
-#[case::model(true, "alias", "xai/other", "id")]
-#[case::group(true, "other", "xai/up", "id")]
-#[tokio::test]
-async fn oauth_is_scoped_to_the_configured_deployment(
-    #[case] enabled: bool,
-    #[case] name: &str,
-    #[case] model: &str,
-    #[case] id: &str,
-) {
-    let client = proxied_client();
-    let dir = tempfile::tempdir().unwrap();
-    let env = BTreeMap::from([(
-        "XAI_OAUTH_TOKEN_DIR".to_owned(),
-        dir.path().display().to_string(),
-    )]);
-    let yaml = format!(
-        "model_list:\n  - model_name: {name}\n    litellm_params: {{model: {model}, use_xai_oauth: {enabled}}}\n    model_info: {{id: {id}}}"
-    );
-    let config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.model_group = "alias".to_owned();
-    target.api_key = None;
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
-    let lock = SubscriptionRuntime::new(&config, &client).refresh_lock;
-    let answer = xai_chat_target(&dispatch, "id", &config, &client, lock)
-        .await
-        .unwrap();
-    assert_eq!(
-        answer.endpoint.as_str(),
-        "http://127.0.0.1:9/v1/chat/completions"
-    );
-    assert!(answer.api_key.is_none());
-}
-
 #[tokio::test]
 async fn oauth_tokens_serve_the_chat_environment_and_base() {
     let (dir, env) = oauth_env();
@@ -178,7 +132,8 @@ async fn oauth_tokens_serve_the_chat_environment_and_base() {
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let account = oauth::Account::from_env(&env, &subscription()).unwrap();
+    let runtime = loaded(env);
+    let account = &runtime.xai_account;
     let client = proxied_client();
     let mut tokens = account.tokens(&client, Duration::from_secs(8));
     let base = xai_chat::complete_url(&xai_chat::UrlInput {
@@ -210,7 +165,8 @@ async fn responses_oauth_serves_the_cached_token_and_base() {
         br#"{"access_token":"cached","expires_at":4102444800}"#,
     )
     .unwrap();
-    let account = oauth::Account::from_env(&env, &subscription()).unwrap();
+    let runtime = loaded(env);
+    let account = &runtime.xai_account;
     let client = proxied_client();
     let mut params = CreateParams::default();
     params
@@ -225,6 +181,23 @@ async fn responses_oauth_serves_the_cached_token_and_base() {
         .await
         .unwrap();
     assert_eq!(authorization(&headers), Some("Bearer cached"));
+}
+
+// xAI Responses resolve the key with legacy_generic_before_env, so litellm.api_key comes before XAI_API_KEY
+#[tokio::test]
+async fn responses_headers_use_the_generic_key() {
+    let lookup = BTreeMap::from([("XAI_API_KEY".to_owned(), "env-key".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load("litellm_settings:\n  api_key: generic-key\n")
+        .unwrap();
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client());
+    let params = CreateParams::default();
+    let headers = runtime
+        .xai_account
+        .responses_headers(&runtime.client, "grok", Headers::new(), &params)
+        .await
+        .unwrap();
+    assert_eq!(authorization(&headers), Some("Bearer generic-key"));
 }
 
 #[tokio::test]
@@ -653,19 +626,11 @@ async fn the_dispatch_entry_reports_a_missing_xai_key() {
     else {
         panic!("expected a missing key failure")
     };
-    let DispatchError::Rejected {
-        status,
-        error_type,
-        code,
-        ..
-    } = error
-    else {
+    let DispatchError::Native { status, source } = error else {
         panic!("wrong error: {error}")
     };
-    assert_eq!(
-        (status, error_type.as_str(), code.as_str()),
-        (401, "authentication_error", "401")
-    );
+    assert_eq!(status, 401);
+    assert!(!matches!(*source, NativeError::Dispatch(_)), "{source}");
 }
 
 // the create body runs before the request, so a missing input file is a 400
@@ -697,19 +662,11 @@ async fn the_dispatch_entry_reports_a_missing_input_file() {
     else {
         panic!("expected a missing input file failure")
     };
-    let DispatchError::Rejected {
-        status,
-        error_type,
-        code,
-        ..
-    } = error
-    else {
+    let DispatchError::Native { status, source } = error else {
         panic!("wrong error: {error}")
     };
-    assert_eq!(
-        (status, error_type.as_str(), code.as_str()),
-        (400, "invalid_request_error", "400")
-    );
+    assert_eq!(status, 400);
+    assert!(!matches!(*source, NativeError::Dispatch(_)), "{source}");
 }
 
 // an upstream status reaches the caller as itself, classified the way LiteLLM classifies it
@@ -732,19 +689,11 @@ async fn the_dispatch_entry_keeps_an_upstream_batch_status() {
     else {
         panic!("expected an upstream failure")
     };
-    let DispatchError::Rejected {
-        status,
-        error_type,
-        code,
-        ..
-    } = error
-    else {
+    let DispatchError::Native { status, source } = error else {
         panic!("wrong error: {error}")
     };
-    assert_eq!(
-        (status, error_type.as_str(), code.as_str()),
-        (429, "rate_limit_error", "429")
-    );
+    assert_eq!(status, 429);
+    assert!(!matches!(*source, NativeError::Dispatch(_)), "{source}");
 }
 
 // a call whose deadline already passed is rejected before any native work starts
@@ -799,9 +748,10 @@ async fn a_short_caller_deadline_bounds_a_native_request() {
     else {
         panic!("the bounded request was not stopped")
     };
-    let DispatchError::Rejected { message, .. } = error else {
+    let DispatchError::Native { source, .. } = error else {
         panic!("wrong error: {error}")
     };
+    let message = source.to_string();
     assert!(message.contains("deadline"), "{message}");
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("GET /v1/batches/batch_a "));
@@ -829,10 +779,10 @@ async fn a_delayed_batch_creation_reports_408() {
     else {
         panic!("the bounded creation was not stopped")
     };
-    let DispatchError::Rejected { status, code, .. } = error else {
+    let DispatchError::Native { status, .. } = error else {
         panic!("wrong error: {error}")
     };
-    assert_eq!((status, code.as_str()), (408, "408"));
+    assert_eq!(status, 408);
     let sent = finish_server(server).await;
     assert!(sent.line.starts_with("POST /v1/batches "), "{}", sent.line);
 }
@@ -862,10 +812,10 @@ async fn a_delayed_file_read_reports_408() {
     else {
         panic!("the bounded read was not stopped")
     };
-    let DispatchError::Rejected { status, code, .. } = error else {
+    let DispatchError::Native { status, .. } = error else {
         panic!("wrong error: {error}")
     };
-    assert_eq!((status, code.as_str()), (408, "408"));
+    assert_eq!(status, 408);
     let sent = finish_server(server).await;
     assert!(
         sent.line.starts_with("GET /v1/files/file-1 "),

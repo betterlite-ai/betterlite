@@ -19,6 +19,7 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
 use crate::completion::ports::{SystemClock, TokioSleeper};
 use crate::completion::setup::outbound_client;
+use crate::responses::tool_calls::NativeToolCalls;
 
 use super::assembly::{AssemblyInput, assemble};
 use super::convert::{
@@ -47,7 +48,9 @@ pub(crate) struct NativeRouter {
 impl NativeRouter {
     #[new]
     #[cfg_attr(test, mutants::skip)]
-    fn new(settings_json: &str) -> PyResult<Self> {
+    fn new(settings_json: &str, tool_calls: PyRef<'_, NativeToolCalls>) -> PyResult<Self> {
+        let views = Arc::new(tool_calls.clone());
+        drop(tool_calls);
         let parsed = settings::parse_with_environment(settings_json, process_environment())?;
         let client = outbound_client(&parsed.environment)
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
@@ -62,6 +65,7 @@ impl NativeRouter {
             config: parsed,
             client: client.clone(),
             caches,
+            tool_calls: views,
             scheduler,
             clock: Arc::clone(&clock),
             runtime,

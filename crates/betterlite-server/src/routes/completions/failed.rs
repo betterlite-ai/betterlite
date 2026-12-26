@@ -8,7 +8,7 @@ use betterlite_logging::logging_failure::FailureReport;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::llm_api_exception::LlmApiFailure;
-use crate::app::inference::failure_logging::{FailureExit, HookStep, call_exception};
+use crate::app::inference::failure_logging::{FailureExit, HookStep, call_exception, hook_step};
 use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallError;
@@ -59,7 +59,8 @@ pub(super) async fn call_failed(
             key: &step.hooks.key,
             route: None,
         };
-        let _replacement = Box::pin(exit.hook(hook, &step.logging)).await;
+        let logging = Some(exit.logging(&step.logging));
+        let _replacement = Box::pin(hook_step(&exit.proxy_logging, hook, logging)).await;
     }
     render(&answer, Some(call.id), call.include_call_id)
 }

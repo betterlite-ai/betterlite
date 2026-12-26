@@ -1,0 +1,28 @@
+kind: http_scenario
+name: native-error-fields
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: grok
+      litellm_params: {"model": "xai/grok-3", "api_base": "{{upstream}}/v1", "api_key": "oracle-grok"}
+    - model_name: large
+      litellm_params: {"model": "mistral/mistral-large-latest", "api_base": "{{upstream}}/v1", "api_key": "oracle-large"}
+env: {}
+steps:
+  - name: grok-400-provider-fields
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 400, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture", "type": "grok_invalid_argument", "param": "temperature", "code": "invalid_temperature"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: large-422-provider-fields
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "large", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 422, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture", "type": "invalid_request_message_order", "param": "messages", "code": "3230"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}

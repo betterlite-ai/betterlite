@@ -1,0 +1,14 @@
+task: B074
+deviations:
+  - what: >-
+      The seven tool-call usage chat oracle cases ignore provider_specific_fields on the assistant
+      tool-call message of the follow-up model request.
+    why: >-
+      LiteLLM's OpenAI SDK response model_dump() carries refusal: null, which
+      convert_to_model_response_object moves into provider_specific_fields, while betterlite's engine
+      sends the assistant message with role, content and tool_calls only. B3103 owns that engine
+      behavior and records it in docs/deviations/B3103.yaml; this task changes only the route's
+      missing-caller answer, so the cases ignore that one metadata leaf and still compare every
+      other message field, tool call, tool result, argument and summary.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/ai_usage_chat.py#L595
+kept_bugs: []

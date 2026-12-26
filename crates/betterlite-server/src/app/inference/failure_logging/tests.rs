@@ -13,7 +13,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::{FailureExit, HookStep};
+use super::{FailureExit, HookStep, hook_step};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
@@ -119,7 +119,8 @@ async fn failure_log_hook_step_hands_the_hook_the_requests_state() {
         key: &key,
         route: Some(ROUTE),
     };
-    assert_eq!(exit.hook(step, &state).await, None);
+    let logging = Some(exit.logging(&state));
+    assert_eq!(hook_step(&exit.proxy_logging, step, logging).await, None);
     assert_eq!(test.hooks.calls().failures, 1);
     let handed = test.hooks.failure_logging();
     assert_eq!(handed.len(), 1);
@@ -148,7 +149,9 @@ async fn failure_log_hook_step_answers_the_callbacks_replacement() {
         key: &key,
         route: Some(ROUTE),
     };
-    assert_eq!(exit.hook(step, &state).await, Some(replacement));
+    let logging = Some(exit.logging(&state));
+    let answered = hook_step(&exit.proxy_logging, step, logging).await;
+    assert_eq!(answered, Some(replacement));
 }
 
 // the proxy's cost service as one fixed price, so the step's recorded cost is known

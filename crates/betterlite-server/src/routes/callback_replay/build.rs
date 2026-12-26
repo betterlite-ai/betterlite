@@ -12,8 +12,7 @@ use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConf
 use betterlite_logging::payload::emit::{EmitSettings, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 use thiserror::Error;
@@ -21,8 +20,6 @@ use tokio_util::task::TaskTracker;
 
 #[derive(Debug, Error)]
 pub(super) enum StateError {
-    #[error(transparent)]
-    Redaction(#[from] RedactionError),
     #[error(transparent)]
     Normalizer(#[from] NormalizeError),
     #[error(transparent)]
@@ -33,9 +30,9 @@ pub(super) enum StateError {
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn replayer(
     config: &Config,
+    redactor: Arc<Redactor>,
     registry: Arc<RwLock<CallbackRegistry>>,
 ) -> Result<CallbackReplayer, StateError> {
-    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?);
     let payload = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
         settings: PayloadSettings {
