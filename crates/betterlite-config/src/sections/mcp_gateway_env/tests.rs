@@ -124,3 +124,26 @@ fn the_two_flags_and_identity_fields_load_independently() {
     assert!(!settings.short_tool_prefix);
     assert!(settings.include_client_id);
 }
+
+#[test]
+fn server_settings_stay_in_the_document_without_admitting_unknown_root_keys() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let source = "mcp_servers:\n  docs:\n    static_headers: {X-Region: west}\n    auth_type: oauth2_id_jag\n";
+    let config = loader.load(source).unwrap();
+    assert!(config.document.values.contains_key("mcp_servers"));
+    let error = loader
+        .load(&format!("{source}mcp_serverz: {{}}\n"))
+        .unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths } if paths == ["mcp_serverz"]));
+}
+
+#[test]
+fn servers_must_be_named_in_a_mapping() {
+    let lookup = BTreeMap::new();
+    let error = ConfigLoader { lookup }
+        .load("mcp_servers: [docs]")
+        .unwrap_err();
+    assert!(matches!(error, ConfigError::Yaml { .. }));
+}
