@@ -355,7 +355,7 @@ async fn upload_adapter_refuses_deletes() {
     };
     let target = DeleteTarget::OpenAi {
         call,
-        file_id: "file_a".to_owned(),
+        file_id: "file_a",
     };
     let failure = providers.delete(target).await.unwrap_err();
     assert_eq!(failure.to_string(), "upload does not delete files");
