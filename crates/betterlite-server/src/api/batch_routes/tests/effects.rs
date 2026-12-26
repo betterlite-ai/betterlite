@@ -19,6 +19,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 
 struct Recorder {
@@ -63,14 +64,16 @@ impl ProxyHooks for Recorder {
         &'call self,
         input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        Box::pin(async move {
-            self.events.lock().unwrap().push(String::from("failure"));
-            input.request_data.insert(
-                String::from("litellm_call_id"),
-                JsonValue::String(String::from("after-failure")),
-            );
-            None
-        })
+        let ProxyHookError::Other(message) = input.error else {
+            panic!("expected the original success-hook error")
+        };
+        assert!(message.contains("hook failed"));
+        self.events.lock().unwrap().push(String::from("failure"));
+        input.request_data.insert(
+            String::from("litellm_call_id"),
+            JsonValue::String(String::from("after-failure")),
+        );
+        Box::pin(ready(None))
     }
     fn post_call_response_headers_hook<'call>(
         &'call self,

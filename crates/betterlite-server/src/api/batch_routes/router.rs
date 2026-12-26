@@ -28,18 +28,47 @@ use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::router_batch_calls::{BatchCallPorts, RouterBatchCalls};
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_generic::RouterGenericParts;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 // The global executor list is closed at startup. Bind only the cancel executor to the shared selection and credential services.
 pub(super) fn build(
     server: &Arc<ServerState>,
     executor: Arc<dyn GenericCallExecutor>,
 ) -> Result<RouterBatchCalls, RouterCallsError> {
+    let config = &server.config.sections;
+    let retries = retry_policy::resolve(&config.retry_policy);
+    let deadlines = routing_timeouts::resolve(&config.routing_timeouts)
+        .map_err(|error| RouterPortError::Timeouts(Box::new(error)))?;
+    let services =
+        startup_services(server).map_err(|error| RouterPortError::Services(Box::new(error)))?;
+    let state = Arc::downgrade(server);
+    let policy = Arc::new(FallbacksConfig {
+        services: Arc::new(services),
+        access: Some(Arc::new(FallbackAccess {
+            state: Weak::clone(&state),
+        })),
+        budget: Some(Arc::new(FallbackBudget { state })),
+        max_fallbacks: config.fallback_plans.max_fallbacks,
+        timeouts: deadlines.router,
+        num_retries: retries.num_retries,
+        policies: retries.policies,
+        backoff: retries.backoff,
+    });
     let handle = Arc::clone(&server.shared.router);
     let source: Arc<dyn RouterSource> = handle;
-    let policy = Arc::new(policy(server)?);
+    let ports = batch_ports(server, Arc::clone(&source), &policy);
+    let parts = parts(server, source, policy)?;
+    let executors = vec![(String::from("acancel_batch"), executor)];
+    RouterBatchCalls::new(parts, ports, executors).map_err(RouterCallsError::Executors)
+}
+
+fn batch_ports(
+    server: &ServerState,
+    source: Arc<dyn RouterSource>,
+    policy: &FallbacksConfig,
+) -> BatchCallPorts {
     let registry = Arc::clone(&server.shared.credentials);
-    let ports = BatchCallPorts {
+    BatchCallPorts {
         credentials: Arc::new(BatchCredentialsAdapter {
             credentials: Arc::new(move || snapshot(&registry.credential_list())),
             source: Arc::clone(&source),
@@ -54,36 +83,8 @@ pub(super) fn build(
         records: BatchRecords {
             limits: ApiLimits::default(),
         },
-        llm_providers: Arc::new(LlmProviderAdapter {
-            source: Arc::clone(&source),
-        }),
-    };
-    let parts = parts(server, source, policy)?;
-    let executors = vec![(String::from("acancel_batch"), executor)];
-    RouterBatchCalls::new(parts, ports, executors).map_err(RouterCallsError::Executors)
-}
-
-fn policy(server: &Arc<ServerState>) -> Result<FallbacksConfig, RouterPortError> {
-    let config = &server.config.sections;
-    let retries = retry_policy::resolve(&config.retry_policy);
-    let deadlines = routing_timeouts::resolve(&config.routing_timeouts)
-        .map_err(|error| RouterPortError::Timeouts(Box::new(error)))?;
-    let services =
-        startup_services(server).map_err(|error| RouterPortError::Services(Box::new(error)))?;
-    Ok(FallbacksConfig {
-        services: Arc::new(services),
-        access: Some(Arc::new(FallbackAccess {
-            state: Arc::downgrade(server),
-        })),
-        budget: Some(Arc::new(FallbackBudget {
-            state: Arc::downgrade(server),
-        })),
-        max_fallbacks: config.fallback_plans.max_fallbacks,
-        timeouts: deadlines.router,
-        num_retries: retries.num_retries,
-        policies: retries.policies,
-        backoff: retries.backoff,
-    })
+        llm_providers: Arc::new(LlmProviderAdapter { source }),
+    }
 }
 
 fn deployments(server: &ServerState, source: Arc<dyn RouterSource>) -> GenericDeploymentsAdapter {
