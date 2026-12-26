@@ -154,7 +154,7 @@ async fn moderations(
         started,
         data,
     };
-    match serve(&state, &caller, &mut call, &body).await {
+    match Box::pin(serve(&state, &caller, &mut call, &body)).await {
         Ok(response) => response,
         Err(failure) => {
             state.hooks.report_failure(&key, &call.data, &failure).await;
@@ -178,7 +178,7 @@ async fn serve(
     let deployment = scope
         .pick(&state.calls.executor)
         .map_err(|_error| Failure::Call(refusal(Some(model))))?;
-    let result = execute(state, request, deployment, call.id)
+    let result = Box::pin(execute(state, request, deployment, call.id))
         .await
         .map_err(Failure::Call)?;
     state.hooks.record_success(call.id);

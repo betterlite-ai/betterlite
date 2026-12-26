@@ -396,8 +396,8 @@ async fn moderations_moderation_tests_behavior(#[case] scenario: Scenario) {
         Scenario::RequestSuppliedDestination => request_supplied_destination().await,
         Scenario::CallIdInErrorBody => call_id_body_case(true).await,
         Scenario::CallIdLeftOutOfErrorBody => call_id_body_case(false).await,
-        Scenario::AuthRequired => auth_required().await,
-        Scenario::BodyLimit => body_limit().await,
+        Scenario::AuthRequired => Box::pin(auth_required()).await,
+        Scenario::BodyLimit => Box::pin(body_limit()).await,
         Scenario::DeploymentTimeout => deployment_timeout().await,
     }
 }
