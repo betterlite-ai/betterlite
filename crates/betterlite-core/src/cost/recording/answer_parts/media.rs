@@ -9,14 +9,14 @@ use selfie::refs::RefType;
 
 use super::{AnswerParts, AnswerPartsError, field_as, object, tools};
 use crate::cost::prepare::{RerankUnits, ResponseView, TypedResponse};
-use crate::cost::recording::identity::amount;
+use crate::cost::recording::identity::{amount, object_value};
 use crate::cost::special::request::{HiddenDuration, TranscriptionDuration};
 use crate::cost::usage::{BillingUsage, ResponseKind};
 
 pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, AnswerPartsError> {
-    let image_count = match fields.get("data") {
-        None | Some(Json::Null) => 0,
-        Some(Json::List(items)) => i64::try_from(items.len())?,
+    let images: &[Json] = match fields.get("data") {
+        None | Some(Json::Null) => &[],
+        Some(Json::List(items)) => items.as_slice(),
         Some(Json::Text(_) | Json::Number(_) | Json::Bool(_) | Json::Object(_)) => {
             return Err(AnswerPartsError::Field { field: "data" });
         }
@@ -41,7 +41,16 @@ pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, Ans
         })),
     };
     Ok(ImageBilling {
-        image_count,
+        image_count: i64::try_from(images.len())?,
+        provider_specific_fields: images
+            .iter()
+            .map(|item| {
+                object_value(item)
+                    .and_then(|image| image.get("provider_specific_fields"))
+                    .and_then(object_value)
+                    .cloned()
+            })
+            .collect(),
         size: field_as(fields, "size")?,
         quality: field_as(fields, "quality")?,
         usage,

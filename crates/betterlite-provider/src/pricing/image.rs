@@ -62,14 +62,19 @@ impl ProviderImagePricing<'_> {
         image: &PricedImage<'_>,
         optional_params: Option<&OptionalParams>,
     ) -> Result<Decimal, ImagePolicyError> {
-        let count = usize::try_from(parsed(image)?.image_count)
+        let billing = parsed(image)?;
+        let count = usize::try_from(billing.image_count)
             .map_err(|_negative| ImageCostError::CounterOverflow)?;
-        // The shared billing record carries only a count, so Fal uses the requested size for each image.
         let mut images = Vec::new();
         images
             .try_reserve_exact(count)
             .map_err(|_capacity| ImageCostError::CounterOverflow)?;
-        images.resize(count, None);
+        images.extend((0..count).map(|index| {
+            billing
+                .provider_specific_fields
+                .get(index)
+                .and_then(Option::as_ref)
+        }));
         let request = FalCostRequest {
             model: image.model,
             image_response: FalImageResponse::Image(&images),

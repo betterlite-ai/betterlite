@@ -229,6 +229,7 @@ fn video_usage(duration: Option<Decimal>, reported: Option<Decimal>) -> VideoUsa
 const WEB_SEARCH: &str = r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#;
 static IMAGE: ImageBilling = ImageBilling {
     image_count: 1,
+    provider_specific_fields: Vec::new(),
     size: None,
     quality: None,
     usage: None,
