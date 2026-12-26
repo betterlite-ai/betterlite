@@ -50,7 +50,7 @@ use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
-use crate::call_ports::errors::{router_from_generic, router_from_generic_ref, same_failure};
+use crate::call_ports::errors::{router_from_generic, same_failure};
 use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::messages_call::MessagesCallAdapter;
@@ -953,7 +953,7 @@ fn upstream_error() -> GenericError {
 
 #[tokio::test]
 async fn fallback_keeps_upstream_status() {
-    let mapped = router_from_generic_ref(&upstream_error());
+    let mapped = router_from_generic(upstream_error());
     assert_eq!(class_status(&mapped.class), Some(429));
     assert_eq!(
         mapped

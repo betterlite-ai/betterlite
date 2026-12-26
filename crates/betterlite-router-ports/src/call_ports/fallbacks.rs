@@ -1,5 +1,5 @@
 use super::errors::{
-    fallback_error, generic_from_router, retry_skip_id, router_from_generic_ref, same_failure,
+    fallback_error, generic_from_router, retry_skip_id, router_from_generic, same_failure,
 };
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
@@ -49,7 +49,7 @@ impl BridgeAttempt {
         AsyncAnswer::Response(Box::new(Json::Text(String::new())))
     }
     fn record_failed(&self, error: GenericError) -> RouterError {
-        let mapped = router_from_generic_ref(&error);
+        let mapped = router_from_generic(&error);
         let held = if is_passthrough(&error) {
             Some(BridgeFailure {
                 original: error,

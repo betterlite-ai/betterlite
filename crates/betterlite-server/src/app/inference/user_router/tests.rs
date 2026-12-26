@@ -401,8 +401,7 @@ async fn refuse_an_aleph_alpha_row_with_a_config_yaml_id_the_proxy_aleph_key() {
     );
     let config = format!(r#"{{"model_list":[{row}]}}"#);
     let built = users.build(user_config(&config)).await.unwrap();
-    // Aleph Alpha is a legacy SDK provider outside the router's provider list (router.py L9650-L9656).
-    // First check admission, then exercise the credential boundary with that row in the user's live catalog.
+    // Aleph Alpha is outside the router's provider list (router.py L9650-L9656); check admission then the user catalog credential row
     assert!(model_names(&built).is_empty());
     let refused = Box::pin(call_leg(&built, CallLeg::Completion))
         .await
