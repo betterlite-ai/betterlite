@@ -20,7 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use crate::api::proxy_endpoint_support::{CaughtException, FailureFacts, HttpFailure};
-use crate::pre_call::key::PreCallKey;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::step_port::PreCall;
 use crate::state::proxy_diagnostics;
 
@@ -61,7 +61,7 @@ const READ_PARAMS: [&str; 7] = [
     "max_retries",
 ];
 
-pub struct TuningState<K: PreCallKey> {
+pub struct TuningState<K> {
     pub pre_call: Arc<dyn PreCall<K>>,
     pub sdk: Arc<dyn TuningSdk>,
     pub resolved: Option<Arc<dyn ResolvedModelExecutor>>,
@@ -222,6 +222,29 @@ fn params_map(data: &JsonMap, names: &[&str]) -> JsonMap {
         }
     }
     params
+}
+
+// post_call_success_hook's raises: a ProxyException or HTTPException as raised, anything else a bare Exception with no status
+#[must_use]
+pub fn hook_error(error: ProxyHookError) -> TuningError {
+    let (status, detail) = match error {
+        ProxyHookError::Proxy(exception) => return TuningError::Proxy(exception),
+        ProxyHookError::Http { status, detail } => (status, detail),
+        ProxyHookError::GuardrailRaised {
+            status, message, ..
+        } => (status, message),
+        other @ (ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Other(_)) => {
+            return TuningError::Raised {
+                class: "Exception",
+                message: other.to_string(),
+                status: None,
+            };
+        }
+    };
+    TuningError::Http { status, detail }
 }
 
 fn validation_error(error: &serde_json::Error) -> TuningError {
