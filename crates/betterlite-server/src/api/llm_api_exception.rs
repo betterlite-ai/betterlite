@@ -79,6 +79,8 @@ pub struct PlainFailure {
     pub timeout: Option<f64>,
     pub attribute_error: bool,
     pub cooldown_seconds: Option<f64>,
+    // the exception a guardrail or another proxy hook raised, which the failure callbacks get back as it was raised
+    pub hook: Option<Box<ProxyHookError>>,
 }
 
 // What the handler raises: a ProxyException, or the HTTPException an httpx.HTTPStatusError becomes
@@ -180,7 +182,7 @@ pub(crate) struct HookTarget<'call> {
     pub(crate) logging: Option<Arc<dyn FailureLogging>>,
 }
 
-// The exception post_call_failure_hook is handed: an HTTPException keeps its status and detail text, anything else that is no ProxyException goes by its text
+// A guardrail can carry a status too, so preserve the original hook error before classifying provider failures.
 impl From<&LlmApiFailure> for ProxyHookError {
     fn from(failure: &LlmApiFailure) -> Self {
         match failure {
@@ -188,6 +190,11 @@ impl From<&LlmApiFailure> for ProxyHookError {
             LlmApiFailure::Http { status, detail, .. } => Self::Http {
                 status: *status,
                 detail: exception_detail_parts(detail).0,
+            },
+            LlmApiFailure::Other(plain) if let Some(raised) = &plain.hook => (**raised).clone(),
+            LlmApiFailure::Other(plain) if let Some(status) = plain.status => Self::Provider {
+                status,
+                message: plain.message.clone(),
             },
             LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
                 Self::Other(failure.to_string())
