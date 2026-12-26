@@ -11,6 +11,7 @@ use betterlite_config::sections::alert_settings::webhooks::{RawWebhookUrl, Webho
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_models::source::CatalogStore;
 use tokio_util::task::TaskTracker;
 
 use crate::router_views::RouterViews;
@@ -30,6 +31,8 @@ pub struct RuntimeOptions {
     pub clock: Clock,
     pub tasks: TaskTracker,
     pub router: Option<Arc<RouterViews>>,
+    // the hanging alert's api_base line resolves each model over the map this store holds at that moment
+    pub model_cost: Arc<CatalogStore>,
 }
 
 const DEFAULT_ALERTING_THRESHOLD: f64 = 300.0;
@@ -41,6 +44,7 @@ impl RuntimeOptions {
         client: ProxiedClient,
         clock: Clock,
         tasks: TaskTracker,
+        model_cost: Arc<CatalogStore>,
     ) -> Self {
         Self {
             alerting: Some(Vec::new()),
@@ -56,6 +60,7 @@ impl RuntimeOptions {
             clock,
             tasks,
             router: None,
+            model_cost,
         }
     }
 }

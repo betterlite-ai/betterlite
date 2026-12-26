@@ -43,7 +43,7 @@ use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_records::messages::messages_for_call_type as guardrail_messages;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 type Values = Vec<GuardrailValue>;
 type ScanResult = Result<GuardrailValue, HookFailure>;
@@ -58,7 +58,7 @@ pub(super) struct ProductionHookRuntime {
     pub(super) base: GuardrailBase,
     pub(super) client: ProxiedClient,
     pub(super) aws: AwsCredentialChain,
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) tool_calls: Arc<dyn CallerToolCalls>,
     pub(super) tool_cache: Arc<DualLocalCache>,
     pub(super) usage_cache: Arc<DualCache<LocalMemoryOps>>,
@@ -73,6 +73,7 @@ impl ProductionHookRuntime {
         request_data: &'run mut Object,
         log_target: Option<&'run mut GuardrailLogTarget>,
         environment: &'run AwsEnvironment,
+        snapshot: &'run CatalogSnapshot,
     ) -> ApiInvocation<'run> {
         ApiInvocation {
             guardrail: &self.guardrail,
@@ -85,7 +86,7 @@ impl ProductionHookRuntime {
                 region: environment.region.as_deref(),
                 bearer_token: environment.bearer_token.as_ref(),
             },
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             now: self.now,
         }
     }

@@ -732,7 +732,7 @@ fn payload_builder(redactor: &Arc<Redactor>) -> PayloadBuilder {
         redactor: Arc::clone(redactor),
         normalizer: Arc::new(Normalizer::new().unwrap()),
         truncator: Base64Truncator::new(0).unwrap(),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
     })
 }
 

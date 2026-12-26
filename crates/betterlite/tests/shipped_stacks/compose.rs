@@ -6,6 +6,7 @@ use std::path::Path;
 use betterlite::proxy_cli::args::Cli;
 use clap::Parser as _;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::dockerfile::Dockerfile;
 use super::inputs::Stack;
@@ -49,6 +50,45 @@ pub(super) struct Healthcheck {
 pub(super) enum Probe {
     List(Vec<String>),
     Text(String),
+}
+
+#[derive(Deserialize)]
+pub(super) struct TracingProject {
+    pub(super) name: String,
+    pub(super) services: BTreeMap<String, LocalService>,
+    pub(super) volumes: BTreeMap<String, Option<IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct LocalService {
+    pub(super) ports: Vec<String>,
+    pub(super) healthcheck: Option<StorageProbe>,
+    #[serde(default)]
+    pub(super) entrypoint: Vec<String>,
+    #[serde(default)]
+    pub(super) depends_on: BTreeMap<String, Dependency>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Dependency {
+    pub(super) condition: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct StorageProbe {
+    pub(super) test: Vec<String>,
+    pub(super) interval: String,
+    pub(super) timeout: String,
+    pub(super) retries: u16,
+}
+
+impl TracingProject {
+    pub(super) fn read(repo: &Repository) -> Self {
+        let [file] = Stack::Tracing.files() else {
+            panic!("the tracing stack must be standalone");
+        };
+        repo.yaml(file)
+    }
 }
 
 #[derive(Deserialize)]
