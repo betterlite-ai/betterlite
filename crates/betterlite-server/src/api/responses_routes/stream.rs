@@ -21,6 +21,7 @@ use betterlite_core::api::responses_id_security::{
 };
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::source::SourceFailure;
+use betterlite_core::api::responses_stream_events::ResponsesStreamBaseState;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
@@ -32,6 +33,7 @@ use betterlite_openai::response_events::event_decode::{
 use betterlite_openai::volcengine_responses::error::VolcengineResponsesError;
 use betterlite_openai::volcengine_responses::stream::decode_stream_event;
 use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
+use betterlite_redact::secret::Redactor;
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -40,9 +42,11 @@ use indexmap::IndexMap;
 pub(super) mod cache;
 mod cost;
 mod estimate;
+mod failure;
 mod state;
 mod success;
 use self::cost::StreamCost;
+use self::failure::log_failure;
 use self::state::stream_state;
 use self::success::log_terminal;
 
@@ -125,38 +129,56 @@ fn events(
     let cost = StreamCost::new(&server, &setup, counter, tool_calls);
     async_stream::stream! {
         let mut state = stream_state(&setup, server.shared.http.tracker.clone());
-        let failure = |message| StreamFailure {
-            message, error_type: FailureType::Missing, param: FailureParam::Null,
-            status_code: Some(500), code: None, body: None, kind: FailureKind::Other,
-        };
         let cipher = stored_cipher(server.config.general_settings.cipher.clone());
         let policy = ResponsesIdSecurity { settings: &server.config.sections.responses_id_security, cipher: &cipher, limits: ApiLimits::default() };
         let mut rewritten = BTreeMap::new();
         let mut terminal = false;
+        let mut broken = None;
         while let Some(payload) = source.next_payload().await {
             let bytes = match payload {
                 Ok(bytes) => bytes,
-                Err(error) => { yield Err(failure(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message })); return; }
+                // the iterator stops cleanly on a read or protocol error once a terminal event came in
+                Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
             let (mut fields, event_terminal) = match provider_event(&bytes, &setup.custom_llm_provider) {
                 Ok(decoded) => decoded,
-                Err(error) => { yield Err(failure(error.to_string())); return; }
+                Err(error) => { broken = Some(error.to_string()); break; }
             };
             terminal |= event_terminal;
             // The cache needs the provider's ID, before this caller's response ID policy runs.
             let completed = cost.stamp(&mut fields, &mut state).await;
             let body = match protect(fields, &policy, context.as_ref(), &mut rewritten) {
                 Ok(body) => body,
-                Err(error) => { yield Err(failure(error.to_string())); return; }
+                Err(error) => { broken = Some(error.to_string()); break; }
             };
             if let Some(event) = completed {
                 log_terminal(&log, &mut state, event, &rewritten, &server.executor.redactor).await;
             }
             yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
         }
-        if !terminal { yield Err(failure(String::from("Responses stream ended before a terminal event"))); }
+        if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
+        // _handle_failure runs on any error the iterator raises, after the terminal event too
+        if let Some(message) = broken { yield Err(logged_failure(&log, &mut state, message, &server.executor.redactor).await); }
     }.boxed()
+}
+
+async fn logged_failure(
+    log: &RequestLog,
+    state: &mut ResponsesStreamBaseState,
+    message: String,
+    redactor: &Redactor,
+) -> StreamFailure {
+    log_failure(log, state, &message, redactor).await;
+    StreamFailure {
+        message,
+        error_type: FailureType::Missing,
+        param: FailureParam::Null,
+        status_code: Some(500),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

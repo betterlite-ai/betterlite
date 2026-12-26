@@ -1,6 +1,6 @@
 use super::RuntimeInputs;
 use super::rates::SharedPrices;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::success_completion::early_exit::{
     AssemblyAiCall, AssemblyAiRelayLogging, EarlyExitHandlers, assembly_log_call,
 };
@@ -33,7 +33,7 @@ pub const LITELLM_CALL_ID: &str = "litellm_call_id";
 
 // B3602's credential router answers both relay providers the same way.
 pub struct CredentialRouterSource {
-    router: Arc<PassthroughEndpointRouter>,
+    router: Arc<SharedEndpointRouter>,
 }
 impl AssemblyCredentialSource for CredentialRouterSource {
     async fn get_credentials(

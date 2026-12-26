@@ -7,6 +7,7 @@ use crate::api::responses_read_routes::{
     error::{denial_response, failure_response, internal},
     processor::ProviderFailure,
 };
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
@@ -37,11 +38,12 @@ pub(super) struct AnswerRequest<'request> {
     pub(super) counter: Option<&'request Arc<Counter>>,
 }
 
-// the request's logging state after the call, B10346's exit that logs on it, what a bridged call answered, and the cache write a stream miss ends with
+// the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
 #[derive(Clone)]
 pub(super) struct RequestLog {
     pub(super) state: Arc<Mutex<LoggingState>>,
     pub(super) exit: SuccessExit,
+    pub(super) failure: Arc<FailureExit>,
     pub(super) bridged: BridgedReply,
     pub(super) cache: Option<Arc<StreamWrite>>,
 }
