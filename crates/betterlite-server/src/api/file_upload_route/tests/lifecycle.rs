@@ -10,7 +10,7 @@ use betterlite_core::api::file_upload_routing::passthrough::{
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::future::BoxFuture;
@@ -38,6 +38,7 @@ use crate::proxy_logging::ports::{
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
+use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::tests::{TEAM_PUBLIC, install_team_deployments};
 
 struct Capture {
@@ -358,6 +359,43 @@ async fn upload_adapter_refuses_deletes() {
     let failure = providers.delete(target).await.unwrap_err();
     assert_eq!(failure.to_string(), "upload does not delete files");
 }
+
+fn azure_gateway(response: Vec<u8>) -> (Router, Arc<RecordingProxyHooks>, Serving) {
+    let remote = serve(response, Duration::ZERO).unwrap();
+    let (app, hooks) = gateway(&format!(
+        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}/openai\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
+        remote.address
+    ));
+    (app, hooks, remote)
+}
+
+#[tokio::test]
+async fn azure_upload_failure() {
+    let response = reply(
+        "429 Too Many Requests",
+        &[("content-type", "text/plain")],
+        "slow down",
+    );
+    let (app, hooks, remote) = azure_gateway(response);
+    let mut upload = Upload::note("assistants");
+    upload.path = "/azure/v1/files";
+    let (_, body) = upload.send(app, 429).await;
+    assert_eq!(body.pointer("/error/type").unwrap(), "rate_limit_error");
+    assert_eq!(body.pointer("/error/message").unwrap(), "slow down");
+    let failures = hooks.handed_failures();
+    assert_eq!(
+        failures.first().unwrap().error,
+        Failure::Provider {
+            status: 429,
+            message: "slow down".to_owned(),
+        }
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || remote.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(sent.body.contains("hello"));
+}
+
 #[rstest]
 #[case::path("/azure/v1/files?provider=openai")]
 #[case::short("/files?provider=azure")]
@@ -365,15 +403,8 @@ async fn upload_adapter_refuses_deletes() {
 #[case::repeated("/files?provider=openai&provider=azure")]
 #[tokio::test]
 async fn azure_upload(#[case] path: &str) {
-    let remote = serve(
-        reply("200 OK", &[("content-type", "application/json")], RECORD),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let (app, _) = gateway(&format!(
-        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}/openai\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
-        remote.address
-    ));
+    let response = reply("200 OK", &[("content-type", "application/json")], RECORD);
+    let (app, _, remote) = azure_gateway(response);
     let mut upload = Upload::note("assistants").part("custom_llm_provider", None, "openai");
     upload.path = path;
     upload.hint = Some("openai");

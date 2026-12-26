@@ -274,6 +274,11 @@ async fn upload_partial_failure() {
     );
     assert_eq!(hooks.calls().failures, 1);
     assert_eq!(hooks.calls().successes, 0);
+    let failures = hooks.handed_failures();
+    let failure = &failures.first().unwrap().error;
+    assert!(
+        matches!(failure, Failure::Provider { status: 429, message } if message.contains("slow down"))
+    );
     assert!(captured(remote).await.contains("hello"));
 }
 
