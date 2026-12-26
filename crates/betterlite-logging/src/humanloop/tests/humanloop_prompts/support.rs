@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{PromptIgnoreFlags, PromptParams};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::humanloop::logger::{ChatCompletionPromptRequest, HumanloopLogger};
 use crate::humanloop::prompt_cache::Clock;
@@ -114,13 +117,9 @@ pub(super) fn replying(status: u16, body: &str) -> (FakeTransport, Recorded) {
 }
 
 pub(super) fn resolve_settings(
-    api_key: Option<&str>,
     cache_ttl: Option<&str>,
 ) -> Result<HumanloopSettings, SettingsError> {
     let mut environment = BTreeMap::new();
-    if let Some(value) = api_key {
-        environment.insert(API_KEY_VARIABLE.to_owned(), value.to_owned());
-    }
     if let Some(value) = cache_ttl {
         environment.insert(CACHE_TTL_VARIABLE.to_owned(), value.to_owned());
     }
@@ -133,10 +132,18 @@ pub(super) fn logger(
     api_key: Option<&str>,
     cache_ttl: Option<&str>,
 ) -> HumanloopLogger<FakeTransport, FakeClock> {
+    let environment = api_key
+        .map(|key| (API_KEY_VARIABLE.to_owned(), key.to_owned()))
+        .into_iter()
+        .collect();
     HumanloopLogger::new(
-        resolve_settings(api_key, cache_ttl).expect("settings"),
+        resolve_settings(cache_ttl).expect("settings"),
         transport,
         clock.clone(),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
     )
 }
 

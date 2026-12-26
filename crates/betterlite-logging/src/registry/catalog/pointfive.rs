@@ -2,55 +2,28 @@ use std::sync::Arc;
 
 use betterlite_config::tls::Verification;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use super::connected::block_on_init;
 use super::otel::shared::SharedOtel;
-use super::{CatalogError, CatalogInputs, listed_in_settings};
+use super::{CatalogError, CatalogInputs};
 use crate::callback_logger::CallbackLogger;
 use crate::finops::pointfive::logger::client::{PointFiveService, UploadClientSource as _};
 use crate::finops::pointfive::logger::{CALLBACK_NAME, PointFiveDeps, PointFiveLogger};
-use crate::finops::pointfive::upload::PointFiveUploadClient;
 use crate::finops::pointfive::upload::transport::PointFiveHttp;
 use crate::otel::logger_runtime::LoggerRuntime;
 
 mod tests;
 
-// what the startup step resolved, handed to the arm by with_pointfive
-pub struct PointFiveStartup {
-    client: Option<PointFiveUploadClient>,
-}
-
-// The startup step: a listed pointfive resolves its key before the logger exists, as its __init__ does
-pub async fn connect_pointfive(inputs: &CatalogInputs) -> Result<PointFiveStartup, CatalogError> {
-    if !listed_in_settings(inputs, CALLBACK_NAME) {
-        return Ok(PointFiveStartup { client: None });
-    }
-    let params = inputs
-        .config
-        .sections
-        .pointfive_params
-        .params
-        .as_deref()
-        .cloned()
-        .unwrap_or_default();
-    let client = upload_source(inputs)
-        .upload_client(&params)
-        .await
-        .map_err(|error| CatalogError::Init {
-            message: error.to_string(),
-        })?;
-    Ok(PointFiveStartup {
-        client: Some(client),
-    })
-}
-
+// a catalog built without with_pointfive has no reader for the key and url, so the name is unavailable
 pub fn build(
     inputs: &CatalogInputs,
     _runtime: Option<&LoggerRuntime>,
     _shared: &SharedOtel,
     _in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
-    startup: Option<&PointFiveStartup>,
+    secrets: Option<&LiveSecrets>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    let Some(given) = startup else {
+    let Some(live) = secrets else {
         return Err(CatalogError::Unavailable {
             name: CALLBACK_NAME.to_owned(),
         });
@@ -63,11 +36,16 @@ pub fn build(
         .as_deref()
         .cloned()
         .unwrap_or_default();
+    let source = Arc::new(upload_source(inputs, live.clone()));
+    // PointFiveLogger's __init__ builds one client to refuse a logger without a key, then drops it
+    block_on_init(source.upload_client(&params))?.map_err(|error| CatalogError::Init {
+        message: error.to_string(),
+    })?;
     let logger = PointFiveLogger::new(
         params,
         PointFiveDeps {
-            source: Arc::new(upload_source(inputs)),
-            given_upload_client: given.client.clone(),
+            source,
+            given_upload_client: None,
             global_message_redaction: inputs
                 .config
                 .sections
@@ -81,7 +59,7 @@ pub fn build(
     Ok(logger)
 }
 
-fn upload_source(inputs: &CatalogInputs) -> PointFiveService {
+fn upload_source(inputs: &CatalogInputs, secrets: LiveSecrets) -> PointFiveService {
     let policy = &inputs.config.sections.user_url_policy;
     PointFiveService::new(
         Arc::new(PointFiveHttp {
@@ -92,6 +70,6 @@ fn upload_source(inputs: &CatalogInputs) -> PointFiveService {
             &policy.user_url_allowed_hosts,
             &Verification::Enabled,
         )),
-        Arc::clone(&inputs.env),
+        secrets,
     )
 }

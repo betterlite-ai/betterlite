@@ -44,7 +44,7 @@ pub struct PointFiveLogger {
 }
 
 impl PointFiveLogger {
-    // __init__'s missing-key check runs in the catalog's startup step, before this constructor
+    // __init__'s missing-key check runs in the catalog arm, before this constructor
     #[must_use]
     pub fn new(params: PointFiveInitParams, deps: PointFiveDeps) -> Arc<Self> {
         let logger = Arc::new(Self {

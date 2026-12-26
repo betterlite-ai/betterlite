@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod pointfive_delivery;
+
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::Arc;
@@ -46,6 +48,7 @@ use crate::state::shared::Shared;
 const PAYLOAD: &str = r#"{"id":"chatcmpl-1","trace_id":"trace-1","session_id":"session-1","call_type":"completion","response_cost":0.5,"status":"success","status_fields":{"llm_api_status":"success","guardrail_status":"not_run"},"total_tokens":5,"prompt_tokens":2,"completion_tokens":3,"startTime":1704067200.0,"endTime":1704067201.5,"completionStartTime":1704067200.5,"response_time":1.0,"model_map_information":{},"model":"gpt-4o","api_base":"https://api.openai.com","metadata":{},"saved_cache_cost":0.0,"request_tags":["team-a"],"model_parameters":{},"hidden_params":{},"end_user":"user-1","cache_hit":false,"response":{"id":"chatcmpl-resp","usage":{"total_tokens":5}}}"#;
 const MISSING_HEADERS: &str = "callback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook\n";
 const ZEROBUS: &str = "litellm_settings:\n  callbacks:\n    - zerobus\ncallback_settings:\n  zerobus:\n    server_endpoint: \"https://1234567890123456.zerobus.us-west-2.cloud.databricks.com\"\n    workspace_url: \"https://dbc-1a2b3c4d.cloud.databricks.com\"\n    client_id: sp-client-id\n    table_name: main.litellm.traces\n";
+const POINTFIVE: &str = "litellm_settings:\n  callbacks:\n    - pointfive\n";
 
 fn config(source: &str) -> Config {
     ConfigLoader {
@@ -176,6 +179,23 @@ async fn callback_loggers_resolve_zerobus_with_the_live_secrets() {
     assert!(addr_eq(Arc::as_ptr(&logger), Arc::as_ptr(&built)));
 }
 
+// the init check blocks a worker through block_in_place, so the slot resolves pointfive on a multi-thread runtime
+#[tokio::test(flavor = "multi_thread")]
+async fn callback_loggers_resolve_pointfive_with_the_live_secrets() {
+    let (loaded, values) = shared_with(POINTFIVE, &[]);
+    let unkeyed = Slot::new(&loaded, &values);
+    assert!(resolve(&unkeyed, "pointfive").unwrap().is_none());
+    values
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("POINTFIVE_API_KEY".to_owned(), "pf-live-key".to_owned());
+    let slot = Slot::new(&loaded, &values);
+    let logger = resolve(&slot, "pointfive").unwrap().unwrap();
+    assert_eq!(logger.callback_name(), "pointfive");
+}
+
 #[tokio::test]
 async fn catalog_initialization_failure_leaves_the_callback_unbuilt() {
     let slot = slot_with("", &[("LANGSMITH_BATCH_SIZE", "invalid")]);
@@ -287,7 +307,6 @@ async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
 #[case::websearch_interception("", "websearch_interception")]
 #[case::code_interpreter_interception("", "code_interpreter_interception")]
 #[case::dynamic_rate_limiter("", "dynamic_rate_limiter")]
-#[case::dynamic_rate_limiter_v3("", "dynamic_rate_limiter_v3")]
 #[case::anthropic_cache_control_hook("", "anthropic_cache_control_hook")]
 #[case::vector_store_pre_call_hook("", "vector_store_pre_call_hook")]
 #[case::compression_interception("", "compression_interception")]

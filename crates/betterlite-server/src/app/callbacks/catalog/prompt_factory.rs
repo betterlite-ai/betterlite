@@ -27,6 +27,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::{
     PromptManagementBackend,
 };
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use self::error::PromptFactoryError;
 use super::INIT_ERROR;
@@ -70,6 +71,8 @@ pub struct PromptLoggerFactory {
     repositories: prompt_repositories::Settings,
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
+    // the server's one LiveSecrets, which the Humanloop arm reads its key through on every call
+    live_secrets: LiveSecrets,
     built: Mutex<BTreeMap<PromptArm, FactoryManager>>,
 }
 
@@ -87,6 +90,7 @@ impl PromptLoggerFactory {
             repositories: config.sections.prompt_repositories.clone(),
             http: shared.http.clone(),
             environment: shared.environment.clone(),
+            live_secrets: shared.live_secrets.clone(),
             built: Mutex::new(BTreeMap::new()),
         }
     }

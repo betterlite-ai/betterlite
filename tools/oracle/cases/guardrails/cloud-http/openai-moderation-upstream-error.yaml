@@ -1,0 +1,41 @@
+# the moderation endpoint answers 500 on the input scan, and the client gets that failure before any model call
+name: guardrails-cloud-http-openai-moderation-upstream-error
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: moderation-check
+      litellm_params:
+        guardrail: openai_moderation
+        mode: pre_call
+        api_key: oracle-moderation-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-openai-moderation-upstream-error
+  body:
+    model: chat
+    guardrails: [moderation-check]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body:
+      error: {message: The moderation backend failed., type: server_error, param: null, code: null}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

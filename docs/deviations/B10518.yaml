@@ -1,0 +1,6 @@
+task: B10518
+deviations:
+  - what: A pointfive_params api_key or api_url that does not start with os.environ/ is used as written and never reaches the secret manager or the environment; only an os.environ/ reference is read through get_secret_str's lookup.
+    why: LiteLLM's _resolved_secret passes every configured value to get_secret_str, so a literal key is sent to a configured secret manager as a secret name, logged by name when that read fails, and swapped for the value of an environment variable that happens to share its text. A credential is never a lookup name, so betterlite reads only the os.environ/ form and keeps the rest of LiteLLM's chain (an unset reference falls back to POINTFIVE_API_KEY or POINTFIVE_API_URL, then the public endpoint).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L32-L44
+kept_bugs: []

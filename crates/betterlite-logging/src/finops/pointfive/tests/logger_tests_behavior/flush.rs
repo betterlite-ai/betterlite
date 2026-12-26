@@ -9,8 +9,8 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinSet, yield_now};
 
 use super::support::{
-    FakeHttp, FakeUrlCheck, PRESIGNED, RecordingSleeper, Reply, Seen, client, client_over, core,
-    logged, payload, target_body, wait_until,
+    FakeHttp, FakeUrlCheck, PRESIGNED, RecordingSleeper, Reply, Seen, bearer, client, client_over,
+    core, logged, payload, target_body, wait_until,
 };
 use crate::finops::pointfive::logger::flush::flush_queue;
 use crate::finops::pointfive::upload::transport::{UploadHttp, UploadRequest, UploadResponse};
@@ -50,6 +50,7 @@ impl UploadHttp for GatedHttp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Seen {
+                authorization: bearer(&request),
                 method: request.method,
                 url: request.url.to_string(),
                 body: request.body,

@@ -64,10 +64,12 @@ impl Slot {
                 continue;
             };
             let entry = match interception {
-                InterceptionName::Compression => compression::build(&inputs),
-                InterceptionName::Websearch => websearch::build(&inputs),
-                InterceptionName::CodeInterpreter => code_interpreter::build(&inputs),
-            }?;
+                InterceptionName::Compression => {
+                    compression::build(&inputs).map_err(SdkCallbackError::from)?
+                }
+                InterceptionName::Websearch => websearch::build(&inputs)?,
+                InterceptionName::CodeInterpreter => code_interpreter::build(&inputs)?,
+            };
             entries.push(entry);
         }
         self.update(|_| entries).map_err(ServerError::from)

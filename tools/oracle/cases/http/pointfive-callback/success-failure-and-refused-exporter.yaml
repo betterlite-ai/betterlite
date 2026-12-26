@@ -1,0 +1,79 @@
+# A pointfive callback whose upload endpoint refuses every connection changes no client result: the success, the streamed completion and the provider failure answer the same on both proxies, since PointFive uploads on a background task no response waits on (pointfive/logger.py L133-L146). This case passes whether or not pointfive is built, so it does not prove delivery.
+name: http-pointfive-callback-success-failure-and-refused-exporter
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [pointfive]
+    pointfive_params:
+      batch_size: 1
+  model_list:
+    - model_name: pointfive-chat
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env:
+  POINTFIVE_API_KEY: pf-oracle-key
+  POINTFIVE_API_URL: "http://127.0.0.1:9"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-pointfive-success
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-pointfive-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-2024-08-06","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-pointfive-stream","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-2024-08-06","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: {message: "The server had an error", type: server_error, param: null, code: null}}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-pointfive-success}
+      body: {model: pointfive-chat, messages: [{role: user, content: Say hello.}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-pointfive-stream}
+      body: {model: pointfive-chat, messages: [{role: user, content: Say hello.}], stream: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/id, why: LiteLLM generates a stream id for each gateway process}
+        - {pointer: /0/created, why: LiteLLM timestamps stream chunks}
+        - {pointer: /1/id, why: LiteLLM repeats its generated stream id}
+        - {pointer: /1/created, why: LiteLLM timestamps stream chunks}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-pointfive-failure}
+      body: {model: pointfive-chat, messages: [{role: user, content: Say hello.}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

@@ -12,7 +12,7 @@ use super::support::{FakeHttp, FixedSource, MutableEnvironment, client, service}
 async fn each_access_rebuilds_the_client_from_the_current_environment() {
     let environment = MutableEnvironment::with(&[("POINTFIVE_API_KEY", "first-key")]);
     let http = FakeHttp::default();
-    let source = Arc::new(service(&http, Arc::new(environment.clone())));
+    let source = Arc::new(service(&http, environment.live()));
     let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
     let first = core
         .upload_client()
@@ -21,7 +21,7 @@ async fn each_access_rebuilds_the_client_from_the_current_environment() {
         .api_key
         .expose_secret()
         .to_owned();
-    environment.set("POINTFIVE_API_KEY", "second-key");
+    environment.set("POINTFIVE_API_KEY", "second-key").await;
     let second = core
         .upload_client()
         .await
@@ -40,14 +40,16 @@ async fn a_url_edit_takes_effect_on_the_next_access() {
         ("POINTFIVE_API_URL", "https://first.example/ingest"),
     ]);
     let http = FakeHttp::default();
-    let source = Arc::new(service(&http, Arc::new(environment.clone())));
+    let source = Arc::new(service(&http, environment.live()));
     let core = PointFiveCore::new(PointFiveInitParams::default(), None, source, false);
     let first = core
         .upload_client()
         .await
         .expect("the client builds")
         .api_url;
-    environment.set("POINTFIVE_API_URL", "https://second.example/ingest");
+    environment
+        .set("POINTFIVE_API_URL", "https://second.example/ingest")
+        .await;
     let second = core
         .upload_client()
         .await

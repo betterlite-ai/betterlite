@@ -9,7 +9,26 @@ pub struct Request {
     pub body: String,
 }
 
+// the body as sent, for a client that uploads bytes that are not text, such as a gzipped batch
+pub struct RawRequest {
+    pub line: String,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
 pub fn read_request<Stream>(stream: &mut Stream) -> Result<Request, FixtureError>
+where
+    Stream: Read,
+{
+    let raw = read_raw_request(stream)?;
+    Ok(Request {
+        line: raw.line,
+        head: raw.head,
+        body: String::from_utf8(raw.body)?,
+    })
+}
+
+pub fn read_raw_request<Stream>(stream: &mut Stream) -> Result<RawRequest, FixtureError>
 where
     Stream: Read,
 {
@@ -26,12 +45,12 @@ where
         raw_head.extend_from_slice(&byte);
     }
     let head = String::from_utf8(raw_head)?;
-    let mut raw_body = vec![0; content_length(&head)?];
-    stream.read_exact(&mut raw_body)?;
-    Ok(Request {
+    let mut body = vec![0; content_length(&head)?];
+    stream.read_exact(&mut body)?;
+    Ok(RawRequest {
         line: head.lines().next().unwrap_or_default().to_owned(),
         head,
-        body: String::from_utf8(raw_body)?,
+        body,
     })
 }
 

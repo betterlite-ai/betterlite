@@ -1,0 +1,7 @@
+name: interception-compression-below-trigger-untouched
+config: ""
+env: {}
+upstream: []
+steps:
+  - request: {"method": "POST", "path": "/v1/messages", "headers": {"authorization": "Bearer oracle-master", "content-type": "application/json"}, "body": {"model": "claude-compress", "max_tokens": 64, "messages": [{"role": "user", "content": "What is the capital of France?"}]}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["x-api-key", "anthropic-version", "content-type"], "ignore": []}
