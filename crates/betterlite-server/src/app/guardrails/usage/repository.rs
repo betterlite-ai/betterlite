@@ -24,7 +24,8 @@ where
     T: TableBinding,
 {
     let access =
-        PrismaTableRepository::new(Some(db.prisma()), Arc::clone(&db.publish), table).access()?;
+        PrismaTableRepository::new(Some(db.stores.client()), Arc::clone(&db.publish), table)
+            .access()?;
     access.read.session().await.map_err(UsageError::from)
 }
 

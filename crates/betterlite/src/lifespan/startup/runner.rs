@@ -159,8 +159,7 @@ impl Booting<'_, '_> {
     ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
-            &self.runner.inputs.environment,
-            &resolved.chat.client,
+            resolved,
             &loaded.values,
             self.opened.as_ref().map(|open| &open.handle),
         )

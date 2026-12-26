@@ -85,7 +85,7 @@ fn parts(source: &str, environment: &BTreeMap<String, String>) -> (Config, ChatE
     .unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

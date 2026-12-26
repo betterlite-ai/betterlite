@@ -68,7 +68,7 @@ async fn execute_aliases(
         .as_ref()
         .map(|routed| PostgresAliasStore { stores: routed });
     let filters = stores.as_ref().map(|routed| PostgresKeyListFiltersStore {
-        store: routed.writer.as_ref().clone(),
+        stores: routed.clone(),
     });
     let scope = ProductionAliasScope {
         caller: &caller,

@@ -15,6 +15,7 @@ use self::http::ReadWireError;
 use super::OracleLimits;
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::Failure;
 use super::result::kinds::SdkResult;
 
@@ -89,6 +90,7 @@ impl CallKind for Call {
         env: &BTreeMap<String, String>,
     ) -> Result<SdkResult, SdkHttpError> {
         let settings = environment_settings(env)?;
+        let secrets = case_secrets(env);
         let outbound = http::outbound(env)?;
         let mut steps = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
@@ -102,6 +104,7 @@ impl CallKind for Call {
             let read = FineTuningRead {
                 dispatch,
                 settings: settings.clone(),
+                secrets: secrets.clone(),
             };
             steps.push(outcome(read.run(&input).await)?);
         }
@@ -196,6 +199,12 @@ fn failure(error: &FineTuningReadError<ReadWireError>) -> Failure {
             param: Some(None),
             code: Some(None),
             message: format!("litellm.BadRequestError: {error}"),
+        },
+        FineTuningReadError::Secret(_) => Failure {
+            kind: Some(None),
+            param: Some(None),
+            code: Some(None),
+            ..plain_failure("Exception", error)
         },
         FineTuningReadError::Timeout(_) => plain_failure("ValueError", error),
         FineTuningReadError::Decode(_) => plain_failure("ValidationError", error),
