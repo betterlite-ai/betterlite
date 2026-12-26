@@ -52,6 +52,8 @@ impl RouterTuning {
         let request = GenericRequest {
             call_type: String::from(name),
             args,
+            logging: None,
+            caller: None,
         };
         let outcome = Box::pin(self.calls.generic.generic_call(request)).await?;
         let GenericOutcome::Json(answer) = outcome else {
