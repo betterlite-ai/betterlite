@@ -69,6 +69,9 @@ description: >-
   test_native_router_call.py to pass `NativeToolCalls()` after its settings text.
 scope:
   paths:
+  - crates/betterlite-server/src/app/inference/fine_tuning/mount.rs
+  - docs/deviations/B8741.yaml
+  - crates/betterlite-python/src/router_call/convert.rs
   - "crates/betterlite-python/src/router_call/assembly.rs"
   - "crates/betterlite-python/src/router_call/assembly/ports.rs"
   - crates/betterlite-python/src/responses.rs
