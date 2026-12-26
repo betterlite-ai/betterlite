@@ -94,14 +94,11 @@ pub(crate) async fn provider_stream(
         .map_err(chat_error)?;
     #[rustfmt::skip] // one line for the deployment's client keeps this dispatch within clippy's line limit
     let client = executor.client.deployments.get(&deployment.model_id).unwrap_or(&executor.client);
-    let answer = provider
-        .execute(client, &prepared, &inputs)
-        .await
-        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
+    let post_failure = |error| posted_error(&prepared, error, runtimes.logging);
+    let sent = provider.execute(client, &prepared, &inputs).await;
+    let answer = sent.map_err(post_failure)?;
     let upstream_headers = answer.headers().clone();
-    let result = provider
-        .decode(&prepared, answer)
-        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
+    let result = provider.decode(&prepared, answer).map_err(post_failure)?;
     Ok((result, upstream_headers))
 }
 

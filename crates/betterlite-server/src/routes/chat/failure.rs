@@ -85,8 +85,8 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
 }
 
 // what the chat operation itself failed with: a route error, a refused control with its param, or an internal error
-fn chat_raised(source: ChatFailure) -> DispatchRaised {
-    match source {
+fn chat_raised(error: ChatFailure) -> DispatchRaised {
+    match error {
         ChatFailure::Route(route) => DispatchRaised::Route(route),
         ChatFailure::InvalidControl { source } => DispatchRaised::Status(Rejected {
             status: StatusCode::BAD_REQUEST.as_u16(),
