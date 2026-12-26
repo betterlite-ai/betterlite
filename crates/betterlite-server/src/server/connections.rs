@@ -1,25 +1,33 @@
+use super::OUTBOUND_DRAIN_TIMEOUT;
+use super::listener::{ListenerOptions, Listening, RequestScheme, gate::admit};
+use crate::health_readiness::shutdown_state::ShutdownState;
 use axum::Extension;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::ConnectInfo;
+use axum::http::Request;
+use axum::middleware::from_fn_with_state;
 use betterlite_http::proxy::ProxiedClient;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
 use hyper_util::service::TowerToHyperService;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::Layer as _;
-
-use super::OUTBOUND_DRAIN_TIMEOUT;
+use tower::ServiceExt as _;
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const CONNECTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) async fn accept_connection(listener: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
+async fn accept_connection(listener: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
     match timeout(ACCEPT_POLL_INTERVAL, listener.accept()).await {
         Ok(Ok(connection)) => Some(connection),
         Ok(Err(error)) => {
@@ -31,8 +39,9 @@ pub(super) async fn accept_connection(listener: &TcpListener) -> Option<(TcpStre
     }
 }
 
-pub(super) async fn drain_connections(connections: &mut JoinSet<()>) {
+async fn drain_connections(connections: &mut JoinSet<()>, graceful: GracefulShutdown) {
     if timeout(CONNECTION_DRAIN_TIMEOUT, async {
+        graceful.shutdown().await;
         while let Some(result) = connections.join_next().await {
             if let Err(error) = result {
                 tracing::error!(error = ?error, "HTTP connection task stopped during shutdown");
@@ -47,28 +56,111 @@ pub(super) async fn drain_connections(connections: &mut JoinSet<()>) {
     }
 }
 
-pub(crate) fn configure_connection_builder() -> Builder<TokioExecutor> {
+pub(super) async fn serve_until_stopped(
+    listener: TcpListener,
+    application: Router,
+    listening: Listening,
+    stopping: &AtomicBool,
+    shutdown: &ShutdownState,
+) {
+    let graceful = GracefulShutdown::new();
+    let mut connections = JoinSet::new();
+    while !stopping.load(Ordering::Acquire) {
+        while let Some(result) = connections.try_join_next() {
+            if let Err(error) = result {
+                tracing::error!(error = ?error, "HTTP connection task stopped");
+            }
+        }
+        if let Some(limit) = listening.limit_reached() {
+            tracing::info!("Maximum request limit of {limit} exceeded. Terminating process.");
+            stopping.store(true, Ordering::Release);
+            shutdown.start_shutdown();
+            break;
+        }
+        let Some((stream, remote)) = accept_connection(&listener).await else {
+            continue;
+        };
+        let Ok(slot) = Arc::clone(&listening.gate.slots).try_acquire_owned() else {
+            tracing::warn!(address = ?remote, "HTTP connection limit reached");
+            continue;
+        };
+        let connection = serve_connection(
+            listening.clone(),
+            application.clone(),
+            stream,
+            remote,
+            graceful.watcher(),
+        );
+        connections.spawn(async move {
+            let _slot = slot;
+            connection.await;
+        });
+    }
+    drop(listener);
+    drain_connections(&mut connections, graceful).await;
+}
+
+pub(super) fn configure_connection_builder(options: &ListenerOptions) -> Builder<TokioExecutor> {
     let mut builder = Builder::new(TokioExecutor::new()).http1_only();
     let mut http1 = builder.http1();
     http1.timer(TokioTimer::new());
-    http1.header_read_timeout(HEADER_READ_TIMEOUT);
-    http1.keep_alive(false);
+    let keep_alive = options.keep_alive_seconds > 0;
+    let timeout = if keep_alive {
+        // Hyper adds the duration to Instant::now(), so cap extreme values before that addition can overflow.
+        let seconds = u32::try_from(options.keep_alive_seconds).unwrap_or(u32::MAX);
+        Duration::from_secs(u64::from(seconds))
+    } else {
+        HEADER_READ_TIMEOUT
+    };
+    http1.header_read_timeout(timeout);
+    http1.keep_alive(keep_alive);
     builder
 }
-pub(crate) async fn serve_connection(
-    builder: Builder<TokioExecutor>,
+
+pub(super) async fn serve_connection(
+    listening: Listening,
     application: Router,
     stream: TcpStream,
-    remote_address: SocketAddr,
+    remote: SocketAddr,
+    watcher: Watcher,
 ) {
-    let with_peer = Extension(ConnectInfo(remote_address)).layer(application);
-    let service = TowerToHyperService::new(with_peer);
-    if let Err(error) = builder
-        .serve_connection(TokioIo::new(stream), service)
-        .await
-    {
-        tracing::debug!(address = ?remote_address, error = ?error, "HTTP connection stopped");
+    let peer = Extension(ConnectInfo(remote)).layer(application);
+    let gated = from_fn_with_state(listening.gate, admit).layer(peer);
+    let service = gated.map_request(|request: Request<_>| request.map(Body::new));
+    let scheme = if listening.tls.is_some() {
+        RequestScheme::Https
+    } else {
+        RequestScheme::Http
+    };
+    let handler = TowerToHyperService::new(Extension(scheme).layer(service));
+    let builder = listening.builder;
+    let served = if let Some(acceptor) = listening.tls {
+        let secured = match timeout(Duration::from_secs(60), acceptor.accept(stream)).await {
+            Ok(Ok(transport)) => transport,
+            Ok(Err(error)) => {
+                tracing::debug!(address = ?remote, error = ?error, "TLS handshake failed");
+                return;
+            }
+            Err(error) => {
+                tracing::debug!(address = ?remote, error = ?error, "TLS handshake timed out");
+                return;
+            }
+        };
+        let connection = builder.serve_connection(TokioIo::new(secured), handler);
+        watcher.watch(connection).await
+    } else {
+        let connection = builder.serve_connection(TokioIo::new(stream), handler);
+        watcher.watch(connection).await
+    };
+    if let Err(error) = served {
+        tracing::debug!(address = ?remote, error = ?error, "HTTP connection stopped");
     }
+}
+
+pub(super) struct Bound<'host> {
+    pub(super) host: &'host str,
+    pub(super) socket: TcpListener,
+    pub(super) listening: Listening,
 }
 
 // the work that outlives the connections: refresh tasks finish first, since they send through the outbound client

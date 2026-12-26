@@ -101,6 +101,17 @@ description: >-
   test waits on a socket and fires the idle timer early.
 scope:
   paths:
+    - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
+    - crates/betterlite-server/src/admission_control/tests/boundaries.rs
+    - crates/betterlite-server/src/server/component.rs
+    - crates/betterlite-server/src/server/startup_error.rs
+    - crates/betterlite-server/src/server/connections.rs
+    - crates/betterlite-server/src/server/tests/logging_pipeline.rs
+    - crates/betterlite-server/src/server/inputs/tests.rs
+    - crates/betterlite-server/src/routes/key_update/tests.rs
+    - crates/betterlite-server/src/api/request_intake/tests/startup.rs
+    - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
+    - crates/betterlite-server/src/tests.rs
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/server.rs
     - crates/betterlite-server/src/server/listener.rs
