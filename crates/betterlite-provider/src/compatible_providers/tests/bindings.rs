@@ -185,10 +185,10 @@ async fn host_binding_resolves_environment(
     #[case] key: &str,
     #[case] base: &str,
 ) {
-    let selected = deployment(
-        "",
+    let selected = chat_deployment(
+        slug,
         &[(key, "env-secret"), (base, "https://environment.test")],
-        r#"{"model":"gpt-4o"}"#,
+        None,
     );
     let prepared = prepare(
         slug,
@@ -430,9 +430,12 @@ async fn heroku_transform_collapses_text_parts() {
     );
 }
 
-fn chat_deployment(slug: &str, environment: &[(&str, &str)]) -> Deployment {
+fn chat_deployment(slug: &str, environment: &[(&str, &str)], api_key: Option<&str>) -> Deployment {
+    let credential = api_key
+        .map(|key| format!("    api_key: {key}\n"))
+        .unwrap_or_default();
     let source = format!(
-        "model_list:\n- model_name: alias\n  litellm_params:\n    model: {slug}/org/model\n    api_key: fixture-secret\n"
+        "model_list:\n- model_name: alias\n  litellm_params:\n    model: {slug}/org/model\n{credential}"
     );
     let lookup = environment
         .iter()
@@ -486,7 +489,11 @@ async fn chat_deployments_without_bases_reach_provider_urls(
     #[case] url: &str,
     #[case] authorization: &str,
 ) {
-    let selected = chat_deployment(slug, &[("EMPOWER_API_BASE", "https://environment.test/v1")]);
+    let selected = chat_deployment(
+        slug,
+        &[("EMPOWER_API_BASE", "https://environment.test/v1")],
+        Some("fixture-secret"),
+    );
     assert_eq!(selected.api_base, base);
     let prepared = prepare(
         slug,
@@ -504,7 +511,7 @@ async fn chat_deployments_without_bases_reach_provider_urls(
 async fn generic_chat_without_a_base_rejects_the_placeholder_endpoint() {
     use super::super::{error::BindingError, execution, wire};
     use betterlite_config::sections::compatible_provider_settings::Settings;
-    let selected = chat_deployment("openai_like", &[]);
+    let selected = chat_deployment("openai_like", &[], Some("fixture-secret"));
     let compatible = Compatible::from_slug("openai_like").unwrap();
     let effective = execution::effective_deployment(compatible, &selected).unwrap();
     assert_eq!(effective.endpoint, selected.endpoint);
@@ -525,7 +532,7 @@ async fn generic_chat_without_a_base_rejects_the_placeholder_endpoint() {
 
 #[tokio::test]
 async fn gradient_missing_key_is_refused_before_transport() {
-    let mut selected = chat_deployment("gradient_ai", &[]);
+    let mut selected = chat_deployment("gradient_ai", &[], Some("fixture-secret"));
     selected.api_key = None;
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: selected.model.clone(),

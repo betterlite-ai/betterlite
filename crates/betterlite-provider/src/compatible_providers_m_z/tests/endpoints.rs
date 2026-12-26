@@ -78,8 +78,8 @@ fn ovhcloud_trims_its_chat_base_and_falls_back_to_the_default() {
 fn sail_keeps_a_base_that_names_the_chat_endpoint() {
     let selected = deployment(
         "",
-        &[("SAIL_API_KEY", "environment-key")],
-        r#"{"model":"sail-model","api_base":"https://sail.test/v1/chat/completions"}"#,
+        &[],
+        r#"{"model":"sail-model","api_base":"https://sail.test/v1/chat/completions","api_key":"environment-key"}"#,
     );
     let prepared = chat(
         "sail",
@@ -179,14 +179,11 @@ fn ovhcloud_omits_global_headers_without_context() {
 }
 
 #[test]
-fn wandb_chat_uses_its_environment() {
+fn wandb_chat_uses_the_resolved_base_and_key() {
     let selected = deployment(
         "",
-        &[
-            ("WANDB_API_KEY", "wandb-key"),
-            ("WANDB_API_BASE", "https://wandb.test/v1"),
-        ],
-        r#"{"model":"wandb-model"}"#,
+        &[],
+        r#"{"model":"wandb-model","api_base":"https://wandb.test/v1","api_key":"wandb-key"}"#,
     );
     let prepared = chat(
         "wandb",

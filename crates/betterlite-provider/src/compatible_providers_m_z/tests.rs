@@ -328,14 +328,11 @@ fn maritalk_runs_the_openai_like_transform_and_forwards_params() {
 }
 
 #[test]
-fn sail_resolves_its_descriptor_environment() {
+fn sail_uses_the_resolved_descriptor_values() {
     let selected = deployment(
         "",
-        &[
-            ("SAIL_API_KEY", "environment-key"),
-            ("SAIL_API_BASE", "https://sail.test/v1"),
-        ],
-        r#"{"model":"sail-model"}"#,
+        &[],
+        r#"{"model":"sail-model","api_base":"https://sail.test/v1","api_key":"environment-key"}"#,
     );
     let prepared = chat(
         "sail",
@@ -438,8 +435,8 @@ fn novita_requires_its_key_and_marks_its_source() {
     assert!(error.to_string().contains("Missing Novita AI API Key"));
     let selected = deployment(
         "",
-        &[("NOVITA_API_KEY", "environment-key")],
-        r#"{"model":"novita-model"}"#,
+        &[],
+        r#"{"model":"novita-model","api_key":"environment-key"}"#,
     );
     let prepared = chat(
         "novita",
@@ -491,8 +488,8 @@ fn zai_keeps_cache_control() {
 fn sambanova_flattens_message_content_lists() {
     let selected = deployment(
         "",
-        &[("SAMBANOVA_API_KEY", "samba-key")],
-        r#"{"model":"llama","api_base":"https://samba.test/v1"}"#,
+        &[],
+        r#"{"model":"llama","api_base":"https://samba.test/v1","api_key":"samba-key"}"#,
     );
     let prepared = chat(
         "sambanova",
@@ -886,8 +883,8 @@ fn an_explicit_content_type_is_not_replaced() {
 fn embedding_hosts_resolve_chat_and_embedding_identity_separately() {
     let chat_deployment = deployment(
         "litellm_settings:\n  api_base: https://global.test/v1\n",
-        &[("SAMBANOVA_API_BASE", "https://env.test/v1")],
-        r#"{"model":"llama"}"#,
+        &[],
+        r#"{"model":"llama","api_base":"https://env.test/v1"}"#,
     );
     let prepared = chat(
         "sambanova",
@@ -993,7 +990,9 @@ mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;
+mod live_audio;
 mod live_credentials;
+mod no_environment;
 mod parameters;
 mod request_headers;
 mod runtime;

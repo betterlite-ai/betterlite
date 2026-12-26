@@ -56,7 +56,7 @@ pub(crate) fn entry(
     entry
 }
 
-fn chat(model: &str) -> OperationRequest {
+pub(crate) fn chat(model: &str) -> OperationRequest {
     OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from(model),
         request: serde_json::from_str(
@@ -75,7 +75,7 @@ pub(crate) fn embedding(model: &str) -> OperationRequest {
     }))
 }
 
-fn url_and_authorization(prepared: &PreparedRequest) -> (String, String) {
+pub(super) fn url_and_authorization(prepared: &PreparedRequest) -> (String, String) {
     let PreparedRequest::Compatible(binding) = prepared else {
         panic!("a compatible request");
     };
