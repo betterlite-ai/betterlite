@@ -1,22 +1,45 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::registry::phases::CallbackPhase;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::MinuteCounter;
+use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_server_management::python_hooks::PythonHooks;
 use chrono::{Local, Timelike as _};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use serde_json::Number;
 use tokio::time::{sleep, timeout};
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use crate::app::callbacks::hooks::rate_limit::v3::CLASS_NAME;
+use crate::app::inference::evals::tests::capture;
 use crate::app::inference::tests::booted_proxy::{
-    ANSWER, CONFIG, HELLO, POLL, Proxy, Stored, answering, boot, chat, count, hashed, header_text,
-    key, provider_calls, settles_to, stop,
+    ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, Stored, answering, boot, chat, count, hashed,
+    header_text, key, provider_calls, read, settles_to, stop,
 };
+use crate::app::start;
+use crate::proxy_logging::startup::startup_event;
 use crate::proxy_logging::state::callbacks::callbacks;
+use crate::proxy_logging::v3_limiter::tests::support::redis_cache;
+use crate::server::application;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
+use crate::state::{ServerState, logging_wiring};
 
 // hooks/__init__.py compares the lowercased value with "true"
 const LEGACY: &[(&str, &str)] = &[(LEGACY_RATE_LIMITING_VARIABLE, "TrUe")];
@@ -90,11 +113,8 @@ async fn legacy_completion_releases() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn zero_tokens_before_requests() {
-    let config = CONFIG.replace(
-        "router_settings:",
-        "      tpm: 0\n      rpm: 0\nlitellm_settings:\n  callbacks: [dynamic_rate_limiter]\nrouter_settings:",
-    );
-    let proxy = Box::pin(boot(&config, &[], key("{}"), answering(ANSWER))).await;
+    let config = include_str!("fixtures/zero.yaml");
+    let proxy = Box::pin(boot(config, &[], key("{}"), answering(ANSWER))).await;
     let refused = chat(&proxy, HELLO).await;
     assert_eq!(
         refused.status,
@@ -112,8 +132,8 @@ async fn zero_tokens_before_requests() {
     stop(&proxy).await;
 }
 
-async fn assert_single_handler(proxy: &Proxy) {
-    let shared = &proxy.state.shared;
+async fn assert_single_handler(state: &ServerState) {
+    let shared = &state.shared;
     let hooks = callbacks(&shared.proxy_logging).await;
     let mut dynamic = hooks.iter().filter(|hook| hook.class_name() == CLASS_NAME);
     let installed = dynamic.next().unwrap();
@@ -131,9 +151,9 @@ async fn assert_single_handler(proxy: &Proxy) {
     assert!(addr_eq(Arc::as_ptr(installed), Arc::as_ptr(logger)));
 }
 
-async fn wait_for_dynamic_success(proxy: &Proxy) {
+async fn wait_for_dynamic_success(state: &ServerState) {
     // The tracker also owns shutdown waiters. The stash closes after both the hook and logger finish.
-    let stashes = &proxy.state.shared.proxy_logging.dynamic_stashes;
+    let stashes = &state.shared.proxy_logging.dynamic_stashes;
     timeout(Duration::from_secs(10), async {
         while !stashes.is_empty() {
             sleep(POLL).await;
@@ -143,28 +163,68 @@ async fn wait_for_dynamic_success(proxy: &Proxy) {
     .unwrap();
 }
 
+async fn redis_application(
+    provider: &Serving,
+    redis: &Arc<RedisCache>,
+) -> (Router, Arc<ServerState>) {
+    let source = include_str!("fixtures/output.yaml")
+        .replace("{{upstream}}", &format!("http://{}/v1", provider.address));
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(&source).unwrap();
+    let executor = chat_executor(&config, &loader.lookup, StdRng::seed_from_u64(9)).unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    // The dynamic callback binds the Redis scripts when application builds its logger registry.
+    startup_event(
+        &shared.proxy_logging,
+        Some(Arc::clone(&shared.router_views)),
+        Some(Arc::clone(redis)),
+    )
+    .unwrap();
+    let tasks = TaskTracker::new();
+    let (router, state) = application(&config, executor, shared, &tasks)
+        .await
+        .unwrap();
+    start(&state).await.unwrap();
+    (router, state)
+}
+
+async fn post_chat(router: Router) -> Answer {
+    let request = Request::post(CHAT)
+        .header(header::AUTHORIZATION, "Bearer sk-priority-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(HELLO))
+        .unwrap();
+    read(router.oneshot(request).await.unwrap()).await
+}
+
+async fn assert_one_charge(redis: &RedisCache) {
+    let model = redis.async_get_cache(MODEL_TOKENS).await.unwrap();
+    let pool = redis.async_get_cache(DEFAULT_TOKENS).await.unwrap();
+    assert_eq!(model, Some(CachedValue::Number(Number::from(4_i64))));
+    assert_eq!(pool, model);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_callback_shares_state() {
-    let config = CONFIG
-        .replace("model_list:", "  token_rate_limit_type: output\nmodel_list:")
-        .replace("router_settings:", "      tpm: 3\nlitellm_settings:\n  callbacks: [dynamic_rate_limiter_v3]\nrouter_settings:");
-    let proxy = Box::pin(boot(&config, &[], key("{}"), answering(ANSWER))).await;
-    assert_single_handler(&proxy).await;
-    let first = chat(&proxy, HELLO).await;
+    let fixture = RedisFixture::start().await.unwrap();
+    let redis = redis_cache(&fixture).await;
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let provider = serve(response, Duration::ZERO).unwrap();
+    let (router, state) = Box::pin(redis_application(&provider, &redis)).await;
+    assert_single_handler(&state).await;
+    let first = post_chat(router.clone()).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
     assert_eq!(header_text(&first, PRIORITY), Some("default"));
     assert_eq!(header_text(&first, VERSION), Some("v3"));
-    assert_eq!(
-        header_text(
-            &first,
-            "x-ratelimit-model_saturation_check-remaining-tokens"
-        ),
-        Some("3")
-    );
-    wait_for_dynamic_success(&proxy).await;
-    assert_eq!(count(&proxy, MODEL_TOKENS).await, Some(4_i64));
-    assert_eq!(count(&proxy, DEFAULT_TOKENS).await, Some(4_i64));
-    let refused = chat(&proxy, HELLO).await;
+    let remaining = "x-ratelimit-model_saturation_check-remaining-tokens";
+    assert_eq!(header_text(&first, remaining), Some("3"));
+    let sent = capture(provider).await.unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    wait_for_dynamic_success(&state).await;
+    assert_one_charge(&redis).await;
+    let refused = post_chat(router).await;
     assert_eq!(
         refused.status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -175,27 +235,21 @@ async fn dynamic_callback_shares_state() {
     assert_eq!(header_text(&refused, "retry-after"), Some("60"));
     assert_eq!(header_text(&refused, PRIORITY), Some("default"));
     assert_eq!(header_text(&refused, "x-litellm-saturation"), None);
-    assert_eq!(provider_calls(&proxy), 1);
-    assert_eq!(count(&proxy, MODEL_TOKENS).await, Some(4_i64));
-    stop(&proxy).await;
+    assert_one_charge(&redis).await;
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn team_priority_and_key_charge() {
-    let config = CONFIG.replace(
-        "router_settings:",
-        "      rpm: 4
-      tpm: 100
-litellm_settings:
-  callbacks: [dynamic_rate_limiter_v3]
-  priority_reservation: {low: 0.25, high: 0.75}
-  priority_reservation_settings: {saturation_threshold: 0.0}
-router_settings:",
-    );
+    let config = include_str!("fixtures/team.yaml");
     let auth = key(
         r#"{"team_id":"priority-team","team_metadata":{"priority":"high"},"metadata":{"priority":"low"}}"#,
     );
-    let proxy = Box::pin(boot(&config, &[], auth, answering(ANSWER))).await;
+    let proxy = Box::pin(boot(config, &[], auth, answering(ANSWER))).await;
     let first = chat(&proxy, HELLO).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
     assert_eq!(header_text(&first, PRIORITY), Some("high"));
@@ -204,7 +258,7 @@ router_settings:",
         header_text(&first, "x-ratelimit-priority_model-limit-requests"),
         Some("3")
     );
-    wait_for_dynamic_success(&proxy).await;
+    wait_for_dynamic_success(&proxy.state).await;
     let high_requests = count(&proxy, "{priority_model:limited-chat:high}:requests").await;
     let low_requests = count(&proxy, "{priority_model:limited-chat:low}:requests").await;
     assert_eq!(high_requests, Some(1_i64));

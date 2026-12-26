@@ -1,0 +1,15 @@
+general_settings:
+  master_key: sk-priority-master
+litellm_settings:
+  callbacks: [dynamic_rate_limiter_v3]
+  priority_reservation: {low: 0.25, high: 0.75}
+  priority_reservation_settings: {saturation_threshold: 0.0}
+model_list:
+  - model_name: limited-chat
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      rpm: 4
+      tpm: 100
+router_settings: {num_retries: 0}
