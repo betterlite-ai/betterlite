@@ -9,6 +9,11 @@ config: |
         model: fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct
         api_key: oracle-fireworks-key
         api_base: "{{upstream}}/inference/v1"
+    - model_name: pplx-fast-search
+      litellm_params:
+        model: perplexity/preset/fast-search
+        api_base: "{{upstream}}"
+        api_key: oracle-perplexity-key
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -16,7 +21,7 @@ steps:
     request:
       method: POST
       path: /v1/responses
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      headers: &client {authorization: Bearer oracle-master, content-type: application/json}
       body:
         model: fw-responses
         instructions: Answer in one line.
@@ -43,18 +48,107 @@ steps:
           tools: []
           tool_choice: auto
           usage: {input_tokens: 31, output_tokens: 5, total_tokens: 36}
-    compare:
+    capture:
+      - {name: answer, pointer: /body/output/0/content/0/text}
+    compare: &completed
       body: whole
       headers: [content-type]
-      headers_present: []
+      headers_present: [content-type]
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  # Only the deployment changes, so the two upstream transcripts distinguish folding from message typing.
+  - name: fireworks-folds-the-developer-message
+    request:
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body:
+        model: fw-responses
+        instructions: Answer briefly.
+        input: &prompt
+          - role: developer
+            content:
+              - {type: input_text, text: Use the common name.}
+              - {type: input_text, text: Omit citations.}
+          - {role: user, content: "Which planet has the shortest year?"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_local_planet
+          object: response
+          created_at: 1741476800
+          status: completed
+          model: accounts/fireworks/models/llama-v3p1-8b-instruct
+          output:
+            - id: msg_local_planet
+              type: message
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Mercury., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 26, output_tokens: 2, total_tokens: 28}
+    capture:
+      - {name: local_text, pointer: /body/output/0/content/0/text}
+    compare: *completed
+  - name: perplexity-keeps-both-messages-with-the-preset
+    request:
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body:
+        model: pplx-fast-search
+        instructions: Answer briefly.
+        input: *prompt
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_web_planet
+          object: response
+          created_at: 1741476801
+          status: completed
+          model: sonar
+          output:
+            - id: msg_web_planet
+              type: message
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Mercury takes 88 Earth days., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 32, output_tokens: 7, total_tokens: 39}
+    capture:
+      - {name: web_text, pointer: /body/output/0/content/0/text}
+    compare: *completed
+  - name: fireworks-handles-the-next-provider-error
+    request:
+      method: POST
+      path: /v1/responses
+      headers: *client
+      body:
+        model: fw-responses
+        input: *prompt
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body:
+          error: {message: The deployment is unavailable., type: invalid_request_error, param: model, code: model_not_found}
+    compare: &provider_error
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
   - name: provider-error
     request:
       method: POST
       path: /v1/responses
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      headers: *client
       body:
         model: fw-responses
         input: Name one even prime number.
@@ -62,9 +156,4 @@ steps:
       - status: 400
         headers: {content-type: application/json}
         body: {error: {message: The model is not deployed on this account., type: invalid_request_error, param: model, code: model_not_found}}
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /error/message, why: betterlite writes its own error message}
+    compare: *provider_error

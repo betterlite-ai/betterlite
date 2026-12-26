@@ -40,6 +40,8 @@ steps:
           tools: []
           tool_choice: auto
           usage: {input_tokens: 12, output_tokens: 11, total_tokens: 23}
+    capture:
+      - {name: answer, pointer: /body/output/0/content/0/text}
     compare:
       body: whole
       headers: [content-type]

@@ -34,6 +34,8 @@ steps:
             sentiment: {type: choice, choice: mixed, confidence: 0.71, probabilities: {negative: 0.21, mixed: 0.71, positive: 0.08}}
             rating: {type: score, score: 1.25, confidence: 0.62, legend: {"0": one, "1": two, "2": three}, probabilities: {"0": 0.14, "1": 0.62, "2": 0.24}}
           usage: {input_tokens: 214, output_tokens: 41}
+    capture:
+      - {name: sentiment, pointer: /body/answers/sentiment/choice}
     compare:
       body: whole
       headers: [content-type]
@@ -68,6 +70,9 @@ steps:
             topic: {type: choice, choice: battery, confidence: 0.95, probabilities: {battery: 0.95, screen: 0.05}}
             anger: {type: score, score: 0.9, confidence: 0.55, legend: {"0": calm, "1": "annoyed: mild", "2": furious}, probabilities: {"0": 0.3, "1": 0.55, "2": 0.15}}
           usage: {input_tokens: 166, output_tokens: 37}
+    capture:
+      - {name: anger, pointer: /body/answers/2/score}
+      - {name: total_tokens, pointer: /body/usage/total_tokens}
     compare:
       body: whole
       headers: [content-type]

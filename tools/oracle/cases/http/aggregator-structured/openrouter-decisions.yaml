@@ -42,6 +42,9 @@ steps:
           usage: {input_tokens: 377, output_tokens: 62, cost: 0.00042}
           id: gen-dec-1791323839-GA15kY0nt34oiJ7srfki
           provider: TypeSafe
+    capture:
+      - {name: severity, pointer: /body/answers/1/choice}
+      - {name: total_tokens, pointer: /body/usage/total_tokens}
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
@@ -72,6 +75,9 @@ steps:
           usage: {input_tokens: 352, output_tokens: 58, cost: 0.00039}
           id: gen-dec-1791323901-Qh7Lm2sVb9RtXc4KpaNe
           provider: TypeSafe
+    capture:
+      - {name: defect, pointer: /body/answers/defect/noul}
+      - {name: reported_cost, pointer: /body/usage/cost}
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
