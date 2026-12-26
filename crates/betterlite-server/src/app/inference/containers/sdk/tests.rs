@@ -1,15 +1,18 @@
 #![cfg(test)]
 
-use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
-use betterlite_core::api::container_router_calls::types::{ContainerRouteType, ContainerSdkError};
-use betterlite_models::decisions::Json;
-use betterlite_sdk::router_container::sdk::ContainerSdk as _;
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use betterlite_core::api::container_file_endpoints::call::{
+    ContainerFileCall, DEFAULT_PROVIDER, DEFAULT_TIMEOUT_SECONDS,
+};
+use betterlite_core::api::container_router_calls::types::{ContainerRouteType, ContainerSdkError};
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_models::decisions::Json;
 use betterlite_openai::containers::container_file_http::transport::ClientSource as _;
 use betterlite_openai::containers::costs::ContainerCosts as _;
+use betterlite_sdk::router_container::sdk::ContainerSdk as _;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use super::{SessionPrice, Upstream};
@@ -45,10 +48,24 @@ async fn file_sdk_preserves_json() {
     let upstream = Upstream::new(&state);
     let mut call = ContainerFileCall {
         container_id: Some("cntr_1".to_owned()),
+        file_id: None,
+        after: None,
+        limit: None,
+        order: None,
+        file: None,
+        timeout: Some(Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)),
+        api_key: None,
+        api_base: None,
+        api_version: None,
+        custom_llm_provider: DEFAULT_PROVIDER.to_owned(),
+        extra_headers: None,
+        extra_query: None,
+        extra_body: None,
         mock_response: Some(Json::Text(
             r#"{"object":"list","data":[],"has_more":false}"#.to_owned(),
         )),
-        ..ContainerFileCall::default()
+        litellm_call_id: None,
+        extra: IndexMap::new(),
     };
     let list = upstream.list_files(call.clone()).await.unwrap();
     assert_eq!(list["object"], "list");
