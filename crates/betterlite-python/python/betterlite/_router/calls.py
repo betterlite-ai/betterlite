@@ -161,7 +161,8 @@ def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterS
 
 
 class RouterCalls:
-    _native_router: NativeRouter
+    def __init__(self, native_router: NativeRouter) -> None:
+        self._native_router = native_router
 
     def completion(
         self, model: str, messages: Messages, **kwargs: CallValue

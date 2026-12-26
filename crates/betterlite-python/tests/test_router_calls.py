@@ -8,14 +8,14 @@ from typing import Final, NamedTuple
 import httpx
 import pytest
 from completion_server import STREAM_PARTS, stream_payload
-from messages_server import METADATA, RESPONSE, STREAM_BYTES, MessagesServer
+from messages_server import BAD_KEY, METADATA, RESPONSE, STREAM_BYTES, MessagesServer
 from pydantic import BaseModel, JsonValue, ValidationError
 from test_native_router_call import RouterServer, prepare_env, router_for
 from typing_extensions import override
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.errors import UnsupportedCallArgument
-from betterlite._native import NativeError, NativeRouter
+from betterlite._native import NativeError
 from betterlite._router.calls import (
     ChatSource,
     MessagesStream,
@@ -23,7 +23,12 @@ from betterlite._router.calls import (
     RouterStream,
     request_text,
 )
-from betterlite.exceptions import BadRequestError, InternalServerError, RateLimitError
+from betterlite.exceptions import (
+    AuthenticationError,
+    BadRequestError,
+    InternalServerError,
+    RateLimitError,
+)
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 
 CHAT: Final = "backup-group"
@@ -35,13 +40,8 @@ RETRIES: Final = 2
 LIMIT: Final = 5
 
 
-class Calls(RouterCalls):
-    def __init__(self, native: NativeRouter) -> None:
-        self._native_router = native
-
-
 class Live(NamedTuple):
-    router: Calls
+    router: RouterCalls
     chat_url: str
     messages: MessagesServer
 
@@ -50,7 +50,7 @@ class Live(NamedTuple):
 def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
-        yield Live(Calls(router_for(chat, messages)), chat.url, messages)
+        yield Live(RouterCalls(router_for(chat, messages)), chat.url, messages)
 
 
 def hidden(response: ModelResponse | RouterStream | MessagesStream, field: str) -> JsonValue:
@@ -75,7 +75,7 @@ def stream_of(answer: ModelResponse | RouterStream) -> RouterStream:
             raise AssertionError("expected streaming chat")
 
 
-async def call_both(router: Calls) -> tuple[ModelResponse, ModelResponse]:
+async def call_both(router: RouterCalls) -> tuple[ModelResponse, ModelResponse]:
     sync = router.completion(CHAT, [Message(role="user", content="sync")])
     asynchronous = await router.acompletion(CHAT, PROMPT, priority=0)
     return reply(sync), reply(asynchronous)
@@ -152,7 +152,7 @@ def test_streams_blocking(live: Live) -> None:
     stream.close()
 
 
-async def collect_chat(router: Calls) -> list[ModelResponseStream]:
+async def collect_chat(router: RouterCalls) -> list[ModelResponseStream]:
     stream = stream_of(await router.acompletion(CHAT, PROMPT, stream=True))
     chunks = [chunk async for chunk in stream]
     assert hidden(stream, "model_id") == "east"
@@ -256,6 +256,15 @@ def test_messages_streams(live: Live) -> None:
     assert asyncio.run(read_messages(live)) == STREAM_BYTES
 
 
+def test_messages_errors(live: Live) -> None:
+    with pytest.raises(AuthenticationError) as failure:
+        asyncio.run(
+            live.router.anthropic_messages(CLAUDE, PROMPT, max_tokens=32, api_key=BAD_KEY)
+        )
+    assert failure.value.status_code == HTTPStatus.UNAUTHORIZED
+    assert type(failure.value.__cause__).__name__ == "NativeError"
+
+
 def test_errors_provider(live: Live) -> None:
     with pytest.raises(BadRequestError) as sync:
         live.router.completion(CHAT, FAIL)
@@ -308,7 +317,7 @@ def test_calls_fastest(live: Live) -> None:
     assert hidden(winner, FASTEST) is True
 
 
-async def fastest_stream(router: Calls) -> list[ModelResponseStream]:
+async def fastest_stream(router: RouterCalls) -> list[ModelResponseStream]:
     stream = await router.abatch_completion_fastest_response(
         [CHAT, "gpt-group"], PROMPT, stream=True
     )
