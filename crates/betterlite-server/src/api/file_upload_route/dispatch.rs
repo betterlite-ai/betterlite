@@ -2,7 +2,7 @@ use super::provider::Providers;
 use super::{AzureSettings, Call, Failure, internal};
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
-use crate::api::file_content_route::catalog::ConfigCatalog;
+use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::state::shared::Shared;
@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_core::api::executed_batch_input::provider::HttpFilesApiProbe;
 use betterlite_core::api::file_azure_storage::AzureFileStorageDeps;
-use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{FileWriteError, UploadInput, WriteParams};
@@ -49,14 +49,15 @@ impl DeploymentModels for ConfigCatalog {
     fn model_list(
         &self,
         model_name: &str,
-        _team_id: Option<&str>,
+        team_id: Option<&str>,
     ) -> Result<Vec<JsonObject>, ProxyException> {
-        Ok(self
-            .deployments()?
-            .into_iter()
-            .filter(|row| row.model_name == model_name)
-            .map(|row| row.model_info)
-            .collect())
+        let snapshot = self.router.catalog_snapshot();
+        let queries = self.router.catalog_queries(&snapshot);
+        let rows = queries
+            .lookup
+            .get_model_list(Some(model_name), team_id)
+            .map_err(|error| failed(&error))?;
+        Ok(rows.into_iter().map(|row| row.model_info).collect())
     }
 }
 
@@ -110,14 +111,15 @@ impl Call<'_> {
         };
         let access = ModelAccess::new(self.server);
         let catalog = access.catalog.current();
-
         let balancer = Balance(self, &write);
         let deps = RouteDeps {
             router: catalog.as_deref(),
             balancer: Some(&balancer),
             grants: &access.grants,
             probe: ExecutedProbe {
-                probe: &write.providers,
+                probe: &HttpFilesApiProbe {
+                    getter: &write.providers,
+                },
                 context: &context,
             },
             expansion: &ExpansionContext {
@@ -163,10 +165,7 @@ impl Call<'_> {
         expires_after: Option<ExpiresAfter>,
     ) -> UploadInput<(), ()> {
         let (purpose, extra_body) = checked.sdk_fields();
-        let passthrough = self
-            .data
-            .get("passthrough")
-            .and_then(|value| value.as_bool());
+        let passthrough = self.data.get("passthrough").and_then(|flag| flag.as_bool());
         let params = WriteParams {
             api_key: None,
             api_base: None,

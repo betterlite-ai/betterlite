@@ -4,7 +4,7 @@ use betterlite_azure::azure_files::client::auth::FileAuth;
 use betterlite_azure::azure_files::client::{Opened, SelectedClient};
 use betterlite_azure::azure_files::{self, Operation, Reply};
 use betterlite_azure::endpoints::projection::ClientKind;
-use betterlite_core::api::executed_batch_input::provider::FilesApiProbe;
+use betterlite_core::api::executed_batch_input::provider::HttpGetter;
 use betterlite_core::api::file_provider_write::{DeleteTarget, FileWriteProviders, UploadTarget};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -14,37 +14,40 @@ use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
 use betterlite_openai::files::{
     ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
 };
-use http::header::{AUTHORIZATION, HeaderValue};
-use http::{HeaderMap, Method};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
 
 pub(super) struct Providers(pub ProxiedClient);
 
 #[async_trait]
-impl FilesApiProbe for Providers {
-    async fn lacks_files_api(&self, api_base: &str, api_key: Option<&str>) -> bool {
-        let Ok(url) = format!("{}/files", api_base.trim_end_matches('/')).parse() else {
-            return false;
-        };
-        let mut headers = HeaderMap::new();
-        if let Some(key) = api_key.filter(|text| !text.is_empty())
-            && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {key}"))
-        {
-            value.set_sensitive(true);
-            headers.insert(AUTHORIZATION, value);
+impl HttpGetter for &Providers {
+    type Error = Failure;
+
+    async fn get(
+        &self,
+        url: &str,
+        headers: Option<&BTreeMap<String, String>>,
+        timeout_seconds: f64,
+    ) -> Result<u16, Failure> {
+        let mut wire = HeaderMap::new();
+        for (name, value) in headers.into_iter().flatten() {
+            let key = HeaderName::from_bytes(name.as_bytes()).map_err(internal)?;
+            let mut field = HeaderValue::from_str(value).map_err(internal)?;
+            field.set_sensitive(true);
+            wire.insert(key, field);
         }
-        self.0
-            .send(OutboundRequest {
-                method: Method::GET,
-                url,
-                headers,
-                body: RequestBody::Empty,
-                query: Vec::new(),
-                deadline: Duration::from_secs(5),
-            })
-            .await
-            .is_ok_and(|response| response.response.status().as_u16() == 404)
+        let request = OutboundRequest {
+            method: Method::GET,
+            url: url.parse().map_err(internal)?,
+            headers: wire,
+            body: RequestBody::Empty,
+            query: Vec::new(),
+            deadline: Duration::try_from_secs_f64(timeout_seconds).map_err(internal)?,
+        };
+        let answer = self.0.send(request).await.map_err(internal)?;
+        Ok(answer.response.status().as_u16())
     }
 }
 

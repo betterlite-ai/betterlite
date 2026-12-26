@@ -3,8 +3,10 @@ use axum::extract::FromRequestParts as _;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::executed_batch_input::provider::FilesApiProbe as _;
-use betterlite_core::api::file_upload_routing::passthrough::DeploymentModels as _;
+use betterlite_core::api::executed_batch_input::provider::{FilesApiProbe as _, HttpFilesApiProbe};
+use betterlite_core::api::file_upload_routing::passthrough::{
+    DeploymentModels as _, PassthroughUpload, validate_passthrough_upload,
+};
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_http_fixture::reply::reply;
@@ -236,22 +238,61 @@ async fn metadata_priority() {
     }
 }
 
+const DEPLOYMENTS: &str = "general_settings: {master_key: sk-test}
+model_list:
+  - model_name: vertex
+    litellm_params: {model: vertex_ai/gemini-1.5-pro}
+    model_info: {id: vertex_a}
+  - model_name: vertex
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {id: private, team_id: red, team_public_model_name: personal}
+  - model_name: 'wild-*'
+    litellm_params: {model: 'openai/*'}
+    model_info: {id: wildcard}
+router_settings:
+  routing_groups:
+    - {group_name: group, models: [vertex], routing_strategy: simple-shuffle}";
+
 #[tokio::test]
 async fn deployment_selection() {
-    let source = "general_settings: {master_key: sk-test}\nmodel_list:\n  - model_name: vertex\n    litellm_params: {model: vertex_ai/gemini-1.5-pro}\n    model_info: {id: vertex_a}";
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(source)
+    .load(DEPLOYMENTS)
     .unwrap();
     let state = routed_state(&config);
     let catalog = ConfigCatalog {
         router: state.shared.router.get().unwrap(),
     };
-    let selected = catalog.model_list("vertex", None).unwrap();
+    let check = PassthroughUpload {
+        purpose: "batch",
+        target_model_names: &[],
+        model: Some("vertex"),
+        target_storage: None,
+        team_id: Some("blue"),
+    };
+    validate_passthrough_upload(&check, Some(&catalog)).unwrap();
+    let selected = catalog.model_list("vertex", Some("blue")).unwrap();
     assert_eq!(selected.len(), 1);
     let id = selected.first().unwrap().get("id").unwrap();
     assert_eq!(id, &Json::Text("vertex_a".to_owned()));
+    let personal = catalog.model_list("personal", Some("red")).unwrap();
+    assert_eq!(
+        personal.first().unwrap().get("id").unwrap(),
+        &Json::Text("private".to_owned())
+    );
+    assert!(
+        catalog
+            .model_list("personal", Some("blue"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(catalog.model_list("group", None).unwrap().len(), 2);
+    let matched = catalog.model_list("wild-test", None).unwrap();
+    assert_eq!(
+        matched.first().unwrap().get("id").unwrap(),
+        &Json::Text("wildcard".to_owned())
+    );
     assert!(catalog.model_list("absent", None).unwrap().is_empty());
 }
 
@@ -267,10 +308,11 @@ async fn files_probe(#[case] status: &str, #[case] missing: bool) {
     .unwrap();
     let state = state_for(&config);
     let providers = Providers(state.shared.client.clone());
+    let probe = HttpFilesApiProbe { getter: &providers };
     let remote = serve(reply(status, &[], ""), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1/", remote.address);
     assert_eq!(
-        providers.lacks_files_api(&base, Some("sk-probe")).await,
+        probe.lacks_files_api(&base, Some("sk-probe")).await,
         missing
     );
     let mut tasks = JoinSet::new();
