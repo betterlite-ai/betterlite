@@ -326,9 +326,22 @@ fn the_default_calculator_refuses_a_route_that_is_not_the_default_one() {
 }
 
 #[rstest]
-#[case::pixel("fal-ai/flux/dev", r#"{"width":1920,"height":1080}"#, "0.05")]
-#[case::keyed("openai/gpt-image-2", r#"{"width":1024,"height":1024}"#, "0.211")]
-fn fal_returned_dimensions(#[case] model: &str, #[case] dimensions: &str, #[case] expected: &str) {
+#[case::pixel(
+    "fal-ai/flux/dev",
+    r#"[{"url":"image","provider_specific_fields":{"width":1920,"height":1080}}]"#,
+    "0.05"
+)]
+#[case::keyed(
+    "openai/gpt-image-2",
+    r#"[{"url":"image","provider_specific_fields":{"width":1024,"height":1024}}]"#,
+    "0.211"
+)]
+#[case::mixed(
+    "openai/gpt-image-2",
+    r#"[{"url":"default"},{"url":"image","provider_specific_fields":{"width":1024,"height":1024}}]"#,
+    "0.356"
+)]
+fn fal_returned_dimensions(#[case] model: &str, #[case] data: &str, #[case] expected: &str) {
     let catalog = Catalog(BTreeMap::from([
         (
             "fal-ai/flux/dev".to_owned(),
@@ -345,10 +358,7 @@ fn fal_returned_dimensions(#[case] model: &str, #[case] dimensions: &str, #[case
             record(r#"{"output_cost_per_image":0.211}"#),
         ),
     ]));
-    let body: Json = serde_json::from_str(&format!(
-        r#"{{"data":[{{"url":"image","provider_specific_fields":{dimensions}}}]}}"#
-    ))
-    .unwrap();
+    let body: Json = serde_json::from_str(&format!(r#"{{"data":{data}}}"#)).unwrap();
     let options = OptionalParams::from([("quality".to_owned(), Json::Text("high".to_owned()))]);
     let view = answer_view(ResponseKind::Image, &body).unwrap();
     let request = CostRequest {
