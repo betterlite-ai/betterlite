@@ -1,16 +1,22 @@
+pub(super) mod provider;
 mod request;
 mod tests;
+mod wiring;
 
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
+use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
+use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
+use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
@@ -23,7 +29,7 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
-use super::native::{async_answer, generic_answer, sync_answer};
+use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -59,7 +65,14 @@ impl From<Error> for PyErr {
     }
 }
 
-#[pyclass(module = "betterlite._native")]
+pub(super) struct Services {
+    pub(super) parts: RouterGenericParts,
+    pub(super) source: Arc<dyn RouterSource>,
+    pub(super) fallbacks: Arc<FallbacksConfig>,
+    pub(super) entries: Vec<(String, Executor)>,
+}
+
+#[pyclass(frozen, module = "betterlite._native")]
 struct NativeRouterEndpoints {
     single: Arc<RouterSingleCalls>,
     batch: Arc<RouterBatchCalls>,
@@ -68,30 +81,44 @@ struct NativeRouterEndpoints {
 
 #[pymethods]
 impl NativeRouterEndpoints {
+    #[new]
+    #[cfg_attr(test, mutants::skip)]
+    fn new(router: &NativeRouter) -> PyResult<Self> {
+        router
+            .endpoints
+            .build(router)
+            .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))
+    }
+
     #[cfg_attr(test, mutants::skip)]
     fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
-        let parsed = Request::parse(call_type, request)?;
+        let parsed = self.parse(call_type, request)?;
         py.detach(|| get_runtime().block_on(self.run(parsed)))
     }
 
     #[cfg_attr(test, mutants::skip)]
     fn acall<'py>(
-        &self,
+        slf: Py<Self>,
         py: Python<'py>,
         call_type: &str,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let parsed = Request::parse(call_type, request)?;
-        let calls = Self {
-            single: Arc::clone(&self.single),
-            batch: Arc::clone(&self.batch),
-            factory: Arc::clone(&self.factory),
-        };
-        future_into_py(py, async move { calls.run(parsed).await })
+        let parsed = slf.get().parse(call_type, request)?;
+        future_into_py(py, async move { slf.get().run(parsed).await })
     }
 }
 
 impl NativeRouterEndpoints {
+    #[cfg_attr(test, mutants::skip)]
+    fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
+        let parsed = Request::parse(name, text)?;
+        // Before retries can turn a missing executor into a generic provider error.
+        if name != "abatch_completion" {
+            self.factory.executors.executor(name)?;
+        }
+        Ok(parsed)
+    }
+
     #[cfg_attr(test, mutants::skip)]
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;

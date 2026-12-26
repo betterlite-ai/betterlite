@@ -4,7 +4,7 @@ use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_types::RouterCallType;
 
 use super::Error;
-use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, object_text};
+use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Call {
@@ -88,17 +88,10 @@ impl Routed {
     }
 }
 
-fn optional(args: &mut RequestMap, field: &'static str) -> Result<Option<String>, ConvertError> {
-    match args.shift_remove(field) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(value)) => Ok(Some(value)),
-        Some(Json::List(_) | Json::Object(_) | Json::Bool(_) | Json::Number(_)) => {
-            Err(ConvertError::Field {
-                field,
-                expected: "a string",
-            })
-        }
-    }
+fn optional(args: &mut RequestMap, key: &'static str) -> Result<Option<String>, ConvertError> {
+    let value = field::<TextValue>(args, key)?;
+    args.shift_remove(key);
+    Ok(value)
 }
 
 fn text(args: &mut RequestMap, field: &'static str) -> Result<String, ConvertError> {

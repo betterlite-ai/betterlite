@@ -19,6 +19,7 @@ use betterlite_tokenizer::count::error::CountError;
 use tokio::runtime::Handle;
 
 use self::ports::Wiring;
+use super::endpoints::Services;
 use super::settings::RouterConfig;
 use crate::completion::RagCompletion;
 use crate::completion::error::SessionError;
@@ -57,6 +58,7 @@ pub(super) struct AssemblyInput {
 pub(super) struct Assembled {
     pub(super) router: Arc<ProxyRouter>,
     pub(super) completion: Arc<RouterCompletion>,
+    pub(super) endpoints: Services,
     pub(super) generic: Arc<RouterGeneric>,
 }
 
@@ -66,12 +68,13 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
     let target = target()?;
     let completion = ports::completion::build(&wiring, target);
     wiring.state.summary.bind(&completion);
-    let generic = ports::generic::build(&wiring, &completion)?;
+    let (generic, endpoints) = ports::generic::build(&wiring, &completion)?;
     wiring.state.summary.bind_generic(&generic);
     Ok(Assembled {
         router: Arc::clone(&wiring.router),
         completion,
         generic,
+        endpoints,
     })
 }
 

@@ -1,0 +1,9 @@
+task: B8355
+deviations:
+  - what: File arguments are read in full and passed to Rust as base64.
+    why: The native JSON request cannot carry an open Python file handle.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4736
+  - what: An unregistered call type raises ValueError naming the call type.
+    why: The native router can only invoke operations with a provider executor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6723
+kept_bugs: []

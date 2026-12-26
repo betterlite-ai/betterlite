@@ -91,7 +91,7 @@ def test_names_arguments() -> None:
 
 def test_calls_embedding() -> None:
     with closing(EndpointServer()) as server:
-        router = router_for(server.url, "text-embedding-3-small")
+        router = router_for(f"{server.url}/v1", "text-embedding-3-small")
         result = asyncio.run(router.aembedding("public", ["hello"]))
         assert type(result) is EmbeddingResponse
         assert result.model == "text-embedding-3-small"
@@ -102,7 +102,7 @@ def test_calls_embedding() -> None:
 
 def test_calls_image() -> None:
     with closing(EndpointServer()) as server:
-        result = router_for(server.url, "dall-e-3").image_generation("a cat", "public")
+        result = router_for(f"{server.url}/v1", "dall-e-3").image_generation("a cat", "public")
         assert type(result) is ImageResponse
         assert result.data[0].url == "https://example.test/generated.png"
         (call,) = server.calls
@@ -112,7 +112,7 @@ def test_calls_image() -> None:
 
 def test_calls_moderation() -> None:
     with closing(EndpointServer()) as server:
-        router = router_for(server.url, "omni-moderation-latest")
+        router = router_for(f"{server.url}/v1", "omni-moderation-latest")
         result = asyncio.run(router.amoderation(model="public", input="hello"))
         assert type(result) is OpenAIModerationResponse
         assert result.results[0].flagged is False
@@ -144,7 +144,8 @@ def test_calls_vector_search() -> None:
         assert call["body"]["query"] == SEARCH_QUERY
 
 
-def test_calls_unknown() -> None:
+@pytest.mark.parametrize("kind", ["unknown_endpoint", "aocr", "aspeech", "get_interaction"])
+def test_calls_unknown(kind: str) -> None:
     native = NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS))
-    with pytest.raises(ValueError, match="unknown_endpoint"), native_errors():
-        native.call("unknown_endpoint", "{}")
+    with pytest.raises(ValueError, match=kind), native_errors():
+        native.call(kind, '{"model":"m","input":"hi"}')

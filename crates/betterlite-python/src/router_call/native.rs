@@ -29,6 +29,7 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
+use super::endpoints::Services;
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
@@ -41,8 +42,9 @@ const UNSUPPORTED_PASSTHROUGH: &str =
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
     completion: Arc<RouterCompletion>,
-    generic: Arc<RouterGeneric>,
-    _client: ProxiedClient,
+    pub(super) generic: Arc<RouterGeneric>,
+    pub(super) endpoints: Services,
+    pub(super) client: ProxiedClient,
     _clock: Arc<dyn WrapperClock>,
     _sleeper: TokioSleeper,
 }
@@ -64,7 +66,7 @@ impl NativeRouter {
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let runtime = get_runtime().handle().clone();
         let clock: Arc<dyn WrapperClock> = Arc::new(SystemClock::new());
-        let assembled = assemble(AssemblyInput {
+        let mut assembled = assemble(AssemblyInput {
             config: parsed,
             client: client.clone(),
             caches: caches.clone(),
@@ -74,11 +76,14 @@ impl NativeRouter {
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
+        let completion = with_callbacks(&assembled, &caches);
+        assembled.endpoints.parts.completion = completion.clone();
         Ok(Self {
-            completion: Arc::new(with_callbacks(&assembled, &caches)),
+            completion: Arc::new(completion),
+            endpoints: assembled.endpoints,
             _router: assembled.router,
             generic: assembled.generic,
-            _client: client,
+            client,
             _clock: clock,
             _sleeper: TokioSleeper,
         })
