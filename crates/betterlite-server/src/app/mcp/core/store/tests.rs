@@ -9,8 +9,10 @@ use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::dcr_hydration::{DcrClientStore as _, StoreReadError};
+use betterlite_mcp::oauth_metadata_cache::{CacheFill, CacheKey, NEGATIVE_TTL_SECONDS};
 use betterlite_mcp::oauth_state::SealCipher as _;
 use betterlite_mcp::registry_reload::ports::CacheInvalidator as _;
+use tokio::time::Instant;
 
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for, state_over};
@@ -44,14 +46,25 @@ async fn sealed_credentials_round_trip_and_garbage_is_rejected() {
 async fn registry_invalidation_reaches_the_area_metadata_cache() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
-    assert_eq!(mcp.core.oauth_metadata.generation("docs"), 0);
+    let cache = &mcp.core.oauth_metadata;
+    let key = CacheKey {
+        server_id: "docs".to_owned(),
+        resource_url: "https://docs.example.org/mcp".to_owned(),
+    };
+    let slot = cache.enter_fetch(&key).await;
+    let generation = cache.generation(&key.server_id);
     state
         .shared
         .mcp_registry
         .parts
         .invalidator
-        .invalidate_server("docs");
-    assert_eq!(mcp.core.oauth_metadata.generation("docs"), 1);
+        .invalidate_server(&key.server_id);
+    let stale = CacheFill {
+        payload: None,
+        ttl_seconds: NEGATIVE_TTL_SECONDS,
+    };
+    assert!(!cache.store(&key, generation, stale, Instant::now()));
+    drop(slot);
 }
 
 #[tokio::test]
