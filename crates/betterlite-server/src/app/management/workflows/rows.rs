@@ -43,21 +43,24 @@ pub(super) struct PostgresWorkflows {
 }
 
 impl PostgresWorkflows {
-    pub(super) fn access<Table: TableBinding>(
-        &self,
-        table: Table,
-    ) -> Result<TableAccess<'_>, WorkflowTableError> {
+    pub(super) fn access<Table>(&self, table: Table) -> Result<TableAccess<'_>, WorkflowTableError>
+    where
+        Table: TableBinding,
+    {
         PrismaTableRepository::new(Some(self.stores.client()), Arc::clone(&self.publish), table)
             .access()
             .map_err(WorkflowTableError::Database)
     }
 
-    pub(super) async fn run_rows<Table: HistoryTable>(
+    pub(super) async fn run_rows<Table>(
         &self,
         table: Table,
         run_id: &str,
         take: u16,
-    ) -> Result<Vec<Table::Row>, StoreError> {
+    ) -> Result<Vec<Table::Row>, StoreError>
+    where
+        Table: HistoryTable,
+    {
         let limit = i64::from(take);
         let name = Table::TABLE;
         let object = Table::OBJECT;
@@ -68,11 +71,14 @@ impl PostgresWorkflows {
     }
 }
 
-pub(super) async fn rows<Decoded: DeserializeOwned>(
+pub(super) async fn rows<Decoded>(
     store: &PostgresStore,
     sql: &str,
     params: &[&(dyn ToSql + Sync)],
-) -> Result<Vec<Decoded>, WorkflowTableError> {
+) -> Result<Vec<Decoded>, WorkflowTableError>
+where
+    Decoded: DeserializeOwned,
+{
     let client = store.session().await?;
     let found = client.query(sql, params).await?;
     decode_rows(&found)

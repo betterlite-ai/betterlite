@@ -157,7 +157,7 @@ async fn send(app: &Router, method: Method, path: &str, key: Option<&str>, body:
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     Reply {
         status,
         body: String::from_utf8(bytes.to_vec()).unwrap(),
@@ -330,6 +330,15 @@ async fn append_history(app: &Router, run_id: &str) -> History {
     let reply = r#"{"role":"assistant","content":"waiting for approval"}"#;
     let second: WorkflowMessageRow =
         success(&send(app, Method::POST, &messages, Some(MASTER_KEY), reply).await);
+    History {
+        events: [started, waiting],
+        messages: [first, second],
+    }
+}
+
+fn assert_assignments(history: &History, run_id: &str) {
+    let [started, waiting] = &history.events;
+    let [first, second] = &history.messages;
     assert_eq!(
         [started.sequence_number, waiting.sequence_number],
         [0_i32, 1_i32]
@@ -345,10 +354,6 @@ async fn append_history(app: &Router, run_id: &str) -> History {
     assert_eq!(waiting.run_id, run_id);
     assert_eq!(first.run_id, run_id);
     assert_eq!(second.run_id, run_id);
-    History {
-        events: [started, waiting],
-        messages: [first, second],
-    }
 }
 
 async fn assert_history(app: &Router, created: &WorkflowRunRow, history: &History) {
@@ -369,10 +374,13 @@ async fn assert_history(app: &Router, created: &WorkflowRunRow, history: &Histor
         success(&send(app, Method::GET, &messages_path, Some(MASTER_KEY), "").await);
     assert_eq!(messages.count, 2);
     assert_eq!(messages.messages, history.messages);
+}
 
-    let patch = r#"{"status":"completed","output":{"saved":true},"metadata":{"reviewed":true}}"#;
+async fn assert_completion(app: &Router, created: &WorkflowRunRow) {
+    let path = format!("{RUNS}/{}", created.run_id);
+    let update = r#"{"status":"completed","output":{"saved":true},"metadata":{"reviewed":true}}"#;
     let completed: WorkflowRunRow =
-        success(&send(app, Method::PATCH, &path, Some(MASTER_KEY), patch).await);
+        success(&send(app, Method::PATCH, &path, Some(MASTER_KEY), update).await);
     assert_eq!(completed.run_id, created.run_id);
     assert_eq!(completed.session_id, created.session_id);
     assert_eq!(completed.status, "completed");
@@ -402,9 +410,11 @@ async fn shared_repositories() {
     assert_eq!(run.status, "pending");
     assert_ne!(run.run_id, run.session_id);
     let history = append_history(&app, &run.run_id).await;
+    assert_assignments(&history, &run.run_id);
     drop(app);
     let reader = keyed_application(&config(None), &store);
     assert_history(&reader, &run, &history).await;
+    assert_completion(&reader, &run).await;
     // the reads come from the fixture rows only: once they are gone, the run is gone
     delete_run(&store, &run.run_id).await;
     let path = format!("{RUNS}/{}", run.run_id);
