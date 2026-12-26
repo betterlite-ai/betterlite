@@ -1,6 +1,10 @@
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::Sections;
 use betterlite_models::baseten_endpoint;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::provider_defaults_b::{
+    globals::GlobalCredentials, model::ProviderDefaultsRequest, resolve::resolve_provider_defaults,
+};
 use betterlite_openai::base_helpers::provider_config;
 use betterlite_openai::hosted_chat_options::baseten::{self, BasetenSettings};
 use betterlite_openai::hosted_chat_options::cerebras::{self, CerebrasSettings};
@@ -90,7 +94,7 @@ impl Helper for Op {
                 .iter()
                 .map(|step| match step {
                     Call::Map(call) => map(call, &sections),
-                    Call::Info(call) => Ok(info(call, &sections)),
+                    Call::Info(call) => info(call, &sections, &scenario.environment),
                 })
                 .collect::<Result<Vec<Value>, Box<HelperError>>>()?;
             scenarios.push(json!({"steps": steps}));
@@ -125,29 +129,45 @@ fn map(call: &MapCall, sections: &Sections) -> Result<Value, Box<HelperError>> {
         }
     }
 }
-fn info(call: &InfoCall, sections: &Sections) -> Value {
+type ChatIdentity = fn(Option<&str>, Option<&SecretString>) -> (String, Option<SecretString>);
+
+fn info(
+    call: &InfoCall,
+    sections: &Sections,
+    environment: &BTreeMap<String, String>,
+) -> HelperResult {
     let explicit = call.api_key.clone().map(SecretString::from);
-    let api_base = call.api_base.as_deref();
-    let (hosted, like) = (
-        &sections.hosted_chat_settings,
-        &sections.openai_like_settings,
-    );
     let (base, secret) = match &call.host {
-        InfoHost::Own(OwnIdentity::Featherless) => {
-            let (base, key) = featherless::chat_identity(hosted, api_base, explicit.as_ref());
-            (Some(base), key)
-        }
-        InfoHost::Own(OwnIdentity::Aiml) => {
-            let (base, key) = aiml::chat_identity(hosted, api_base, explicit.as_ref());
-            (Some(base), key)
+        InfoHost::Own(host) => {
+            let (provider, resolve): (ProviderId, ChatIdentity) = match host {
+                OwnIdentity::Featherless => (ProviderId::FeatherlessAi, featherless::chat_identity),
+                OwnIdentity::Aiml => (ProviderId::Aiml, aiml::chat_identity),
+            };
+            let staged = resolve_provider_defaults(
+                ProviderDefaultsRequest {
+                    provider,
+                    model: String::new(),
+                    api_base: call.api_base.clone(),
+                    api_key: explicit,
+                },
+                &GlobalCredentials::default(),
+                environment,
+            )
+            .map_err(serde_json::Error::custom)?;
+            let (url, credential) = resolve(staged.api_base.as_deref(), staged.api_key.as_ref());
+            (Some(url), credential)
         }
         InfoHost::Compatible(alias) => {
-            let (base, key) = alias.identity(like, api_base, explicit.as_ref());
-            (base, Some(key))
+            let (url, credential) = alias.identity(
+                &sections.openai_like_settings,
+                call.api_base.as_deref(),
+                explicit.as_ref(),
+            );
+            (url, Some(credential))
         }
     };
     let key = secret.map(|key| key.expose_secret().to_owned());
-    json!({"ok": true, "value": {"base": base, "key": key}})
+    Ok(json!({"ok": true, "value": {"base": base, "key": key}}))
 }
 fn token_limit_map<Settings>(call: &MapCall, supported: &[&str]) -> Result<Value, Box<HelperError>>
 where

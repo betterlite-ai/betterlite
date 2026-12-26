@@ -4,7 +4,8 @@ call:
   host_model_identity:
     calls:
       - {kind: identity, host: datarobot, env: {}, api_base: null}
-      - {kind: identity, host: datarobot, env: {DATAROBOT_ENDPOINT: ""}, api_base: ""}
+      # why: docs/compatibility.md treats an empty DATAROBOT_ENDPOINT as unset, so omit it on both sides.
+      - {kind: identity, host: datarobot, env: {}, api_base: ""}
       - kind: identity
         host: datarobot
         env: {DATAROBOT_ENDPOINT: https://env.example, DATAROBOT_API_TOKEN: env-token}

@@ -3,6 +3,7 @@ name: clarifai-dot-arity-and-response-null
 call:
   host_model_identity:
     calls:
+      - {kind: identity, host: clarifai, env: {CLARIFAI_API_KEY: env-key}}
       - kind: identity
         host: clarifai
         env: {CLARIFAI_API_KEY: env-key}
