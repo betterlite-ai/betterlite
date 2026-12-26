@@ -37,7 +37,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 use std::sync::Arc;
-use std::{error::Error as StdError, fmt};
 use thiserror::Error;
 
 #[derive(Clone)]
@@ -49,28 +48,12 @@ pub(super) struct OpenAi {
 }
 
 // Both the header and URL hooks can report the same credential validation failure.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Error)]
 pub(super) enum AuthorizationError {
+    #[error("{0}")]
     Fal(Arc<FalVideoError>),
+    #[error("{0}")]
     Runway(Arc<RunwayVideoError>),
-}
-
-impl fmt::Display for AuthorizationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Fal(error) => fmt::Display::fmt(error.as_ref(), formatter),
-            Self::Runway(error) => fmt::Display::fmt(error.as_ref(), formatter),
-        }
-    }
-}
-
-impl StdError for AuthorizationError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::Fal(error) => Some(error.as_ref()),
-            Self::Runway(error) => Some(error.as_ref()),
-        }
-    }
 }
 
 #[derive(Debug, Error)]
