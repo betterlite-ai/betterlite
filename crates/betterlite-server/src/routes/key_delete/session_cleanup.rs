@@ -76,7 +76,7 @@ pub(super) fn cleanup_tick<'run>(
     let ports = delete_ports(deps)?;
     Ok(CleanupTick {
         rows: PostgresExpiredSessionKeys {
-            store: ports.tables.store,
+            store: ports.tables.stores.writer.as_ref(),
         },
         lock: PodLockCleanupLock {
             manager: server.shared.model_sync.spend_lock.as_ref(),

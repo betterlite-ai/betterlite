@@ -38,7 +38,7 @@ async fn served(reader: &Arc<RecordingReader>) -> Served {
     let config = azure_deployment(port);
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -17,7 +17,7 @@ async fn effects_share_the_audit_sink() {
     let tasks = TaskTracker::new();
     let backend = Backend {
         state: &state,
-        store: &store,
+        stores: state.shared.routed_db.as_ref().unwrap(),
         tasks: &tasks,
     };
     let effects = Effects::build(&backend, Arc::clone(&composed.invalidation));

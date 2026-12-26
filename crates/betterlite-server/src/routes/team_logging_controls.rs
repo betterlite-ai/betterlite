@@ -15,7 +15,6 @@ use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::envelope::DetailBody;
@@ -39,7 +38,6 @@ use betterlite_server_management::team_logging_controls::store::{
 };
 use serde::Serialize;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::error_body::denial_response;
@@ -55,7 +53,7 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 use self::path::{CallbackPath, callback_path};
 use super::team_callbacks::ports::team_callback_audit;
 
-// What both handlers read once per build: the store the writer URL resolves, the configured cipher, the roster lookup and the team audit
+// Both handlers share the routed store, configured cipher, roster lookup and team audit.
 #[derive(Clone)]
 struct TeamLoggingState {
     store: Option<Arc<dyn TeamLoggingStore>>,
@@ -68,7 +66,6 @@ struct TeamLoggingState {
 // The team logging-control paths LiteLLM serves; every other /team path is FastAPI's 404, before auth
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let writer = cli_writer_store(state);
     let store = routed_stores(state).map(|stores| -> Arc<dyn TeamLoggingStore> {
         Arc::new(PostgresTeamLoggingStore { stores })
     });
