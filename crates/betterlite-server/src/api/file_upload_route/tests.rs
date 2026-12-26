@@ -466,7 +466,9 @@ async fn required_upload_fields(#[case] call: Upload<'static>, #[case] expected:
     assert_eq!(body, expected_body);
 }
 
-use super::{AzureSettings, BatchPort, Call, Failure, Form, IntakeCaller, Object, create, form};
+use super::{
+    AzureSettings, BatchPort, Call, Failure, Form, IntakeCaller, Object, create, form, hooks, run,
+};
 use crate::proxy_logging::ports::batch::BatchHookError;
 use axum::Extension;
 use axum::extract::{FromRequestParts as _, State};
@@ -619,11 +621,10 @@ async fn create_file_empty_500() {
     };
     let fields = form::decode(&parts, body).await.unwrap();
     let input = Form::try_from(&fields).unwrap();
-    let problem = call
-        .run(&input, &parts, None, empty_service)
+    let problem = run(&mut call, &input, &parts, None, empty_service)
         .await
         .unwrap_err();
-    let response = call.failure(problem).await;
+    let response = hooks::failure(&mut call, problem).await;
     assert_eq!(response.status(), 500);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body_json = serde_json::from_slice(&bytes).unwrap();

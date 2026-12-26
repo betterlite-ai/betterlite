@@ -6,7 +6,7 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::pre_call_hook::pipelines::has_pre_call_guardrails;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::proxy_logging::ports::batch::{
-    BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
+    BatchHookError, GuardrailsOnlyPreCallAdapter as BatchAdapter, GuardrailsOnlyPreCallPort,
 };
 use crate::proxy_logging::state::{FailureCall, ProxyLogging, callbacks, route_hooks};
 use axum::Json;
@@ -71,174 +71,173 @@ struct Info<'file> {
     size: Option<u64>,
 }
 
-impl Call<'_> {
-    pub(super) async fn guardrails(&self) -> Result<Option<GuardrailsOnlyPreCallAdapter>, Failure> {
-        let logging = &self.server.shared.proxy_logging;
-        let empty = Object::new();
-        let field = |key: &str| self.data.get(key).and_then(JsonValue::as_object);
-        let metadata = field("metadata")
-            .filter(|map| !map.is_empty())
-            .or_else(|| field("litellm_metadata"))
-            .unwrap_or(&empty);
-        let listed = callbacks::callbacks(logging).await;
-        if self.guards.is_none()
-            && !has_pre_call_guardrails(&logging.core.capability_cache, metadata, &listed)?
-        {
-            return Ok(None);
-        }
-        let hook = GuardrailsOnlyPreCallAdapter {
-            port: self
-                .guards
-                .cloned()
-                .unwrap_or_else(|| Arc::new(Guards(Arc::clone(logging)))),
-        };
-        Ok(Some(hook))
+pub(super) async fn guardrails(call: &Call<'_>) -> Result<Option<BatchAdapter>, Failure> {
+    let logging = &call.server.shared.proxy_logging;
+    let empty = Object::new();
+    let field = |key: &str| call.data.get(key).and_then(JsonValue::as_object);
+    let metadata = field("metadata")
+        .filter(|map| !map.is_empty())
+        .or_else(|| field("litellm_metadata"))
+        .unwrap_or(&empty);
+    let listed = callbacks::callbacks(logging).await;
+    if call.guards.is_none()
+        && !has_pre_call_guardrails(&logging.core.capability_cache, metadata, &listed)?
+    {
+        return Ok(None);
     }
-    pub(super) async fn pre(&mut self, form: &Form<'_>) -> Result<(), Failure> {
-        let bytes = serde_json::to_vec(&self.data).map_err(internal)?;
-        let intake = request_intake::run(self.server, self.caller, &bytes).map_err(|error| {
-            Failure::Http {
-                status: error.status.as_u16(),
-                detail: error.message,
-            }
+    let hook = BatchAdapter {
+        port: call
+            .guards
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Guards(Arc::clone(logging)))),
+    };
+    Ok(Some(hook))
+}
+
+pub(super) async fn pre(call: &mut Call<'_>, form: &Form<'_>) -> Result<(), Failure> {
+    let bytes = serde_json::to_vec(&call.data).map_err(internal)?;
+    let intake =
+        request_intake::run(call.server, call.caller, &bytes).map_err(|error| Failure::Http {
+            status: error.status.as_u16(),
+            detail: error.message,
         })?;
-        self.data = transcode(&intake.data).map_err(internal)?;
-        let info = Info {
-            filename: &form.file.filename,
-            content_type: form.file.content_type.as_deref(),
-            size: form.file.size,
-        };
-        self.data
-            .insert("purpose".to_owned(), JsonValue::from(form.purpose));
-        self.data.insert(
-            "file".to_owned(),
-            serde_json::to_value(info).map_err(internal)?,
+    call.data = transcode(&intake.data).map_err(internal)?;
+    let info = Info {
+        filename: &form.file.filename,
+        content_type: form.file.content_type.as_deref(),
+        size: form.file.size,
+    };
+    call.data
+        .insert("purpose".to_owned(), JsonValue::from(form.purpose));
+    call.data.insert(
+        "file".to_owned(),
+        serde_json::to_value(info).map_err(internal)?,
+    );
+    if let Some(replacement) = route_hooks::pre_call_hook(
+        &call.server.shared.proxy_logging,
+        call.key,
+        Some(call.data.clone()),
+        HookCallType::Known(CallType::AcreateFile),
+        EndpointType::OpenAi,
+    )
+    .await?
+    {
+        call.data = replacement;
+    }
+    call.data.remove("purpose");
+    call.data.remove("file");
+    Ok(())
+}
+
+pub(super) async fn scan(
+    call: &mut Call<'_>,
+    file: &mut FileUpload,
+    form: &Form<'_>,
+) -> Result<Scan, Failure> {
+    if form.purpose != "batch" {
+        return Ok(Scan::default());
+    }
+    let Some(hook) = guardrails(call).await? else {
+        return Ok(Scan::default());
+    };
+    let context = Context {
+        key: call.key,
+        gate: ScanGate {
+            purpose: form.purpose,
+            passthrough: form.passthrough,
+            guarded: true,
+        },
+        hook: &hook,
+        tasks: &call.server.shared.http.tracker,
+    };
+    let mut slots: MetadataSlots = transcode(&call.data).map_err(internal)?;
+    let scan = context.scan(file, &mut slots).await.map_err(scan_error)?;
+    if scan.report.is_some() {
+        let (bucket, fields) = get_or_create_metadata_bucket(&mut slots);
+        call.data.insert(
+            bucket.key().to_owned(),
+            serde_json::to_value(fields).map_err(internal)?,
         );
-        if let Some(replacement) = route_hooks::pre_call_hook(
-            &self.server.shared.proxy_logging,
-            self.key,
-            Some(self.data.clone()),
-            HookCallType::Known(CallType::AcreateFile),
-            EndpointType::OpenAi,
-        )
-        .await?
-        {
-            self.data = replacement;
-        }
-        self.data.remove("purpose");
-        self.data.remove("file");
-        Ok(())
     }
+    Ok(scan)
+}
 
-    pub(super) async fn scan(
-        &mut self,
-        file: &mut FileUpload,
-        form: &Form<'_>,
-    ) -> Result<Scan, Failure> {
-        if form.purpose != "batch" {
-            return Ok(Scan::default());
-        }
-        let Some(hook) = self.guardrails().await? else {
-            return Ok(Scan::default());
-        };
-        let context = Context {
-            key: self.key,
-            gate: ScanGate {
-                purpose: form.purpose,
-                passthrough: form.passthrough,
-                guarded: true,
-            },
-            hook: &hook,
-            tasks: &self.server.shared.http.tracker,
-        };
-        let mut slots: MetadataSlots = transcode(&self.data).map_err(internal)?;
-        let scan = context.scan(file, &mut slots).await.map_err(scan_error)?;
-        if scan.report.is_some() {
-            let (bucket, fields) = get_or_create_metadata_bucket(&mut slots);
-            self.data.insert(
-                bucket.key().to_owned(),
-                serde_json::to_value(fields).map_err(internal)?,
-            );
-        }
-        Ok(scan)
+pub(super) async fn success(
+    call: &mut Call<'_>,
+    created: Option<FileObject>,
+    report: Option<&BatchGuardrailReport>,
+) -> Result<Response, Failure> {
+    let file =
+        created.ok_or_else(|| expiry::detail(500, "Failed to create file. Please try again."))?;
+    let logging = Arc::clone(&call.server.shared.proxy_logging);
+    let field = call.data.get("litellm_call_id");
+    let id = field
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    drop(call.server.shared.http.tracker.spawn(async move {
+        route_hooks::update_request_status(&logging, &id, RequestStatus::Success).await;
+    }));
+    let original = serde_json::to_value(&file).map_err(internal)?;
+    let answer = route_hooks::post_call_success_hook(
+        &call.server.shared.proxy_logging,
+        &mut call.data,
+        call.key,
+        original,
+    )
+    .await?;
+    let replacement = serde_json::from_value::<FileObject>(answer.clone()).ok();
+    let hidden = replacement
+        .as_ref()
+        .and_then(|_file| answer.get("_hidden_params"))
+        .and_then(JsonValue::as_object);
+    let mut body: Object = transcode(&replacement.unwrap_or(file)).map_err(internal)?;
+    if let Some(summary) = report {
+        let value = serde_json::to_value(summary).map_err(internal)?;
+        body.insert("litellm_batch_guardrail".to_owned(), value);
     }
+    let empty = Object::new();
+    let headers = fine_tuning_reply::success_headers(
+        env!("CARGO_PKG_VERSION"),
+        call.server.config.sections.detailed_timing,
+        call.key,
+        hidden.unwrap_or(&empty),
+        None,
+    )
+    .map_err(internal)?;
+    Ok((headers, Json(body)).into_response())
+}
 
-    pub(super) async fn success(
-        &mut self,
-        created: Option<FileObject>,
-        report: Option<&BatchGuardrailReport>,
-    ) -> Result<Response, Failure> {
-        let file = created
-            .ok_or_else(|| expiry::detail(500, "Failed to create file. Please try again."))?;
-        let logging = Arc::clone(&self.server.shared.proxy_logging);
-        let field = self.data.get("litellm_call_id");
-        let id = field
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        drop(self.server.shared.http.tracker.spawn(async move {
-            route_hooks::update_request_status(&logging, &id, RequestStatus::Success).await;
-        }));
-        let original = serde_json::to_value(&file).map_err(internal)?;
-        let answer = route_hooks::post_call_success_hook(
-            &self.server.shared.proxy_logging,
-            &mut self.data,
-            self.key,
-            original,
-        )
-        .await?;
-        let replacement = serde_json::from_value::<FileObject>(answer.clone()).ok();
-        let hidden = replacement
-            .as_ref()
-            .and_then(|_file| answer.get("_hidden_params"))
-            .and_then(JsonValue::as_object);
-        let mut body: Object = transcode(&replacement.unwrap_or(file)).map_err(internal)?;
-        if let Some(summary) = report {
-            let value = serde_json::to_value(summary).map_err(internal)?;
-            body.insert("litellm_batch_guardrail".to_owned(), value);
-        }
-        let headers = fine_tuning_reply::success_headers(
-            env!("CARGO_PKG_VERSION"),
-            self.server.config.sections.detailed_timing,
-            self.key,
-            hidden.unwrap_or(&Object::new()),
-            None,
-        )
-        .map_err(internal)?;
-        Ok((headers, Json(body)).into_response())
-    }
-
-    pub(super) async fn failure(&mut self, error: Failure) -> Response {
-        let path = self.caller.uri.path();
-        let hook = FailureCall {
-            request_data: &mut self.data,
-            error: &error,
-            auth: self.key,
-            key: FailureKey {
-                request_route: Some(path.to_owned()),
-                team_id: team_id(self.key).map(str::to_owned),
-                logged_key_metadata: Object::new(),
-            },
-            error_type: None,
-            route: Some(path),
-            traceback: None,
-            logging: None,
-        };
-        let _replacement =
-            route_hooks::post_call_failure_hook(&self.server.shared.proxy_logging, hook).await;
-        tracing::error!("litellm.proxy.proxy_server.create_file(): Exception occured - {error}");
-        let status = match &error {
-            Failure::Proxy(exception) => return fine_tuning_reply::exception_response(exception),
-            Failure::Http { status, .. } | Failure::GuardrailRaised { status, .. } => *status,
-            Failure::Other(_)
-            | Failure::ModifyResponse(_)
-            | Failure::RejectedRequest { .. }
-            | Failure::SensitiveDataRoute(_) => 500,
-        };
-        let mut exception = batch_error(i64::from(status), &error.to_string());
-        exception.error_type = openai_error_type_for(status).to_owned();
-        fine_tuning_reply::exception_response(&exception)
-    }
+pub(super) async fn failure(call: &mut Call<'_>, error: Failure) -> Response {
+    let path = call.caller.uri.path();
+    let hook = FailureCall {
+        request_data: &mut call.data,
+        error: &error,
+        auth: call.key,
+        key: FailureKey {
+            request_route: Some(path.to_owned()),
+            team_id: team_id(call.key).map(str::to_owned),
+            logged_key_metadata: Object::new(),
+        },
+        error_type: None,
+        route: Some(path),
+        traceback: None,
+        logging: None,
+    };
+    let _replacement =
+        route_hooks::post_call_failure_hook(&call.server.shared.proxy_logging, hook).await;
+    tracing::error!("litellm.proxy.proxy_server.create_file(): Exception occured - {error}");
+    let status = match &error {
+        Failure::Proxy(exception) => return fine_tuning_reply::exception_response(exception),
+        Failure::Http { status, .. } | Failure::GuardrailRaised { status, .. } => *status,
+        Failure::Other(_)
+        | Failure::ModifyResponse(_)
+        | Failure::RejectedRequest { .. }
+        | Failure::SensitiveDataRoute(_) => 500,
+    };
+    let mut exception = batch_error(i64::from(status), &error.to_string());
+    openai_error_type_for(status).clone_into(&mut exception.error_type);
+    fine_tuning_reply::exception_response(&exception)
 }
 
 fn scan_error(error: ScanFailure<BatchHookError>) -> Failure {

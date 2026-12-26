@@ -61,9 +61,9 @@ pub(crate) async fn create(
         guards: parts.extensions.get::<Arc<dyn BatchPort>>(),
     };
     let provider = path.as_ref().map(|Path(name)| name.as_str());
-    match Box::pin(call.run(&form, &parts, provider, Call::dispatch)).await {
+    match Box::pin(run(&mut call, &form, &parts, provider, Call::dispatch)).await {
         Ok(reply) => reply,
-        Err(error) => call.failure(error).await,
+        Err(error) => hooks::failure(&mut call, error).await,
     }
 }
 
@@ -86,68 +86,70 @@ type Dispatch<'call> = for<'request> fn(
 )
     -> BoxFuture<'request, Result<Option<FileObject>, Failure>>;
 
-impl<'call> Call<'call> {
-    async fn run(
-        &mut self,
-        form: &Form<'_>,
-        parts: &Parts,
-        path: Option<&str>,
-        dispatch: Dispatch<'call>,
-    ) -> Result<Response, Failure> {
-        let (mut checked, provider) = form.prepare(self, parts, path)?;
-        if form.passthrough {
-            self.passthrough(form.purpose, &checked.params)?;
-        }
-        if form.purpose == "batch" {
-            let limits = &self.server.config.sections.file_upload_validation;
-            let limit = limits.max_batch_file_size_mb;
-            let passthrough = form.passthrough;
-            let file = checked.file;
-            let tasks = &self.server.shared.http.tracker;
-            checked.file = tasks
-                .spawn_blocking(move || validate_batch(file, limit, passthrough))
-                .await
-                .map_err(internal)?
-                .map_err(validate_error)?;
-        }
-        self.data = form.data();
-        let client = expiry::client(form.parts)?;
-        self.pre(form).await?;
-        let scan = self.scan(&mut checked.file, form).await?;
-        let (source, model) = self.balance(checked.file).await?;
-        checked.file = source;
-        let facts: KeyFacts = transcode(self.key).map_err(internal)?;
-        let enforced = facts
-            .team_metadata
-            .as_ref()
-            .and_then(|bag| bag.get("enforced_file_expires_after"));
-        let expires = expiry::enforce(enforced, client)?;
-        tracing::debug!("create_file expires_after: {expires:?}");
-        let pending = dispatch(self, checked, &provider, model.as_deref(), expires);
-        let created = pending.await?;
-        self.success(created, scan.report.as_ref()).await
+async fn run<'call>(
+    call: &mut Call<'call>,
+    form: &Form<'_>,
+    parts: &Parts,
+    path: Option<&str>,
+    dispatch: Dispatch<'call>,
+) -> Result<Response, Failure> {
+    let (mut checked, provider) = form.prepare(call, parts, path)?;
+    if form.passthrough {
+        call.passthrough(form.purpose, &checked.params)?;
     }
-    async fn balance(&self, file: FileUpload) -> Result<(FileUpload, Option<String>), Failure> {
-        let settings = &self.server.config.sections.file_upload_routing;
-        if !settings.batch_loadbalancing {
-            return Ok((file, None));
-        }
-        let tasks = &self.server.shared.http.tracker;
-        let (source, model) = tasks
-            .spawn_blocking(move || {
-                let model = first_model(&file.data);
-                (file, model)
-            })
+
+    if form.purpose == "batch" {
+        let limits = &call.server.config.sections.file_upload_validation;
+        let limit = limits.max_batch_file_size_mb;
+        let passthrough = form.passthrough;
+        let file = checked.file;
+        let tasks = &call.server.shared.http.tracker;
+        checked.file = tasks
+            .spawn_blocking(move || validate_batch(file, limit, passthrough))
             .await
-            .map_err(internal)?;
-        let Some(router) = self.server.shared.router.get() else {
-            return Ok((source, None));
-        };
-        let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
-        let known = is_known_model(model.as_deref(), Some(&queries.lookup)).map_err(internal)?;
-        Ok((source, model.filter(|_name| known)))
+            .map_err(internal)?
+            .map_err(validate_error)?;
     }
+    call.data = form.data();
+    let client = expiry::client(form.parts)?;
+    hooks::pre(call, form).await?;
+    let scan = hooks::scan(call, &mut checked.file, form).await?;
+    let (source, model) = balance(call.server, checked.file).await?;
+    checked.file = source;
+    let facts: KeyFacts = transcode(call.key).map_err(internal)?;
+    let enforced = facts
+        .team_metadata
+        .as_ref()
+        .and_then(|bag| bag.get("enforced_file_expires_after"));
+    let expires = expiry::enforce(enforced, client)?;
+    tracing::debug!("create_file expires_after: {expires:?}");
+    let created = dispatch(call, checked, &provider, model.as_deref(), expires).await?;
+    hooks::success(call, created, scan.report.as_ref()).await
+}
+
+async fn balance(
+    server: &ServerState,
+    file: FileUpload,
+) -> Result<(FileUpload, Option<String>), Failure> {
+    let settings = &server.config.sections.file_upload_routing;
+    if !settings.batch_loadbalancing {
+        return Ok((file, None));
+    }
+    let tasks = &server.shared.http.tracker;
+    let (source, model) = tasks
+        .spawn_blocking(move || {
+            let model = first_model(&file.data);
+            (file, model)
+        })
+        .await
+        .map_err(internal)?;
+    let Some(router) = server.shared.router.get() else {
+        return Ok((source, None));
+    };
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    let known = is_known_model(model.as_deref(), Some(&queries.lookup)).map_err(internal)?;
+    Ok((source, model.filter(|_name| known)))
 }
 
 fn internal<Problem>(error: Problem) -> Failure

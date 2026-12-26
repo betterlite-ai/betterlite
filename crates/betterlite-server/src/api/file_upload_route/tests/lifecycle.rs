@@ -21,6 +21,7 @@ use std::time::Duration;
 use tokio::sync::OnceCell;
 use tokio::task::{JoinSet, yield_now};
 
+use super::super::hooks::guardrails;
 use super::super::provider::Providers;
 use super::{
     BatchPort, Call, Failure, IntakeCaller, Object, RECORD, ROW, Redact, Upload, assert_internal,
@@ -222,10 +223,10 @@ async fn metadata_priority() {
         azure: None,
         guards: None,
     };
-    assert!(call.guardrails().await.unwrap().is_none());
+    assert!(guardrails(&call).await.unwrap().is_none());
     call.data
         .insert("metadata".to_owned(), JsonValue::Object(Object::new()));
-    let adapter = call.guardrails().await.unwrap().unwrap();
+    let adapter = guardrails(&call).await.unwrap().unwrap();
     assert!(adapter.has_pre_call_guardrails());
     let body = Object::from_iter([("model".to_owned(), JsonValue::from("a"))]);
     let answer = adapter
