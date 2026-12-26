@@ -21,6 +21,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::types::ModelDeprecationResponse;
+use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
@@ -28,7 +29,9 @@ use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::ports::RoutePorts;
 use super::routes;
+use super::state::RouteState;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth_context::testing::caller_through_key_stage;
@@ -424,12 +427,7 @@ async fn wildcard_groups_expand_a_key_grant() {
 #[rstest]
 #[case::public(true, Some("public"))]
 #[case::legacy(false, None)]
-#[test]
 fn team_translation_respects_setting(#[case] enabled: bool, #[case] expected: Option<&str>) {
-    use super::ports::RoutePorts;
-    use super::state::RouteState;
-    use betterlite_server_management::model_management::ports::GroupInfoPorts as _;
-
     let source = format!("{CONFIG}general_settings: {{use_team_public_model_name: {enabled}}}\n");
     let state = loaded_state(&source);
     let reads = RouteState::from_state(&state);

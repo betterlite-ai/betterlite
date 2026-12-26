@@ -1,18 +1,43 @@
 #![cfg(test)]
+use super::live::{Live, Sources};
 use super::model_routes;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
+    StreamingHooks,
+};
+use crate::proxy_logging::state::CallbackEntry;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;
+use crate::routing::routing_value_store::wall_clock;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::tests::{config as database_config, database};
+use crate::state::shared::routed_stores;
+use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use axum::{Extension, Router};
+use betterlite_auth::auth_context_sources::claude::RouterNames as _;
+use betterlite_auth::auth_model_lists::wildcard::DeploymentLookup as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::cooldown_state::health::{HealthSnapshot, HealthState};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_management::model_listing::access::ListingRouter as _;
+use betterlite_server_management::model_listing::info::ModelInfoSource as _;
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -24,7 +49,7 @@ const WILDCARD: &str = "model_list: [{model_name: openai/*, litellm_params: {mod
 const LIST: &str = concat!(
     r#"{"data":[{"id":"oracle-shared","object":"model","created":1677610602,"owned_by":"openai"},"#,
     r#"{"id":"oracle-azure","object":"model","created":1677610602,"owned_by":"openai"},"#,
-    r#"{"id":"oracle-bare","object":"model","created":1677610602,"owned_by":"openai"}],"object":"list"}"#
+    r#"{"id":"oracle-bare","object":"model","created":1677610602,"owned_by":"openai","mode":"chat","max_input_tokens":128000,"max_output_tokens":16384}],"object":"list"}"#
 );
 const BOOL_ISSUE: &str = r#""msg":"not a boolean","type":"bool_parsing"}"#;
 async fn send(config: &str, uri: &str, header: &str) -> (u16, String) {
@@ -34,7 +59,7 @@ async fn send(config: &str, uri: &str, header: &str) -> (u16, String) {
             lookup: BTreeMap::<String, String>::new(),
         };
         let document = loader.load(config).unwrap();
-        let application = router(state_for(&document), Router::new(), Router::new());
+        let application = router(installed(&document), Router::new(), Router::new());
         let request = Request::get(uri).header(header, "2023-06-01");
         application.oneshot(request.body(Body::empty()).unwrap())
     };
@@ -72,18 +97,21 @@ async fn model_list_names_each_group_once_in_config_order(#[case] uri: &str, #[c
     assert_eq!(send(CONFIG, uri, "x-other").await, (200, body.to_owned()));
 }
 #[rstest]
-#[case::unknown_model("/v1/models/missing", 404, "model missing is not configured")]
-#[case::comma_list("/models/a,b", 404, "model a,b is not configured")]
+#[case::unknown_model(
+    "/v1/models/missing",
+    404,
+    "The model `missing` does not exist or is not accessible"
+)]
+#[case::comma_list(
+    "/models/a,b",
+    404,
+    "The following model(s) do not exist or are not accessible: a, b"
+)]
 #[case::bad_scope("/v1/models?scope=nope", 400, "scope must be expand, got nope")]
 #[case::metadata(
-    "/v1/models?include_metadata=true",
-    501,
-    "betterlite does not support include_metadata yet"
-)]
-#[case::bare_model_provider(
-    "/v1/models/oracle-bare",
-    501,
-    "betterlite does not support the model gpt-4o-mini without a provider prefix yet"
+    "/v1/models?include_metadata=true&fallback_type=bogus",
+    400,
+    "Invalid fallback_type. Must be one of: ['general', 'context_window', 'content_policy']"
 )]
 #[tokio::test]
 async fn model_list_errors_match_litellm_status(
@@ -110,12 +138,23 @@ async fn model_list_flags_parse_like_pydantic(#[case] uri: &str, #[case] body: &
     assert_eq!(send(CONFIG, uri, "x-other").await, (422, body.to_owned()));
 }
 #[tokio::test]
-async fn refuses_anthropic_format() {
-    let body = r#"{"detail":"betterlite does not support the Anthropic model list yet"}"#;
-    assert_eq!(
-        send(CONFIG, "/v1/models", "anthropic-version").await,
-        (501, body.to_owned())
+async fn full_listing_anthropic_format() {
+    let (status, body) = send(CONFIG, "/v1/models", "anthropic-version").await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""first_id":"oracle-shared","last_id":"oracle-bare""#));
+    assert!(body.contains(r#""has_more":false"#));
+}
+
+fn installed(config: &Config) -> Arc<ServerState> {
+    let state = state_for(config);
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(config, false, RouterConstruction::default())
+            .unwrap()
     );
+    state
 }
 
 #[derive(Deserialize)]
@@ -178,7 +217,7 @@ async fn as_caller(request: Request<Body>) -> Vec<String> {
         }
         .load(GRANTS)
         .unwrap();
-        let app = model_routes(&config.model_list).layer(Extension(state_for(&config)));
+        let app = model_routes(&config.model_list).layer(Extension(installed(&config)));
         app.oneshot(request)
     };
     let response = call.await.unwrap();
@@ -243,4 +282,403 @@ async fn infers_provider_from_keys() {
     assert_eq!(status, 200);
     let names = ids(body.as_bytes());
     assert!(names.iter().any(|name| name == "gpt-4o"));
+}
+
+const LIVE: &str = "
+model_list:
+  - {model_name: mixed, litellm_params: {model: openai/gpt-4o-mini}}
+router_settings:
+  fallbacks: [{stored: [backup]}]
+  context_window_fallbacks: [{stored: [long]}]
+";
+
+fn stored(name: &str, model: &str, fields: &str) -> ModelEntry {
+    let mut info: JsonObject = serde_json::from_str(fields).unwrap();
+    info.insert("db_model".to_owned(), Json::Bool(true));
+    let mut params = JsonObject::new();
+    params.insert("model".to_owned(), Json::Text(model.to_owned()));
+    ModelEntry {
+        model_name: name.to_owned(),
+        litellm_params: params,
+        model_info: info,
+        extra: JsonObject::new(),
+    }
+}
+
+fn live_state() -> Arc<ServerState> {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(LIVE).unwrap();
+    let state = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    parts.entries.extend([
+        stored("paused", "openai/gpt-4o", r#"{"id":"one","blocked":true}"#),
+        stored("paused", "azure/other", r#"{"id":"two","blocked":true}"#),
+        stored("mixed", "azure/other", r#"{"id":"three","blocked":true}"#),
+        stored(
+            "stored",
+            "azure/other",
+            r#"{"id":"four","display_name":"Stored model","access_groups":["db"],"mode":"embedding"}"#,
+        ),
+        stored("gpt-4o", "gpt-4o", r#"{"id":"five"}"#),
+        stored(
+            "private",
+            "openai/gpt-4o",
+            r#"{"id":"six","discoverable":false}"#,
+        ),
+        stored(
+            "model_name_red_chat",
+            "azure/chat",
+            r#"{"id":"seven","team_id":"red","team_public_model_name":"chat"}"#,
+        ),
+    ]);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+async fn answer(state: Arc<ServerState>, request: Request<Body>) -> (u16, String) {
+    let app = model_routes(&state.config.model_list).layer(Extension(state));
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn request(path: &str, fields: &str) -> Request<Body> {
+    let caller =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap();
+    Request::get(path)
+        .extension(caller)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn full_listing_master_expand() {
+    let call = Request::get("/v1/models?scope=expand&include_model_access_groups=true")
+        .extension(master_caller())
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = answer(live_state(), call).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        ids(body.as_bytes()),
+        ["mixed", "stored", "gpt-4o", "private", "db"]
+    );
+}
+
+#[rstest]
+#[case::ordinary("/models","{}", &["mixed","stored","gpt-4o"])]
+#[case::restricted("/models?scope=expand",r#"{"user_role":"internal_user","models":["mixed","paused"]}"#,&["mixed"])]
+#[case::admin("/models?scope=expand",r#"{"user_role":"proxy_admin","models":["mixed"],"aliases":{"other":"mixed"}}"#,&["mixed","stored","gpt-4o","private"])]
+#[case::key_alias("/models",r#"{"models":["stored","paused"],"aliases":{"alias":"stored","disabled":"paused"}}"#,&["stored","alias"])]
+#[case::team("/models",r#"{"team_id":"red","team_models":["model_name_red_chat"],"team_model_aliases":{"alias":"chat"}}"#,&["chat","alias"])]
+#[case::other_team("/models?team_id=blue",r#"{"team_id":"red","models":["stored"],"team_model_aliases":{"alias":"stored"}}"#,&["stored"])]
+#[case::groups("/models",r#"{"models":["db"]}"#,&["stored"])]
+#[tokio::test]
+async fn full_listing_visible_names(
+    #[case] path: &str,
+    #[case] fields: &str,
+    #[case] expected: &[&str],
+) {
+    let (status, body) = answer(live_state(), request(path, fields)).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), expected);
+}
+
+#[rstest]
+#[case::partial("mixed", "{}", "mixed", "openai")]
+#[case::infer("gpt-4o", "{}", "gpt-4o", "openai")]
+#[case::direct("private", "{}", "private", "openai")]
+#[case::hidden_alias("private", r#"{"aliases":{"private":"stored"}}"#, "private", "azure")]
+#[case::listed_wins("mixed", r#"{"aliases":{"mixed":"stored"}}"#, "mixed", "openai")]
+#[case::key_alias("alias", r#"{"aliases":{"alias":"stored"}}"#, "alias", "azure")]
+#[case::team("chat", r#"{"models":["model_name_red_chat"]}"#, "chat", "azure")]
+#[case::internal(
+    "model_name_red_chat",
+    r#"{"models":["model_name_red_chat"]}"#,
+    "chat",
+    "azure"
+)]
+#[tokio::test]
+async fn full_listing_retrieve(
+    #[case] name: &str,
+    #[case] fields: &str,
+    #[case] id: &str,
+    #[case] provider: &str,
+) {
+    let path = format!("/v1/models/{name}?include_metadata=true&fallback_type=bad");
+    let (status, body) = answer(live_state(), request(&path, fields)).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(&format!(r#""id":"{id}""#)));
+    assert!(body.contains(&format!(r#""owned_by":"{provider}""#)));
+    assert!(!body.contains("metadata"));
+}
+
+#[rstest]
+#[case::paused("paused", "{}", "not accessible")]
+#[case::paused_alias("alias", r#"{"aliases":{"alias":"paused"}}"#, "not accessible")]
+#[case::unavailable("stored", r#"{"models":["mixed"]}"#, "not accessible")]
+#[case::no_deployment(
+    "absent",
+    r#"{"models":["absent"]}"#,
+    "not found in router configuration"
+)]
+#[case::other_team("chat", "{}", "not accessible")]
+#[tokio::test]
+async fn full_listing_not_found(#[case] name: &str, #[case] fields: &str, #[case] detail: &str) {
+    let path = format!("/models/{name}?scope=expand");
+    let (status, body) = answer(live_state(), request(&path, fields)).await;
+    assert_eq!(status, 404);
+    assert!(body.contains(detail));
+}
+
+#[tokio::test]
+async fn full_listing_no_router() {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(LIVE).unwrap();
+    let state = state_for(&config);
+    let (status, body) = answer(Arc::clone(&state), request("/models", "{}")).await;
+    assert_eq!(status, 200);
+    assert!(ids(body.as_bytes()).is_empty());
+    let call = request("/models/mixed", r#"{"models":["mixed"]}"#);
+    assert_eq!(
+        answer(state, call).await,
+        (500, r#"{"detail":"Router not initialized"}"#.to_owned())
+    );
+}
+
+#[rstest]
+#[case::general("", 200, "backup")]
+#[case::context("&fallback_type=context_window", 200, "long")]
+#[case::bad("&fallback_type=bogus", 400, "")]
+#[tokio::test]
+async fn full_listing_metadata(
+    #[case] suffix: &str,
+    #[case] expected: u16,
+    #[case] fallback: &str,
+) {
+    let path = format!("/models?include_metadata=true{suffix}");
+    let call = request(
+        &path,
+        r#"{"models":["stored"],"aliases":{"alias":"stored"}}"#,
+    );
+    let (status, body) = answer(live_state(), call).await;
+    assert_eq!(status, expected);
+    if expected == 200 {
+        let block = format!(r#""metadata":{{"fallbacks":["{fallback}"]}}"#);
+        assert_eq!(body.matches(&block).count(), 2);
+        assert_eq!(body.matches(r#""mode":"embedding""#).count(), 2);
+    }
+}
+
+#[rstest]
+#[case::normal("standard", "{}", "gpt-4o")]
+#[case::claude("claude-cli/1.0", "{}", "claude-router-6770742d346f")]
+#[case::collision(
+    "claude-code/1.0",
+    r#"{"router_settings":{"model_group_alias":{"claude-router-6770742d346f":"stored"}}}"#,
+    "gpt-4o"
+)]
+#[case::same_team(
+    "claude-cli/1.0",
+    r#"{"team_id":"red","team_model_aliases":{"claude-router-6770742d346f":"stored"}}"#,
+    "gpt-4o"
+)]
+#[case::admin(
+    "claude-code/1.0",
+    r#"{"user_role":"proxy_admin"}"#,
+    "claude-router-6770742d346f"
+)]
+#[tokio::test]
+async fn full_listing_display_names(
+    #[case] agent: &str,
+    #[case] fields: &str,
+    #[case] listed: &str,
+) {
+    let mut call = request("/models?scope=expand", fields);
+    call.headers_mut()
+        .insert("anthropic-version", "2023-06-01".parse().unwrap());
+    call.headers_mut()
+        .insert("user-agent", agent.parse().unwrap());
+    let (status, body) = answer(live_state(), call).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""display_name":"Stored model""#));
+    assert!(body.contains(&format!(r#""id":"{listed}""#)));
+    assert_eq!(
+        body.contains(r#""source_model":"gpt-4o""#),
+        agent != "standard"
+    );
+}
+
+#[tokio::test]
+async fn full_listing_health() {
+    let state = live_state();
+    let verdict = HealthState {
+        is_healthy: false,
+        timestamp: wall_clock()(),
+        reason: "probe failed".to_owned(),
+    };
+    let states = HealthSnapshot::from([("four".to_owned(), verdict)]);
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime.health.set_states(&states).await.unwrap();
+    let call = request("/models?healthy_only=true", "{}");
+    let (status, body) = answer(Arc::clone(&state), call).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), ["mixed", "gpt-4o"]);
+    let retrieve = request("/models/stored?healthy_only=true", "{}");
+    assert_eq!(answer(Arc::clone(&state), retrieve).await.0, 404);
+    assert_eq!(answer(state, request("/models/stored", "{}")).await.0, 200);
+}
+
+#[tokio::test]
+async fn full_listing_team_admin() {
+    let fixture = database().await;
+    let state = installed(&database_config(Some(&fixture.options.url)));
+    let stores = routed_stores(&state).unwrap();
+    let client = stores.writer.session().await.unwrap();
+    client.batch_execute(r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('owner','internal_user',ARRAY['red']);
+        INSERT INTO "LiteLLM_TeamTable" (team_id,members_with_roles) VALUES ('red','[{"user_id":"owner","role":"admin"}]');
+    "#).await.unwrap();
+    drop(client);
+    drop(stores);
+    let auth = r#"{"user_id":"owner","user_role":"internal_user","models":["private"]}"#;
+    let (status, body) = answer(state, request("/models?scope=expand", auth)).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), ["seeded-model"]);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_listing_live_catalog() {
+    let source =
+        format!("{CONFIG}router_settings: {{model_group_alias: {{shortcut: oracle-bare}}}}\n");
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let state = installed(&config);
+    let live = Live::current(&state).unwrap();
+    let groups = Live::groups(&live.router);
+    let deployments = groups.model_rows("oracle-shared", None).unwrap();
+    assert_eq!(deployments.len(), 2);
+    assert!(live.model_rows("oracle-shared", None).unwrap().is_empty());
+    assert_eq!(
+        live.model_group_alias("shortcut").as_deref(),
+        Some("oracle-bare")
+    );
+    assert_eq!(live.model_group_alias("other"), None);
+    assert!(live.model_group_alias_contains("shortcut"));
+    assert!(!live.model_group_alias_contains("other"));
+    assert_eq!(
+        live.listing_info("oracle-bare").unwrap().cost_map_keys,
+        ["gpt-4o-mini"]
+    );
+    let sources = Sources {
+        state: &state,
+        live: Some(&live),
+    };
+    assert!(
+        sources
+            .model_info("gpt-4o-mini")
+            .unwrap()
+            .unwrap()
+            .contains_key("mode")
+    );
+    let generalized = serde_json::from_str(r#"{"key":"claude-new-99"}"#).unwrap();
+    assert!(sources.is_generalized(&generalized));
+    assert!(!sources.is_generalized(&JsonObject::new()));
+}
+
+#[tokio::test]
+async fn full_listing_routing_names() {
+    let state = live_state();
+    let live = Live::current(&state).unwrap();
+    assert!(live.has_model_id("five"));
+    assert!(!live.has_model_id("absent"));
+    assert_eq!(live.candidate_model_ids_for_route("stored", None), ["four"]);
+    assert!(
+        live.candidate_model_ids_for_route("absent", None)
+            .is_empty()
+    );
+    let auth = r#"{"team_id":"red","team_model_aliases":{"claude-router-6770742d346f":"stored"}}"#;
+    let mut call = request("/models?team_id=blue", auth);
+    call.headers_mut()
+        .insert("anthropic-version", "2023-06-01".parse().unwrap());
+    call.headers_mut()
+        .insert("x-gateway-client", "claude-code".parse().unwrap());
+    let (status, body) = answer(state, call).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""id":"claude-router-6770742d346f""#));
+}
+
+struct HideStored;
+
+#[async_trait]
+impl ProxyCallback for HideStored {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides {
+            apply_guardrail: false,
+            filter_listed_models: true,
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks::default(),
+        }
+    }
+
+    fn class_name(&self) -> &'static str {
+        "hide-stored"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn filter_listed_models(
+        &self,
+        _caller: &UserAPIKeyAuth,
+        mut model_names: Vec<String>,
+    ) -> Result<Vec<String>, ProxyHookError> {
+        assert!(!model_names.iter().any(|id| id == "paused" || id == "short"));
+        model_names.retain(|name| name != "stored");
+        Ok(model_names)
+    }
+}
+
+#[tokio::test]
+async fn full_listing_callbacks() {
+    let state = live_state();
+    let filter = CallbackEntry::Built(Arc::new(HideStored));
+    state
+        .shared
+        .proxy_logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(filter);
+    let auth = r#"{"aliases":{"short":"stored"}}"#;
+    let (status, body) = answer(Arc::clone(&state), request("/models", auth)).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), ["mixed", "gpt-4o"]);
+    let admin = request("/models?scope=expand", r#"{"user_role":"proxy_admin"}"#);
+    let (expanded, all) = answer(Arc::clone(&state), admin).await;
+    assert_eq!(expanded, 200);
+    assert_eq!(ids(all.as_bytes()), ["mixed", "gpt-4o", "private"]);
+    assert_eq!(answer(state, request("/models/short", auth)).await.0, 404);
 }
