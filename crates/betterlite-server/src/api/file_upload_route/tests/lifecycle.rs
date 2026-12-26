@@ -22,7 +22,7 @@ use tokio::sync::OnceCell;
 use tokio::task::{JoinSet, yield_now};
 
 use super::super::hooks::guardrails;
-use super::super::provider::Providers;
+use super::super::provider::{Providers, Uncached};
 use super::{
     BatchPort, Call, Failure, IntakeCaller, Object, RECORD, ROW, Redact, Upload, assert_internal,
     captured, gateway, routed_state, router, state_for, typed_upload,
@@ -40,6 +40,10 @@ use crate::proxy_logging::state::callbacks::{
 };
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::tests::{TEAM_PUBLIC, install_team_deployments};
+use betterlite_azure::azure_files::client::ClientMaterializer as _;
+use betterlite_azure::endpoints::get_client::ClientCache as _;
+use betterlite_azure::endpoints::identity::client_identity;
+use betterlite_azure::endpoints::projection::{self, ClientOutcome, ClientSource, LiteLlmParams};
 
 struct Capture {
     before: OnceCell<Object>,
@@ -305,7 +309,7 @@ async fn files_probe(#[case] status: &str, #[case] missing: bool) {
     .load("general_settings: {master_key: sk-test}")
     .unwrap();
     let state = state_for(&config);
-    let providers = Providers(state.shared.client.clone());
+    let providers = Providers(&state);
     let probe = HttpFilesApiProbe { getter: &providers };
     let remote = serve(reply(status, &[], ""), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1/", remote.address);
@@ -341,7 +345,7 @@ async fn upload_adapter_refuses_deletes() {
     .load("general_settings: {master_key: sk-test}")
     .unwrap();
     let state = state_for(&config);
-    let providers = Providers(state.shared.client.clone());
+    let providers = Providers(&state);
     assert_eq!(providers.files_config(ProviderId::Openai), None);
     let call = ProviderCall {
         mode: ClientKind::Asynchronous,
@@ -360,10 +364,33 @@ async fn upload_adapter_refuses_deletes() {
     assert_eq!(failure.to_string(), "upload does not delete files");
 }
 
-fn azure_gateway(base: &str, response: Vec<u8>) -> (Router, Arc<RecordingProxyHooks>, Serving) {
+#[test]
+fn azure_upload_does_not_reuse_clients() {
+    let identity = client_identity(None, true, &LiteLlmParams::default(), None);
+    let kind = projection::ClientKind::AsyncAzureOpenAi;
+    let mut clients = Uncached;
+    clients.set(identity.clone(), kind, true);
+    assert_eq!(clients.get(&identity), None);
+    let outcome = ClientOutcome {
+        source: ClientSource::Cached,
+        kind,
+        inputs: None,
+        custom_query: None,
+        cache_owned: None,
+        identity,
+    };
+    assert!(clients.materialize(&outcome).unwrap().is_none());
+}
+
+fn azure_gateway(
+    base: &str,
+    version: Option<&str>,
+    response: Vec<u8>,
+) -> (Router, Arc<RecordingProxyHooks>, Serving) {
     let remote = serve(response, Duration::ZERO).unwrap();
+    let setting = version.map_or_else(String::new, |value| format!("\n    api_version: '{value}'"));
     let (app, hooks) = gateway(&format!(
-        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}{base}\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
+        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}{base}\n    api_key: sk-azure{setting}",
         remote.address
     ));
     (app, hooks, remote)
@@ -376,7 +403,11 @@ async fn azure_upload_failure() {
         &[("content-type", "text/plain")],
         "slow down",
     );
-    let (app, hooks, remote) = azure_gateway("/openai/deployments/blue", response);
+    let (app, hooks, remote) = azure_gateway(
+        "/openai/deployments/blue",
+        Some("2025-01-01-preview"),
+        response,
+    );
     let mut upload = Upload::note("assistants");
     upload.path = "/azure/v1/files";
     let (_, body) = upload.send(app, 429).await;
@@ -400,15 +431,66 @@ async fn azure_upload_failure() {
     assert!(sent.body.contains("hello"));
 }
 
+const DATED_FILES: &str = "/azure/openai/files?api-version=2025-01-01-preview";
+const V1_FILES: &str = "/azure/openai/v1/files";
+const AZURE_PATH: &str = "/azure/v1/files";
+
 #[rstest]
-#[case::path("/azure/v1/files?provider=openai")]
-#[case::short("/files?provider=azure")]
-#[case::versioned("/v1/files?provider=azure&custom_llm_provider=openai")]
-#[case::repeated("/files?provider=openai&provider=azure")]
+#[case::path(
+    "/azure/v1/files?provider=openai",
+    "/azure/",
+    Some("2025-01-01-preview"),
+    DATED_FILES,
+    false
+)]
+#[case::short(
+    "/files?provider=azure",
+    "/azure/",
+    Some("2025-01-01-preview"),
+    DATED_FILES,
+    false
+)]
+#[case::versioned(
+    "/v1/files?provider=azure&custom_llm_provider=openai",
+    "/azure/",
+    Some("2025-01-01-preview"),
+    DATED_FILES,
+    false
+)]
+#[case::repeated(
+    "/files?provider=openai&provider=azure",
+    "/azure/",
+    Some("2025-01-01-preview"),
+    DATED_FILES,
+    false
+)]
+#[case::preview(AZURE_PATH, "/azure", Some("preview"), V1_FILES, true)]
+#[case::latest(AZURE_PATH, "/azure", Some("latest"), V1_FILES, true)]
+#[case::v1(AZURE_PATH, "/azure", Some("v1"), V1_FILES, true)]
+#[case::default_version(
+    AZURE_PATH,
+    "/azure",
+    None,
+    "/azure/openai/files?api-version=2025-02-01-preview",
+    false
+)]
+#[case::case_sensitive(
+    AZURE_PATH,
+    "/azure",
+    Some("V1"),
+    "/azure/openai/files?api-version=V1",
+    false
+)]
 #[tokio::test]
-async fn azure_upload(#[case] path: &str) {
+async fn azure_upload(
+    #[case] path: &str,
+    #[case] base: &str,
+    #[case] version: Option<&str>,
+    #[case] target: &str,
+    #[case] bearer: bool,
+) {
     let response = reply("200 OK", &[("content-type", "application/json")], RECORD);
-    let (app, _, remote) = azure_gateway("/azure/", response);
+    let (app, _, remote) = azure_gateway(base, version, response);
     let mut upload = Upload::note("assistants").part("custom_llm_provider", None, "openai");
     upload.path = path;
     upload.hint = Some("openai");
@@ -417,13 +499,13 @@ async fn azure_upload(#[case] path: &str) {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || remote.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert!(sent.head.to_lowercase().contains("api-key: sk-azure"));
-    assert_eq!(
-        sent.line,
-        "POST /azure/openai/files?api-version=2025-01-01-preview HTTP/1.1"
-    );
+    assert_eq!(sent.line, format!("POST {target} HTTP/1.1"));
+    let headers = sent.head.to_ascii_lowercase();
+    assert_eq!(headers.contains("authorization: bearer sk-azure"), bearer);
+    assert_eq!(headers.contains("api-key: sk-azure"), !bearer);
     assert!(sent.body.contains("hello"));
 }
+
 fn check_hooks(capture: &Capture, response: &JsonValue, size: usize) -> String {
     let replace = capture.replace;
     let before = capture.before.get().unwrap();

@@ -20,7 +20,7 @@ use betterlite_core::api::file_storage_service::error::StorageServiceError;
 use betterlite_core::api::file_storage_service::factory::StorageBackendDeps;
 use betterlite_core::api::file_storage_service::service::StorageUploadDeps;
 use betterlite_core::api::file_upload_options::FileCreationParams;
-use betterlite_core::api::file_upload_route::{Purpose, validation::Checked};
+use betterlite_core::api::file_upload_route::validation::Checked;
 use betterlite_core::api::file_upload_routing::error::{RouteError, UploadPolicyError};
 use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
 use betterlite_core::api::file_upload_routing::passthrough::{
@@ -39,7 +39,7 @@ use betterlite_logging::azure_storage_logging::{
 use betterlite_logging::datadog_logging::clock::SystemClock;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::files::records::{ExpiresAfter, FileObject, FileUpload};
+use betterlite_openai::files::records::{ExpiresAfter, FileObject};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
@@ -90,8 +90,43 @@ impl Call<'_> {
         expires: Option<ExpiresAfter>,
     ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
         Box::pin(async move {
-            let upload = self.upload(checked.purpose, checked.file, expires);
-            let request = self.request(&checked.params, provider, model, upload);
+            let (purpose, extra_body) = checked.purpose.sdk_fields();
+            let passthrough = self.data.get("passthrough").and_then(JsonValue::as_bool);
+            let params = WriteParams {
+                api_key: None,
+                api_base: None,
+                api_version: None,
+                organization: None,
+                timeout: None,
+                request_timeout: None,
+                max_retries: None,
+                passthrough,
+                litellm_call_id: None,
+                id: None,
+                logger: Some(()),
+                client: None,
+                credentials: None,
+            };
+            let upload = UploadInput {
+                file: checked.file,
+                purpose,
+                expires_after: expires,
+                custom_llm_provider: None,
+                extra_headers: None,
+                extra_body,
+                params,
+            };
+            let request = RouteRequest {
+                upload,
+                principal: self.principal,
+                team_id: team_id(self.key),
+                target_model_names: &checked.params.target_model_names,
+                is_router_model: model.is_some(),
+                router_model: model,
+                custom_llm_provider: provider,
+                model: checked.params.model.as_deref(),
+                target_storage: Some(&checked.params.target_storage),
+            };
             self.route(request).await
         })
     }
@@ -103,7 +138,7 @@ impl Call<'_> {
         let tables = CatalogTables::new(Arc::clone(&shared.model_cost.load().catalog));
         let context = tables.context();
         let write = FileWrite {
-            providers: Providers(shared.client.clone()),
+            providers: Providers(self.server),
             settings: ResourceSdkSettings::from(&sections.resource_sdk_settings),
             resolution: &context,
             clock: || Utc::now().fixed_offset(),
@@ -137,61 +172,12 @@ impl Call<'_> {
             RoutedFile::Provider(file) => file,
         }))
     }
-    fn request<'request>(
-        &'request self,
-        params: &'request FileCreationParams,
-        provider: &'request str,
-        model: Option<&'request str>,
-        upload: UploadInput<(), ()>,
-    ) -> RouteRequest<'request, (), ()> {
-        RouteRequest {
-            upload,
-            principal: self.principal,
-            team_id: team_id(self.key),
-            target_model_names: &params.target_model_names,
-            is_router_model: model.is_some(),
-            router_model: model,
-            custom_llm_provider: provider,
-            model: params.model.as_deref(),
-            target_storage: Some(&params.target_storage),
-        }
-    }
-    fn upload(
-        &self,
-        checked: Purpose<'_>,
-        file: FileUpload,
-        expires_after: Option<ExpiresAfter>,
-    ) -> UploadInput<(), ()> {
-        let (purpose, extra_body) = checked.sdk_fields();
-        let passthrough = self.data.get("passthrough").and_then(JsonValue::as_bool);
-        let params = WriteParams {
-            api_key: None,
-            api_base: None,
-            api_version: None,
-            organization: None,
-            timeout: None,
-            request_timeout: None,
-            max_retries: None,
-            passthrough,
-            litellm_call_id: None,
-            id: None,
-            logger: Some(()),
-            client: None,
-            credentials: None,
-        };
-        UploadInput {
-            file,
-            purpose,
-            expires_after,
-            custom_llm_provider: None,
-            extra_headers: None,
-            extra_body,
-            params,
-        }
-    }
 }
 
-struct Balance<'call>(&'call Call<'call>, &'call FileWrite<'call, Providers>);
+struct Balance<'call>(
+    &'call Call<'call>,
+    &'call FileWrite<'call, Providers<'call>>,
+);
 
 #[async_trait]
 impl RouterFileCreate<(), ()> for Balance<'_> {
@@ -228,9 +214,8 @@ fn storage(
 ) -> StorageUploadDeps<'static, ManagedFileContentRepository<'static>> {
     let environment = Arc::new(shared.environment.clone());
     let auth = Arc::clone(&environment);
-    let transport = Arc::new(PooledTransport {
-        client: shared.client.clone(),
-    });
+    let client = shared.client.clone();
+    let transport = Arc::new(PooledTransport { client });
     let azure = AzureFileStorageDeps {
         transport,
         clock: Arc::new(SystemClock),

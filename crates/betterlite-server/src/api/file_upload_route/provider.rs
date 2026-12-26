@@ -1,25 +1,28 @@
-use super::{Failure, internal};
+use super::{Failure, ServerState, internal};
 use async_trait::async_trait;
-use betterlite_azure::azure_files::client::{Opened, SelectedClient, auth::FileAuth};
+use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
-use betterlite_azure::azure_urls::{EndpointSelection, select_base_url_or_endpoint};
-use betterlite_azure::endpoints::projection::ClientKind;
+use betterlite_azure::credentials::cache::RefreshProviderCache;
+use betterlite_azure::endpoints::get_client::ClientCache;
+use betterlite_azure::endpoints::projection::{self, ClientIdentity, ClientKind, SessionKind};
+use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
-use betterlite_core::api::file_provider_write::{DeleteTarget, FileWriteProviders, UploadTarget};
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_core::api::file_provider_write::{
+    DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
+};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
-use betterlite_openai::files::{self, ClientArgs, FilesApi, FilesClient};
+use betterlite_openai::files::{self, ClientArgs, FilesApi};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
 
-pub(super) struct Providers(pub ProxiedClient);
+pub(super) struct Providers<'server>(pub &'server ServerState);
 
 #[async_trait]
-impl HttpGetter for &Providers {
+impl HttpGetter for &Providers<'_> {
     type Error = Failure;
 
     async fn get(
@@ -43,12 +46,12 @@ impl HttpGetter for &Providers {
             query: Vec::new(),
             deadline: Duration::try_from_secs_f64(timeout_seconds).map_err(internal)?,
         };
-        let answer = self.0.send(request).await.map_err(internal)?;
+        let answer = self.0.shared.client.send(request).await.map_err(internal)?;
         Ok(answer.response.status().as_u16())
     }
 }
 
-impl FileWriteProviders for Providers {
+impl FileWriteProviders for Providers<'_> {
     type Logger = ();
     type Client = ();
     type Config = ProviderId;
@@ -59,21 +62,13 @@ impl FileWriteProviders for Providers {
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
-        let (mut call, data, azure) = match target {
-            UploadTarget::OpenAi { call, data } => (call, data, false),
-            UploadTarget::Azure { call, data, .. } => (call, data, true),
+        let (call, data) = match target {
+            UploadTarget::OpenAi { call, data } => (call, data),
+            UploadTarget::Azure { call, data, .. } => {
+                return self.azure(call, &data).await;
+            }
             UploadTarget::Config(_) => return Err(internal("unsupported file configuration")),
         };
-        if azure {
-            let endpoint = select_base_url_or_endpoint(EndpointSelection {
-                azure_endpoint: call.api_base,
-                base_url: None,
-            });
-            call.api_base = endpoint
-                .azure_endpoint
-                .map(|base| format!("{}/openai", base.trim_end_matches('/')))
-                .or(endpoint.base_url);
-        }
         let args = ClientArgs {
             api_base: call.api_base,
             api_key: call.api_key,
@@ -83,11 +78,8 @@ impl FileWriteProviders for Providers {
         };
         let selected = files::get_openai_client(args, None, true).map_err(internal)?;
         let client = files::select_client(selected, true).map_err(internal)?;
-        if azure {
-            return self.azure(client, call.api_version, &data).await;
-        }
         let files = FilesApi {
-            transport: self.0.clone(),
+            transport: self.0.shared.client.clone(),
             boundaries: Uuid::new_v4,
         };
         files.create_file(&client, &data).await.map_err(files_error)
@@ -100,19 +92,31 @@ impl FileWriteProviders for Providers {
         ready(Err(internal("upload does not delete files")))
     }
 }
-impl Providers {
-    async fn azure(
-        &self,
-        files: FilesClient,
-        version: Option<String>,
-        data: &FileCreate,
-    ) -> Result<FileObject, Failure> {
-        let auth = FileAuth::ApiKey(files.api_key.clone());
-        let client = SelectedClient::new(files, &auth, version, ClientKind::AsyncAzureOpenAi)
-            .map_err(internal)?;
-        let is_async = client.is_async();
-        let opened = Opened { client, is_async };
-        match azure_files::call(&opened, &self.0, Operation::Create(data)).await {
+impl Providers<'_> {
+    async fn azure(&self, call: ProviderCall, data: &FileCreate) -> Result<FileObject, Failure> {
+        let opened = Connection {
+            settings: ClientSettings {
+                api_key: call.api_key,
+                api_base: call.api_base,
+                api_version: call.api_version,
+            },
+            params: projection::LiteLlmParams::default(),
+            provider: None,
+            supplied: None,
+            is_async: true,
+            endpoints: &self.0.config.sections.azure_endpoints,
+            environment: &self.0.shared.environment,
+            sources: &NoSources,
+            session: SessionKind::Dedicated,
+            refresh_enabled: false,
+            cache: &mut Uncached,
+            refresh: &mut RefreshProviderCache::new(&NoSources),
+            materializer: &Uncached,
+        }
+        .open()
+        .map_err(internal)?;
+        let operation = Operation::Create(data);
+        match azure_files::call(&opened, &self.0.shared.client, operation).await {
             Ok(Reply::Object(file)) => Ok(file),
             Ok(Reply::Content(_) | Reply::Page(_) | Reply::Deleted(_)) => {
                 Err(internal("expected file object"))
@@ -120,6 +124,22 @@ impl Providers {
             Err(AzureFilesError::Files { source }) => Err(files_error(source)),
             Err(error) => Err(internal(error)),
         }
+    }
+}
+
+pub(super) struct Uncached;
+impl ClientCache for Uncached {
+    fn get(&self, _identity: &ClientIdentity) -> Option<ClientKind> {
+        None
+    }
+    fn set(&mut self, _identity: ClientIdentity, _kind: ClientKind, _owned: bool) {}
+}
+impl client::ClientMaterializer for Uncached {
+    fn materialize(
+        &self,
+        _outcome: &projection::ClientOutcome<'_>,
+    ) -> Result<Option<client::SelectedClient>, AzureFilesError> {
+        Ok(None)
     }
 }
 

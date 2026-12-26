@@ -78,20 +78,16 @@ pub(super) fn enforce(
     };
     let Some((anchor, value)) = fields.and_then(|data| data.get("anchor").zip(data.get("seconds")))
     else {
-        return Err(detail(
-            500,
-            &format!(
-                "{SETTING} is malformed - must contain 'anchor' and 'seconds' keys. {CONTACT}"
-            ),
-        ));
+        let message =
+            format!("{SETTING} is malformed - must contain 'anchor' and 'seconds' keys. {CONTACT}");
+        return Err(detail(500, &message));
     };
     if !matches!(anchor, Json::Text(text) if text == ANCHOR) {
         let given = serde_json::to_string(anchor).map_err(internal)?;
         let name = given.trim_matches('"');
-        return Err(detail(
-            500,
-            &format!("{SETTING} has invalid anchor '{name}' - must be 'created_at'. {CONTACT}"),
-        ));
+        let message =
+            format!("{SETTING} has invalid anchor '{name}' - must be 'created_at'. {CONTACT}");
+        return Err(detail(500, &message));
     }
     let seconds = match value {
         Json::Bool(flag) => i64::from(*flag),
