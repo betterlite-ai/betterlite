@@ -1,0 +1,78 @@
+kind: http_scenario
+name: ocr-auth-hooks-and-errors
+config: |
+  general_settings: {master_key: sk-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scan
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: oracle-mistral}
+  guardrails:
+    - guardrail_name: source-check
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        default_on: true
+        blocked_words: [{keyword: forbidden, action: BLOCK}]
+env: {}
+setup:
+  users: [{user_id: reader}]
+  keys: [{token: sk-reader, user_id: reader}]
+steps:
+  - name: missing-key
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: {content-type: application/json}
+      body: &input
+        model: scan
+        document: &document {type: document_url, document_url: "https://example.org/report.pdf"}
+    upstream: []
+    compare: &failure
+      headers: [content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: unknown-virtual-key
+    request:
+      method: POST
+      path: /ocr
+      headers: {authorization: Bearer sk-unknown, content-type: application/json}
+      body: *input
+    upstream: []
+    compare: *failure
+  - name: invalid-format
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: &auth {authorization: Bearer sk-reader, content-type: application/json}
+      body: {model: scan, document: *document, req_format: unsupported}
+    upstream: []
+    compare: *failure
+  - name: reject-reducto-file-id
+    request:
+      method: POST
+      path: /ocr
+      headers: *auth
+      body: {model: scan, document: {type: document_url, document_url: "reducto://another-file"}}
+    upstream: []
+    compare: *failure
+  - name: reject-before-provider
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: *auth
+      body: {model: scan, document: {type: document_url, document_url: "https://example.org/forbidden/report.pdf"}}
+    upstream: []
+    compare: *failure
+  - name: provider-rejects-document
+    request:
+      method: POST
+      path: /ocr
+      headers: *auth
+      body: *input
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {type: invalid_request_error, param: document, code: "400", message: Invalid PDF}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]

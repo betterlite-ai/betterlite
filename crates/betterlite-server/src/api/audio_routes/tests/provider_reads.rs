@@ -13,7 +13,10 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::support::{SPEECH_BODY, body_bytes, config_with, post, post_json, transcription_form};
+use super::support::{
+    BodyPreparation, NoHooks, SPEECH_BODY, body_bytes, config_with, post, post_json,
+    transcription_form,
+};
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::production::upstream::{Upstream, serve};
@@ -50,7 +53,8 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
             vertex_mint: test_vertex_mint(),
             cache: Arc::default(),
         }),
-        hooks: None,
+        preparation: Arc::new(BodyPreparation),
+        hooks: Arc::new(NoHooks),
         upload_closes: Arc::default(),
     }
 }

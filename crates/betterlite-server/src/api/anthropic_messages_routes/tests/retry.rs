@@ -63,7 +63,7 @@ async fn read_through_skips_ineligible_calls(
     if gated {
         data.insert("mock_timeout".to_owned(), JsonValue::Null);
     }
-    let error = steps.call(data, false).await.err().unwrap();
+    let error = steps.call(data, false, None).await.err().unwrap();
     assert_eq!(error.status(), 400);
     assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
     assert!(fixture.dispatch.calls().is_empty());

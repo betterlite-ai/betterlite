@@ -4,11 +4,8 @@ pub(super) mod generic;
 
 use std::sync::Arc;
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans;
 use betterlite_config::types::Config;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::api::compression_interception::cache::system_now;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
@@ -72,17 +69,6 @@ pub(super) struct RouterState {
     pub(super) summary: Arc<RouterSummary>,
 }
 
-pub(super) struct OneToolCache {
-    cache: Arc<DualLocalCache>,
-}
-
-impl ToolCallViews for OneToolCache {
-    #[cfg_attr(test, mutants::skip)]
-    fn view(&self, _caller: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache> {
-        Arc::clone(&self.cache)
-    }
-}
-
 impl Wiring {
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn new(input: AssemblyInput) -> Result<Self, BuildError> {
@@ -90,6 +76,7 @@ impl Wiring {
             config: parsed,
             client,
             caches,
+            tool_calls,
             scheduler,
             clock,
             runtime,
@@ -108,7 +95,7 @@ impl Wiring {
         let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
         let plans = plans_of(&config, &settings)?;
         let backing = backing_of(&config, retry_policy, &caches, &source, &scheduler)?;
-        let state = router_state(&config, &client, &source)?;
+        let state = router_state(&config, &client, &source, tool_calls)?;
         Ok(Self {
             router,
             source,
@@ -159,6 +146,7 @@ fn router_state(
     config: &Config,
     client: &ProxiedClient,
     router: &Arc<dyn RouterSource>,
+    tool_calls: Arc<dyn ToolCallViews>,
 ) -> Result<RouterState, BuildError> {
     let params: Arc<dyn ParamSupport + Send + Sync> = Arc::new(RouterParams {
         source: Arc::clone(router),
@@ -176,11 +164,6 @@ fn router_state(
     });
     let armings =
         Armings::from_config(config).map_err(|source| BuildError::Armings(Box::new(source)))?;
-    let cache = DualLocalCache::with_clock(Arc::new(system_now))
-        .map_err(|source| BuildError::Redaction(Box::new(source)))?;
-    let tool_calls: Arc<dyn ToolCallViews> = Arc::new(OneToolCache {
-        cache: Arc::new(cache),
-    });
     Ok(RouterState {
         params,
         limits,

@@ -130,5 +130,9 @@ fn the_documented_bitbucket_base_url_key_is_unsupported() {
     let Err(ConfigError::Unsupported { paths }) = load(yaml) else {
         panic!("base_url is not a key LiteLLM reads");
     };
-    assert_eq!(paths, ["litellm_settings.global_bitbucket_config.base_url"]);
+    // serde_ignored marks the Option wrapper in a path with a question mark
+    assert_eq!(
+        paths,
+        ["litellm_settings.global_bitbucket_config.?.base_url"]
+    );
 }

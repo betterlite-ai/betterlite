@@ -27,6 +27,7 @@ use tower::ServiceExt as _;
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::router as audio_router;
+use crate::api::audio_routes::tests::support::{BodyPreparation, NoHooks};
 use crate::api::image_routes::ImageCalls;
 use crate::api::image_routes::operations::tests::offline_setup;
 use crate::routing::simple_shuffle::pick_deployment;
@@ -93,7 +94,8 @@ fn audio_application(source: &str) -> Router {
         config: Arc::clone(&loaded),
         user_model: None,
         calls,
-        hooks: None,
+        preparation: Arc::new(BodyPreparation),
+        hooks: Arc::new(NoHooks),
         upload_closes: Arc::new(AtomicUsize::new(0)),
     })
 }
