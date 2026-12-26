@@ -26,7 +26,7 @@ async fn live_the_assistant_list_sends_the_readers_key_and_follows_a_rotation() 
     let reader = Arc::new(RecordingReader::default());
     answer(&reader, "vault-key");
     let config = load_config(AZURE_CONFIG);
-    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let hosted = Some(vec![String::from("AZURE_API_KEY")]);
     shared.live_secrets = live_with_reader(Arc::clone(&reader), hosted, Arc::default());
     let server_state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));

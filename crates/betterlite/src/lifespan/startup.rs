@@ -32,6 +32,7 @@ pub mod model_sync;
 mod non_llm;
 pub mod redis;
 mod runner;
+mod scheduler;
 mod shared;
 mod spend;
 mod sync;

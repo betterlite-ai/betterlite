@@ -101,7 +101,11 @@ async fn launch(
         outbound: shared.http.clone(),
         tasks: prepared.tasks,
     };
-    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    // the ROI gateway holds the application weakly, so this binding keeps it alive while it serves
+    let gateway = Arc::new(layered);
+    shared.roi_gateway.install(&gateway);
+    let stack = Router::clone(&gateway);
+    let served = Box::pin(serve(stack, shared, background, &prepared.host, listener)).await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }

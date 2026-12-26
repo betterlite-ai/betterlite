@@ -97,6 +97,14 @@ pub(crate) trait PollingTransport {
     ) -> Result<(), ScenarioError>;
 }
 
+// the scenario's one mock provider, as plain http, behind TLS, and the CA file that trusts the TLS side
+#[derive(Clone, Copy)]
+pub(crate) struct Upstream<'input> {
+    pub(crate) http: &'input str,
+    pub(crate) https: &'input str,
+    pub(crate) ca_file: &'input str,
+}
+
 pub(crate) struct PeerFixture<'input> {
     pub(crate) repository: &'input mut dyn FixtureRepository,
     pub(crate) polling: &'input mut dyn PollingTransport,
@@ -108,7 +116,7 @@ pub(crate) struct ScenarioDependencies<'input> {
     pub(crate) factory: &'input mut dyn PeerFactory,
     pub(crate) first: PeerFixture<'input>,
     pub(crate) second: PeerFixture<'input>,
-    pub(crate) upstream: &'input str,
+    pub(crate) upstream: Upstream<'input>,
     pub(crate) artifact_root: &'input Path,
 }
 
@@ -130,7 +138,7 @@ struct ScenarioRun<'input> {
     scenario: &'input HttpScenario,
     clock: &'input dyn Clock,
     deadline: Instant,
-    upstream: &'input str,
+    upstream: Upstream<'input>,
 }
 
 pub(crate) fn run(deps: ScenarioDependencies<'_>) -> Result<bool, ScenarioError> {
@@ -277,23 +285,4 @@ fn collect_secrets(transcripts: [&PeerTranscript; 2]) -> Vec<SecretString> {
     }
     secrets.retain(|secret| !secret.expose_secret().is_empty());
     secrets
-}
-
-pub(super) fn render_config(
-    scenario: &HttpScenario,
-    names: &PhysicalNames,
-    upstream: &str,
-) -> String {
-    scenario
-        .config
-        .replace("{{upstream}}", upstream)
-        .replace("{{postgres}}", names.database_url.expose_secret())
-        .replace("{{redis}}", &names.redis_url)
-}
-
-pub(super) fn child_environment(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env = caller.clone();
-    env.insert("LITELLM_LOCAL_MODEL_COST_MAP".to_owned(), "True".to_owned());
-    env.insert("LITELLM_MASTER_KEY".to_owned(), "oracle-master".to_owned());
-    env
 }

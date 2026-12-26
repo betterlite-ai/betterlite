@@ -1,0 +1,67 @@
+# The handler loads the stored settings before it reads the patch, so once acme/.git.git is stored as acme/.git every later PUT answers 500, a null URL and a new repository list too.
+kind: http_scenario
+name: roi-settings-put-invalid-stored-500
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-admin
+  keys:
+    - token: sk-roi-admin
+      user_id: roi-admin
+      role: proxy_admin
+steps:
+  - name: save a repository that normalizes twice
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        repos: [acme/.git.git]
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: patch over the invalid stored settings
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer sk-roi-admin
+        content-type: application/json
+      body:
+        backfill_days: 30
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: null url after the load
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: null
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: a new repository list cannot replace them
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        repos: [acme/api]
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

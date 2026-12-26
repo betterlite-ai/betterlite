@@ -1,0 +1,17 @@
+# GET /callbacks/list sorts the active callbacks into success, failure and success_and_failure, so a name set in both
+# success_callback and failure_callback shows in both phases. GET /callbacks/configs is the bundled catalog of every
+# callback the UI can configure, read from callback_configs.json, not the active registration.
+name: callback-metadata-phase-membership-and-catalog
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    success_callback: ["langfuse"]
+    failure_callback: ["langfuse"]
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /callbacks/list, headers: {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /callbacks/configs, headers: {authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
