@@ -4,7 +4,7 @@ use betterlite_core::api::fal::edit::error::FalEditError;
 use betterlite_core::api::fal::edit::reply::transform_image_edit_response;
 use betterlite_core::api::fal::images::error::FalImageError;
 use betterlite_core::api::fal::images::params::image_generation_body;
-use betterlite_core::api::fal::images::settings::FalImageSettings;
+use betterlite_core::api::fal::images::settings::{DEFAULT_BASE_URL, FalImageSettings};
 use betterlite_core::api::fal::{bria, ideogram, imagen, recraft, stable_diffusion};
 use betterlite_core::api::image_generation_call::error::value_failure;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
@@ -65,11 +65,13 @@ pub(super) async fn resolve<'call>(
     )
     .await;
     let found = looked_up(read, request.model, request.provider)?;
-    let mut settings = FalImageSettings::default();
-    settings.api_key = found.key;
-    if let Some(address) = found.base {
-        address.expose_secret().clone_into(&mut settings.api_base);
-    }
+    let settings = FalImageSettings {
+        api_key: found.key,
+        api_base: found.base.map_or_else(
+            || DEFAULT_BASE_URL.to_owned(),
+            |base| base.expose_secret().to_owned(),
+        ),
+    };
     let auth = settings
         .authorize(&ImageHeaders::new(), request.api_key)
         .map_err(|error| {
@@ -177,3 +179,5 @@ fn imagen_data(raw: &ImageHttpResponse) -> Result<Vec<ImageData>, Failure> {
         })
         .collect())
 }
+
+mod tests;

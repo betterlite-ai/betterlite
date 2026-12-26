@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
@@ -24,6 +25,7 @@ use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::legacy_dispatch::Legacy;
+use crate::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
@@ -323,4 +325,48 @@ fn fal_vision_dispatch() {
     assert_eq!(choice.message.content.as_deref(), Some("result"));
     assert_eq!(choice.message.reasoning_content.as_deref(), Some("why"));
     assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+}
+
+#[rstest]
+#[case::configured(MediaProviders::Fal, true, "configured-key")]
+#[case::global(MediaProviders::Fal, false, "global")]
+#[case::unrelated(MediaProviders::Runway, false, "configured-key")]
+#[tokio::test]
+async fn fal_credentials(
+    #[case] adapter: MediaProviders,
+    #[case] configured: bool,
+    #[case] expected: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list: []\nlitellm_settings:\n  api_key: global\n  headers: {x-test: local}\n")
+    .unwrap();
+    let mut target = deployment();
+    target.legacy = Some(LegacyInputs {
+        settings: Arc::new(LegacySettings::from_config(&config, false)),
+        base_configured: configured,
+        key_configured: configured,
+    });
+    let provider = Provider::MediaProviders(adapter);
+    provider.credentials(&chat(), &mut target).await.unwrap();
+    assert_eq!(target.api_key.as_ref().unwrap().expose_secret(), expected);
+    assert_eq!(target.api_base.is_empty(), expected == "global");
+}
+
+#[test]
+fn fal_chat_stream_flag() {
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request.stream = true;
+    let Err(OperationError::Provider { response }) = Provider::MediaProviders(MediaProviders::Fal)
+        .prepare(&OperationRequest::Chat(call), &deployment(), &catalog())
+    else {
+        panic!("expected stream rejection")
+    };
+    assert_eq!(
+        response.body,
+        b"fal_ai chat completions do not support streaming"
+    );
 }

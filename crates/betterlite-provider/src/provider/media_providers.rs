@@ -40,9 +40,9 @@ pub enum MediaProviders {
 #[derive(Debug, Clone)]
 pub struct FalPrepared {
     pub(crate) chat: PreparedChat,
-    messages: Json,
-    model: String,
-    runtime: Option<Arc<RegionalRuntime>>,
+    pub(crate) messages: Json,
+    pub(crate) model: String,
+    pub(crate) runtime: Option<Arc<RegionalRuntime>>,
 }
 
 fn unavailable() -> OperationError {

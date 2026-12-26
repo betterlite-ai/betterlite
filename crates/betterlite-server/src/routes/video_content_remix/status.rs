@@ -210,10 +210,7 @@ fn status_call<'call>(
     let redactor =
         Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| rejected(error.to_string()))?;
     let caller = VideoStatusCaller {
-        providers: calls
-            .hosted
-            .clone()
-            .providers(calls.now.timestamp(), &request.kwargs),
+        providers: Creators::for_call(calls.hosted.clone(), calls.now.timestamp(), &request.kwargs),
         handler: VideoStatusHandler {
             factories,
             logging: env,

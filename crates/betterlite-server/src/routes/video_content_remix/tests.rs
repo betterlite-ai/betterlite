@@ -44,7 +44,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
 
-use super::creation::{Creator, HostedVllm};
+use super::creation::{Creator, Creators, HostedVllm};
 use super::{
     bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
 };
@@ -408,7 +408,7 @@ async fn hosted_vllm_is_picked_by_its_tag() {
     let Creator::Hosted(host) = hosted(&server) else {
         panic!("expected hosted")
     };
-    let creators = host.providers(0, &Params::new());
+    let creators = Creators::for_call(host, 0, &Params::new());
     let tag = VideoConfigTag::HostedVllm(Some("omni".to_owned()));
     assert!(matches!(
         creators.video_config(&tag),
@@ -498,8 +498,8 @@ async fn hosted_vllm_refuses_a_private_reference() {
 
 mod media_providers {
     use super::{
-        Creator, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse, VideoConfigTag,
-        VideoEnvironment, VideoLogging, VideoRequestContext, configured, hosted,
+        Creator, Creators, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse,
+        VideoConfigTag, VideoEnvironment, VideoLogging, VideoRequestContext, configured, hosted,
     };
     use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
     use betterlite_core::api::videos_http_transport::video_config::VideoHttpConfig as _;
@@ -538,7 +538,7 @@ mod media_providers {
             panic!("expected hosted")
         };
         let params = Params::from([("api_key".to_owned(), Json::Text("private".to_owned()))]);
-        let creators = host.providers(123, &params);
+        let creators = Creators::for_call(host, 123, &params);
         let (provider, _source) = creators.video_config(&tag).unwrap();
         assert!(!provider.use_multipart_form_data());
         let model = "fal-ai/demo";
@@ -581,5 +581,153 @@ mod media_providers {
             .unwrap();
         assert_eq!(download, format!("{base}{content}"));
         assert!(query.is_empty());
+    }
+
+    use super::{JsonValue, VideoCallArgs, args, job};
+    use betterlite_core::api::video_generation_call::VideoGenerationRequest;
+    use betterlite_core::api::video_generation_call::options::requested_optional_params;
+    use betterlite_core::api::video_generation_call::providers::VideoGenerationConfig as _;
+    use betterlite_core::operation::video_generation::Job;
+    use betterlite_http_fixture::reply::reply;
+    use betterlite_http_fixture::server::{serve, serve_each};
+    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+    use std::time::Duration;
+
+    fn task(provider: &str, base: &str) -> VideoCallArgs {
+        let mut call = args(false);
+        let id = encode_video_id_with_provider("a", provider, Some("fal-ai/demo"));
+        call.fields
+            .insert("api_base".to_owned(), JsonValue::from(base));
+        call.fields
+            .insert("api_key".to_owned(), JsonValue::from("job-secret"));
+        call.fields
+            .insert("video_id".to_owned(), JsonValue::from(id));
+        call.fields
+            .insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
+        call
+    }
+
+    #[rstest]
+    #[case::fal("fal_ai", "/fal-ai/demo/requests/a", "Key job-secret")]
+    #[case::runway("runwayml", "/tasks/a", "Bearer job-secret")]
+    #[tokio::test]
+    async fn artifact_credentials(#[case] provider: &str, #[case] path: &str, #[case] auth: &str) {
+        let artifact = serve(reply("200 OK", &[], "mp4"), Duration::ZERO).unwrap();
+        let url = format!("http://{}/movie", artifact.address);
+        let body =
+            format!(r#"{{"status":"SUCCEEDED","output":["{url}"],"video":{{"url":"{url}"}}}}"#);
+        let queue = serve(
+            reply("200 OK", &[("content-type", "application/json")], &body),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let call = task(provider, &format!("http://{}", queue.address));
+        let bytes = job("cinema")
+            .await
+            .direct
+            .content(call.fields)
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"mp4");
+        let sent = queue.finish().unwrap();
+        assert_eq!(sent.line, format!("GET {path} HTTP/1.1"));
+        assert!(sent.head.contains(auth));
+        let fetch = artifact.finish().unwrap();
+        assert_eq!(fetch.line, "GET /movie HTTP/1.1");
+        assert!(!fetch.head.to_ascii_lowercase().contains("authorization"));
+        assert!(!fetch.head.contains("job-secret"));
+        assert!(!fetch.head.to_ascii_lowercase().contains("x-runway-version"));
+    }
+
+    #[tokio::test]
+    async fn fal_completed_probe() {
+        let queue = serve_each(vec![
+            reply("200 OK", &[], r#"{"status":"COMPLETED","request_id":"a"}"#),
+            reply(
+                "200 OK",
+                &[],
+                r#"{"video":{"url":"https://artifacts.example/movie"}}"#,
+            ),
+        ])
+        .unwrap();
+        let call = task("fal_ai", &format!("http://{}", queue.address));
+        let result = job("cinema")
+            .await
+            .direct
+            .call(Job::Status, call)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.get("status").and_then(JsonValue::as_str),
+            Some("completed")
+        );
+        let requests = queue.finish().unwrap();
+        let [status, probe] = requests.as_slice() else {
+            panic!("expected two requests")
+        };
+        assert_eq!(status.line, "GET /fal-ai/demo/requests/a/status HTTP/1.1");
+        assert_eq!(probe.line, "GET /fal-ai/demo/requests/a HTTP/1.1");
+        assert!(status.head.contains("Key job-secret"));
+        assert!(probe.head.contains("Key job-secret"));
+    }
+
+    #[tokio::test]
+    async fn runway_create() {
+        let queue = serve(
+            reply("200 OK", &[], r#"{"id":"job","status":"PENDING"}"#),
+            Duration::ZERO,
+        )
+        .unwrap();
+        let mut call = task("runwayml", &format!("http://{}", queue.address));
+        call.fields.remove("video_id");
+        call.fields
+            .insert("model".to_owned(), JsonValue::from("runwayml/gen4_turbo"));
+        call.fields
+            .insert("prompt".to_owned(), JsonValue::from("flight"));
+        call.fields.insert(
+            "input_reference".to_owned(),
+            JsonValue::from("https://example.test/plane"),
+        );
+        let result = job("cinema")
+            .await
+            .direct
+            .call(Job::Generation, call)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.get("status").and_then(JsonValue::as_str),
+            Some("queued")
+        );
+        let sent = queue.finish().unwrap();
+        assert_eq!(sent.line, "POST /image_to_video HTTP/1.1");
+        assert!(sent.head.contains("Bearer job-secret"));
+        assert!(sent.head.contains("x-runway-version: 2024-11-06"));
+        assert!(sent.body.contains("promptImage"));
+        assert!(!sent.body.contains("job-secret"));
+    }
+
+    #[tokio::test]
+    async fn hosted_map_omits_reference() {
+        let creator = hosted(&configured("cinema"));
+        assert!(creator.use_multipart_form_data());
+        let mut call = VideoGenerationRequest::new("sun".to_owned());
+        call.kwargs.insert(
+            "input_reference".to_owned(),
+            Json::Text("https://example.test".to_owned()),
+        );
+        let options = requested_optional_params(&mut call).unwrap();
+        let mapped = creator.map_openai_params(&options.video, "omni", false);
+        assert!(!mapped.contains_key("input_reference"));
+        let raw = UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: b"video".to_vec(),
+        };
+        assert_eq!(
+            creator
+                .transform_video_content_response(&raw, &mut VideoLogging::default())
+                .unwrap(),
+            b"video"
+        );
     }
 }

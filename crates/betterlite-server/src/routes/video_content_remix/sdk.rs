@@ -40,7 +40,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::creation::HostedVllm;
+use super::creation::{Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
 use super::status::status;
 use super::videos::{generation, list};
@@ -215,10 +215,7 @@ impl Direct for Calls {
             kwargs: input.kwargs,
         };
         let caller = VideoContentCaller {
-            providers: self
-                .hosted
-                .clone()
-                .providers(self.now.timestamp(), &call.kwargs),
+            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &call.kwargs),
             handler: ContentTransportHandler,
             redactor: self.caller.redactor.clone(),
             request_timeout: self.caller.request_timeout,

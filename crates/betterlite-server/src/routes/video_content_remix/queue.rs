@@ -36,36 +36,36 @@ pub(super) enum Job {
 pub(super) struct Queue {
     pub(super) openai: OpenAi,
     pub(super) job: Job,
-    auth: Result<BTreeMap<String, String>, String>,
-    now: i64,
+    pub(super) auth: Result<BTreeMap<String, String>, String>,
+    pub(super) now: i64,
 }
 
-impl HostedVllm {
-    pub(super) fn providers(self, now: i64, params: &Params) -> Creators {
+impl Creators {
+    pub(super) fn for_call(hosted: HostedVllm, now: i64, params: &Params) -> Self {
         let key = params_api_key(Some(params));
         let fal = settings::FalVideoSettings {
-            api_key: self
+            api_key: hosted
                 .environment
                 .get("FAL_AI_API_KEY")
                 .cloned()
                 .map(SecretString::from),
         };
-        let mut runway = credentials::VideoCredentials::from_environment(&self.environment);
-        runway.api_key = key;
-        let version = api_version(&self.environment);
+        let mut runway = credentials::VideoCredentials::from_environment(&hosted.environment);
+        runway.api_key = key.clone();
+        let version = api_version(&hosted.environment);
         let empty = BTreeMap::new();
         let queued = |job, auth| {
             Creator::Queued(Box::new(Queue {
-                openai: self.openai.clone(),
+                openai: hosted.openai.clone(),
                 job,
                 auth,
                 now,
             }))
         };
-        Creators {
+        Self {
             fal: queued(
                 Job::Fal(OnceLock::new()),
-                fal.authorize(&empty, runway.api_key.as_ref(), None)
+                fal.authorize(&empty, key.as_ref(), None)
                     .map_err(|error| error.to_string()),
             ),
             runway: queued(
@@ -73,8 +73,8 @@ impl HostedVllm {
                 credentials::validate_environment(&empty, &runway, &version)
                     .map_err(|error| error.to_string()),
             ),
-            openai: Creator::OpenAi(self.openai.clone()),
-            hosted: Creator::Hosted(self),
+            openai: Creator::OpenAi(hosted.openai.clone()),
+            hosted: Creator::Hosted(hosted),
         }
     }
 }
