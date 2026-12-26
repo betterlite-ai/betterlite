@@ -17,7 +17,7 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::cmd;
 
-use super::{configured_hooks, state_with};
+use super::{configured_hooks, start, state_with};
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::step::{
@@ -159,6 +159,7 @@ async fn startup_puts_the_hook_where_its_name_is_listed() {
     .load("litellm_settings:\n  callbacks: [batch_redis_requests]\n")
     .unwrap();
     let state = started_state(&config).await;
+    start(&state).await.unwrap();
     // clippy counts a borrowed named guard as held across the await even after drop()
     let listed = state
         .shared
