@@ -6,6 +6,7 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::StreamExt as _;
@@ -134,13 +135,7 @@ async fn gateway_logging_stream_records_headers_without_reading_the_body() {
     let MessagesOutcome::Stream { mut source, .. } = answer else {
         panic!("expected a stream");
     };
-    {
-        let held = logging.lock().unwrap();
-        let response = held.httpx_response.as_ref().unwrap();
-        assert_eq!(response.status, 202);
-        assert_eq!(response.headers["content-type"], "text/event-stream");
-        assert!(response.body.is_empty())
-    };
+    assert_stream_response(&logging.lock().unwrap());
     source.items.next().await.unwrap().unwrap();
     let sent = upstream.finish().unwrap();
     let held = logging.lock().unwrap();
@@ -148,6 +143,13 @@ async fn gateway_logging_stream_records_headers_without_reading_the_body() {
         held.upstream_request.as_ref().unwrap().body,
         sent.body.as_bytes()
     );
+}
+
+fn assert_stream_response(state: &LoggingState) {
+    let response = state.httpx_response.as_ref().unwrap();
+    assert_eq!(response.status, 202);
+    assert_eq!(response.headers["content-type"], "text/event-stream");
+    assert!(response.body.is_empty());
 }
 
 #[rstest]
