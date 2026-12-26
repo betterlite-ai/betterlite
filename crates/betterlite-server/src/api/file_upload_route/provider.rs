@@ -2,6 +2,7 @@ use super::{Failure, internal};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{Opened, SelectedClient, auth::FileAuth};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
+use betterlite_azure::azure_urls::{EndpointSelection, select_base_url_or_endpoint};
 use betterlite_azure::endpoints::projection::ClientKind;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
 use betterlite_core::api::file_provider_write::{DeleteTarget, FileWriteProviders, UploadTarget};
@@ -10,13 +11,9 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
-use betterlite_openai::files::{
-    ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
-};
+use betterlite_openai::files::{self, ClientArgs, FilesApi, FilesClient};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use std::collections::BTreeMap;
-use std::future::{Future, ready};
-use std::time::Duration;
+use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
 
 pub(super) struct Providers(pub ProxiedClient);
@@ -62,13 +59,21 @@ impl FileWriteProviders for Providers {
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
-        let azure = matches!(&target, UploadTarget::Azure { .. });
-        let (call, data) = match target {
-            UploadTarget::OpenAi { call, data } | UploadTarget::Azure { call, data, .. } => {
-                (call, data)
-            }
+        let (mut call, data, azure) = match target {
+            UploadTarget::OpenAi { call, data } => (call, data, false),
+            UploadTarget::Azure { call, data, .. } => (call, data, true),
             UploadTarget::Config(_) => return Err(internal("unsupported file configuration")),
         };
+        if azure {
+            let endpoint = select_base_url_or_endpoint(EndpointSelection {
+                azure_endpoint: call.api_base,
+                base_url: None,
+            });
+            call.api_base = endpoint
+                .azure_endpoint
+                .map(|base| format!("{}/openai", base.trim_end_matches('/')))
+                .or(endpoint.base_url);
+        }
         let args = ClientArgs {
             api_base: call.api_base,
             api_key: call.api_key,
@@ -76,8 +81,8 @@ impl FileWriteProviders for Providers {
             timeout: None,
             max_retries: None,
         };
-        let client = select_client(get_openai_client(args, None, true).map_err(internal)?, true)
-            .map_err(internal)?;
+        let selected = files::get_openai_client(args, None, true).map_err(internal)?;
+        let client = files::select_client(selected, true).map_err(internal)?;
         if azure {
             return self.azure(client, call.api_version, &data).await;
         }
@@ -98,17 +103,15 @@ impl FileWriteProviders for Providers {
 impl Providers {
     async fn azure(
         &self,
-        client: FilesClient,
+        files: FilesClient,
         version: Option<String>,
         data: &FileCreate,
     ) -> Result<FileObject, Failure> {
-        let auth = FileAuth::ApiKey(client.api_key.clone());
-        let selected = SelectedClient::new(client, &auth, version, ClientKind::AsyncAzureOpenAi)
+        let auth = FileAuth::ApiKey(files.api_key.clone());
+        let client = SelectedClient::new(files, &auth, version, ClientKind::AsyncAzureOpenAi)
             .map_err(internal)?;
-        let opened = Opened {
-            client: selected,
-            is_async: true,
-        };
+        let is_async = client.is_async();
+        let opened = Opened { client, is_async };
         match azure_files::call(&opened, &self.0, Operation::Create(data)).await {
             Ok(Reply::Object(file)) => Ok(file),
             Ok(Reply::Content(_) | Reply::Page(_) | Reply::Deleted(_)) => {

@@ -360,10 +360,10 @@ async fn upload_adapter_refuses_deletes() {
     assert_eq!(failure.to_string(), "upload does not delete files");
 }
 
-fn azure_gateway(response: Vec<u8>) -> (Router, Arc<RecordingProxyHooks>, Serving) {
+fn azure_gateway(base: &str, response: Vec<u8>) -> (Router, Arc<RecordingProxyHooks>, Serving) {
     let remote = serve(response, Duration::ZERO).unwrap();
     let (app, hooks) = gateway(&format!(
-        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}/openai\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
+        "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}{base}\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
         remote.address
     ));
     (app, hooks, remote)
@@ -376,7 +376,7 @@ async fn azure_upload_failure() {
         &[("content-type", "text/plain")],
         "slow down",
     );
-    let (app, hooks, remote) = azure_gateway(response);
+    let (app, hooks, remote) = azure_gateway("/openai/deployments/blue", response);
     let mut upload = Upload::note("assistants");
     upload.path = "/azure/v1/files";
     let (_, body) = upload.send(app, 429).await;
@@ -393,6 +393,10 @@ async fn azure_upload_failure() {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || remote.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST /openai/deployments/blue/files?api-version=2025-01-01-preview HTTP/1.1"
+    );
     assert!(sent.body.contains("hello"));
 }
 
@@ -404,7 +408,7 @@ async fn azure_upload_failure() {
 #[tokio::test]
 async fn azure_upload(#[case] path: &str) {
     let response = reply("200 OK", &[("content-type", "application/json")], RECORD);
-    let (app, _, remote) = azure_gateway(response);
+    let (app, _, remote) = azure_gateway("/azure/", response);
     let mut upload = Upload::note("assistants").part("custom_llm_provider", None, "openai");
     upload.path = path;
     upload.hint = Some("openai");
@@ -414,7 +418,10 @@ async fn azure_upload(#[case] path: &str) {
     tasks.spawn_blocking(move || remote.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert!(sent.head.to_lowercase().contains("api-key: sk-azure"));
-    assert!(sent.line.contains("api-version=2025-01-01-preview"));
+    assert_eq!(
+        sent.line,
+        "POST /azure/openai/files?api-version=2025-01-01-preview HTTP/1.1"
+    );
     assert!(sent.body.contains("hello"));
 }
 fn check_hooks(capture: &Capture, response: &JsonValue, size: usize) -> String {

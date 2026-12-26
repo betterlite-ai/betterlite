@@ -144,11 +144,10 @@ impl Call<'_> {
         model: Option<&'request str>,
         upload: UploadInput<(), ()>,
     ) -> RouteRequest<'request, (), ()> {
-        let team_id = team_id(self.key);
         RouteRequest {
             upload,
             principal: self.principal,
-            team_id,
+            team_id: team_id(self.key),
             target_model_names: &params.target_model_names,
             is_router_model: model.is_some(),
             router_model: model,
@@ -212,7 +211,6 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
                 TuningError::Raised { message, .. } => Failure::Other(message),
             })?;
         let mut upload = request.clone();
-
         if let Some(Json::Text(name)) = credentials.get("custom_llm_provider") {
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
@@ -255,9 +253,7 @@ fn route_error(error: RouteError<ProxyException, ProxyException, Failure, Failur
     match error {
         RouteError::Policy(UploadPolicyError::Proxy(proxy))
         | RouteError::Storage(StorageServiceError::Proxy(proxy)) => Failure::Proxy(proxy),
-        RouteError::Write(FileWriteError::Provider(failure)) | RouteError::Router(failure) => {
-            failure
-        }
+        RouteError::Write(FileWriteError::Provider(issue)) | RouteError::Router(issue) => issue,
         RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(exception))
         | RouteError::Policy(UploadPolicyError::Unauthorized(exception)) => {
             Failure::from(exception)
