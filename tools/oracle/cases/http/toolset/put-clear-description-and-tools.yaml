@@ -1,0 +1,43 @@
+kind: http_scenario
+name: mcp-toolset-put-clear-description-and-tools
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: create-a-populated-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        toolset_name: curated
+        description: available to reviewers
+        tools: [{server_id: search, tool_name: query}]
+    capture:
+      - name: id
+        pointer: /body/toolset_id
+  - name: clear-both-fields-and-keep-the-name
+    request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_id: "${capture.id}", description: null, tools: []}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own UUID}
+        - {pointer: /created_at, why: each proxy records its creation time}
+        - {pointer: /updated_at, why: each proxy records its update time}
+  - name: verify-stored-fields
+    request:
+      method: GET
+      path: /v1/mcp/toolset/${capture.id}
+      headers: {authorization: Bearer sk-test-master}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own UUID}
+        - {pointer: /created_at, why: each proxy records its creation time}
+        - {pointer: /updated_at, why: each proxy records its update time}

@@ -57,3 +57,14 @@ steps:
       headers: {authorization: Bearer sk-toolset-user}
     compare:
       body: whole
+  - name: granted-key-can-read-the-same-toolset-by-id
+    request:
+      method: GET
+      path: /v1/mcp/toolset/${capture.granted_id}
+      headers: {authorization: Bearer sk-toolset-granted}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}

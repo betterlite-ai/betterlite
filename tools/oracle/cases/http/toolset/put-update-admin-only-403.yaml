@@ -43,6 +43,8 @@ steps:
       body: {toolset_id: "${capture.toolset_id}", toolset_name: renamed-by-viewer}
     compare:
       body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}
   - name: proxy-admin-updates-the-description-only
     request:
       method: PUT

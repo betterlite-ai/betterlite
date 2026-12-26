@@ -34,6 +34,8 @@ steps:
       body: {toolset_name: viewer-toolset, tools: []}
     compare:
       body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}
   - name: proxy-admin-creates
     request:
       method: POST

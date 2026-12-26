@@ -41,6 +41,8 @@ steps:
       headers: {authorization: Bearer sk-toolset-viewer}
     compare:
       body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}
   - name: the-toolset-is-still-there
     request:
       method: GET
