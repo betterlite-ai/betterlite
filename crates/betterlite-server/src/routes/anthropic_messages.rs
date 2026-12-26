@@ -14,7 +14,6 @@ use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -50,12 +49,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         mock: config.sections.mock_testing_params,
         user_model: None,
     };
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok().map(Arc::new);
     let parts = MessagesRouteParts {
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
-            redactor,
+            redactor: Some(Arc::clone(&state.redactor)),
             ptu_cost_attribution: load_ptu_cost_flag(
                 &state.shared.secrets,
                 &state.shared.environment,
@@ -175,9 +173,10 @@ impl AdvisorGateway {
                 serde_json::to_value(api_key.expose_secret()).map_err(TransformError::from)?;
             data.insert("api_key".to_owned(), exposed);
         }
+        // an advisor sub-call is its own anthropic_messages call, so the outer request's state stays out of it
         let outcome = match path {
-            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
-            SubCallPath::Router => wired(&self.routing)?.route_call(data, false).await,
+            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data, None).await,
+            SubCallPath::Router => wired(&self.routing)?.route_call(data, false, None).await,
         }
         .map_err(sub_call_failure)?;
         response_json(outcome)

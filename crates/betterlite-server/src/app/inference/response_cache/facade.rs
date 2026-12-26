@@ -13,6 +13,7 @@ use betterlite_cache::disk::DiskCache;
 use betterlite_cache::envelope::backend::StoredBackend;
 use betterlite_cache::envelope::facade::{Clock, ResponseCache};
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_redact::secret::Redactor;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_ops::cache_routes::admin::CacheAdminError;
@@ -46,7 +47,10 @@ enum Store<'slot> {
 }
 
 // the envelope over the cache the slot holds right now, read through its own backend
-pub(crate) fn slot_facade(cache: &Arc<Cache>) -> Result<StepCache, CacheAdminError> {
+pub(crate) fn slot_facade(
+    cache: &Arc<Cache>,
+    redactor: Arc<Redactor>,
+) -> Result<StepCache, CacheAdminError> {
     let clock: Clock = Arc::new(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -58,7 +62,7 @@ pub(crate) fn slot_facade(cache: &Arc<Cache>) -> Result<StepCache, CacheAdminErr
             cache: Arc::clone(cache),
         }),
     });
-    cache_facade(cache, backend, clock)
+    cache_facade(cache, backend, clock, redactor)
 }
 
 fn adapter<Failure>(operation: &'static str, source: Failure) -> BackendError

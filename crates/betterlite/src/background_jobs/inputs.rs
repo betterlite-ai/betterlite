@@ -13,6 +13,7 @@ use super::ports::{
     PtuRollupJobs, SlackAlerting, SpendExports, SpendLockManager, StartTask, TuningGate,
     WorkerHeartbeat,
 };
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::deployment_sync::ports::{ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
 use crate::job_scheduler::{BoxFuture, Clock, JobFn, ProxyScheduler};
@@ -70,4 +71,6 @@ pub struct BackgroundJobInputs {
 pub struct RegisteredJobs {
     pub scheduler: ProxyScheduler,
     pub heartbeat: Arc<dyn WorkerHeartbeat>,
+    // the schedule the startup cleanup registration tried, which the first sync after it compares against
+    pub cleanup: CleanupScheduleState,
 }

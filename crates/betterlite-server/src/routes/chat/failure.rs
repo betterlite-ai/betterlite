@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::chat::ChatFailure;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
@@ -54,12 +55,11 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
         } => DispatchRaised::Route(route),
         DispatchError::Chat {
             source: ChatFailure::InvalidControl { source },
-        } => DispatchRaised::Status(Rejected {
-            status: StatusCode::BAD_REQUEST.as_u16(),
-            error_type: "invalid_request_error".to_owned(),
-            param: Some(source.param().to_owned()),
-            message: source.to_string(),
-        }),
+        } => status_error(
+            StatusCode::BAD_REQUEST.as_u16(),
+            Some(source.param().to_owned()),
+            source.to_string(),
+        ),
         DispatchError::Chat { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::Rules { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::DeadlineExpired { .. } => DispatchRaised::Route(ChatError::Timeout),
@@ -78,6 +78,7 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
             param,
             message,
         }),
+        DispatchError::Native { status, source } => status_error(status, None, source.to_string()),
         DispatchError::Embedding { .. }
         | DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
@@ -85,6 +86,15 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
             DispatchRaised::Internal("the chat call could not be dispatched".to_owned())
         }
     }
+}
+
+fn status_error(status: u16, param: Option<String>, message: String) -> DispatchRaised {
+    DispatchRaised::Status(Rejected {
+        status,
+        error_type: openai_error_type_for(status).to_owned(),
+        param,
+        message,
+    })
 }
 
 pub(super) fn dispatch_failure(

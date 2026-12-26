@@ -16,6 +16,7 @@ use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -67,6 +68,8 @@ pub(super) struct Shared {
     pub(super) model_reconcile_lock: ModelReconcileLock,
     pub(super) vantage_loggers: Arc<VantageLoggers>,
     pub(super) tool_calls: Arc<ToolCallStore>,
+    // empty until mount_roi runs inside server::run, after the RoiScheduledSync step gave it to the refresh job
+    pub(super) roi: Arc<RoiSlot>,
 }
 
 pub(super) struct Resolved {
@@ -236,6 +239,7 @@ pub(super) fn shared(
         model_reconcile_lock: ModelReconcileLock::default(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
         tool_calls: tool_call_store()?,
+        roi: Arc::new(RoiSlot::new()),
     })
 }
 

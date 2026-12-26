@@ -12,7 +12,7 @@ use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_error::envelope::DetailBody;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -52,6 +52,7 @@ struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
     globals: GlobalCredentials,
     anthropic: AnthropicSettings,
+    catalog: Arc<ModelCatalog>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -89,6 +90,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
             use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
             anthropic_version: AnthropicSettings::default().anthropic_version,
         },
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
     }
 }
 
@@ -195,11 +197,9 @@ async fn start_job(
     request: &StartShadowEvalRequest,
     caller: Option<&str>,
 ) -> Result<ShadowJobResponse, LifecycleError> {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
     let environment = process_environment();
     let resolution = JudgeResolution {
-        catalog,
+        catalog: Arc::clone(&state.catalog),
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment,

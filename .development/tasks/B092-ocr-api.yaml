@@ -26,6 +26,7 @@ description: >-
   Booted case from B036. Add providers/xai-mistral/ocr-hook-aliases: Mistral OCR through /v1/ocr and /ocr with a guardrail that uses B036's mistral_ocr_guardrail translation, so the request hook sees a nonempty document_url or image_url as text and the response hook sees the truthy page markdown, compared with LiteLLM.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/inputs/memory.rs"
     - crates/betterlite-server/src/api.rs
     - crates/betterlite-server/src/api/ocr_routes.rs
     - crates/betterlite-server/src/api/ocr_routes/**

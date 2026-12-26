@@ -15,7 +15,6 @@ use betterlite_db::tool_records::records::{
 use betterlite_server_base::auth_context::AuthContext;
 use serde::Serialize;
 
-use crate::db_settings_reload::ports::NoReconnect;
 use crate::tool_policy_routes::decode::{decode_override_query, decode_tool_policy};
 use crate::tool_policy_routes::error::ToolPolicyError;
 use crate::tool_policy_routes::resolve::{Scoped, object_permission_id};
@@ -183,6 +182,7 @@ async fn refresh_if_initialized(
         registry: state.registry.as_ref(),
         bounds: state.bounds(),
     };
-    sync_tool_policy_from_db(&store, None::<&mut NoReconnect>).await?;
+    let mut reconnect = state.reconnect.as_ref().map(Arc::clone);
+    sync_tool_policy_from_db(&store, reconnect.as_mut()).await?;
     Ok(())
 }

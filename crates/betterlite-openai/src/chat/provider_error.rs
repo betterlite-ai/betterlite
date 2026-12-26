@@ -22,16 +22,16 @@ pub enum ErrorBodyKind {
 }
 
 impl ChatError {
-    // the client status, type and param of any variant; Provider runs the same dispatch the gateway bodies use
+    // the client status, type and param of any variant; Provider runs the same dispatch the gateway bodies use, with the body its binding keeps
     #[must_use]
-    pub fn failure(&self, redactor: &Redactor) -> ProviderFailure {
+    pub fn failure(&self, redactor: &Redactor, error_body: ErrorBodyKind) -> ProviderFailure {
         let status = match self {
             Self::UnknownModel { .. } | Self::UnknownProvider { .. } | Self::Request { .. } => 400,
             Self::UnsupportedProvider { .. } | Self::Streaming => 501,
             Self::MissingApiKey => 401,
             Self::Timeout { .. } => 408,
             Self::Provider { response } => {
-                return provider_failure(response, redactor, ErrorBodyKind::Structured);
+                return provider_failure(response, redactor, error_body);
             }
             Self::Http { .. } | Self::Encode { .. } | Self::Decode { .. } | Self::TooLarge => 500,
         };

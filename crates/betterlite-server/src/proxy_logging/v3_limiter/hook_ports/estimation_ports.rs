@@ -5,7 +5,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::genai_chat_input::TranslationContext;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::schema::SchemaLimits;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -40,20 +40,6 @@ struct OwnedResolution {
 }
 
 impl OwnedResolution {
-    fn new() -> Self {
-        let mut bundled = BundledCatalog::default();
-        let catalog = bundled.get();
-        Self {
-            catalog,
-            known_model_names: BTreeSet::new(),
-            custom_providers: BTreeSet::new(),
-            environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        }
-    }
-
     fn context(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: self.catalog.as_ref(),
@@ -69,8 +55,16 @@ impl OwnedResolution {
 
 impl OwnedTranslation {
     #[must_use]
-    pub(super) fn new(router: Arc<RouterHandle>) -> Self {
-        let resolution = OwnedResolution::new();
+    pub(super) fn new(router: Arc<RouterHandle>, catalog: Arc<ModelCatalog>) -> Self {
+        let resolution = OwnedResolution {
+            catalog,
+            known_model_names: BTreeSet::new(),
+            custom_providers: BTreeSet::new(),
+            environment: BTreeMap::new(),
+            registry: JSONProviderRegistry::default(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        };
         let completion = CompletionCatalog::new(resolution.catalog.as_ref());
         let capabilities = CatalogCapabilities {
             chat_models: completion.chat_models,

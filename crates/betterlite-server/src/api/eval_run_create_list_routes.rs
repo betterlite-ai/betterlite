@@ -11,7 +11,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{ParsedJson, RequestBodyError, parse_json_bytes};
 use betterlite_openai::openai_base_config::Object;
-use betterlite_redact::error::RedactionError;
 
 use self::reply::Failure;
 use crate::api::agents::collection_routes::merge::query_values;
@@ -57,7 +56,7 @@ struct Routes {
     server: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     calls: Arc<EvalCallRoute>,
-    service: Result<sdk::Service, RedactionError>,
+    service: sdk::Service,
 }
 
 pub fn routes(
@@ -231,11 +230,6 @@ async fn invoke(
     kind: Operation,
     prepared: &mut PreCallOutput,
 ) -> Result<sdk::Answer, Failure> {
-    let service = call
-        .state
-        .service
-        .as_ref()
-        .map_err(|error| Failure::Redaction(error.clone()))?;
     // Keep the pre-call data for proxy hooks, apart from the deployment's credentials.
     let fields = call.state.calls.prepare(
         EvalCallKind::from(kind),
@@ -243,7 +237,7 @@ async fn invoke(
         call.view.team_id(),
     )?;
     Box::pin(sdk::execute(
-        service,
+        &call.state.service,
         kind,
         fields,
         &mut prepared.logging,

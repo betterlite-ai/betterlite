@@ -7,6 +7,8 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::server::inputs::{AuditServiceSlot, ServerInputs, StartupOutputs};
 use betterlite_server::state::shared::{SharedGuardrails, SharedModelSync};
 
+use crate::db_object_sync::DbObjectSync;
+use crate::db_object_sync::search_tools::listing::ProxyConfigSearchTools;
 use crate::deployment_sync::DeploymentSync;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
@@ -26,6 +28,12 @@ impl From<&Started> for SharedModelSync {
             reload_config: started.config_sync.reload_config.clone(),
             spend_lock: Arc::clone(&group.spend_leases.manager),
             lock_events: Arc::clone(&group.spend_leases.events),
+            search_tools: Arc::new(ProxyConfigSearchTools {
+                overlay: Arc::clone(&started.config_sync.shared.config_overlay),
+                secrets: Arc::clone(&started.secrets),
+                environment: Arc::clone(&started.environment),
+            }),
+            search_refresh: Arc::<DbObjectSync>::clone(&started.config_sync.object_sync),
         }
     }
 }
@@ -48,6 +56,7 @@ impl Started {
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
             db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
+            db_reconnect: self.database.as_ref().and_then(|db| db.reconnect.clone()),
             routed_db: self.database.as_ref().map(RoutedStores::from),
             redis: self.redis.as_ref().clone(),
             model_sync: SharedModelSync::from(self),
@@ -71,6 +80,7 @@ impl Started {
             gateway_requests: Arc::clone(&self.gateway_requests),
             vantage_loggers: Arc::clone(&self.vantage_loggers),
             spend_producer: Arc::clone(&self.spend_producer),
+            roi: Arc::clone(&self.roi),
             spend_runtime: Arc::clone(&self.spend_runtime),
             failure_alerts: Arc::clone(&self.failure_alerts),
             spend_counter_cache: Arc::clone(&self.spend_counter_cache),
