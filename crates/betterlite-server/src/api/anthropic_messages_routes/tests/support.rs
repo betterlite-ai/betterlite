@@ -233,15 +233,6 @@ pub(crate) struct FakeDispatch {
 }
 
 impl FakeDispatch {
-    fn new(reply: DispatchReply, events: Events) -> Arc<Self> {
-        Arc::new(Self {
-            reply,
-            events,
-            calls: Mutex::new(Vec::new()),
-            states: Mutex::new(Vec::new()),
-        })
-    }
-
     pub(crate) fn calls(&self) -> Vec<JsonMap> {
         self.calls
             .lock()
@@ -528,7 +519,6 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct FakeHooks {
     during: DuringReply,
     pub(crate) events: Events,
@@ -548,7 +538,11 @@ impl FakeHooks {
         Arc::new(Self {
             during,
             events,
-            ..Self::default()
+            reject_success: AtomicBool::new(false),
+            override_body: Mutex::new(None),
+            response_headers: Mutex::new(None),
+            failures: Mutex::new(Vec::new()),
+            headers_body: Mutex::new(None),
         })
     }
 
@@ -673,18 +667,21 @@ impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThrough
     }
 }
 
-fn recording_server() -> Arc<ServerState> {
+fn recording_server() -> (Arc<ServerState>, Arc<Recorder>) {
     let loaded = auth_config();
     let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
         gemini: transform,
     });
-    Arc::new(ServerState::new(
+    let server = Arc::new(ServerState::new(
         &loaded,
         Arc::new(executor),
         Arc::new(shared),
-    ))
+    ));
+    let recorder = Arc::new(Recorder::default());
+    record_successes(&server, &recorder);
+    (server, recorder)
 }
 
 pub(crate) fn harness_with(
@@ -696,7 +693,12 @@ pub(crate) fn harness_with(
 ) -> Harness {
     let events = Arc::clone(&hooks.events);
     let pre_call = FakePreCall::passing(Arc::clone(&events));
-    let dispatch = FakeDispatch::new(reply, Arc::clone(&events));
+    let dispatch = Arc::new(FakeDispatch {
+        reply,
+        events: Arc::clone(&events),
+        calls: Mutex::new(Vec::new()),
+        states: Mutex::new(Vec::new()),
+    });
     let dispatch_port = Arc::clone(&dispatch);
     let pre_call_port = Arc::clone(&pre_call);
     let hooks_port = Arc::clone(&hooks);
@@ -707,9 +709,7 @@ pub(crate) fn harness_with(
         mock: MockTestingParams::default(),
         user_model,
     };
-    let server = recording_server();
-    let recorder = Arc::new(Recorder::default());
-    record_successes(&server, &recorder);
+    let (server, recorder) = recording_server();
     let parts = MessagesRouteParts {
         success: SuccessExit::for_server(&server).unwrap(),
         pre_call: pre_call_port,
@@ -721,11 +721,10 @@ pub(crate) fn harness_with(
         router_slot: None,
         hooks: hooks_port,
     };
-    let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
         server,
         recorder,
-        services,
+        services: Arc::new(MessagesRouteServices::new(parts, route_settings)),
         dispatch,
         pre_call,
         hooks,
