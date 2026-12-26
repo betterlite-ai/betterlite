@@ -30,7 +30,7 @@ BAD_REQUEST = 400
 SLOW = 0.4
 TICK = 0.01
 COUNTER_FLOOR = 5
-SERIAL_LIMIT = SLOW * 2
+OVERLAP_TIMEOUT = 10.0
 STREAM_PARTS = ("a", "b", "c")
 CONTENT = "hello"
 CREATED = 1700000000
@@ -82,9 +82,12 @@ TEXT: TypeAdapter[str] = TypeAdapter(str)
 class RouterServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, *, delay: float = 0.0) -> None:
+    def __init__(
+        self, *, delay: float = 0.0, overlap: threading.Barrier | None = None
+    ) -> None:
         super().__init__((HOST, 0), _Handler)
         self.delay = delay
+        self.overlap = overlap
         _Handler.owner = self
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
@@ -116,6 +119,8 @@ class _Handler(BaseHTTPRequestHandler):
         declared = self.headers.get("Content-Length")
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
         body = REQUEST.validate_json(raw)
+        if self.owner.overlap is not None:
+            self.owner.overlap.wait()
         time.sleep(self.owner.delay)
         messages = body["messages"]
         if any(message["content"] == "fail" for message in messages):
@@ -409,29 +414,38 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
     assert progress.count > COUNTER_FLOOR
 
 
-async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
+class PairedMessages(MessagesServer):
+    def __init__(self, overlap: threading.Barrier) -> None:
+        self.overlap = overlap
+        super().__init__()
+
+    @override
+    def record(self, path: str, headers: dict[str, str], body: dict[str, JsonValue]) -> None:
+        super().record(path, headers, body)
+        self.overlap.wait()
+
+
+async def both_calls(router: _native.NativeRouter, overlap: threading.Barrier) -> tuple[str, str]:
     queued = request_text("gpt-group", "queued", priority=0)
     prompt = request_text("claude-group", "Hi", max_tokens=32)
     chat = asyncio.ensure_future(router.acompletion(queued))
     messages = asyncio.ensure_future(router.anthropic_messages(prompt))
-    # Finish both native calls before a failure can close the event loop.
-    await asyncio.gather(chat, messages, return_exceptions=True)
+    # Neither provider can answer until both requests arrive and the loop schedules this wait.
+    await asyncio.gather(chat, messages, asyncio.to_thread(overlap.wait), return_exceptions=True)
+    assert not overlap.broken, "the native calls and event loop did not overlap"
     return TEXT.validate_python(chat.result()), TEXT.validate_python(messages.result())
 
 
 def test_async_calls_priority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with RouterServer(delay=SLOW) as chat, MessagesServer() as messages:
-        messages.answer_delay = SLOW
+    overlap = threading.Barrier(3, timeout=OVERLAP_TIMEOUT)
+    with RouterServer(overlap=overlap) as chat, PairedMessages(overlap) as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
-        started = time.monotonic()
-        first, second = asyncio.run(both_calls(router))
-        elapsed = time.monotonic() - started
+        first, second = asyncio.run(both_calls(router, overlap))
     assert answer_content(ANSWER.validate_json(first)) == "queued"
     assert ANSWER.validate_json(second)["id"] == "msg_test"
-    assert elapsed < SERIAL_LIMIT
 
 
 async def drain_chat(stream: _native.NativeRouterChatStream) -> list[str]:
