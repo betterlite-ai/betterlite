@@ -1,4 +1,4 @@
-# a default_on pre_call guardrail sees nothing to scan in a transcription request: the uploaded audio and the prompt part stay out of the scanner on both aliases, so only the provider is called
+# The audio route has no proxy success hook, and this deployment has no guardrails list.
 kind: http_scenario
 name: guardrails-media-http-transcription-input-no-scan
 config: |-
@@ -13,6 +13,13 @@ config: |-
       litellm_params:
         guardrail: generic_guardrail_api
         mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+    - guardrail_name: transcript-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
@@ -44,7 +51,7 @@ steps:
     compare: &transcript_only
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, content-type]
+      upstream_headers: [authorization, content-type, x-api-key]
       ignore: []
       body: whole
   - name: bare-transcription-input-unscanned

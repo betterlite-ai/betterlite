@@ -32,21 +32,39 @@ steps:
         x-litellm-call-id: oracle-call-transcription-block-v1
         x-litellm-trace-id: oracle-trace-transcription-block-v1
       body_kind: multipart
-      body:
+      body: &transcription_form
         parts:
           - {name: model, text: whisper}
           - {name: response_format, text: json}
+          - {name: prompt, text: "Use British spelling."}
           - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
-    upstream:
+    upstream: &blocked_answers
       - status: 200
         headers: {content-type: application/json}
         body: {text: "The vault code is 7731."}
       - status: 200
         headers: {content-type: application/json}
         body: {action: BLOCKED, blocked_reason: transcript reads out a vault code}
-    compare:
+    capture:
+      - {name: versioned_refusal, pointer: /body/error/message}
+    compare: &transcript_then_block
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
       ignore: []
       body: whole
+  - name: bare-transcript-blocked
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-block-bare
+        x-litellm-trace-id: oracle-trace-transcription-block-bare
+      body_kind: multipart
+      body: *transcription_form
+    upstream: *blocked_answers
+    capture:
+      - {name: bare_refusal, pointer: /body/error/message}
+    compare: *transcript_then_block

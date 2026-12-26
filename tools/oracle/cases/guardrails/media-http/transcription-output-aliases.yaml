@@ -81,5 +81,24 @@ steps:
         body: {text: "", usage: {type: duration, seconds: 1}}
       - status: 200
         headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["[silence]"]}
+    compare: *transcript_then_scan
+  - name: allowed-transcript-preserves-text-and-usage
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-output-allowed
+        x-litellm-trace-id: oracle-trace-transcription-output-allowed
+      body_kind: multipart
+      body: *transcription_form
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: "The door is closed.", usage: {type: duration, seconds: 2}}
+      - status: 200
+        headers: {content-type: application/json}
         body: {action: NONE}
     compare: *transcript_then_scan
