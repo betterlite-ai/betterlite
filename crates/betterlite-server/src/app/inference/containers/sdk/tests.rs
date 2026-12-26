@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
+use betterlite_core::api::container_router_calls::types::{ContainerRouteType, ContainerSdkError};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::router_container::sdk::ContainerSdk as _;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use betterlite_http::proxy::pool::PoolError;
@@ -55,4 +57,29 @@ async fn file_sdk_preserves_json() {
     call.file_id = Some("file_1".to_owned());
     let uploaded = upstream.upload_file(call).await.unwrap();
     assert_eq!(uploaded["id"], "cfile_1");
+}
+
+#[test]
+fn logging_preserves_correlation() {
+    let state = state_for(&empty_config());
+    let upstream = Upstream::new(&state);
+    let route = ContainerRouteType::Create.name();
+    let logging = upstream.logging(route, Some("call_1")).unwrap();
+    let record = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(record.call_type, "create_container");
+    assert_eq!(record.litellm_call_id, "call_1");
+}
+
+#[test]
+fn rejects_negative_timeout() {
+    let state = state_for(&empty_config());
+    let upstream = Upstream::new(&state);
+    let route = ContainerRouteType::List.name();
+    let logging = upstream.logging(route, None).unwrap();
+    let result = upstream.collection(&logging, Some(-1.0_f64));
+    let Err(ContainerSdkError::Argument { key, expected }) = result else {
+        panic!("invalid timeout must fail before dispatch");
+    };
+    assert_eq!(key, "timeout");
+    assert_eq!(expected, "seconds");
 }
