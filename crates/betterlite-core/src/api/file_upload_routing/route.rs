@@ -221,6 +221,9 @@ where
     let mut upload = call.upload;
     upload.custom_llm_provider = Some(Some(provider.clone()));
     apply_kwargs(&mut upload.params, &credentials);
+    if let Some(key) = router.and_then(|catalog| catalog.provider_secret(model, None)) {
+        upload.params.api_key = Some(key);
+    }
     let mut file = write.create_file(ClientKind::Asynchronous, &upload).await?;
     if !file.id.is_empty() {
         let encoded = encode_file_id_with_model(&file.id, model, RoutingIdType::File);
@@ -244,7 +247,7 @@ fn managed_hook_missing() -> ProxyException {
 }
 
 // dict.update of a credential map into the request, for the GenericLiteLLMParams fields acreate_file reads
-fn apply_kwargs<Logger, Client>(params: &mut WriteParams<Logger, Client>, kwargs: &JsonObject) {
+pub fn apply_kwargs<Logger, Client>(params: &mut WriteParams<Logger, Client>, kwargs: &JsonObject) {
     for (name, value) in kwargs {
         let text = match value {
             Json::Text(text) => Some(text.clone()),

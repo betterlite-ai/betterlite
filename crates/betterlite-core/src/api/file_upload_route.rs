@@ -34,23 +34,15 @@ impl<'form> Purpose<'form> {
     // The SDK exposes only four purposes but its multipart encoder merges extra_body last.
     #[must_use]
     pub fn sdk_fields(self) -> (CreatePurpose, Option<IndexMap<String, String>>) {
-        match self.kind {
-            FilesPurpose::Assistants => (CreatePurpose::Assistants, None),
-            FilesPurpose::Batch => (CreatePurpose::Batch, None),
-            FilesPurpose::FineTune => (CreatePurpose::FineTune, None),
-            FilesPurpose::Messages => (CreatePurpose::Messages, None),
-            FilesPurpose::AssistantsOutput
-            | FilesPurpose::BatchOutput
-            | FilesPurpose::FineTuneResults
-            | FilesPurpose::Vision
-            | FilesPurpose::UserData
-            | FilesPurpose::Evals => {
+        let wire = StrDeserializer::<ValueError>::new(self.name);
+        match CreatePurpose::deserialize(wire) {
+            Ok(purpose) => (purpose, None),
+            Err(_unsupported) => {
                 let fields = IndexMap::from([("purpose".to_owned(), self.name.to_owned())]);
                 (CreatePurpose::Assistants, Some(fields))
             }
         }
     }
-
     pub(crate) fn from_upload(
         purpose: CreatePurpose,
         fields: Option<&'form IndexMap<String, String>>,
@@ -59,3 +51,6 @@ impl<'form> Purpose<'form> {
         Self::try_from(name.map_or_else(|| purpose.wire_name(), String::as_str))
     }
 }
+
+pub mod batch;
+pub mod validation;
