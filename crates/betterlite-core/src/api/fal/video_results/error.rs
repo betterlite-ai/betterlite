@@ -39,7 +39,8 @@ pub enum VideoResultsError {
     #[error("fal.ai video result did not include a video URL: {detail}")]
     MissingVideoUrlDetail { detail: String },
     #[error("the fal.ai video artifact answered HTTP {status}")]
-    ArtifactStatus { status: u16, headers: VideoHeaders },
+    #[rustfmt::skip]
+    ArtifactStatus { status: u16, headers: VideoHeaders, text: String },
     #[error("the fal.ai video artifact could not be downloaded")]
     ArtifactTransport(#[source] TransportError),
     #[error(transparent)]

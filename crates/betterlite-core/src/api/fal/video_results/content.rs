@@ -1,4 +1,5 @@
 use betterlite_http::proxy::outbound::text_headers;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::header::HeaderMap;
 use url::Url;
 
@@ -39,6 +40,7 @@ where
         return Err(VideoResultsError::ArtifactStatus {
             status: response.status,
             headers: text_headers(&response.headers),
+            text: decode_replacing_invalid(&response.body),
         });
     }
     Ok(response.body)

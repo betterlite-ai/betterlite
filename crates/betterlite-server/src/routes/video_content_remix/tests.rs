@@ -910,6 +910,68 @@ mod media_providers {
     }
 
     #[tokio::test]
+    async fn artifact_timeout_status() {
+        use std::collections::BTreeMap;
+
+        use axum::http::StatusCode;
+        use betterlite_config::loader::ConfigLoader;
+        use betterlite_config::sections::deployment_construction::RouterConstruction;
+        use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+        use betterlite_router_ports::proxy_router::parts::RouterParts;
+        use tower::ServiceExt as _;
+
+        use crate::proxy_router::router::ProxyRouter;
+        use crate::routes::tests::{router, state_for};
+
+        let artifact = serve_each(vec![
+            reply("504 Gateway Timeout", &[], "Request timed out"),
+            reply("504 Gateway Timeout", &[], "upstream failure"),
+        ])
+        .unwrap();
+        let url = format!("http://{}/movie", artifact.address);
+        let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
+        let queue = serve_each(vec![
+            reply("200 OK", &[], &body),
+            reply("200 OK", &[], &body),
+        ])
+        .unwrap();
+        let yaml = format!(
+            "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{}', timeout: 120}}\n    model_info: {{id: media-0}}\n",
+            queue.address
+        );
+        let config = ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(&yaml)
+        .unwrap();
+        let state = state_for(&config);
+        let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+        assert!(
+            state
+                .shared
+                .router
+                .install(ProxyRouter::build(parts).unwrap())
+        );
+        let app = router(state, axum::Router::new(), axum::Router::new());
+        let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
+        let uri = format!("/videos/{id}/content");
+        let request = || {
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri.as_str())
+                .header("authorization", "Bearer sk-master")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let response = app.oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(artifact.finish().unwrap().len(), 2);
+        assert_eq!(queue.finish().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn missing_content_url() {
         let Creator::Hosted(host) = hosted(&configured("cinema")) else {
             panic!("expected hosted")

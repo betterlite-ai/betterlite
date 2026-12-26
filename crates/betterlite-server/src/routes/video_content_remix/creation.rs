@@ -239,10 +239,15 @@ impl VideoHttpConfig for Creator {
         if let Failure::Result(VideoResultsError::Upstream(reply)) = error {
             facts.status_code = Some(reply.status_code);
             facts.headers.extend(reply.headers.clone());
-        } else if let Failure::Result(VideoResultsError::ArtifactStatus { status, headers }) = error
+        } else if let Failure::Result(VideoResultsError::ArtifactStatus {
+            status,
+            headers,
+            text,
+        }) = error
         {
             facts.status_code = Some(*status);
             facts.headers.extend(headers.clone());
+            facts.message.clone_from(text);
         } else if let Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(reply)) = error {
             facts.status_code = Some(reply.status_code);
             for (name, value) in &reply.headers {
