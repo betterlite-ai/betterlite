@@ -49,7 +49,7 @@ pub(super) async fn resolve_live(
     } else {
         None
     };
-    Ok(Resolved { api_base, api_key })
+    Ok(Resolved { api_key, api_base })
 }
 
 pub(super) fn resolve<'call>(
@@ -59,8 +59,8 @@ pub(super) fn resolve<'call>(
     let mut resolved = Cow::Borrowed(target);
     match slug {
         "xai" | "codestral" if !target.api_base.is_empty() => return Ok(resolved),
-        "xai" => resolved.to_mut().api_base = xai_chat::DEFAULT_API_BASE.to_owned(),
-        "codestral" => resolved.to_mut().api_base = CODESTRAL_BASE.to_owned(),
+        "xai" => xai_chat::DEFAULT_API_BASE.clone_into(&mut resolved.to_mut().api_base),
+        "codestral" => CODESTRAL_BASE.clone_into(&mut resolved.to_mut().api_base),
         _ => apply_mistral(resolved.to_mut())?,
     }
     if target.api_base.is_empty() {
