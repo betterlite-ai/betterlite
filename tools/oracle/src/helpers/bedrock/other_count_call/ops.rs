@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -6,10 +7,13 @@ use betterlite_bedrock::count_call::counter::{
     BedrockTokenCounter, CountTokensCall, TokenCountResponse, TokenCounter as _,
 };
 use betterlite_bedrock::count_call::factory::BedrockModelInfo;
-use betterlite_bedrock::count_call::handler::{BedrockCountTokensHandler, CountTokensEnvironment};
+use betterlite_bedrock::count_call::handler::BedrockCountTokensHandler;
 use betterlite_bedrock::count_call::reply::CountResponse;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 
@@ -58,7 +62,8 @@ async fn count(
     resolved: &Arc<AtomicUsize>,
     request: &CountTokensCall<'_>,
 ) -> Option<TokenCountResponse> {
-    let environment = environment(call);
+    let secrets = environment(call);
+    let session_region = call.environment.session_region.clone();
     let credentials = FixtureCredentials {
         resolved: Arc::clone(resolved),
     };
@@ -72,17 +77,21 @@ async fn count(
             .await
         }
         Handler::Real if factory => {
-            BedrockModelInfo { environment }
-                .get_token_counter(transport, credentials)
-                .count_tokens(request)
-                .await
+            BedrockModelInfo {
+                session_region,
+                secrets,
+            }
+            .get_token_counter(transport, credentials)
+            .count_tokens(request)
+            .await
         }
         Handler::Real => {
             BedrockTokenCounter {
                 handler: BedrockCountTokensHandler {
                     transport,
                     credentials,
-                    environment,
+                    session_region,
+                    secrets,
                 },
             }
             .count_tokens(request)
@@ -91,17 +100,26 @@ async fn count(
     }
 }
 
-fn environment(call: &Call) -> CountTokensEnvironment {
-    CountTokensEnvironment {
-        region_name: call.environment.region_name.clone(),
-        region: call.environment.region.clone(),
-        session_region: call.environment.session_region.clone(),
-        runtime_endpoint: call.environment.runtime_endpoint.clone(),
-        bearer_token: call
-            .environment
-            .bearer_token
-            .clone()
-            .map(secrecy::SecretString::from),
+// the process environment the handler reads per count through get_secret, with no manager
+fn environment(call: &Call) -> LiveSecrets {
+    let names = [
+        ("AWS_REGION_NAME", &call.environment.region_name),
+        ("AWS_REGION", &call.environment.region),
+        (
+            "AWS_BEDROCK_RUNTIME_ENDPOINT",
+            &call.environment.runtime_endpoint,
+        ),
+        ("AWS_BEARER_TOKEN_BEDROCK", &call.environment.bearer_token),
+    ];
+    let mut variables = BTreeMap::new();
+    for (name, value) in names {
+        if let Some(text) = value {
+            variables.insert(name.to_owned(), text.clone());
+        }
+    }
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(variables)),
     }
 }
 

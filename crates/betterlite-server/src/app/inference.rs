@@ -6,6 +6,7 @@ pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
+pub mod fine_tuning;
 pub mod gateway_compaction;
 pub mod google;
 pub mod google_agents;
@@ -66,7 +67,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     let with_evals = evals::mount(with_search, state);
     let with_decisions = with_evals.merge(search_routes::decisions::decisions_router(state, calls));
     let with_google = google::mount(with_decisions, state, calls);
-    rag::mount(with_google, state)
+    let with_rag = rag::mount(with_google, state);
+    fine_tuning::mount::mount(with_rag, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

@@ -111,6 +111,7 @@ async fn handoff_outputs_share_the_request_services() {
     let handoff = start_handoff(PLAIN).await;
     let started = handoff.started();
     let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&outputs.live_secrets.lookup, &started.secrets));
     assert!(Arc::ptr_eq(
         &outputs.legacy_providers,
         &started.legacy_providers

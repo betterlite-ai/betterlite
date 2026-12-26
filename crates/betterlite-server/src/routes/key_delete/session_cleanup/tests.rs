@@ -55,13 +55,8 @@ async fn session_cleanup_deletes_an_expired_dashboard_key() {
     tasks.close();
     tasks.wait().await;
     let reader = store.session().await.unwrap();
-    let tokens: Vec<String> = reader
-        .query(TOKENS_SQL, &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get::<_, String>(0))
-        .collect();
+    let rows = reader.query(TOKENS_SQL, &[]).await.unwrap();
+    let tokens: Vec<String> = rows.iter().map(|row| row.get::<_, String>(0)).collect();
     assert_eq!(tokens, ["hash-live", "hash-other-team"]);
     let audits = reader.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
     assert_eq!(audits.len(), 1);

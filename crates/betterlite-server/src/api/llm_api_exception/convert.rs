@@ -64,6 +64,10 @@ impl From<CallFailure> for LlmApiFailure {
         plain.param = failure.param;
         // the class's own headers, already through allowed_response_headers
         plain.headers = failure.headers;
+        // the provider's headers, which failure_headers projects only when the class set none
+        if let Some(provider) = failure.provider_headers {
+            plain.response_headers.extend(*provider);
+        }
         plain.timeout = failure.timeout;
         plain.cooldown_seconds = failure.cooldown;
         Self::Other(Box::new(plain))

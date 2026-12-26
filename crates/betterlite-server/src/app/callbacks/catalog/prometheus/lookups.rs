@@ -25,7 +25,6 @@ use betterlite_server_management::team_info::source::postgres::PostgresTeamInfoS
 use serde::Deserialize;
 
 use crate::state::central_auth_checks::build::{GatewayCache, tracker};
-use crate::state::creation_defaults::CreationDefaults;
 use crate::state::end_user_identity::{ResolverSettings, user_lookup};
 use crate::state::shared::{Shared, shared_stores};
 
@@ -51,12 +50,7 @@ pub struct SharedBudgetLookups {
 impl SharedBudgetLookups {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let settings = ResolverSettings {
-            registry: config.sections.end_user_registry.clone(),
-            cache: config.sections.auth_cache,
-            deadline_seconds: config.sections.database_failures.deadline_seconds,
-            defaults: Arc::new(CreationDefaults::new(config, shared)),
-        };
+        let settings = ResolverSettings::new(config, shared);
         let tasks = &shared.http.tracker;
         let routed = shared_stores(shared);
         let orgs = OrgLookup {
