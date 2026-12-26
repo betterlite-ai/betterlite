@@ -6,6 +6,7 @@ mod errors;
 mod formats;
 mod media;
 mod models;
+mod provider_reads;
 mod support;
 mod watsonx_reads;
 

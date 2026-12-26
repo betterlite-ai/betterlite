@@ -8,91 +8,48 @@ use std::collections::BTreeMap;
 use std::str;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::non_default_params::Params;
+use betterlite_core::api::riva::call::error::MISSING_ENDPOINT;
+use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
+use betterlite_core::api::transcription_call::target::{
+    InjectedTranscription, OpenAiTranscription, TranscriptionInput,
+};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::hosted_vllm_media::API_KEY_ENV;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
 use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use super::super::ServerTranscription;
+use super::super::error::DispatchFailure;
+use super::super::http::openai;
+use super::super::riva::riva;
 
 use crate::api::audio_routes::calls::{
     AudioCalls, AudioFailure, HttpFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::api::audio_routes::production::ProductionCalls;
+use crate::api::audio_routes::production::upstream::{Captured, Upstream, serve};
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-
-#[derive(Clone)]
-struct Captured {
-    path: String,
-    query: Option<String>,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-#[derive(Clone)]
-struct Upstream {
-    calls: Arc<Mutex<Vec<Captured>>>,
-    status: StatusCode,
-    body: &'static str,
-    media: &'static str,
-    location: Option<&'static str>,
-}
-
-async fn respond(State(upstream): State<Upstream>, request: Request) -> Response {
-    let path = request.uri().path().to_owned();
-    let query = request.uri().query().map(str::to_owned);
-    let headers = request.headers().clone();
-    let body = to_bytes(request.into_body(), 1024 * 1024).await.unwrap();
-    let response = match path.as_str() {
-        "/v1/files" => r#"{"id":"file-id"}"#,
-        "/v1/transcriptions" => r#"{"id":"trans-id"}"#,
-        "/v1/transcriptions/trans-id" => r#"{"status":"completed"}"#,
-        _ => upstream.body,
-    };
-    upstream.calls.lock().unwrap().push(Captured {
-        path,
-        query,
-        headers,
-        body: body.to_vec(),
-    });
-    let mut builder = Response::builder()
-        .status(upstream.status)
-        .header("content-type", upstream.media);
-    if let Some(location) = upstream.location {
-        builder = builder.header("location", location);
-    }
-    builder.body(Body::from(response)).unwrap()
-}
-
-async fn serve(upstream: Upstream) -> (String, JoinSet<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = Router::new().fallback(respond).with_state(upstream);
-    let mut server = JoinSet::new();
-    server.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
-    (base, server)
-}
 
 fn server_state(base: &str, model: &str) -> Arc<ServerState> {
     let environment = BTreeMap::from([
@@ -107,6 +64,12 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
             String::from("WATSONX_PROJECT_ID"),
             String::from("unused-env-project"),
         ),
+        // Riva and hosted_vllm must ignore startup values after provider resolution.
+        (
+            String::from("NVIDIA_RIVA_API_BASE"),
+            String::from("stale:443"),
+        ),
+        (API_KEY_ENV.to_owned(), String::from("startup")),
     ]);
     let config = ConfigLoader { lookup: environment.clone() }
         .load(&format!("model_list:\n  - model_name: model\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: key, timeout: 5}}\n"))
@@ -118,7 +81,7 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
         environment.clone(),
     )
     .unwrap();
-    // the Watsonx transcription reads its names from the live map, which the test state leaves empty
+    // The test state starts with an empty live map for audio provider lookups.
     *dependencies.live_secrets.environment.try_lock().unwrap() = environment;
     Arc::new(ServerState::new(
         &config,
@@ -703,4 +666,74 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
     let message = String::from("the speech endpoint does not support the parameter ref_audio");
     assert_eq!(error.get("message"), Some(&Json::Text(message)));
     assert!(!calls.spoken.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn leaves_ignore_startup_values() {
+    let model = "hosted_vllm/whisper-1";
+    let state = server_state("https://unused.test", model);
+    let server = ServerTranscription {
+        state: &state,
+        mappers: &SpeechProviderMappers::default(),
+        model,
+    };
+    let file = ProcessedAudioFile {
+        filename: String::from("audio.wav"),
+        file_content: b"wave".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let input = || TranscriptionInput {
+        model: "whisper-1",
+        input: &file.filename,
+        file: &file,
+        optional_params: Params::new(),
+        litellm_params: Params::new(),
+        atranscription: true,
+        timeout: Duration::from_secs(5),
+        max_retries: 0,
+        api_base: None,
+        api_key: None,
+        client: None,
+        shared_session: None,
+        boundary: Uuid::new_v4(),
+    };
+    missing_riva_endpoint(&server, input()).await;
+    hosted_placeholder(&server, input()).await;
+}
+
+async fn missing_riva_endpoint(server: &ServerTranscription<'_>, input: TranscriptionInput<'_>) {
+    let operation = InjectedTranscription {
+        input,
+        headers: None,
+        config: None,
+    };
+    let Err(DispatchFailure::Provider { status, message }) = riva(server, operation).await else {
+        panic!("Riva needs an endpoint from the call");
+    };
+    assert_eq!(status, Some(400));
+    assert_eq!(message, MISSING_ENDPOINT);
+}
+
+async fn hosted_placeholder(server: &ServerTranscription<'_>, input: TranscriptionInput<'_>) {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: r#"{"text":"hello"}"#,
+        media: "application/json",
+        location: None,
+    };
+    let (base, mut listener) = serve(upstream.clone()).await;
+    let operation = OpenAiTranscription {
+        input: TranscriptionInput {
+            api_base: Some(&base),
+            ..input
+        },
+        organization: None,
+        family: None,
+    };
+    openai(server, operation).await.unwrap();
+    listener.shutdown().await;
+    let calls = upstream.calls.lock().unwrap();
+    let headers = &calls.first().unwrap().headers;
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer fake-api-key");
 }
