@@ -65,7 +65,7 @@ pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Ar
 pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
