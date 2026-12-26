@@ -311,7 +311,7 @@ impl CachePeers {
                 answer.body,
                 self.captures()
             );
-            self.runtime.block_on(time::sleep(POLL));
+            self.runtime.block_on(async { time::sleep(POLL).await });
         }
     }
 
