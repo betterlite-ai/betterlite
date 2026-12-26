@@ -13,6 +13,7 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use url::Url;
 
@@ -52,10 +53,18 @@ fn unavailable() -> OperationError {
 }
 
 fn rejected(error: FalAIError) -> OperationError {
+    let mut headers = HeaderMap::new();
+    // An invalid provider field must not suppress the other response headers.
+    for (name, value) in error.headers().into_iter().flatten() {
+        let field = BTreeMap::from([(name.clone(), value.clone())]);
+        if let Ok(valid) = header_map(&field) {
+            headers.extend(valid);
+        }
+    }
     OperationError::Provider {
         response: Box::new(UpstreamResponse {
             status: error.status().unwrap_or(500),
-            headers: HeaderMap::new(),
+            headers,
             body: error.to_string().into_bytes(),
         }),
     }

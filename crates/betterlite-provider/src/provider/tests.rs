@@ -3,19 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
-use http::HeaderMap;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::media_providers::MediaProviders;
 use super::speech_providers::SpeechProviders;
@@ -294,7 +298,7 @@ fn fal_vision_dispatch() {
     let OperationRequest::Chat(mut call) = chat() else {
         panic!("expected chat")
     };
-    call.request=ChatRequest::parse(br#"{"model":"vision","temperature":0.5,"headers":{"x-test":"ok"},"messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    call.request=ChatRequest::parse(br#"{"model":"vision","temperature":0.5,"headers":{"x-test":"ok","authorization":"Bearer caller"},"messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
     let provider = Provider::MediaProviders(MediaProviders::Fal);
     let prepared = provider
         .prepare(&OperationRequest::Chat(call), &target, &catalog())
@@ -309,6 +313,22 @@ fn fal_vision_dispatch() {
         "Key configured-key"
     );
     assert_eq!(http.headers.get("x-test").unwrap(), "ok");
+    assert_eq!(http.headers.get_all("authorization").iter().count(), 1);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("fal-bad-reply"));
+    let malformed = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers,
+        body: b"{}".to_vec(),
+    });
+    let Err(OperationError::Provider { response }) = provider.decode(&prepared, malformed) else {
+        panic!("expected Fal reply error")
+    };
+    assert_eq!(response.status, 422);
+    assert_eq!(
+        response.headers.get("x-request-id").unwrap(),
+        "fal-bad-reply"
+    );
     assert_eq!(
         http.body,
         br#"{"prompt":"read","image_url":"https://test.example/file","temperature":0.5}"#
@@ -369,4 +389,58 @@ fn fal_chat_stream_flag() {
         response.body,
         b"fal_ai chat completions do not support streaming"
     );
+}
+
+#[rstest]
+#[case::env(false, "https://env.example/up", "Key env-secret")]
+#[case::explicit(true, "http://127.0.0.1:9/v1/up", "Key configured-key")]
+#[tokio::test]
+async fn fal_runtime_settings(#[case] explicit: bool, #[case] url: &str, #[case] key: &str) {
+    let environment = BTreeMap::from([
+        ("FAL_AI_API_KEY".to_owned(), "env-secret".to_owned()),
+        (
+            "FAL_AI_API_BASE".to_owned(),
+            "https://env.example".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader {lookup: BTreeMap::<String,String>::new()}
+        .load("model_list: []\nlitellm_settings:\n  headers: {x-global: inherited, authorization: caller}\n")
+        .unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
+    )
+    .unwrap();
+    let mut target = deployment();
+    target.regional = Some(Arc::new(runtime));
+    target.legacy = Some(LegacyInputs {
+        settings: Arc::new(LegacySettings::from_config(&config, false)),
+        base_configured: explicit,
+        key_configured: explicit,
+    });
+    if !explicit {
+        target.api_key = None;
+        target.api_base.clear();
+    }
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request = ChatRequest::parse(br#"{"model":"vision","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    let request = OperationRequest::Chat(call);
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    provider.credentials(&request, &mut target).await.unwrap();
+    let PreparedRequest::Fal(plan) = provider.prepare(&request, &target, &catalog()).unwrap()
+    else {
+        panic!("expected Fal")
+    };
+    let http = &plan.chat.http;
+    assert_eq!(http.url.as_str(), url);
+    assert_eq!(http.headers.get("x-global").unwrap(), "inherited");
+    assert_eq!(http.headers.get_all("authorization").iter().count(), 1);
+    assert_eq!(http.headers.get("authorization").unwrap(), key);
 }
