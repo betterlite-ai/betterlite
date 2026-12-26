@@ -122,7 +122,7 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     }
 }
 
-fn empty_rejection(error: DispatchError) -> VideoContentRejection {
+const fn empty_rejection(error: DispatchError) -> VideoContentRejection {
     VideoContentRejection {
         error,
         headers: BTreeMap::new(),

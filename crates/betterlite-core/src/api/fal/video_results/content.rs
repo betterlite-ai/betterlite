@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::str::from_utf8;
 
 use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_http::proxy::outbound::text_headers;
@@ -69,45 +70,98 @@ fn artifact_headers(headers: &HeaderMap) -> HeaderMap {
 }
 
 fn normalized_content_type(value: &HeaderValue) -> Option<HeaderValue> {
-    let text = value.to_str().ok()?;
     let mut changed = false;
-    let mut parameters = Vec::new();
-    for part in text.split(';') {
-        let mut parameter = part.to_owned();
-        if let Some((name, raw)) = part.split_once('=')
-            && name.trim().eq_ignore_ascii_case("charset")
-        {
-            let trimmed = raw.trim();
-            let quoted = trimmed
-                .strip_prefix('"')
-                .and_then(|rest| rest.strip_suffix('"'));
-            let label = quoted.unwrap_or(trimmed);
-            if let Some(alias) = utf16_alias(label.trim()) {
-                parameter = if quoted.is_some() {
-                    format!("{name}=\"{alias}\"")
-                } else {
-                    format!("{name}={alias}")
-                };
-                changed = true;
-            }
+    let mut rebuilt = Vec::with_capacity(value.len());
+    let mut segment = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in value.as_bytes() {
+        if escaped {
+            segment.push(byte);
+            escaped = false;
+            continue;
         }
-        parameters.push(parameter);
+        if byte == b'\\' && quoted {
+            segment.push(byte);
+            escaped = true;
+            continue;
+        }
+        if byte == b'"' {
+            quoted = !quoted;
+            segment.push(byte);
+            continue;
+        }
+        if byte == b';' && !quoted {
+            changed |= append_segment(&mut rebuilt, &segment);
+            rebuilt.push(b';');
+            segment.clear();
+            continue;
+        }
+        segment.push(byte);
     }
+    changed |= append_segment(&mut rebuilt, &segment);
     if !changed {
         return None;
     }
-    HeaderValue::from_str(&parameters.join(";")).ok()
+    HeaderValue::from_bytes(&rebuilt).ok()
+}
+
+fn append_segment(rebuilt: &mut Vec<u8>, segment: &[u8]) -> bool {
+    let Some(normalized) = normalized_parameter(segment) else {
+        rebuilt.extend_from_slice(segment);
+        return false;
+    };
+    rebuilt.extend_from_slice(&normalized);
+    true
+}
+
+fn normalized_parameter(part: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = part.iter().copied();
+    let mut name = Vec::new();
+    let mut has_equals = false;
+    for byte in bytes.by_ref() {
+        if byte == b'=' {
+            has_equals = true;
+            break;
+        }
+        name.push(byte);
+    }
+    if !has_equals {
+        return None;
+    }
+    if !name.trim_ascii().eq_ignore_ascii_case(b"charset") {
+        return None;
+    }
+    let raw: Vec<u8> = bytes.collect();
+    let trimmed = raw.trim_ascii();
+    let enclosed = trimmed
+        .strip_prefix(b"\"")
+        .and_then(|rest| rest.strip_suffix(b"\""));
+    let quoted = enclosed.is_some();
+    let label = enclosed.unwrap_or(trimmed);
+    let alias = utf16_alias(from_utf8(label.trim_ascii()).ok()?)?;
+    let mut normalized = Vec::with_capacity(part.len());
+    normalized.extend_from_slice(&name);
+    normalized.push(b'=');
+    if quoted {
+        normalized.push(b'"');
+    }
+    normalized.extend_from_slice(alias.as_bytes());
+    if quoted {
+        normalized.push(b'"');
+    }
+    Some(normalized)
 }
 
 fn utf16_alias(label: &str) -> Option<&'static str> {
     let normalized = label.to_ascii_lowercase();
     let parts: Vec<&str> = normalized
-        .split(['-', '_', ' '])
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.')
         .filter(|part| !part.is_empty())
         .collect();
     match parts.as_slice() {
-        ["utf", "16", "le"] => Some("utf-16le"),
-        ["utf", "16", "be"] => Some("utf-16be"),
+        ["utf", "16", "le"] | ["utf", "16le"] => Some("utf-16le"),
+        ["utf", "16", "be"] | ["utf", "16be"] => Some("utf-16be"),
         _ => None,
     }
 }
