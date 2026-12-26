@@ -327,15 +327,20 @@ def test_blocking_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ANSWER.validate_python(answer["_hidden_params"])["model_id"] == "east"
 
 
-def fallback_answer(model: str, base: str, key: str, fallback: JsonValue) -> dict[str, JsonValue]:
-    arguments: dict[str, JsonValue] = {
+def primary_args(model: str, base: str, key: str) -> dict[str, JsonValue]:
+    messages: list[JsonValue] = [{"role": "user", "content": "fail"}]
+    return {
         "model": f"openai/{model}",
         "model_info": {"id": "east"},
         "api_base": base,
         "api_key": key,
-        "messages": [{"role": "user", "content": "fail"}],
-        "fallbacks": [fallback],
+        "messages": messages,
     }
+
+
+def fallback_answer(model: str, base: str, key: str, fallback: JsonValue) -> dict[str, JsonValue]:
+    arguments = primary_args(model, base, key)
+    arguments["fallbacks"] = [fallback]
     session = _native.NativeSession('{"environment": {}}')
     result = session.completion(json.dumps({"arguments": arguments}))
     return ANSWER.validate_json(TEXT.validate_python(result))
@@ -360,6 +365,26 @@ def test_blocking_dict_fallback() -> None:
     assert header_of(call, "Authorization") == f"Bearer {GOOD_KEY}"
     assert call["body"].get("model") == GOOD_MODEL
     assert answer["model"] == GOOD_MODEL
+
+
+async def retry_with_defaults(primary: str, backup: str) -> dict[str, JsonValue]:
+    arguments = primary_args(GOOD_MODEL, primary, BAD_KEY)
+    settings: dict[str, JsonValue] = {
+        "model_fallbacks": [{"api_base": backup, "api_key": GOOD_KEY}],
+    }
+    session = _native.NativeSession('{"environment": {}}')
+    wire = json.dumps({"arguments": arguments, "settings": settings})
+    result = await session.acompletion(wire)
+    return ANSWER.validate_json(TEXT.validate_python(result))
+
+
+def test_async_calls_fallback() -> None:
+    with RouterServer() as primary, CompletionServer() as backup:
+        answer = asyncio.run(retry_with_defaults(primary.url, backup.url))
+    hidden = ANSWER.validate_python(answer["_hidden_params"])
+    headers = ANSWER.validate_python(hidden["additional_headers"])
+    assert headers["x-litellm-attempted-fallbacks"] == 1
+    assert [call["body"].get("model") for call in backup.calls] == [GOOD_MODEL]
 
 
 def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:

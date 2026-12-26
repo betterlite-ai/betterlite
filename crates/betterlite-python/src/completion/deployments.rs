@@ -1,3 +1,4 @@
+use super::convert::CallWire;
 use super::session::SessionCore;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::decisions::Json;
@@ -9,6 +10,7 @@ use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
 use secrecy::SecretString;
 use std::collections::BTreeSet;
+use std::mem;
 // The SDK decides which deployment a call lands on by model id, so a session hands it one per reachable model.
 pub(crate) fn all(
     core: &SessionCore,
@@ -20,10 +22,12 @@ pub(crate) fn all(
     if let Some(deployment) = deployment_of(core, arguments, settings, globals) {
         collected.push(deployment);
     }
-    for entry in fallback_entries(arguments, settings) {
-        let attempt = fallback_arguments(arguments, &entry);
-        if let Some(deployment) = deployment_of(core, &attempt, settings, globals) {
-            collected.push(deployment);
+    if let Some(Json::List(entries)) = arguments.get("fallbacks") {
+        for entry in entries {
+            let attempt = fallback_arguments(arguments, entry);
+            if let Some(deployment) = deployment_of(core, &attempt, settings, globals) {
+                collected.push(deployment);
+            }
         }
     }
     collected.found
@@ -131,20 +135,41 @@ fn request_api_base(arguments: &RequestMap) -> Option<String> {
     }
     None
 }
-fn fallback_entries(arguments: &RequestMap, settings: &CompletionSettings) -> Vec<Json> {
-    match arguments.get("fallbacks") {
-        None | Some(Json::Null) => settings.model_fallbacks.clone().unwrap_or_default(),
-        Some(Json::List(items)) => items.clone(),
-        Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => Vec::new(),
+pub(super) fn prepare_fallbacks(wire: &mut CallWire) {
+    // The SDK removes request fallbacks for each attempt, but would reapply session defaults.
+    if let Some(defaults) = wire.settings.model_fallbacks.take()
+        && matches!(wire.arguments.get("fallbacks"), None | Some(Json::Null))
+    {
+        wire.arguments
+            .insert(String::from("fallbacks"), Json::List(defaults));
+    }
+    let [Some(Json::Object(info)), Some(Json::List(entries))] =
+        wire.arguments.get_disjoint_mut(["model_info", "fallbacks"])
+    else {
+        return;
+    };
+    let mut inherited = info.clone();
+    if inherited.shift_remove("id").is_none() {
+        return;
+    }
+    // The SDK overlays each dictionary on the original arguments. Override just the
+    // inherited model_info so the primary keeps its id and each fallback resolves its own.
+    for entry in entries {
+        if let Json::Text(model) = entry {
+            let name = Json::Text(mem::take(model));
+            *entry = Json::Object(RequestMap::from([(String::from("model"), name)]));
+        }
+        if let Json::Object(fields) = entry {
+            fields
+                .entry(String::from("model_info"))
+                .or_insert_with(|| Json::Object(inherited.clone()));
+        }
     }
 }
 // A dictionary can keep the original model, but only its own deployment id can pin it.
 fn fallback_arguments(arguments: &RequestMap, entry: &Json) -> RequestMap {
     let mut attempt = arguments.clone();
     attempt.shift_remove("fallbacks");
-    if let Some(Json::Object(info)) = attempt.get_mut("model_info") {
-        info.shift_remove("id");
-    }
     match entry {
         Json::Text(model) => {
             attempt.insert(String::from("model"), Json::Text(model.clone()));
