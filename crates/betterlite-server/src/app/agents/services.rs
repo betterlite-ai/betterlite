@@ -9,6 +9,7 @@ pub(crate) mod tests;
 
 use std::sync::Arc;
 
+use betterlite_auth::admitted_user::AdmittedUserReload;
 use betterlite_auth::agent_access::resolver::AgentAccessResolver;
 use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroups;
 use betterlite_auth::agent_permission_handler::AgentGrants;
@@ -22,9 +23,12 @@ use self::callers::ServerCallerReads;
 use self::grants::ServerGrantSources;
 use self::humans::ServerHumanSources;
 use self::targets::{StoreTargets, identity_store};
+use super::auth_ports::subjects::DelegatedSubjects;
+use super::auth_ports::subjects::reads::{AgentOnly, SubjectReads};
 use crate::app::callbacks::catalog::prometheus::teams::team_lookup;
 use crate::registry_read_through::resyncs::AgentResync;
 use crate::shared_ports::agents::{ProxyDbObjects, RegistryAgentSync, SharedAgents};
+use crate::state::central_auth_checks::CentralPorts;
 use crate::state::end_user_identity::{ResolverSettings, user_lookup};
 use crate::state::shared::{Shared, shared_stores};
 
@@ -37,6 +41,12 @@ pub type ServerAccess = AgentAccessResolver<
     ServerGrantSources<SharedGrants, SharedAccessGroups>,
     StoreTargets,
     ServerHumanSources,
+>;
+
+pub(crate) type DelegatedAccess = AgentAccessResolver<
+    ServerGrantSources<SharedGrants, SharedAccessGroups>,
+    StoreTargets,
+    DelegatedSubjects,
 >;
 
 #[derive(Clone)]
@@ -88,6 +98,36 @@ impl AgentServices {
             callers,
             grants,
         }
+    }
+
+    // The JWT composition supplies the same live budget checks that gate a key pinned to the team.
+    pub(crate) fn delegated_access(
+        &self,
+        central: &CentralPorts,
+        max_recurse_depth: i64,
+    ) -> Option<Arc<DelegatedAccess>> {
+        let store = self.store.as_ref()?;
+        let reads = SubjectReads::new(
+            Arc::clone(self.callers.users.as_ref()?),
+            Arc::clone(&self.callers.teams),
+        );
+        let humans = DelegatedSubjects {
+            reload: AdmittedUserReload {
+                users: reads,
+                team_limits: AgentOnly,
+            },
+            checks: Arc::clone(&central.collaborators),
+            organizations: Arc::clone(&central.org),
+            max_recurse_depth,
+        };
+        Some(Arc::new(AgentAccessResolver {
+            registry: Arc::clone(&self.agents.registry),
+            grants: self.grants.clone(),
+            targets: StoreTargets {
+                store: Some(store.clone()),
+            },
+            humans,
+        }))
     }
 }
 
