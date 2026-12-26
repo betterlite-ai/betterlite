@@ -49,11 +49,11 @@ pub(super) async fn transcription(
     deployment: &ChatDeployment,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
+    let snapshot = state.shared.model_cost.load();
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
         mappers: &mappers,
-        environment: &routing.environment,
         model: &deployment.litellm_model,
     };
     let request = request(&call, deployment)?;
@@ -61,8 +61,8 @@ pub(super) async fn transcription(
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &state.config.sections.transcription_call,
-        resolution: routing.context(state),
-        bundled: state.shared.bundled_catalog.as_ref(),
+        resolution: routing.context(&snapshot.catalog),
+        bundled: snapshot.catalog.as_ref(),
         files: &files,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
@@ -137,7 +137,6 @@ fn request(
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
     mappers: &'deps SpeechProviderMappers,
-    environment: &'deps BTreeMap<String, String>,
     model: &'deps str,
 }
 

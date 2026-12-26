@@ -27,7 +27,8 @@ pub(super) async fn speech(
     deployment: &ChatDeployment,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
-    let context = routing.context(state);
+    let snapshot = state.shared.model_cost.load();
+    let context = routing.context(&snapshot.catalog);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
     let operations = ProviderSpeechOperations {

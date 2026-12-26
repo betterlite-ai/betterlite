@@ -56,7 +56,7 @@ struct Message {
 // the booted chat router over one config; the loaded Config drops here, not across the exchange's awaits
 fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

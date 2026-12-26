@@ -204,7 +204,7 @@ async fn serve(
 
 // B8481's production services over the in-memory spend counter cache; a store without a pool still builds the settlement engine
 fn counter_services() -> Arc<BudgetServices> {
-    let startup = StartupOutputs::in_memory().unwrap();
+    let startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     build(ProductionBudget {
         db: Some(Arc::new(PostgresStore { pool: None })),
         auth_cache: Arc::clone(&startup.auth_cache),

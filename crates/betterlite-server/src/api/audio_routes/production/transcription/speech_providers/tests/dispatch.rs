@@ -31,7 +31,6 @@ use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
-use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -65,19 +64,25 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
             String::from("WATSONX_PROJECT_ID"),
             String::from("unused-env-project"),
         ),
+        // Riva and hosted_vllm must ignore startup values after provider resolution.
+        (
+            String::from("NVIDIA_RIVA_API_BASE"),
+            String::from("stale:443"),
+        ),
+        (API_KEY_ENV.to_owned(), String::from("startup")),
     ]);
     let config = ConfigLoader { lookup: environment.clone() }
         .load(&format!("model_list:\n  - model_name: model\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: key, timeout: 5}}\n"))
         .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    let mut dependencies = shared(
-        Arc::clone(&executor.bundled_catalog),
+    let dependencies = shared(
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        environment,
+        environment.clone(),
     )
     .unwrap();
-    dependencies.live_secrets.environment =
-        Arc::new(AsyncMutex::new(dependencies.environment.clone()));
+    // The test state starts with an empty live map for audio provider lookups.
+    *dependencies.live_secrets.environment.try_lock().unwrap() = environment;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
@@ -657,17 +662,9 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
 async fn leaves_ignore_startup_values() {
     let model = "hosted_vllm/whisper-1";
     let state = server_state("https://unused.test", model);
-    let environment = BTreeMap::from([
-        (
-            String::from("NVIDIA_RIVA_API_BASE"),
-            String::from("stale:443"),
-        ),
-        (API_KEY_ENV.to_owned(), String::from("startup")),
-    ]);
     let server = ServerTranscription {
         state: &state,
         mappers: &SpeechProviderMappers::default(),
-        environment: &environment,
         model,
     };
     let file = ProcessedAudioFile {

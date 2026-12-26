@@ -29,7 +29,7 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
     let config = config_with(&source, &[]);
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut dependencies = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
