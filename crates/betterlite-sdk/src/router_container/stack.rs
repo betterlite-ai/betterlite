@@ -16,7 +16,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::container_contracts::config::BaseContainerConfig;
@@ -26,21 +26,22 @@ use betterlite_openai::containers::costs::ContainerCosts;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
-use betterlite_sdk::call_wrapper::ports::{IdSource, WrapperClock};
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::error::SessionError;
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
 
-pub(crate) struct Configs {
+// The container calls' provider configs: OpenAI is the only provider with a container config
+pub struct Configs {
     openai: OpenAiContainerConfig,
 }
 
 impl Configs {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         settings: Settings,
         globals: LiteLlmGlobals,
         env_api_key: Option<SecretString>,
@@ -66,7 +67,7 @@ impl ContainerConfigLookup for Configs {
 
 // A container file call never bills; the config's cost source serves container create alone
 #[derive(Debug)]
-pub(crate) struct NoCosts;
+pub struct NoCosts;
 
 impl ContainerCosts for NoCosts {
     // Decimal::ZERO is Decimal::default(), so no test can tell that mutant from this line
@@ -76,7 +77,8 @@ impl ContainerCosts for NoCosts {
     }
 }
 
-pub(crate) struct Decoder;
+// B903's managed container id decoding over the call's litellm_params
+pub struct Decoder;
 
 impl ContainerIdDecoder for Decoder {
     fn decode(
@@ -101,13 +103,14 @@ impl ContainerIdDecoder for Decoder {
     }
 }
 
-pub(crate) const fn params_field() -> ContainerFieldTypeError {
+#[must_use]
+pub const fn params_field() -> ContainerFieldTypeError {
     ContainerFieldTypeError {
         field: "litellm_params",
     }
 }
 
-pub(crate) struct NoPreCall;
+pub struct NoPreCall;
 
 impl PreCallHook for NoPreCall {
     fn pre_call(&self, _state: &mut LoggingState, _record: &PreCall) -> Result<(), PrePostError> {
@@ -116,7 +119,7 @@ impl PreCallHook for NoPreCall {
 }
 
 // the session's uuid4 source and its clock: utcnow for the logged start, monotonic from the session's start
-pub(crate) struct SessionIds;
+pub struct SessionIds;
 
 impl IdSource for SessionIds {
     fn next_call_id(&self) -> String {
@@ -124,12 +127,13 @@ impl IdSource for SessionIds {
     }
 }
 
-pub(crate) struct SessionClock {
+pub struct SessionClock {
     started: Instant,
 }
 
 impl SessionClock {
-    pub(crate) fn new() -> Self {
+    #[must_use]
+    pub fn start() -> Self {
         Self {
             started: Instant::now(),
         }
@@ -146,13 +150,14 @@ impl WrapperClock for SessionClock {
     }
 }
 
-pub(crate) fn logging_state(
+// one call's logging object, built the way the call's own Logging would start
+pub fn logging_state(
     call_type: &str,
     call_id: Option<&str>,
     redactor: &Redactor,
     ids: &dyn IdSource,
     clock: &dyn WrapperClock,
-) -> Result<Mutex<LoggingState>, SessionError> {
+) -> Result<Mutex<LoggingState>, LoggingStateError> {
     let mut context = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut context,
@@ -164,12 +169,12 @@ pub(crate) fn logging_state(
         redactor,
         || ids.next_call_id(),
         Duration::default,
-    )
-    .map_err(|source| SessionError::Logging { source })?;
+    )?;
     Ok(Mutex::new(state))
 }
 
-pub(crate) fn init(
+#[must_use]
+pub fn init(
     call_type: &str,
     call_id: Option<&str>,
     ids: &dyn IdSource,
