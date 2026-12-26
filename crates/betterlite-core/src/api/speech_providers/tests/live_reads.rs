@@ -209,8 +209,8 @@ async fn live_allowlist_and_rotation() {
     let first = provider_answers(AudioProvider::ElevenLabsSpeech, &EMPTY, &secrets)
         .await
         .unwrap();
-    assert_eq!(first.get(key).unwrap(), "first");
-    assert_eq!(first.get(base).unwrap(), "https://local.test");
+    assert_eq!(first[key], "first");
+    assert_eq!(first[base], "https://local.test");
     reader
         .answers
         .lock()
@@ -219,7 +219,7 @@ async fn live_allowlist_and_rotation() {
     let next = provider_answers(AudioProvider::ElevenLabsSpeech, &EMPTY, &secrets)
         .await
         .unwrap();
-    assert_eq!(next.get(key).unwrap(), "second");
+    assert_eq!(next[key], "second");
     assert_eq!(*reader.reads.lock().unwrap(), [key, key]);
 }
 

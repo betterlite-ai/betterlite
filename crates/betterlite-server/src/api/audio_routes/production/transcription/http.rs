@@ -51,9 +51,8 @@ pub(super) async fn native(
     let input = &operation.input;
     match operation.config {
         Some(AudioTranscriptionConfigTag::ElevenLabs) => {
-            let answers = server
-                .answers(AudioProvider::ElevenLabsTranscription, input)
-                .await?;
+            let provider = AudioProvider::ElevenLabsTranscription;
+            let answers = server.answers(provider, input).await?;
             let settings = SpeechProviderSettings::load(&answers);
             let config = ElevenLabsTranscription {
                 api_key: settings.elevenlabs_api_key,
