@@ -1,0 +1,48 @@
+# Fresh settings pick no repositories and no estimator model, so the test stops at the readiness check.
+kind: http_scenario
+name: roi-connections-test-estimator-409
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-admin
+  keys:
+    - token: sk-roi-admin
+      user_id: roi-admin
+      role: proxy_admin
+steps:
+  - name: test before setup
+    request:
+      method: POST
+      path: /roi-calculator/connections/test
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: repositories but no estimator model
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        repos: [acme/api]
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: test without an estimator model
+    request:
+      method: POST
+      path: /roi-calculator/connections/test
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

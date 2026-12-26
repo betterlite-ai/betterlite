@@ -10,6 +10,7 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -92,6 +93,13 @@ pub(crate) fn load_config() -> Config {
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
     let parts = RouterParts::from_config(config, cache_enabled, RouterConstruction::default());
+    ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// A router over a config's settings and the given deployments, every raw key kept, as startup and the database sync build one.
+pub(crate) fn router_over(config: &Config, entries: Vec<ModelEntry>) -> ProxyRouter {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    parts.entries = entries;
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 

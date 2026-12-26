@@ -1,0 +1,56 @@
+kind: http_scenario
+name: response-cache-calls-transcription-miss-then-hit
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: whisper-cache-hit
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: first-upload-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper-cache-hit}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: cached-audio-bytes}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: Cached hello.}
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+  - name: same-upload-is-answered-from-the-cache
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer oracle-master
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper-cache-hit}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: cached-audio-bytes}
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}

@@ -72,6 +72,7 @@ fn production_calls(live: Live<'_>) -> ProductionCalls<ServerState> {
             Arc::new(dependencies),
         )),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     }
 }
 

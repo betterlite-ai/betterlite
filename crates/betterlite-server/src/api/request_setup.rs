@@ -2,6 +2,7 @@ mod tests;
 
 use std::fmt::Display;
 use std::mem;
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -25,6 +26,21 @@ const BUDGET_FIELDS: [&str; 7] = [
     "end_user_max_budget",
 ];
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+
+// add_litellm_data_to_request for the routes whose LiteLLM handler runs the proxy steps itself
+pub(crate) trait RoutePreparation: Send + Sync {
+    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure>;
+}
+
+pub(crate) struct ServerPreparation {
+    pub(crate) server: Arc<ServerState>,
+}
+
+impl RoutePreparation for ServerPreparation {
+    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
+        Ok(prepare(&self.server, caller, body)?.data)
+    }
+}
 
 pub(crate) fn prepare(
     server: &ServerState,
