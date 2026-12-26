@@ -7,7 +7,7 @@ pub mod vertex;
 
 mod tests;
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use betterlite_bedrock::count_call::factory::BedrockModelInfo;
 use betterlite_bedrock::count_call::handler::BedrockCountTokensHandler;
@@ -15,16 +15,17 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_core::api::vector_endpoint_access::VectorEndpointTables;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_server_ops::milvus_vector_config::MilvusProviderPorts;
+use rand::SeedableRng as _;
+use rand::rngs::{StdRng, SysRng};
 use tokio_util::task::TaskTracker;
 
 use self::logging::HooksAdapter;
-use self::router::AllowlistAdapter;
+use self::router::{AllowlistAdapter, PassthroughLookup};
 use self::tokens::CountTokensAdapter;
 use self::vector::access::VectorAccessAdapter;
 use self::vector::{VectorProviderAdapter, VectorRegistryAdapter};
 use self::vertex::{CredentialAdapter, KeyAuthAdapter, RelayAdapter};
 use crate::api::vector_search_routes::registry::Stores;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::ServerState;
@@ -47,11 +48,9 @@ pub(crate) fn bedrock_model_info(state: &ServerState) -> BedrockModelInfo {
     }
 }
 
-// The values Shared does not hold: the credential router, the handler factory, the settings store, the grant read tracker and the vector endpoint tables
+// The route factory and its collaborators are supplied at mount, after Shared is built.
 pub struct PortInputs {
-    pub credentials: Arc<RwLock<PassthroughEndpointRouter>>,
     pub routes: Arc<dyn PassThroughRoutes>,
-    pub settings: ProxySettingsStore,
     pub tasks: TaskTracker,
     pub tables: Arc<dyn VectorEndpointTables>,
 }
@@ -59,6 +58,7 @@ pub struct PortInputs {
 // Build it at mount and keep it out of ServerState: the auth adapters hold the state, so storing them there is an Arc cycle
 pub struct PassThroughPorts {
     pub hooks: Arc<HooksAdapter>,
+    pub deployment_lookup: Arc<PassthroughLookup>,
     pub allowlists: Arc<AllowlistAdapter>,
     pub vector_registry: Arc<VectorRegistryAdapter>,
     pub vector_access: Arc<VectorAccessAdapter>,
@@ -80,9 +80,15 @@ impl PassThroughPorts {
             secrets: Arc::clone(&shared.secrets),
             environment: shared.environment.clone(),
         };
+        let logging = Arc::clone(&shared.proxy_logging);
+        let router = Arc::clone(&shared.config_sync.pass_through.credentials);
+        let handler = counter.handler;
+        let routes = inputs.routes;
         Self {
-            hooks: Arc::new(HooksAdapter {
-                logging: Arc::clone(&shared.proxy_logging),
+            hooks: Arc::new(HooksAdapter { logging }),
+            deployment_lookup: Arc::new(PassthroughLookup {
+                state: Arc::clone(state),
+                random: || StdRng::try_from_rng(&mut SysRng),
             }),
             allowlists: Arc::new(AllowlistAdapter {
                 state: Arc::clone(state),
@@ -100,16 +106,10 @@ impl PassThroughPorts {
             key_auth: Arc::new(KeyAuthAdapter {
                 state: Arc::clone(state),
             }),
-            credentials: Arc::new(CredentialAdapter {
-                router: inputs.credentials,
-            }),
-            relay: Arc::new(RelayAdapter {
-                routes: inputs.routes,
-            }),
-            count_tokens: Arc::new(CountTokensAdapter {
-                handler: counter.handler,
-            }),
-            settings: Arc::new(inputs.settings),
+            credentials: Arc::new(CredentialAdapter { router }),
+            relay: Arc::new(RelayAdapter { routes }),
+            count_tokens: Arc::new(CountTokensAdapter { handler }),
+            settings: Arc::clone(&shared.general_settings),
         }
     }
 }
