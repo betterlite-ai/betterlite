@@ -57,6 +57,20 @@ description: >-
   answers unavailable.
 scope:
   paths:
+    - "tools/oracle/src/helpers/models/image_cost/input.rs"
+    - "tools/oracle/src/helpers/core_ops/runway_images.rs"
+    - "tools/oracle/src/helpers/core_ops/response_charge/args.rs"
+    - "tools/oracle/src/helpers/core_ops/recraft/answers.rs"
+    - "tools/oracle/src/helpers/core_ops/fal_video_results/outcome.rs"
+    - "crates/betterlite-server/src/cost_service/tests.rs"
+    - "crates/betterlite-core/src/cost/recording/answer_parts/media.rs"
+    - "crates/betterlite-core/src/cost/image_dispatch/tests.rs"
+    - "crates/betterlite-core/src/cost/completion/tests/lookup.rs"
+    - "crates/betterlite-core/src/api/runway/images/tests.rs"
+    - "crates/betterlite-core/src/api/recraft/tests.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/tests.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/error.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/content.rs"
     - "crates/betterlite-server/src/routes/video_content_remix.rs"
     - "crates/betterlite-server/src/routes/video_content_remix/creation.rs"
     - "crates/betterlite-server/src/routes/video_content_remix/**"
