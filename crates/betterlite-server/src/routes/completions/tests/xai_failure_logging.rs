@@ -25,7 +25,7 @@ async fn text_completion_failure_posts_on_the_pre_call_state() {
     };
     let request = CompletionRequest::parse(br#"{"model":"g","prompt":"hi"}"#).unwrap();
     let deployment = server.executor.deployments[0].clone();
-    let response = Box::pin(execute(&route, request, &deployment, call)).await;
+    let response = Box::pin(execute(&route, request, &deployment, call, None)).await;
     assert_eq!(response.status().as_u16(), 400_u16);
     let sent = upstream.finish().unwrap();
     assert!(sent.line.contains("/v1/chat/completions"), "{}", sent.line);

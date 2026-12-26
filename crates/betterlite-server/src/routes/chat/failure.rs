@@ -50,7 +50,17 @@ pub(super) struct Rejected {
 
 pub(super) fn raised(error: DispatchError) -> DispatchRaised {
     match error {
-        DispatchError::Chat { source } => chat_raised(source),
+        DispatchError::Chat {
+            source: ChatFailure::Route(route),
+        } => DispatchRaised::Route(route),
+        DispatchError::Chat {
+            source: ChatFailure::InvalidControl { source },
+        } => status_error(
+            StatusCode::BAD_REQUEST.as_u16(),
+            Some(source.param().to_owned()),
+            source.to_string(),
+        ),
+        DispatchError::Chat { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::Rules { source } => DispatchRaised::Internal(source.to_string()),
         DispatchError::DeadlineExpired { .. } => DispatchRaised::Route(ChatError::Timeout),
         DispatchError::MissingDeployment { model_id } => {
@@ -68,13 +78,7 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
             param,
             message,
         }),
-        // an xAI or Mistral native failure answers its own status with the type openai names for it
-        DispatchError::Native { status, source } => DispatchRaised::Status(Rejected {
-            status,
-            error_type: openai_error_type_for(status).to_owned(),
-            param: None,
-            message: source.to_string(),
-        }),
+        DispatchError::Native { status, source } => status_error(status, None, source.to_string()),
         DispatchError::Embedding { .. }
         | DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
@@ -84,20 +88,13 @@ pub(super) fn raised(error: DispatchError) -> DispatchRaised {
     }
 }
 
-// what the chat operation itself failed with: a route error, a refused control with its param, or an internal error
-fn chat_raised(error: ChatFailure) -> DispatchRaised {
-    match error {
-        ChatFailure::Route(route) => DispatchRaised::Route(route),
-        ChatFailure::InvalidControl { source } => DispatchRaised::Status(Rejected {
-            status: StatusCode::BAD_REQUEST.as_u16(),
-            error_type: "invalid_request_error".to_owned(),
-            param: Some(source.param().to_owned()),
-            message: source.to_string(),
-        }),
-        internal @ (ChatFailure::Internal { .. } | ChatFailure::Mismatched) => {
-            DispatchRaised::Internal(internal.to_string())
-        }
-    }
+fn status_error(status: u16, param: Option<String>, message: String) -> DispatchRaised {
+    DispatchRaised::Status(Rejected {
+        status,
+        error_type: openai_error_type_for(status).to_owned(),
+        param,
+        message,
+    })
 }
 
 pub(super) fn dispatch_failure(
