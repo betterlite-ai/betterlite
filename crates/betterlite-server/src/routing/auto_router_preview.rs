@@ -87,7 +87,7 @@ pub(crate) async fn route(
         .router
         .get()
         .ok_or(PreviewRouteError::NoRouter)?;
-    let parts = routing_ports(state)?;
+    let selection = routing_ports(state)?;
     let claims = router_inputs(&state.config)
         .ok_or(PreviewRouteError::Claims)?
         .claims;
@@ -97,10 +97,10 @@ pub(crate) async fn route(
         deployments: &router.catalog_snapshot(),
         model_info: &CatalogModelInfo { catalog },
         counter: &RouterTokenCounter {
-            counter: parts.counter,
+            counter: selection.counter,
         },
         vision: &CatalogVision { catalog },
-        eligibility: &parts.routing,
+        eligibility: &selection.routing,
         claims: &claims,
         pins: state.shared.cache.as_ref(),
         semantic: semantic.as_ref().map(|index| -> &dyn Semantic { index }),

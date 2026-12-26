@@ -10,7 +10,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_auth::auth_admission::input::{CentralChecksGate as _, CommonChecksRun};
+use betterlite_auth::auth_admission::input::CommonChecksRun;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
@@ -28,6 +28,7 @@ use betterlite_server_inference::router_preview_validation::{Access, MAX_BYTES, 
 use betterlite_server_management::member_router_writes::error::MemberRouterError;
 use betterlite_server_management::model_write_fields::teams::{TeamRows, WriterTeamRows};
 use chrono::Utc;
+use futures_util::FutureExt as _;
 
 use self::error::TestRoutingError;
 use self::reply::answer;
@@ -92,7 +93,7 @@ async fn handle(
         admission: admission.map(|Extension(rule)| rule),
         headers,
     };
-    match Box::pin(run(&state, &key, rules, body)).await {
+    match run(&state, &key, rules, body).boxed().await {
         Ok(answer) => Json(answer).into_response(),
         Err(error) => error.response(),
     }
@@ -193,14 +194,18 @@ async fn saved(
         return Ok(());
     };
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
-    let found = queries.lookup.get_deployment(&id)?;
-    let name = test.saved_name(found, matches!(caller.access, Access::Proxy))?;
+    // the lookup holds the router's provider inference, which is not Sync, so the row leaves it before the await
+    let found = router
+        .catalog_queries(&snapshot)
+        .lookup
+        .get_deployment(&id)?
+        .cloned();
+    let name = test.saved_name(found.as_ref(), matches!(caller.access, Access::Proxy))?;
     let model = RequestedModels::One(name.to_owned());
     can_key_call_resolved_model(&model, caller.key, grants.models, grants.deps)
         .await
         .map_err(|denial| PreviewError::Member(MemberRouterError::Denied(denial)))?;
-    if let Some(deployment) = found {
+    if let Some(deployment) = &found {
         test.adopt(deployment)?;
     }
     Ok(())
