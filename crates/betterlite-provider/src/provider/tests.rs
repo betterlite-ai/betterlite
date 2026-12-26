@@ -25,7 +25,9 @@ use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
-use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::operation::{
+    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+};
 use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
@@ -99,7 +101,7 @@ fn client() -> ProxiedClient {
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
-#[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
+#[case::media(Provider::MediaProviders(MediaProviders::Recraft), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]
 async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] name: &str) {
@@ -250,3 +252,75 @@ mod foreign_operation;
 mod openai;
 mod resolution;
 mod system_messages_first;
+
+#[rstest]
+#[case::fal("fal_ai", MediaProviders::Fal)]
+#[case::bfl("black_forest_labs", MediaProviders::Forest)]
+#[case::runway("runwayml", MediaProviders::Runway)]
+#[case::recraft("recraft", MediaProviders::Recraft)]
+#[case::topaz("topaz", MediaProviders::Topaz)]
+fn media_provider_slugs(#[case] slug: &str, #[case] adapter: MediaProviders) {
+    assert_eq!(
+        Provider::from_slug(slug, &azure_composition()).unwrap(),
+        Provider::MediaProviders(adapter)
+    );
+}
+
+#[test]
+fn fal_stream_before_validation() {
+    let OperationRequest::Chat(call) = chat() else {
+        panic!("expected chat")
+    };
+    let mut target = deployment();
+    target.api_key = None;
+    let Err(OperationError::Provider { response }) = Provider::MediaProviders(MediaProviders::Fal)
+        .prepare(&OperationRequest::Stream(call), &target, &catalog())
+    else {
+        panic!("expected stream rejection")
+    };
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        response.body,
+        b"fal_ai chat completions do not support streaming"
+    );
+}
+
+#[test]
+fn fal_vision_dispatch() {
+    let mut target = deployment();
+    target.api_base = "https://test.example/api/".to_owned();
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request=ChatRequest::parse(br#"{"model":"vision","temperature":0.5,"headers":{"x-test":"ok"},"messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    let prepared = provider
+        .prepare(&OperationRequest::Chat(call), &target, &catalog())
+        .unwrap();
+    let PreparedRequest::Fal(plan) = &prepared else {
+        panic!("expected Fal")
+    };
+    let http = &plan.chat.http;
+    assert_eq!(http.url.as_str(), "https://test.example/api/up");
+    assert_eq!(
+        http.headers.get("authorization").unwrap(),
+        "Key configured-key"
+    );
+    assert_eq!(http.headers.get("x-test").unwrap(), "ok");
+    assert_eq!(
+        http.body,
+        br#"{"prompt":"read","image_url":"https://test.example/file","temperature":0.5}"#
+    );
+    let upstream=Upstream::Buffered(UpstreamResponse{status:200,headers:HeaderMap::new(),body:br#"{"output":"result","reasoning":"why","usage_info":{"input_tokens":2,"output_tokens":5}}"#.to_vec()});
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) =
+        provider.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("expected chat")
+    };
+    assert_eq!(reply.model, "vision");
+    assert_eq!(reply.usage.total_tokens, 7);
+    let choice = reply.choices.first().unwrap();
+    assert_eq!(choice.message.content.as_deref(), Some("result"));
+    assert_eq!(choice.message.reasoning_content.as_deref(), Some("why"));
+    assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+}
