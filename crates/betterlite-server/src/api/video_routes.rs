@@ -1,15 +1,18 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Request};
-use axum::http::header::ALLOW;
+use axum::http::header::{ALLOW, CONTENT_TYPE};
 use axum::http::request::Parts;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_core::api::request_body::{
+    JsonObject, RequestBodyError, form_body, normalize_media_type,
+};
 use betterlite_core::api::request_form::values::PartValue;
 use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::operation::video_generation::Job;
@@ -24,13 +27,21 @@ use super::video_content_remix_routes::{
 use crate::auth::body_buffering::max_body_bytes;
 use crate::error_body::unauthenticated;
 use crate::mcp::oauth_routes::body_failure;
-use crate::request_form::{RequestFormError, decode_request_form};
+use crate::request_form::decode_request_form;
 
 pub(crate) const VIDEOS: &str = "/videos";
 pub(crate) const V1_VIDEOS: &str = "/v1/videos";
 pub(crate) const VIDEO: &str = "/videos/{video_id}";
 pub(crate) const V1_VIDEO: &str = "/v1/videos/{video_id}";
 const INPUT_REFERENCE: &str = "input_reference";
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum MultipartError {
+    #[error(transparent)]
+    Body(#[from] RequestBodyError),
+    #[error("unexpected upload {0}")]
+    Upload(String),
+}
 
 pub(crate) fn mount(routes: Arc<Startup>) -> Router {
     // FastAPI registered POST /videos before GET /videos, so a wrong method there names POST
@@ -54,63 +65,57 @@ async fn create(VideoServices(routes): VideoServices, request: Request) -> Respo
         Ok(bytes) => bytes,
         Err(response) => return *response,
     };
-    let fields = match decode(&routes.server, &parts, &bytes) {
-        Ok(fields) => fields,
-        Err(response) => return *response,
-    };
-    let uploads = match reference(&parts, &bytes) {
-        Ok(uploads) => uploads,
-        Err(response) => return *response,
+    let multipart_type = parts
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .filter(|mime| normalize_media_type(mime) == "multipart/form-data");
+    let (fields, uploads) = if let Some(mime) = multipart_type {
+        match multipart(mime, &bytes) {
+            Ok(input) => input,
+            Err(MultipartError::Body(error)) => return body_failure(&error),
+            Err(error @ MultipartError::Upload(_)) => {
+                return detail_response(422, &error.to_string());
+            }
+        }
+    } else {
+        match decode(&routes.server, &parts, &bytes) {
+            Ok(fields) => (fields, Vec::new()),
+            Err(response) => return *response,
+        }
     };
     let data = fields.into_iter().collect();
     serve(&routes, &parts, data, (Job::Generation, "", uploads)).await
 }
 
-// FastAPI's input_reference file: the last file part of that name, and none when it is an empty file input
-fn reference(parts: &Parts, bytes: &[u8]) -> Result<Vec<VideoUpload>, Box<Response>> {
-    let Some(content_type) = parts.headers.get("content-type") else {
-        return Ok(Vec::new());
-    };
-    // Starlette parses files from multipart/form-data alone, so any other body has no upload
-    let media = content_type
-        .to_str()
-        .ok()
-        .and_then(|text| text.split(';').next())
-        .map(|kind| kind.trim().to_ascii_lowercase());
-    if media.as_deref() != Some("multipart/form-data") {
-        return Ok(Vec::new());
-    }
-    let form = decode_request_form(bytes, content_type.as_bytes(), &ApiLimits::default())
-        .map_err(|error| Box::new(body_failure(&form_failure(error))))?;
-    let mut upload = None;
+// Decode the form once so the pre-call step and dispatch see the same input_reference.
+fn multipart(mime: &str, bytes: &[u8]) -> Result<(JsonObject, Vec<VideoUpload>), MultipartError> {
+    let form = decode_request_form(bytes, mime.as_bytes(), &ApiLimits::default())
+        .map_err(|_error| RequestBodyError::UndecodedForm)?;
+    let mut fields = BTreeMap::new();
+    let mut reference = None;
     for part in form.items {
-        if part.name != INPUT_REFERENCE {
-            continue;
-        }
-        if let PartValue::Upload(file) = part.value {
-            let empty = file.filename.is_empty() && file.content.is_empty();
-            upload = (!empty).then_some(VideoUpload {
-                field: part.name,
-                filename: file.filename,
-                content_type: file.content_type,
-                bytes: file.content,
-            });
+        match part.value {
+            PartValue::Text(text) => {
+                fields.insert(part.name, text);
+            }
+            PartValue::Upload(file) if part.name == INPUT_REFERENCE => reference = Some(file),
+            PartValue::Upload(_) => return Err(MultipartError::Upload(part.name)),
         }
     }
-    Ok(upload.into_iter().collect())
-}
-
-// B1100's reader already accepted this body, so a second decode can only fail on what that reader also refuses
-fn form_failure(error: RequestFormError) -> RequestBodyError {
-    match error {
-        RequestFormError::RequestBody(reason) => reason,
-        RequestFormError::BodyTooLarge
-        | RequestFormError::TooManyParts
-        | RequestFormError::ContentType
-        | RequestFormError::InvalidBody
-        | RequestFormError::MissingName
-        | RequestFormError::UnsupportedContentType(_) => RequestBodyError::UndecodedForm,
+    let mut uploads = Vec::new();
+    if let Some(file) =
+        reference.filter(|file| !file.filename.is_empty() || !file.content.is_empty())
+    {
+        fields.remove(INPUT_REFERENCE);
+        uploads.push(VideoUpload {
+            field: INPUT_REFERENCE.to_owned(),
+            filename: file.filename,
+            content_type: file.content_type,
+            bytes: file.content,
+        });
     }
+    Ok((form_body(&fields)?, uploads))
 }
 
 async fn list(VideoServices(routes): VideoServices, request: Request) -> Response {
