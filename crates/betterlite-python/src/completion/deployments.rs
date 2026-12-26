@@ -4,6 +4,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::completion_call::request::dispatch_model_id;
 use betterlite_sdk::completion_request::args::CompletionSettings;
 use betterlite_sdk::completion_request::ports::ProviderLookup;
 use secrecy::SecretString;
@@ -63,8 +64,9 @@ fn deployment_of(
     } else {
         format!("{prefix}{}", resolved.model)
     };
+    let model_id = dispatch_model_id(arguments, &resolved.model);
     let declared = ModelDeployment {
-        model_name: resolved.model.clone(),
+        model_name: resolved.model,
         litellm_params: LiteLlmParams {
             ssl_verify: None,
             model: Some(litellm_model),
@@ -79,9 +81,8 @@ fn deployment_of(
             tpm: None,
             weight: None,
         },
-        // the dispatch looks a deployment up by its model id, which LiteLLM's model_info.id pins
         model_info: ModelInfo {
-            id: Some(resolved.model),
+            id: Some(model_id),
             access_groups: Vec::new(),
         },
     };
