@@ -1,0 +1,19 @@
+# Both callback metadata routes carry user_api_key_auth, so a caller with no key and one with an unknown key get the
+# 401 before the list or the catalog is read.
+name: callback-metadata-authentication
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /callbacks/list, headers: {}, body: null}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: the authentication diagnostic text is not part of the error contract}]
+  - request: {method: GET, path: /callbacks/configs, headers: {}, body: null}
+    compare: *refused
+  - request: {method: GET, path: /callbacks/configs, headers: {authorization: Bearer sk-callbacks-unknown}, body: null}
+    compare: *refused

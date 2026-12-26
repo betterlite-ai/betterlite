@@ -5,7 +5,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 
 use super::logging::{LoggingRequest, build_state};
-use super::{PreCallError, PreCallInput, PreCallStep, internal};
+use super::{PreCallError, PreCallInput, PreCallStep};
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::rewrites::{
     resolve_call_id, stream_usage_updates, streamable_models,
@@ -84,10 +84,6 @@ pub(super) fn build_logging<K>(
 where
     K: PreCallKey,
 {
-    let redactor = step.redactor.as_ref().map_err(|error| PreCallError {
-        failure: internal(error.to_string()),
-        data: data.clone(),
-    })?;
     let held = data.clone();
     build_state(LoggingRequest {
         data,
@@ -95,7 +91,7 @@ where
         start_time,
         call_id,
         loggers: step.loggers.as_ref(),
-        redactor,
+        redactor: &step.redactor,
     })
     .map_err(|failure| PreCallError {
         failure,

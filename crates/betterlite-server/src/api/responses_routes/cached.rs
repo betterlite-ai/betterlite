@@ -29,7 +29,7 @@ use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::responses::settle;
 
 // CachedResponsesAPIStreamingIterator's custom_llm_provider
-const CACHED_PROVIDER: &str = "cached_response";
+pub(super) const CACHED_PROVIDER: &str = "cached_response";
 
 // the client decorator's lookup before aresponses: a stored answer to send, the attempt a miss stores its body through, or the one B926's hook writes a stream through
 pub(super) enum Looked {

@@ -1,0 +1,22 @@
+# With general_settings.master_key set, user_api_key_auth runs before FastAPI raises the body's validation errors, so
+# an unknown key sending teams that mix a string and an object and user_role org_admin gets the 401, not the 422.
+name: signup-defaults-invalid-union-role-and-auth
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: PATCH
+  path: /update/internal_user_settings
+  headers:
+    authorization: Bearer sk-signup-user
+    content-type: application/json
+  body: {"teams": ["team-a", {"team_id": "team-b", "max_budget_in_team": 5}], "user_role": "org_admin"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

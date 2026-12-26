@@ -9,11 +9,10 @@ use betterlite_core::api::request_destination::parameters::tags_from_request_bod
 use betterlite_core::api::request_metadata_safety::metadata;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, Utc};
 use http::request::Parts;
 
@@ -34,23 +33,9 @@ use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
 
 impl<K: PreCallKey> PreCallStep<K> {
-    #[must_use]
-    pub fn new(
-        ports: PreCallPorts<K>,
-        settings: PreCallSettings,
-        loggers: Arc<dyn LoggerResolver>,
-    ) -> Self {
-        Self {
-            ports,
-            settings,
-            loggers,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH),
-        }
-    }
-
     // the stand-in every B1100 route module builds until B8804 hands it the production ports
     #[must_use]
-    pub fn standalone(settings: PreCallSettings) -> Self {
+    pub fn standalone(settings: PreCallSettings, redactor: Arc<Redactor>) -> Self {
         let ports: PreCallPorts<K> = PreCallPorts {
             preparer: Arc::new(PassthroughPreparer),
             vector_stores: Arc::new(AllowAllStores),
@@ -64,7 +49,12 @@ impl<K: PreCallKey> PreCallStep<K> {
             retrieval: Arc::new(NoRetrieval),
             tracer: Arc::new(NullTracer),
         };
-        Self::new(ports, settings, Arc::new(NoLoggers))
+        Self {
+            ports,
+            settings,
+            loggers: Arc::new(NoLoggers),
+            redactor,
+        }
     }
 
     pub async fn run(

@@ -1,0 +1,21 @@
+# A body without litellm_params fails FastAPI's validation with a 422 before the connection test runs.
+name: search-tools-test-connection-invalid-body
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /search_tools/test_connection
+  headers:
+    Authorization: Bearer oracle-master
+    Content-Type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail/0/input
+      why: FastAPI echoes the rejected input, which betterlite's validation entry does not carry

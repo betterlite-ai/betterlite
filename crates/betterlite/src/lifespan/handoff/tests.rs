@@ -349,3 +349,27 @@ async fn handoff_outputs_model_sync_reload_config_is_the_one_start_made() {
     drop(outputs);
     handoff.stop().await;
 }
+
+// the server's retries share the reconnect the opened database carries, so a start without one hands over neither
+#[tokio::test]
+async fn handoff_outputs_carry_the_database_reconnect() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let opened = started.database.as_ref().unwrap();
+    let carried = outputs.db_reconnect.as_ref().unwrap();
+    assert!(Arc::ptr_eq(carried, opened.reconnect.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(outputs.db.as_ref().unwrap(), &opened.store));
+    drop(outputs);
+    handoff.stop().await;
+    let plain = start_handoff(PLAIN).await;
+    let without = plain.started().outputs();
+    assert!(without.db.is_none());
+    assert!(without.db_reconnect.is_none());
+    drop(without);
+    plain.stop().await;
+}
