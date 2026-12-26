@@ -1,0 +1,129 @@
+name: ui-tool-search-settings-non-admin-and-missing-key
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: oracle-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key, api_base: "{{upstream}}/v1"}
+    - model_name: oracle-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key, api_base: "{{upstream}}/v1"}
+  litellm_settings:
+    websearch_interception_params: {enabled: true}
+env: {ORACLE_CASE_GROUP: ui-tool-search-settings-non-admin}
+database:
+  seed:
+    users: [{user_id: settings-viewer}, {user_id: admin-user, user_email: admin@example.com}]
+    keys:
+      - {token: sk-viewer, user_id: settings-viewer, role: proxy_admin_viewer}
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+upstream: []
+steps:
+  # No callbacks entry and no DB reload has applied the flag from the file.
+  - request: &web
+      method: GET
+      path: /get/websearch_interception_settings
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare: &configured
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/enabled
+          reference: true
+          rust: true
+          why: The explicit configured flag takes precedence over local activation.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L566-L578
+        - pointer: /active_on_this_pod
+          reference: false
+          rust: false
+          why: A configured flag alone does not register a callback on this pod.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1565-L1571
+  - request:
+      method: PATCH
+      path: /update/mcp_semantic_filter_settings
+      headers: &viewer {authorization: Bearer sk-viewer, content-type: application/json}
+      body: {enabled: true, embedding_model: oracle-embed, top_k: 1, similarity_threshold: 0.7}
+    compare: &forbidden
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: &message [{pointer: /error/message, why: betterlite writes its own message}]
+      expected_difference:
+        - pointer: /error/code
+          reference: "403"
+          rust: "403"
+          why: A signed-in viewer cannot change settings.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L938-L951
+        - &type
+          pointer: /error/type
+          reference: auth_error
+          rust: auth_error
+          why: Authentication and role failures use the proxy auth error type.
+          link: &auth https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L64-L79
+        - &param
+          pointer: /error/param
+          reference: "None"
+          rust: "None"
+          why: The authentication error uses a string for the missing parameter.
+          link: *auth
+  - request:
+      method: PATCH
+      path: /update/mcp_tool_search_settings
+      headers: *viewer
+      body: {embedding_model: oracle-embed, top_k: 2, similarity_threshold: 0.4, core_tools: [desk-weather]}
+    compare: *forbidden
+  - request:
+      method: PATCH
+      path: /update/websearch_interception_settings
+      headers: *viewer
+      body: {enabled: false, enabled_providers: [], search_tool_name: null, max_agentic_loops: null}
+    compare: *forbidden
+  - request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json}
+      body:
+        model: oracle-chat
+        input: [{role: user, content: "What is the weather in Berlin?", type: message}]
+        tools: [{type: mcp, server_url: litellm_proxy, require_approval: never}]
+        tool_choice: required
+    compare:
+      headers: [content-type, x-litellm-semantic-filter, x-litellm-semantic-filter-tools]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: *message
+      expected_difference:
+        - pointer: /error/code
+          reference: "401"
+          rust: "401"
+          why: The panel needs a key before either MCP discovery or inference.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1883-L1884
+        - *type
+        - *param
+  - request: {method: GET, path: /get/mcp_semantic_filter_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: &semantic {enabled: false, embedding_model: text-embedding-3-small, top_k: 10, similarity_threshold: 0.3}
+          rust: *semantic
+          why: The rejected save leaves all semantic filter defaults intact.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1509-L1513
+  - request: {method: GET, path: /get/mcp_tool_search_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: &search {embedding_model: null, top_k: 5, similarity_threshold: 0, core_tools: []}
+          rust: *search
+          why: The viewer cannot replace the default ranking or core tools.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1653-L1657
+  - request: *web
+    compare: *configured

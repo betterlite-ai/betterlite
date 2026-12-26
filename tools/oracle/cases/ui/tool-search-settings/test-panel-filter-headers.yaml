@@ -1,0 +1,153 @@
+name: ui-tool-search-settings-test-panel-filter-headers
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: oracle-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-panel-chat}
+      model_info: {id: panel-chat, mode: chat}
+    - model_name: oracle-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_base: "{{upstream}}/v1", api_key: sk-panel-embed}
+      model_info: {id: panel-embed, mode: embedding}
+  litellm_settings:
+    mcp_semantic_tool_filter:
+      enabled: true
+      embedding_model: oracle-embed
+      top_k: 1
+      similarity_threshold: 0.7
+env: {ORACLE_CASE_GROUP: ui-tool-search-settings-test-panel-filter-headers}
+database:
+  seed:
+    dashboard: {logs: []}
+upstream:
+  # The pre-call hook expands the gateway reference before scoring.
+  - &initialize
+    status: 200
+    headers: &json {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        protocolVersion: "2025-06-18"
+        capabilities: {tools: {listChanged: false}}
+        serverInfo: {name: desk, version: "1.0.0"}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &catalog
+    status: 200
+    headers: *json
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: calendar
+            description: List upcoming meetings
+            inputSchema: {type: object, properties: {}}
+          - name: weather
+            description: Get the weather for a city
+            inputSchema: {type: object, properties: {city: {type: string}}, required: [city]}
+  # The boot registry was empty. On first use the router embeds ["test"] to determine the vector width.
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      model: text-embedding-3-small
+      data: [{object: embedding, index: 0, embedding: [1.0, 1.0]}]
+      usage: {prompt_tokens: 1, total_tokens: 1}
+  # Index the two descriptions in catalog order, then embed the user's query nearest the second tool.
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      model: text-embedding-3-small
+      data:
+        - {object: embedding, index: 0, embedding: [1.0, 0.0]}
+        - {object: embedding, index: 1, embedding: [0.0, 1.0]}
+      usage: {prompt_tokens: 9, total_tokens: 9}
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      model: text-embedding-3-small
+      data: [{object: embedding, index: 0, embedding: [0.0, 1.0]}]
+      usage: {prompt_tokens: 7, total_tokens: 7}
+  # Responses lists the same catalog again and applies the hook's narrowed allowed_tools.
+  - *initialize
+  - *initialized
+  - *catalog
+  - status: 200
+    headers: *json
+    body:
+      id: resp_panel
+      object: response
+      created_at: 1741476542
+      status: completed
+      model: gpt-4o
+      output:
+        - type: message
+          id: msg_panel
+          status: completed
+          role: assistant
+          content: [{type: output_text, text: "Which date?", annotations: []}]
+      parallel_tool_calls: true
+      tools: []
+      tool_choice: required
+      usage: {input_tokens: 15, output_tokens: 3, total_tokens: 18}
+steps:
+  # As in the MCP tools editor, capture the local mock address because step bodies do not expand {{upstream}}.
+  - request:
+      method: GET
+      path: /v1/model/info?litellm_model_id=panel-chat
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  # Register after startup to avoid a background config-server listing racing the ordered MCP exchange.
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_id: "8a754b81-d3ac-499c-a80a-1137c5c6e8fe"
+        server_name: desk
+        alias: desk
+        url: "{{capture:mock:raw}}/__mcp_fixture/desk"
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: desk, tool_allowlist_enforced: false}
+        allow_all_keys: true
+        available_on_public_internet: true
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock Each database stamps its own row.}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /server_name
+          reference: desk
+          rust: desk
+          why: The server name determines the prefix of both tools.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1802-L1886
+  - request:
+      method: POST
+      path: /v1/responses
+      headers: *admin
+      body:
+        model: oracle-chat
+        input: [{role: user, content: "What is the weather in Berlin?", type: message}]
+        tools: [{type: mcp, server_url: litellm_proxy, require_approval: never}]
+        tool_choice: required
+    compare:
+      # Require both displayed values and compare them verbatim with LiteLLM ("2->1" and "desk-weather").
+      headers: [content-type, x-litellm-semantic-filter, x-litellm-semantic-filter-tools]
+      headers_present: [content-type, x-litellm-semantic-filter, x-litellm-semantic-filter-tools]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /id, why: The proxy encrypts the Responses ID with a fresh nonce.}
+      expected_difference:
+        - pointer: /status
+          reference: completed
+          rust: completed
+          why: The panel must receive a successful Responses result in both filter states.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L3650-L3669
