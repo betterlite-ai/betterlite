@@ -7,6 +7,7 @@ use betterlite_mcp::auth::object_permission_hydration::reads::{
     CachedLink, ObjectPermissionReads, OrgPermissionLink,
 };
 use betterlite_mcp::auth::object_permission_hydration::record::AGENT_NO_PERMISSION_SENTINEL;
+use rstest::rstest;
 
 use super::super::Grants;
 use super::super::tests::FIXTURES;
@@ -52,13 +53,6 @@ async fn links_use_the_shared_auth_cache() {
         reads.cached_link(name).await.unwrap(),
         CachedLink::NoUsableLink
     );
-    for marker in [USER_NO_MCP_PERMISSION, AGENT_NO_PERMISSION_SENTINEL] {
-        reads.store_link(name, marker, ttl).await.unwrap();
-        assert_eq!(
-            reads.cached_link(name).await.unwrap(),
-            CachedLink::NoPermission
-        );
-    }
     reads.store_link(name, "own", ttl).await.unwrap();
     assert_eq!(
         reads.cached_link(name).await.unwrap(),
@@ -67,6 +61,22 @@ async fn links_use_the_shared_auth_cache() {
     let cache = &state.shared.auth_cache;
     let value = cache.get_typed::<String>(name, true).unwrap();
     assert_eq!(value.as_deref(), Some("own"));
+}
+
+#[rstest]
+#[case::user("user_object_permission_id:alice", USER_NO_MCP_PERMISSION)]
+#[case::agent("agent_object_permission_id:bot", AGENT_NO_PERMISSION_SENTINEL)]
+#[tokio::test]
+async fn cached_markers_mean_no_permission(#[case] key: &str, #[case] marker: &str) {
+    let grants = Grants::new(&state_over(&empty_config(), None));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    reads.store_link(key, marker, 75.0_f64).await.unwrap();
+    assert_eq!(
+        reads.cached_link(key).await.unwrap(),
+        CachedLink::NoPermission
+    );
 }
 
 #[tokio::test]

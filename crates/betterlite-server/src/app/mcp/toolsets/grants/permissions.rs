@@ -81,6 +81,9 @@ async fn user(
     Box::pin(policy.input.users.get_user_object(request)).await
 }
 
+type PermissionResult<E = LookupError> = Result<Option<ObjectPermission>, E>;
+type LinkResult = Result<Option<String>, LookupError>;
+
 impl UserReads for &Policy<'_> {
     fn has_database(&self) -> bool {
         self.input.users.has_database()
@@ -104,11 +107,7 @@ impl UserReads for &Policy<'_> {
             })
     }
 
-    async fn object_permission(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<ObjectPermission>, ReadFault> {
+    async fn object_permission(&self, id: &str, fresh: bool) -> PermissionResult<ReadFault> {
         self.permission(id, fresh)
             .await
             .map_err(|error| ReadFault::Other(error.to_string()))
@@ -154,11 +153,7 @@ impl ObjectPermissionReads for &Policy<'_> {
         Ok(())
     }
 
-    async fn permission(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<ObjectPermission>, LookupError> {
+    async fn permission(&self, id: &str, fresh: bool) -> PermissionResult {
         let teams = &self.input.ports.team_lookup;
         let source = ObjectPermissionSource {
             cache: teams.permission_cache.as_ref(),
@@ -172,11 +167,7 @@ impl ObjectPermissionReads for &Policy<'_> {
             .map_err(LookupError::from)
     }
 
-    async fn team_permission(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<ObjectPermission>, LookupError> {
+    async fn team_permission(&self, id: &str, fresh: bool) -> PermissionResult {
         let team = self.server_grants().reads.team(id, fresh).await?;
         Ok(team.and_then(|row| row.object_permission))
     }
@@ -208,16 +199,12 @@ impl ObjectPermissionReads for &Policy<'_> {
         }))
     }
 
-    async fn user_object_permission_link(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<String>, LookupError> {
+    async fn user_object_permission_link(&self, id: &str, fresh: bool) -> LinkResult {
         let row = user(self, id, fresh).await?;
         Ok(row.and_then(|item| item.object_permission_id))
     }
 
-    async fn agent_object_permission_link(&self, id: &str) -> Result<Option<String>, LookupError> {
+    async fn agent_object_permission_link(&self, id: &str) -> LinkResult {
         let Some(store) = identity_store(&self.input.grants.state.shared) else {
             return Ok(None);
         };
