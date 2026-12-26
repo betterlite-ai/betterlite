@@ -59,7 +59,14 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
     let model_id = state.executor.deployments[0].model_id.clone();
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(
-        r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_call_id":"call-id-123","weights":{{}},"_router_weights":{{}},"router_settings_override":{{}},"proxy_server_request":{{"x":1}},"secret_fields":{{"forged":"x"}},"litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
+        r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_call_id":"call-id-123",
+        "weights":{{}},"_router_weights":{{}},"router_settings_override":{{}},
+        "proxy_server_request":{{"x":1}},"secret_fields":{{"forged":"x"}},
+        "litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},
+        "provider_specific_header":{{"extra_headers":{{"anthropic-version":"2023-06-01"}}}},
+        "litellm_trace_id":"trace","allow_client_keepalive_override":false,
+        "merge_reasoning_content_in_choices":false,"use_in_pass_through":false,
+        "use_litellm_proxy":false,"use_xai_oauth":false"#
     ));
 
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
