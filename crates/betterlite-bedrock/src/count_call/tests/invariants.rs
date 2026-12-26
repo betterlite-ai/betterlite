@@ -1,5 +1,6 @@
 use betterlite_models::decisions::Json;
 
+use crate::aws_endpoints::live_reads::{AwsRead, read_environment};
 use crate::count_call::counter::{BedrockTokenCounter, CountTokensDeployment, TokenCountResponse};
 
 use super::logs::capture;
@@ -85,11 +86,13 @@ async fn count_call_secret_safe_failure() {
         ("aws_session_token", Json::Text(session.to_owned())),
     ]);
     let (logs, guard) = capture();
-    let built = fixture(
-        Reply::Failure,
-        environment(&[("AWS_BEARER_TOKEN_BEDROCK", bearer)]),
-    );
-    let environment_text = format!("{:?}", built.handler.environment);
+    let secrets = environment(&[("AWS_BEARER_TOKEN_BEDROCK", bearer)]);
+    // the per-count answer the handler signs with, whose Debug redacts the bearer
+    let answered = read_environment(&secrets, &[AwsRead::BearerToken])
+        .await
+        .unwrap();
+    let environment_text = format!("{answered:?}");
+    let built = fixture(Reply::Failure, secrets);
     let credentials_text = format!("{:?}", built.credentials);
     let counter = BedrockTokenCounter {
         handler: built.handler,

@@ -1,15 +1,19 @@
+use std::sync::Arc;
+
 use betterlite_bedrock::count_call::counter::{
     CountTokensCall, CountTokensDeployment, TokenCountResponse,
 };
-use betterlite_bedrock::count_call::handler::{BedrockCountTokensHandler, CountTokensEnvironment};
+use betterlite_bedrock::count_call::handler::BedrockCountTokensHandler;
 use betterlite_bedrock::transcription::error::CallError;
 use betterlite_provider::bedrock_other_dispatch::BedrockOtherResult;
 use betterlite_provider::bedrock_other_dispatch::call::{BedrockOtherOperation, CountOperation};
 use betterlite_provider::bedrock_other_dispatch::test_support::binding::Recording;
 use betterlite_provider::bedrock_other_dispatch::test_support::client::FixtureClient;
 use betterlite_provider::bedrock_other_dispatch::test_support::{NOW_SECONDS, instant};
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::harness::{Harness, Outcome, exchange};
 use super::super::model::{Failed, Probe, param_map};
@@ -24,7 +28,8 @@ pub(super) async fn count_row(probe: &Probe) -> Result<Value, Failed> {
             seen: harness.seen.clone(),
         },
         credentials: harness.source.clone(),
-        environment: environment(probe),
+        session_region: probe.environment.get("AWS_DEFAULT_REGION").cloned(),
+        secrets: environment(probe),
     };
     let deployment = CountTokensDeployment {
         litellm_params: param_map(probe)?,
@@ -55,21 +60,11 @@ pub(super) async fn count_row(probe: &Probe) -> Result<Value, Failed> {
     row(&outcome, &value, None)
 }
 
-// The region, endpoint and bearer token LiteLLM reads from the process environment
-fn environment(probe: &Probe) -> CountTokensEnvironment {
-    CountTokensEnvironment {
-        region_name: probe.environment.get("AWS_REGION_NAME").cloned(),
-        region: probe.environment.get("AWS_REGION").cloned(),
-        session_region: probe.environment.get("AWS_DEFAULT_REGION").cloned(),
-        runtime_endpoint: probe
-            .environment
-            .get("AWS_BEDROCK_RUNTIME_ENDPOINT")
-            .cloned(),
-        bearer_token: probe
-            .environment
-            .get("AWS_BEARER_TOKEN_BEDROCK")
-            .cloned()
-            .map(SecretString::from),
+// The process environment the handler reads per count through get_secret, with no manager
+fn environment(probe: &Probe) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(probe.environment.clone())),
     }
 }
 

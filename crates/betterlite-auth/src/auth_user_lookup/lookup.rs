@@ -106,6 +106,21 @@ impl UserLookup {
         Ok(Some(user))
     }
 
+    // get_user_object(user_id) with user_id_upsert false, no sso id, no email and check_db_only unset
+    pub async fn get_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
+        let request = UserLookupRequest {
+            user_id: Some(user_id),
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
+            check_db_only: None,
+        };
+        self.get_user_object(request).await
+    }
+
     // async_get_cache(model_type=LiteLLM_UserTable): outside the try block, so a failure is not relabeled
     async fn cached_user(
         &self,

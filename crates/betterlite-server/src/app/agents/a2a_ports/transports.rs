@@ -10,6 +10,7 @@ use betterlite_a2a::watsonx_run::transport::{
 };
 use betterlite_core::agents::json::AgentJson;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::StreamResponse as Upstream;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::stream::BodyStream;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -32,7 +33,7 @@ pub struct A2aHttp {
     pub client: ProxiedClient,
 }
 
-fn outbound(
+pub(super) fn outbound(
     method: Method,
     url: &str,
     headers: &BTreeMap<String, String>,
@@ -76,6 +77,17 @@ fn run_failure(error: TransportError) -> RunFailure<A2aPortError> {
     } else {
         RunFailure::Transport(A2aPortError::Transport(error))
     }
+}
+
+// httpx's response.headers.get("content-type", ""): an absent or non-text header reads as empty
+pub(super) fn response_content_type(response: &Upstream) -> String {
+    response
+        .response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 async fn read_chunks(mut body: BodyStream, max: usize) -> StreamBody<A2aPortError> {
@@ -179,13 +191,7 @@ impl RunTransport for A2aHttp {
             .await
             .map_err(run_failure)?;
         let status = response.response.status().as_u16();
-        let content_type = response
-            .response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+        let content_type = response_content_type(&response);
         let body = read_chunks(response.body_stream(), request.limits.max_response_bytes).await;
         Ok(StreamResponse {
             status,
