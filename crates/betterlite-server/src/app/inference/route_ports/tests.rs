@@ -15,7 +15,7 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use axum::serve as serve_http;
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
@@ -25,7 +25,10 @@ use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -48,6 +51,7 @@ use crate::api::vector_search_routes;
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_calls::{calls_over, router_calls};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::messages_call::plan::route_input;
 use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{empty_config, executor_and_shared, state_for};
@@ -66,19 +70,30 @@ fn fallback_server(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> 
     installed(&source, BTreeMap::new())
 }
 
-// a server whose startup router was built from the config, as the lifespan builds it
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
+// Startup installs the full rows. The typed config alone drops keepalive_seconds and model_info.blocked.
 fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState> {
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let state = state_for(&config);
-    let construction = RouterConstruction::default();
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let (rows, _) = parse_view::<Deployments>(source).unwrap();
+    parts.entries = rows.model_list;
     assert!(
         state
             .shared
             .router
-            .install_from_config(&config, false, construction)
-            .unwrap()
+            .install(ProxyRouter::build(parts).unwrap())
     );
     state
+}
+
+#[derive(Deserialize)]
+struct Attempt {
+    model: String,
 }
 
 #[tokio::test]
@@ -114,10 +129,12 @@ router_settings:
     let [failed, retried] = calls.as_slice() else {
         panic!("expected two attempts");
     };
-    let first = failed.body.contains("first-rerank");
-    assert_ne!(first, failed.body.contains("second-rerank"));
-    assert_eq!(first, retried.body.contains("second-rerank"));
-    assert_ne!(first, retried.body.contains("first-rerank"));
+    let mut ordered = [failed, retried].map(|call| {
+        let payload: Attempt = serde_json::from_str(&call.body).unwrap();
+        payload.model
+    });
+    ordered.sort_unstable();
+    assert_eq!(ordered, ["first-rerank", "second-rerank"]);
 }
 
 #[tokio::test]
@@ -568,11 +585,9 @@ async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
     let body = format!(
         r#"{{"query":"hello","vector_store_id":"vs_a","router":"caller","_direct_vector_store_embedding_executor":"caller"{fields}}}"#
     );
-    let result = router
-        .search(serde_json::from_str(&body).unwrap())
-        .await
-        .unwrap()
-        .unwrap();
+    let data = serde_json::from_str(&body).unwrap();
+    let input = route_input("avector_store_search", &data, false, None);
+    let result = router.search(data, &input).await.unwrap().unwrap();
     assert_eq!(result, Json::Bool(direct));
 }
 
@@ -643,4 +658,154 @@ async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case]
             .contains_key("_response_ms")
     );
     assert!(upstream.finish().unwrap().line.contains("/vector_stores"));
+}
+
+#[tokio::test]
+async fn vector_pins_deployment_name() {
+    let deployed = vector_upstream();
+    let state = vector_server(&format!("http://{}", deployed.address), UNUSED_BASE);
+    search_and_create(&state, r#","model":"openai/text-embedding-3-small""#).await;
+    assert_vector_calls(deployed, "sk-deployment");
+}
+
+#[tokio::test]
+async fn rerank_blocked() {
+    let state = installed(
+        "model_list:
+  - model_name: primary
+    model_info: {id: first, blocked: true}
+    litellm_params: {model: hosted_vllm/primary-rerank, api_base: 'http://127.0.0.1:9'}
+router_settings:
+  num_retries: 0",
+        BTreeMap::new(),
+    );
+    let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
+    assert_eq!(status, 403, "{bytes:?}");
+}
+
+#[rstest]
+#[case::search(VECTOR_SEARCH, r#"{"query":"hello","model":"paused"}"#)]
+#[case::create("/v1/vector_stores", r#"{"name":"notes","model":"paused"}"#)]
+#[tokio::test]
+async fn vector_blocked_group(#[case] path: &str, #[case] body: &str) {
+    let state = installed(
+        "model_list:
+  - model_name: paused
+    model_info: {id: paused-one, blocked: true}
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_base: http://127.0.0.1:9
+      api_key: sk-deployment
+router_settings:
+  num_retries: 0",
+        BTreeMap::new(),
+    );
+    let app = vector_search_routes::routes(&state, ProcessorSettings::default());
+    let (head, bytes) = called(app, path, body).await;
+    assert_eq!(head.status, StatusCode::FORBIDDEN, "{bytes:?}");
+}
+
+// Scenario environments cannot expand the upstream address, so exercise os.environ at the config loader here.
+fn watsonx_server(address: SocketAddr) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("CLOUD_API_BASE".to_owned(), format!("http://{address}"))]),
+    }
+    .load(
+        "model_list:
+  - model_name: cloud-rerank
+    litellm_params:
+      model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
+      api_base: os.environ/CLOUD_API_BASE
+      api_key: sk-watsonx-fixture
+router_settings:
+  num_retries: 0",
+    )
+    .unwrap();
+    let state = state_for(&config);
+    state
+        .shared
+        .live_secrets
+        .environment
+        .try_lock()
+        .unwrap()
+        .insert(
+            "WATSONX_TOKEN".to_owned(),
+            "watsonx-fixture-token".to_owned(),
+        );
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    state
+}
+
+#[tokio::test]
+async fn rerank_missing_project() {
+    let upstream = serve(
+        reply("400 Bad Request", &JSON_HEADERS, "{}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = watsonx_server(upstream.address);
+    let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"]}"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 401, "{bytes:?}");
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn rerank_watsonx_env_base() {
+    let answer = r#"{"id":"rerank-fixed","results":[{"index":1,"score":0.9,"input":{"text":"b"}},{"index":0,"score":0.1,"input":{"text":"a"}}],"input_token_count":7}"#;
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, answer), Duration::ZERO).unwrap();
+    let state = watsonx_server(upstream.address);
+    let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"],"project_id":"project-fixture","top_n":1,"return_documents":true,"max_tokens_per_doc":16}"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST /ml/v1/text/rerank?version=2024-03-13 HTTP/1.1"
+    );
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer watsonx-fixture-token")
+    );
+    let expected = r#"{"query":"q","inputs":[{"text":"a"},{"text":"b"}],"model_id":"cross-encoder/ms-marco-minilm-l-12-v2","project_id":"project-fixture","parameters":{"return_options":{"top_n":1,"inputs":true},"truncate_input_tokens":16}}"#;
+    assert_eq!(
+        serde_json::from_str::<Json>(&sent.body).unwrap(),
+        serde_json::from_str::<Json>(expected).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn vector_empty_router() {
+    let direct = vector_upstream();
+    let state = installed(
+        &format!(
+            "model_list: []\nlitellm_settings:\n  api_base: http://{}\n",
+            direct.address
+        ),
+        BTreeMap::from([("OPENAI_API_KEY".to_owned(), "sk-direct".to_owned())]),
+    );
+    let router = vector_store_router(&state);
+    let search = serde_json::from_str(r#"{"vector_store_id":"vs_a","query":"hello"}"#).unwrap();
+    let create = serde_json::from_str(r#"{"name":"notes"}"#).unwrap();
+    let lookup = route_input("avector_store_search", &search, false, None);
+    let insert = route_input("avector_store_create", &create, false, None);
+    router.search(search, &lookup).await.unwrap().unwrap();
+    router.create(create, &insert).await.unwrap().unwrap();
+    assert_vector_calls(direct, "sk-direct");
+}
+
+#[tokio::test]
+async fn rerank_empty_router() {
+    let state = installed("model_list: []\n", BTreeMap::new());
+    let (status, bytes) = reranked(rerank::routes(&state), MISSING_BODY).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let refusal: Refusal = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refusal.error.message, MISSING);
 }

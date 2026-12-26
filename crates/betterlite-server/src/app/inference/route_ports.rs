@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::message::set_class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -26,6 +28,7 @@ use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_completion::RouterPortError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
+use crate::messages_call::MessagesCallError;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
@@ -87,9 +90,8 @@ impl GenericCallExecutor for RerankExecutor {
             GenericError::from(class)
         })?;
         let mut body = answer_body(&response)?;
-        // the rerank route builds no logging object, so the step reads the merged arguments instead
         let update = MetadataUpdate {
-            logging: None,
+            logging: request.logging.as_ref(),
             call_type: ARERANK,
             model: Some(model.as_str()),
             request: &request.args,
@@ -112,4 +114,11 @@ fn answer_body(response: &RerankResponse) -> Result<Json, GenericError> {
     let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
     fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
     Ok(Json::Object(fields))
+}
+
+// LiteLLM raises PermissionDeniedError with an empty provider for a fully blocked model.
+fn blocked_model(model: Option<&str>) -> ErrorClass {
+    let message = MessagesCallError::Blocked.to_string();
+    let details = ResponseDetails::for_provider(message, model.map(str::to_owned), "");
+    ErrorClass::PermissionDenied(Box::new(details))
 }
