@@ -657,7 +657,7 @@ async fn storage_upload_route(#[case] purpose: &str) {
         .part("target_storage", None, "azure_storage")
         .send(configured.clone(), 200)
         .await;
-    assert_eq!(stored.get("bytes").unwrap(), 5);
+    assert_eq!(stored.get("bytes").unwrap(), 5_u64);
     assert_eq!(stored.get("filename").unwrap(), "note.txt");
     assert_eq!(stored.get("purpose").unwrap(), purpose);
     assert_eq!(stored.get("status").unwrap(), "uploaded");
@@ -726,14 +726,14 @@ async fn batch_guardrail_summary(#[case] changed: bool) {
     if changed {
         assert!(wire.contains("redacted"));
         let summary = report.unwrap();
-        assert_eq!(summary.get("submitted_records").unwrap(), 2);
+        assert_eq!(summary.get("submitted_records").unwrap(), 2_u64);
         let changes = summary.get("modified_records").unwrap().as_array().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(
             summary.pointer("/modified_records/0/custom_id").unwrap(),
             "r2"
         );
-        assert_eq!(summary.pointer("/modified_records/0/line").unwrap(), 2);
+        assert_eq!(summary.pointer("/modified_records/0/line").unwrap(), 2_u64);
     } else {
         assert!(report.is_none());
         assert!(wire.contains(&rows));

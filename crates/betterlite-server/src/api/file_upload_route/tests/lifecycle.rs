@@ -16,9 +16,10 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::task::JoinSet;
+use tokio::sync::OnceCell;
+use tokio::task::{JoinSet, yield_now};
 
 use super::super::provider::Providers;
 use super::{
@@ -38,10 +39,10 @@ use crate::proxy_logging::state::callbacks::{
 };
 
 struct Capture {
-    before: OnceLock<Object>,
-    after: OnceLock<Object>,
-    failure: OnceLock<String>,
-    status: OnceLock<(String, RequestStatus)>,
+    before: OnceCell<Object>,
+    after: OnceCell<Object>,
+    failure: OnceCell<String>,
+    status: OnceCell<(String, RequestStatus)>,
     replace: bool,
     reject: bool,
 }
@@ -99,10 +100,10 @@ impl ProxyHooks for Capture {
 impl RequestStatusWriter for Capture {
     fn update_request_status<'call>(
         &'call self,
-        id: &'call str,
+        call_id: &'call str,
         status: RequestStatus,
     ) -> BoxFuture<'call, ()> {
-        self.status.set((id.to_owned(), status)).unwrap();
+        self.status.set((call_id.to_owned(), status)).unwrap();
         Box::pin(async {})
     }
 }
@@ -140,10 +141,10 @@ async fn metadata_and_status(#[case] replace: bool) {
     let capture = Arc::new(Capture {
         replace,
         reject: false,
-        before: OnceLock::new(),
-        after: OnceLock::new(),
-        failure: OnceLock::new(),
-        status: OnceLock::new(),
+        before: OnceCell::new(),
+        after: OnceCell::new(),
+        failure: OnceCell::new(),
+        status: OnceCell::new(),
     });
     let app = captured_app(&settings, &capture);
     let guard: Arc<dyn BatchPort> = Arc::new(Redact);
@@ -156,7 +157,7 @@ async fn metadata_and_status(#[case] replace: bool) {
     let (_, response) = upload.send(app.layer(Extension(guard)), 200).await;
     let id = check_hooks(&capture, &response, bytes.len());
     assert!(captured(remote).await.contains("redacted"));
-    tokio::task::yield_now().await;
+    yield_now().await;
     assert_eq!(capture.status.get(), Some(&(id, RequestStatus::Success)));
 }
 
@@ -165,10 +166,10 @@ async fn pre_hook_failure() {
     let capture = Arc::new(Capture {
         replace: false,
         reject: true,
-        before: OnceLock::new(),
-        after: OnceLock::new(),
-        failure: OnceLock::new(),
-        status: OnceLock::new(),
+        before: OnceCell::new(),
+        after: OnceCell::new(),
+        failure: OnceCell::new(),
+        status: OnceCell::new(),
     });
     let (_, body) = Upload::note("assistants")
         .send(captured_app("", &capture), 500)
