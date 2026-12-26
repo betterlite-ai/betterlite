@@ -8,6 +8,7 @@ use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::message::{
     TRANSIENT_MESSAGE, database_unavailable_message,
 };
+use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 
 use super::ServerCallerReads;
@@ -61,16 +62,32 @@ impl UserReads for ServerCallerReads {
 }
 
 fn permission_fault(error: &PermissionError) -> ReadFault {
-    let Some(fault) = error.database_fault() else {
-        return ReadFault::Refused;
-    };
-    let chain = Chain::from_error(&fault);
-    if chain.find_outage().is_some() {
-        ReadFault::DatabaseUnavailable {
-            message: database_unavailable_message(&chain),
+    let chain = if let PermissionError::Lookup(
+        timeout @ (DbLookupError::Deadline(_) | DbLookupError::Elapsed(_)),
+    ) = error
+    {
+        // A timeout is already an outage, but a permanent cause changes the retry guidance.
+        let mut cause = Some(timeout);
+        while let Some(DbLookupError::Deadline(deadline)) = cause {
+            cause = deadline.cause.as_deref();
+        }
+        if let Some(DbLookupError::Database(fault)) = cause {
+            Chain::from_error(fault)
+        } else {
+            Chain::default()
         }
     } else {
-        ReadFault::Refused
+        let Some(fault) = error.database_fault() else {
+            return ReadFault::Refused;
+        };
+        let database = Chain::from_error(&fault);
+        if database.find_outage().is_none() {
+            return ReadFault::Refused;
+        }
+        database
+    };
+    ReadFault::DatabaseUnavailable {
+        message: database_unavailable_message(&chain),
     }
 }
 
