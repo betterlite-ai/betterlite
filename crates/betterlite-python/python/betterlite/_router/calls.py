@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator, Generator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import Final, Literal, Protocol, TypeAlias, overload
 
@@ -160,6 +160,17 @@ def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterS
             return RouterStream(answer)
 
 
+async def dispatch_chat(
+    call: Callable[[str], Awaitable[str | NativeRouterChatStream]],
+    model: str,
+    messages: Messages,
+    kwargs: dict[str, CallValue],
+) -> ModelResponse | RouterStream:
+    request = request_text(model, messages_value(list(messages)), kwargs)
+    with native_errors():
+        return chat_result(await call(request))
+
+
 def model_groups(model: str | list[str]) -> str:
     match model:
         case str():
@@ -180,16 +191,12 @@ class RouterCalls:
             return chat_result(self._native_router.completion(request))
 
     async def acompletion(
-        self,
-        model: str,
-        messages: Messages,
+        self, model: str, messages: Messages,
         stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2783
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        request = request_text(model, messages_value(list(messages)), kwargs)
-        with native_errors():
-            return chat_result(await self._native_router.acompletion(request))
+        return await dispatch_chat(self._native_router.acompletion, model, messages, kwargs)
 
     async def anthropic_messages(
         self, model: str, messages: Messages, **kwargs: CallValue
@@ -243,6 +250,6 @@ class RouterCalls:
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        request = request_text(model_groups(model), messages_value(list(messages)), kwargs)
-        with native_errors():
-            return chat_result(await self._native_router.batch_fastest_response(request))
+        return await dispatch_chat(
+            self._native_router.batch_fastest_response, model_groups(model), messages, kwargs
+        )

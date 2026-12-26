@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import aclosing
 from http import HTTPStatus
-from typing import Final, NamedTuple
+from typing import Final, NamedTuple, TypeVar
 
 import httpx
 import pytest
@@ -38,6 +39,7 @@ FAIL: Final[list[dict[str, JsonValue] | Message]] = [{"role": "user", "content":
 FASTEST: Final = "fastest_response_batch_completion"
 RETRIES: Final = 2
 LIMIT: Final = 5
+Chunk = TypeVar("Chunk", ModelResponseStream, bytes)
 
 
 class Live(NamedTuple):
@@ -152,16 +154,17 @@ def test_streams_blocking(live: Live) -> None:
     stream.close()
 
 
+async def drain(stream: AsyncIterator[Chunk]) -> list[Chunk]:
+    chunks = [chunk async for chunk in stream]
+    assert await anext(stream, None) is None
+    return chunks
+
+
 async def collect_chat(
     call: Awaitable[ModelResponse | RouterStream], field: str
 ) -> tuple[list[ModelResponseStream], JsonValue]:
-    stream = stream_of(await call)
-    try:
-        chunks = [chunk async for chunk in stream]
-        assert await anext(stream, None) is None
-        return chunks, hidden(stream, field)
-    finally:
-        await stream.aclose()
+    async with aclosing(stream_of(await call)) as stream:
+        return await drain(stream), hidden(stream, field)
 
 
 def test_streams_async(live: Live) -> None:
@@ -219,10 +222,8 @@ def test_streams_fallback() -> None:
 
 
 async def follow_fallback(stream: RouterStream) -> list[JsonValue]:
-    try:
+    async with aclosing(stream):
         return [hidden(stream, "model_id") async for _chunk in stream]
-    finally:
-        await stream.aclose()
 
 
 def test_streams_async_fallback() -> None:
@@ -251,12 +252,9 @@ async def read_messages(router: RouterCalls) -> tuple[bytes, JsonValue]:
     answer = await router.anthropic_messages(CLAUDE, PROMPT, stream=True, max_tokens=32)
     match answer:
         case MessagesStream():
-            try:
-                frames = [frame async for frame in answer]
-                assert await anext(answer, None) is None
+            async with aclosing(answer):
+                frames = await drain(answer)
                 return b"".join(frames), hidden(answer, "api_base")
-            finally:
-                await answer.aclose()
         case dict() | bytes():
             raise AssertionError("expected the messages byte stream")
 
