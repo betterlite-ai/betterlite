@@ -749,3 +749,83 @@ fn endpoint_image_error() {
     };
     assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
 }
+
+#[test]
+fn endpoint_listing_error() {
+    let body = r#"{"error":{"message":"bad batch","type":"invalid_request_error","code":"denied","param":"batch_id"}}"#;
+    let (result, line, _request) = resource(
+        "acancel_batch",
+        r#"{"batch_id":"batch-1"}"#,
+        body,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("POST /v1/batches/batch-1/cancel"));
+    let Err(error) = result else {
+        panic!("expected failed cancellation")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("missing provider fields")
+    };
+    for (name, value) in [
+        ("type", "invalid_request_error"),
+        ("code", "denied"),
+        ("param", "batch_id"),
+    ] {
+        assert_eq!(fields.get(name), Some(&Json::Text(value.to_owned())));
+    }
+}
+
+#[test]
+fn endpoint_mock_embedding() {
+    let args=serde_json::from_str(r#"{"model":"openai/text-embedding-3-small","input":"hi","headers":{"x-test":"a"},"mock_response":"error"}"#).unwrap();
+    let error = failure("aembedding", args);
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "APIConnectionError");
+    assert!(payload.message.contains("Mock error"));
+}
+
+#[test]
+fn endpoint_text_alias() {
+    let args = r#"{"model":"public","prompt":"cat"}"#;
+    let (result, line, body) = resource(
+        "text_completion",
+        args,
+        r#"{"error":{"message":"wrong prompt"}}"#,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("POST /v1/completions"));
+    assert!(body.contains("cat"));
+    let Err(error) = result else {
+        panic!("expected a bad request")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.status_code, Some(400));
+}
+
+#[test]
+fn endpoint_malformed_reply() {
+    let (result, _line, _request) = resource(
+        "image_generation",
+        r#"{"model":"openai/dall-e-3","prompt":"cat"}"#,
+        "{",
+        "200 OK",
+    );
+    let Err(error) = result else {
+        panic!("expected an image decoding error")
+    };
+    assert!(!error.to_string().is_empty());
+    let (store, _path, _query) = resource(
+        "avector_store_search",
+        r#"{"vector_store_id":"vs-1","query":"trees"}"#,
+        "{}",
+        "400 Bad Request",
+    );
+    let Err(rejected) = store else {
+        panic!("expected rejected search")
+    };
+    assert_eq!(
+        super::NativeErrorPayload::from_generic_error(&rejected).status_code,
+        Some(400)
+    );
+}
