@@ -1,0 +1,27 @@
+# With JWT auth on the list keeps the issuers that validate an audience, then JWT_ISSUER since JWT_AUDIENCE is set
+name: agents-identity-admin-providers-jwt-on-issuers
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      issuers:
+        - issuer: https://login.example/tenant/v2.0
+          audience: api://agents
+        - issuer: https://other.example
+          disable_audience_validation: true
+env:
+  JWT_ISSUER: https://issuer.example
+  JWT_AUDIENCE: api://gateway
+request:
+  method: GET
+  path: /v1/agents/identity/providers
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

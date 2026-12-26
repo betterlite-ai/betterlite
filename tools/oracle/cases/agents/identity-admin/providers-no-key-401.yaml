@@ -1,0 +1,20 @@
+# The auth layers refuse a call without a key before the identity route runs
+name: agents-identity-admin-providers-no-key-401
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /v1/agents/identity/providers
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

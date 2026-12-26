@@ -14,6 +14,8 @@ use betterlite_server_management::kill_switch_management::delivery::{
     DEFAULT_TIMEOUT, fire_kill_switch,
 };
 
+use crate::agent_endpoints::agent_reads::postgres::PgAgentReads;
+
 // an agent as the registry or the agents table returns it: the id, the name and the stored kill_switch JSON
 #[derive(Clone, Debug)]
 pub struct KnownAgent {
@@ -82,6 +84,24 @@ impl AgentRegistryLookup for AgentRegistry {
 
     fn ids_for_agent(&self, agent_id: &str) -> BTreeSet<String> {
         AgentRegistryApi::ids_for_agent(self, agent_id)
+    }
+}
+
+// agents_table(prisma_client).find_unique over shared.db, with the stored kill_switch JSON the route parses itself
+#[async_trait]
+impl AgentRowLookup for PgAgentReads {
+    async fn agent_row(&self, agent_id: &str) -> Result<Option<KnownAgent>, PortFailure> {
+        let found = self
+            .stored_agent(agent_id)
+            .await
+            .map_err(|source| PortFailure {
+                source: Box::new(source),
+            })?;
+        Ok(found.map(|stored| KnownAgent {
+            agent_id: stored.agent.agent_id,
+            agent_name: stored.agent.agent_name,
+            kill_switch: stored.kill_switch_column,
+        }))
     }
 }
 

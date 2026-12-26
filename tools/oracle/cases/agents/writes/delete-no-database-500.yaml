@@ -1,0 +1,18 @@
+# DELETE answers LiteLLM's Prisma text without a database, after the feature and admin checks
+name: agents-writes-delete-no-database-500
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: DELETE
+  path: /v1/agents/agent-1
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

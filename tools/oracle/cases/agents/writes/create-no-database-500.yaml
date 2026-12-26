@@ -1,0 +1,18 @@
+# A proxy admin passes the feature and admin checks, then POST answers LiteLLM's Prisma text without a database
+name: agents-writes-create-no-database-500
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/agents
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {agent_name: writer}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

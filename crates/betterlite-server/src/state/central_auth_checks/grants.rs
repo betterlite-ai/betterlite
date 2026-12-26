@@ -12,10 +12,10 @@ use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
 use betterlite_auth::auth_tag_budgets::registry::{RegistryKind, load_registry};
 use betterlite_auth::auth_tag_budgets::rows::{BudgetRows, ModelAccessGroupBudgetRow};
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
-use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
-use betterlite_auth::auth_team_lookup::team::get_team_object;
+use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
+use betterlite_auth::auth_team_lookup::team::get_team_by_id;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
-use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::end_user_registry::errors::RegistryError;
 use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::model_grant_intersection::sources::{
@@ -44,30 +44,14 @@ impl GrantSources for GrantReads {
         &self,
         team_id: &str,
     ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
-        get_team_object(
-            &self.team_lookup,
-            TeamRequest {
-                team_id,
-                source: TeamSource::CacheThenDatabase,
-                team_id_upsert: false,
-            },
-        )
-        .await
+        get_team_by_id(&self.team_lookup, team_id).await
     }
 
     async fn user_object(
         &self,
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
-        self.users
-            .get_user_object(UserLookupRequest {
-                user_id: Some(user_id),
-                sso_user_id: None,
-                user_email: None,
-                user_id_upsert: false,
-                check_db_only: None,
-            })
-            .await
+        self.users.get_user_by_id(user_id).await
     }
 
     async fn project_object(
@@ -116,12 +100,7 @@ impl TeamOrganizationPort for TeamOrganizations {
         &self,
         team_id: &str,
     ) -> Result<Option<String>, TeamOrganizationFailure> {
-        let request = TeamRequest {
-            team_id,
-            source: TeamSource::CacheThenDatabase,
-            team_id_upsert: false,
-        };
-        match get_team_object(&self.lookup, request).await {
+        match get_team_by_id(&self.lookup, team_id).await {
             Ok(team) => Ok(team.team.fields.base.organization_id),
             Err(error) if error.http().is_some() => Err(TeamOrganizationFailure::Http),
             Err(error) => Err(TeamOrganizationFailure::Other(error.to_string())),

@@ -131,7 +131,7 @@ impl FailureContext {
             // the gateway reads no key from a database, so a rejected key never earns the outage identity
             settings: AuthErrorSettings {
                 allow_on_outage: false,
-                ..slot.settings
+                ..slot.current_settings(&state.shared)
             },
             routes,
             redactor,

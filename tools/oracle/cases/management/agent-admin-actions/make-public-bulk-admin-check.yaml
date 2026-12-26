@@ -1,0 +1,25 @@
+# The bulk route reads the config first, then refuses an internal user's key with the same 403 detail
+name: management-agent-admin-actions-make-public-bulk-admin-check
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: researcher
+      agent_card_params: {name: researcher, description: Finds papers, url: "http://agent.example/researcher"}
+env: {}
+request:
+  method: POST
+  path: /v1/agents/make_public
+  headers: {authorization: Bearer sk-member-key, content-type: application/json}
+  body: {agent_ids: [3588bb7219b1faa3d01f132a0c60a394258ccc3049d8e4a243b737e62524d147]}
+upstream: []
+database:
+  seed:
+    users: [{user_id: member}]
+    keys: [{token: sk-member-key, user_id: member, role: internal_user}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

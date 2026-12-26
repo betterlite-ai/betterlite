@@ -1,0 +1,18 @@
+# An id neither the agents table nor the registry knows answers 404
+name: management-agent-admin-actions-kill-switch-missing-agent
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/agents/missing-agent/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

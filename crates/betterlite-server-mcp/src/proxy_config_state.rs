@@ -1,5 +1,6 @@
 pub mod database;
 pub mod error;
+pub mod litellm_settings;
 pub mod save;
 pub mod snapshot;
 pub mod state;

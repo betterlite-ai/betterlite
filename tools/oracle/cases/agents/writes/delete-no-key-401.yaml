@@ -1,0 +1,20 @@
+# The auth layers refuse a delete without a key before the agent checks run
+name: agents-writes-delete-no-key-401
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: DELETE
+  path: /v1/agents/agent-1
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

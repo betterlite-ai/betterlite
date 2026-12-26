@@ -1,0 +1,27 @@
+# A webhook that answers 500 makes the route answer 502 with the same result body, the status and the webhook's text in it
+name: management-agent-admin-actions-kill-switch-webhook-failure-502
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  agents:
+    - agent_name: failing
+      agent_card_params: {name: failing, description: Its switch fails, url: "http://agent.example/failing"}
+      kill_switch:
+        url: "{{upstream}}/stop"
+env: {}
+request:
+  method: POST
+  path: /v1/agents/5f76b3ec626ebf4e675bd5767dd1671758b70b3550b1e2ee86e2cc1f20e42cf2/kill_switch
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: switch offline}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore:
+    - {pointer: /detail/url, why: the result names the mock upstream's address, which each run picks}

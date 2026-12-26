@@ -197,7 +197,7 @@ macro_rules! stub_router {
             .merge(cursor_responses_compat::routes($state))
             .merge(debug_report::routes($state))
             .merge(image::routes($state))
-            .merge(key_delete::http::mount(key_delete::deps::build($state)))
+            .merge(key_delete::routes($state))
             .merge(key_regenerate::routes($state))
             .merge(management_v1::routes($state))
             .merge(model_block::routes($state))

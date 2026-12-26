@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
@@ -13,6 +11,7 @@ use betterlite_mcp::registry::lookup::ServerLookups as _;
 use serde::{Deserialize, Serialize};
 
 use crate::proxy_config_state::error::ConfigStateError;
+use crate::proxy_config_state::litellm_settings::set_litellm_setting;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::json_body::decode_body;
 
@@ -20,7 +19,6 @@ use super::AdminError;
 use super::ServerAdmin;
 use super::ports::StoredConfig;
 
-const LITELLM_SETTINGS: &str = "litellm_settings";
 const PUBLIC_MCP_SERVERS: &str = "public_mcp_servers";
 const UPDATED_MESSAGE: &str = "Successfully updated public mcp servers";
 
@@ -114,21 +112,9 @@ async fn check_public_ids(state: &ServerAdmin, ids: &[String]) -> Result<(), Adm
 
 // config["litellm_settings"]["public_mcp_servers"] = ids, creating a missing or null section first
 fn with_public_list(mut config: StoredConfig, ids: &[String]) -> Result<StoredConfig, AdminError> {
-    let mut section: BTreeMap<String, JsonValue> = match config.remove(LITELLM_SETTINGS) {
-        Some(JsonValue::Object(fields)) => fields.into_iter().collect(),
-        Some(JsonValue::Null) | None => BTreeMap::new(),
-        Some(other) => {
-            return Err(public_failure_message(format!(
-                "litellm_settings must be an object, got {other}"
-            )));
-        }
-    };
     let list = ids.iter().cloned().map(JsonValue::String).collect();
-    section.insert(String::from(PUBLIC_MCP_SERVERS), JsonValue::Array(list));
-    config.insert(
-        String::from(LITELLM_SETTINGS),
-        JsonValue::Object(section.into_iter().collect()),
-    );
+    set_litellm_setting(&mut config, PUBLIC_MCP_SERVERS, JsonValue::Array(list))
+        .map_err(|error| public_failure_message(error.to_string()))?;
     Ok(config)
 }
 

@@ -1,0 +1,37 @@
+# The bulk call replaces the whole list in the config and in memory, so a single call for a listed agent then answers 400
+name: management-agent-admin-actions-make-public-bulk-success
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  agents:
+    - agent_name: researcher
+      agent_card_params: {name: researcher, description: Finds papers, url: "http://agent.example/researcher"}
+    - agent_name: analyst
+      agent_card_params: {name: analyst, description: Reads the numbers, url: "http://agent.example/analyst"}
+env: {ORACLE_CASE_GROUP: management-agent-admin-actions-make-public-bulk-success}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/agents/make_public
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {agent_ids: [f44ceb062e35dfeea6ed7f8524d53bb0bff19f553e25cae7ef4850e4185ccbba, 3588bb7219b1faa3d01f132a0c60a394258ccc3049d8e4a243b737e62524d147]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/agents/3588bb7219b1faa3d01f132a0c60a394258ccc3049d8e4a243b737e62524d147/make_public
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
