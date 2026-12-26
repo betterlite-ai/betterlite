@@ -1,4 +1,7 @@
+pub mod health;
+pub mod http;
 pub mod settings;
+mod store;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -6,20 +9,30 @@ use std::time::Duration;
 
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::types::Config;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::credential_contracts::byok_cache::SystemClock;
+use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::sso_assertions::cache::{CacheState, SsoAssertionCache};
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 
+use self::health::{McpHealth, Sources};
 use self::settings::McpSettings;
+use crate::app::mcp::oauth_flows::cipher::StoredSealCipher;
 use crate::state::shared::Shared;
 
 const ID_JAG_AUTH_TYPE: &str = "oauth2_id_jag";
 
-// the registry-side MCP values; the DCR hydration and the OAuth metadata cache stay the registry's own, so nothing holds a second copy
+// The registry owns DCR hydration so config loads and later OAuth requests use the same database slot.
 #[derive(Clone)]
 pub struct McpCore {
     pub registry: Arc<McpRegistry>,
+    pub health: Arc<McpHealth>,
+    pub health_sources: Sources,
+    pub oauth_metadata: OAuthMetadataCache,
+    pub decryptor: Arc<StoredSealCipher>,
     pub settings: Arc<McpSettings>,
     pub payload: Arc<PayloadRules>,
     pub sso_assertions: Arc<SsoAssertionCache>,
@@ -30,9 +43,23 @@ impl McpCore {
     #[must_use]
     pub fn build(config: &Config, shared: &Shared) -> Self {
         let cache = &config.sections.mcp_sso_assertion_cache;
+        let health_sources = Sources::default();
         Self {
-            registry: Arc::clone(&shared.mcp_registry),
-            settings: Arc::new(McpSettings::new(config, &shared.environment)),
+            health: health::service(shared, &health_sources),
+            health_sources,
+            oauth_metadata: shared.mcp_registry.oauth_metadata.clone(),
+            decryptor: Arc::new(StoredSealCipher {
+                cipher: DbCipher {
+                    settings: config.general_settings.cipher.clone(),
+                    nonces: OsNonces,
+                    diagnostics: TracingDiagnostics,
+                },
+            }),
+            registry: store::registry(shared),
+            settings: Arc::new(McpSettings::new(
+                config,
+                shared.auth_cache.management_object_ttl(),
+            )),
             payload: Arc::new(config.sections.mcp_env_values.clone()),
             sso_assertions: Arc::new(SsoAssertionCache {
                 ttl: Duration::from_secs(cache.ttl_seconds),
