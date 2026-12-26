@@ -1,4 +1,5 @@
 #![cfg(test)]
+mod live_xai_list;
 
 use std::collections::BTreeMap;
 use std::str;
@@ -256,7 +257,7 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
     super::transport::list(
         &server.shared.client,
         &route_state.provider_settings,
-        &server.shared.live_secrets,
+        &route_state.secrets,
         &route_state.xai_settings,
         request,
     )

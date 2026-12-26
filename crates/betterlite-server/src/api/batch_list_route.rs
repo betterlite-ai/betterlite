@@ -5,7 +5,6 @@ pub(super) mod request;
 mod response;
 mod transport;
 
-#[path = "batch_list_route/tests.rs"]
 mod tests;
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
@@ -23,6 +22,7 @@ use betterlite_core::api::batch_list_route::{
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::sync::{Arc, PoisonError};
 pub const BATCHES_PATH: &str = "/batches";
 pub const V1_BATCHES_PATH: &str = "/v1/batches";
@@ -34,6 +34,7 @@ pub(crate) struct BatchListRouteState {
     limits: ApiLimits,
     provider_settings: ResourceSdkSettings,
     xai_settings: XaiSettings,
+    secrets: LiveSecrets,
 }
 
 impl BatchListRouteState {
@@ -51,6 +52,7 @@ impl BatchListRouteState {
                 server.config.sections.batch_provider_list.clone(),
             ),
             xai_settings: server.config.sections.xai_identity.clone(),
+            secrets: server.shared.live_secrets.clone(),
         }
     }
 }

@@ -168,7 +168,8 @@ impl TextCompletionCall for CompletionCalls {
         let prompts = &self.anthropic()?.prompt_factory;
         let settings = &self.state.config.sections.codestral_credentials;
         let client = self.execution.client.clone();
-        let answered = fim(&call, model, client, prompts, settings).await?;
+        let secrets = &self.state.shared.live_secrets;
+        let answered = fim(&call, model, client, prompts, (settings, secrets)).await?;
         Ok(recorded_chat(answered, self.exits.as_ref()))
     }
 }

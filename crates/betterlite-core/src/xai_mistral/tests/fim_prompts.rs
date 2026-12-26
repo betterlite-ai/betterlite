@@ -1,4 +1,5 @@
 #![cfg(test)]
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::dispatch::tests::support::deployment;
 use crate::operation::text_completion::TextCompletionCallInput;
 use crate::xai_mistral::fim as codestral_fim;
@@ -30,7 +31,7 @@ async fn fim_renders_the_requested_custom_prompt_template() {
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap()
@@ -63,7 +64,7 @@ async fn fim_refuses_an_incomplete_custom_prompt_template() {
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {
@@ -108,7 +109,7 @@ async fn fim_refuses_a_malformed_custom_prompt_template(#[case] body: &str, #[ca
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {

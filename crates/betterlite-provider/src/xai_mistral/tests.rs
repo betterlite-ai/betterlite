@@ -3,9 +3,11 @@ mod account;
 mod bindings;
 mod contract;
 mod failure_logging;
+mod live_target;
 mod reasoning;
 
 use super::*;
+use crate::compatible_providers::tests::live_credentials::catalog;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -16,8 +18,8 @@ use bindings::finish_server;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
-use std::collections::{BTreeMap, BTreeSet};
+use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
@@ -36,12 +38,6 @@ fn listed(model: &str) -> Deployment {
             .collect(),
     )
     .unwrap()
-}
-fn catalog() -> CatalogCapabilities {
-    CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    }
 }
 #[rstest]
 #[case::mistral("mistral")]
@@ -235,7 +231,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
         fallback.endpoint.as_str(),
         format!("{base}/chat/completions")
     );
-    assert_eq!(fallback.api_key.unwrap().expose_secret(), "secret");
+    assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
     let explicit = target::resolve(&custom, slug).unwrap();
@@ -591,6 +587,28 @@ fn shared_environment(
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = Arc::new(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
     (config, client, Arc::new(ModelCatalog::default()))
+}
+
+#[tokio::test]
+async fn live_xai_uses_account_key_only() {
+    let (mut config, client, _) = shared_environment(BTreeMap::from([(
+        "XAI_API_BASE".to_owned(),
+        "https://old.example".to_owned(),
+    )]));
+    config.sections.xai_identity.xai_key = Some(SecretString::from("configured"));
+    let mut deployment = listed("xai/grok");
+    deployment.subscription = Some(Arc::new(SubscriptionRuntime::new(&config, &client)));
+    deployment.api_key = None;
+    deployment.api_base.clear();
+    let secrets = environment_secrets(BTreeMap::from([(
+        "XAI_API_KEY".to_owned(),
+        "live".to_owned(),
+    )]));
+    let resolved = target::resolve_live(&deployment, "xai", &secrets)
+        .await
+        .unwrap();
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "configured");
+    assert_eq!(resolved.api_base.as_deref(), Some("https://api.x.ai/v1"));
 }
 
 fn search_setup(address: SocketAddr) -> (Arc<ProxiedClient>, Deployment) {
