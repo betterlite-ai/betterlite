@@ -109,6 +109,13 @@ fn raised(error: &ProxyHookError) -> AudioFailure {
             detail: message.clone(),
             headers: HeaderMap::new(),
         })),
+        ProxyHookError::Provider { status, message } => AudioFailure::Other(generic_failure(
+            message.clone(),
+            None,
+            None,
+            Some(*status),
+            None,
+        )),
         other @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
