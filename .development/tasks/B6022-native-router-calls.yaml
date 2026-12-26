@@ -26,6 +26,7 @@ description: >-
   Errors reuse B5659's `NativeError` and its JSON keys (`type`, `message`, `status_code`, `llm_provider`, `model`, `body`, `headers`, `num_retries`, `max_retries`). Conversions between JSON text and the typed Rust arguments sit in `src/router_call/convert.rs` and need no interpreter, so `cargo nextest` covers them. Test names there start with `request_`, `settings_` and `error_`. No panic may cross the boundary: a malformed text gives `NativeError`.
 scope:
   paths:
+  - "crates/betterlite-python/src/completion/session.rs"
   - crates/betterlite-python/src/completion/deployments.rs
   - crates/betterlite-python/src/completion/deployments/tests.rs
   - "crates/betterlite-python/src/messages/session.rs"
