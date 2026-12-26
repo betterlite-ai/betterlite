@@ -319,8 +319,13 @@ async fn upload_adapter_refuses_deletes() {
     let failure = providers.delete(target).await.unwrap_err();
     assert_eq!(failure.to_string(), "upload does not delete files");
 }
+#[rstest]
+#[case::path("/azure/v1/files?provider=openai")]
+#[case::short("/files?provider=azure")]
+#[case::versioned("/v1/files?provider=azure&custom_llm_provider=openai")]
+#[case::repeated("/files?provider=openai&provider=azure")]
 #[tokio::test]
-async fn azure_upload() {
+async fn azure_upload(#[case] path: &str) {
     let remote = serve(
         reply("200 OK", &[("content-type", "application/json")], RECORD),
         Duration::ZERO,
@@ -330,8 +335,9 @@ async fn azure_upload() {
         "files_settings:\n  - custom_llm_provider: azure\n    api_base: http://{}/openai\n    api_key: sk-azure\n    api_version: '2025-01-01-preview'",
         remote.address
     ));
-    let mut upload = Upload::note("assistants");
-    upload.path = "/azure/v1/files";
+    let mut upload = Upload::note("assistants").part("custom_llm_provider", None, "openai");
+    upload.path = path;
+    upload.hint = Some("openai");
     let (_, body) = upload.send(app, 200).await;
     assert_eq!(body.get("id").unwrap(), "file_a");
     let mut tasks = JoinSet::new();

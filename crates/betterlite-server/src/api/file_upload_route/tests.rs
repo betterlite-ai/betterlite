@@ -225,6 +225,7 @@ async fn file_upload_route(#[case] purpose: &str) {
 #[case::header("/v1/files?custom_llm_provider=azure", Some("openai"), Some("azure"))]
 #[case::query("/files?custom_llm_provider=openai", None, Some("azure"))]
 #[case::empty("/files?custom_llm_provider=openai", Some(""), Some("azure"))]
+#[case::empty_provider("/files?provider=&custom_llm_provider=azure", Some("openai"), None)]
 #[tokio::test]
 async fn route_aliases(#[case] path: &str, #[case] hint: Option<&str>, #[case] form: Option<&str>) {
     let (app, _, remote) = provider("200 OK", RECORD, "");

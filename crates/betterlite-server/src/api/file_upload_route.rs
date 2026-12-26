@@ -60,7 +60,8 @@ pub(crate) async fn create(
         azure: parts.extensions.get::<AzureSettings>(),
         guards: parts.extensions.get::<Arc<dyn BatchPort>>(),
     };
-    match Box::pin(call.run(&form, &parts, path.map(|Path(name)| name), Call::dispatch)).await {
+    let provider = path.as_ref().map(|Path(name)| name.as_str());
+    match Box::pin(call.run(&form, &parts, provider, Call::dispatch)).await {
         Ok(reply) => reply,
         Err(error) => call.failure(error).await,
     }
@@ -81,7 +82,7 @@ impl Call<'_> {
         &mut self,
         form: &Form<'_>,
         parts: &Parts,
-        path: Option<String>,
+        path: Option<&str>,
         dispatch: Dispatch,
     ) -> Result<Response, Failure>
     where
@@ -122,14 +123,8 @@ impl Call<'_> {
             .and_then(|bag| bag.get("enforced_file_expires_after"));
         let expires = expiry::enforce(enforced, client)?;
         tracing::debug!("create_file expires_after: {expires:?}");
-        let created = Box::pin(dispatch(
-            self,
-            checked,
-            &provider,
-            model.as_deref(),
-            expires,
-        ))
-        .await?;
+        let pending = dispatch(self, checked, &provider, model.as_deref(), expires);
+        let created = Box::pin(pending).await?;
         self.success(created, scan.report.as_ref()).await
     }
     async fn balance(&self, file: FileUpload) -> Result<(FileUpload, Option<String>), Failure> {

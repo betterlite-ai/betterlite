@@ -151,3 +151,43 @@ steps:
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
       ignore: []
+  - name: short-provider
+    request:
+      method: POST
+      path: /files?provider=azure
+      headers: {authorization: Bearer sk-test, custom-llm-provider: "openai"}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "custom_llm_provider", text: "openai"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [api-key]
+      ignore: []
+  - name: versioned-provider
+    request:
+      method: POST
+      path: /v1/files?provider=azure&custom_llm_provider=openai
+      headers: {authorization: Bearer sk-test, custom-llm-provider: "openai"}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "custom_llm_provider", text: "openai"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [api-key]
+      ignore: []

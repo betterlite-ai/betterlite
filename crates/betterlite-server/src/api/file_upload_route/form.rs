@@ -6,6 +6,7 @@ use axum::http::{StatusCode, header::CONTENT_TYPE, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::file_read_route::{ProviderHints, ProviderSelection, select_provider};
 use betterlite_core::api::file_upload_options::{FileCreationRequest, RequestBodyRead};
 use betterlite_core::api::file_upload_route::validation::{Checked, Input};
 use betterlite_core::api::request_body::{JsonObject, RequestBodyInput};
@@ -126,7 +127,7 @@ impl<'form> TryFrom<&'form FormParts> for Form<'form> {
     }
 }
 impl<'form> Form<'form> {
-    fn texts(&self) -> BTreeMap<String, String> {
+    fn texts(&self) -> impl Iterator<Item = (String, String)> {
         self.parts
             .items
             .iter()
@@ -134,31 +135,34 @@ impl<'form> Form<'form> {
                 PartValue::Text(text) => Some((part.name.clone(), text.clone())),
                 PartValue::Upload(_) => None,
             })
-            .collect()
     }
     pub(super) fn prepare(
         &self,
         call: &Call<'_>,
         parts: &Parts,
-        path: Option<String>,
+        path: Option<&str>,
     ) -> Result<(Checked<'form>, String), Failure> {
         let sections = &call.server.config.sections;
         let input = self.input(parts);
         let parsed = read_request_body(&input, &sections.request_body, &ApiLimits::default())
             .map_err(internal)?;
         let body = Cached(parsed.body);
-        let field = provider_from_body(&body.0).and_then(JsonValue::as_str);
-        let hints = [
-            path,
-            provider_from_headers(&parts.headers),
-            provider_from_query(parts.uri.query()),
-            field.map(str::to_owned),
-        ];
-        let provider = hints
-            .into_iter()
-            .flatten()
-            .find(|value| !value.is_empty())
-            .unwrap_or_else(|| "openai".to_owned());
+        let header = provider_from_headers(&parts.headers);
+        let query = provider_from_query(parts.uri.query());
+        let named = input.query_params.get("provider").map(String::as_str);
+        let hints = ProviderHints {
+            path: path.or(named),
+            header: header.as_deref(),
+            query: query.as_deref(),
+            body: provider_from_body(&body.0),
+        };
+        let provider = match select_provider(hints, Some("openai")) {
+            ProviderSelection::Named(name) => name,
+            ProviderSelection::Missing => return Err(internal("missing provider")),
+            ProviderSelection::NotText(value) => {
+                return Err(internal(format!("{value} is not a valid LlmProviders")));
+            }
+        };
         let validation = Input {
             purpose: self.purpose,
             upload: self.file,
@@ -190,14 +194,13 @@ impl<'form> Form<'form> {
             query_params: query_pairs(&parts.uri).into_iter().collect(),
             body: Vec::new(),
             client_requested_model: None,
-            form_fields: Some(self.texts()),
+            form_fields: Some(self.texts().collect()),
             cached_body,
         }
     }
     pub(super) fn data(&self) -> Object {
         let fields: FormFields = self
             .texts()
-            .into_iter()
             .map(|(name, text)| (name, FormValue::Text(text)))
             .collect();
         let (tree, warnings) = extract_nested_form_metadata(&fields, "litellm_metadata[");
