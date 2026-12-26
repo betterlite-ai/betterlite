@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_resource_grants::search::{
     can_key_call_search_tool, can_team_call_search_tool,
 };
+use betterlite_auth::auth_team_lookup::error::Detail;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -24,15 +25,15 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
 };
-use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup as _;
+use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup;
 
-use super::access::ServerTeams;
+use super::access::SearchGrantError;
 use super::pipeline::SearchSteps;
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::messages_call::merge_overrides;
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
+use crate::messages_call::{merge_overrides, team_model};
 use crate::proxy_router::router::ProxyRouter;
 
 const MODEL: &str = "model";
@@ -53,16 +54,18 @@ impl SearchSteps {
         if !input.has_api_key_or_base.0 {
             merge_overrides(&mut data);
         }
-        let request = converted(data).map_err(|class| self.failure(&class))?;
+        let mut request: RequestMap = converted(data).map_err(|class| self.failure(&class))?;
         let Some(router) = server.shared.router.get() else {
-            return self
-                .client
-                .direct(request)
-                .await
-                .map_err(|error| self.failure(&error.class));
+            let direct = self.client.direct(request).await;
+            return direct.map_err(|error| self.failure(&error.class));
         };
         match plan_messages_route(&input, Some(self.routing.as_ref())) {
-            MessagesRoute::Router { .. } => self.routed(&router, request, key).await,
+            MessagesRoute::Router { .. } => {
+                if let Some(mapped) = team_model(self.routing.as_ref(), &input) {
+                    request.insert(MODEL.to_owned(), Json::Text(mapped));
+                }
+                self.routed(&router, request, key).await
+            }
             MessagesRoute::Direct => self.client.direct(request).await,
             MessagesRoute::Blocked => {
                 return Err(ProxyHookError::Http {
@@ -112,6 +115,7 @@ impl SearchSteps {
         let attempt = ToolAttempt {
             caller,
             authorized,
+            teams: Arc::clone(&self.teams),
             tools: Arc::clone(&router.search_tools),
             client: Arc::clone(&self.client),
         };
@@ -181,6 +185,7 @@ impl SearchSteps {
 struct ToolAttempt {
     caller: Arc<UserAPIKeyAuth>,
     authorized: Option<String>,
+    teams: Arc<dyn SearchTeamLookup>,
     tools: Arc<SearchToolList>,
     client: Arc<SearchClient>,
 }
@@ -194,7 +199,7 @@ impl AsyncAttempt for ToolAttempt {
             ));
         };
         if self.authorized.as_deref() != Some(group.as_str()) {
-            self.check_target(&group).await?;
+            self.check_target(&group).await.map_err(grant_failure)?;
         }
         let picked = {
             let random = &self.client.server.executor.random;
@@ -209,34 +214,50 @@ impl AsyncAttempt for ToolAttempt {
 
 // The endpoint already checked the named tool. A model-only call or a fallback can select another one.
 impl ToolAttempt {
-    async fn check_target(&self, name: &str) -> Result<(), RouterError> {
-        let denial = |error: Box<ProxyException>| {
-            let context = ErrorContext {
-                message: error.message,
-                model: None,
-                provider: None,
-                max_retries: None,
-                num_retries: None,
-                body_type: Some(error.error_type),
-                body_param: error.param,
-                body_code: None,
-            };
-            RouterError::from(ErrorClass::Api(Box::new(ApiDetails {
-                context,
-                status: 403,
-            })))
-        };
-        can_key_call_search_tool(name, &self.caller).map_err(denial)?;
+    async fn check_target(&self, name: &str) -> Result<(), SearchGrantError> {
+        can_key_call_search_tool(name, &self.caller).map_err(SearchGrantError::Denied)?;
         if let Some(id) = team_id(&self.caller).filter(|value| !value.is_empty()) {
-            let teams = ServerTeams {
-                server: Arc::clone(&self.client.server),
-            };
-            let team = teams
+            let team = self
+                .teams
                 .team_object(id)
                 .await
-                .map_err(|error| RouterError::from(error.to_string()))?;
-            can_team_call_search_tool(name, Some(&team.team)).map_err(denial)?;
+                .map_err(SearchGrantError::Team)?;
+            can_team_call_search_tool(name, Some(&team.team)).map_err(SearchGrantError::Denied)?;
         }
         Ok(())
     }
+}
+
+// Router attempts carry typed API errors. Keep the lookup's HTTP status and the detail the proxy would send.
+fn grant_failure(error: SearchGrantError) -> RouterError {
+    let (status, message, body_type, body_param) = match error {
+        SearchGrantError::Denied(denial) => {
+            (403, denial.message, Some(denial.error_type), denial.param)
+        }
+        SearchGrantError::Team(source) => {
+            let (status, kind) = source.http().unwrap_or((500, Detail::Text));
+            let message = match kind {
+                Detail::Error => {
+                    let detail = BTreeMap::from([("error", source.to_string())]);
+                    match serde_json::to_string(&detail) {
+                        Ok(encoded) => encoded,
+                        Err(failure) => return RouterError::from(failure),
+                    }
+                }
+                Detail::Text => source.to_string(),
+            };
+            (status, message, None, None)
+        }
+    };
+    let context = ErrorContext {
+        message,
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type,
+        body_param,
+        body_code: None,
+    };
+    RouterError::from(ErrorClass::Api(Box::new(ApiDetails { context, status })))
 }

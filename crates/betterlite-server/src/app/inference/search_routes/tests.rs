@@ -5,10 +5,11 @@ use std::str;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
-use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_team_lookup::error::{TeamFailure, TeamLookupError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -23,7 +24,7 @@ use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolP
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_ops::search_call_routes::ports::{
-    SearchTeamLookup as _, SearchToolChecks as _, SearchToolSource as _,
+    SearchTeamLookup, SearchToolChecks as _, SearchToolSource as _,
 };
 use betterlite_websearch::search_tool_access::authorization::SearchToolGrants as _;
 use betterlite_websearch::search_tool_access::hook_kwargs::{ParentOtelSpan, SearchCaller};
@@ -32,6 +33,7 @@ use betterlite_websearch::search_tool_access::search_metadata::{
 };
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -349,7 +351,7 @@ async fn routes_search(#[case] path: &str, #[case] name: &str) {
         serde_json::from_str(r#"{"max_results":5,"topic":"news"}"#).unwrap();
     install_tools(&state, vec![tool]);
     let request = format!(
-        r#"{{"search_tool_name":"{name}","search_provider":"other","query":["rust","news"],"max_results":2,"country":"US","search_domain_filter":["example.org"]}}"#
+        r#"{{"search_tool_name":"{name}","search_provider":"other","query":["rust","news"],"max_results":2,"model_group_retry_policy":{{"docs":{{"RateLimitErrorRetries":1}}}},"country":"US","search_domain_filter":["example.org"]}}"#
     );
     let (status, bytes) = send(mounted(&state, master_caller()), path, Some(&request)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -596,4 +598,129 @@ async fn empty_tool_cannot_pick_a_model() {
         message.contains("search_tool_name or model parameter is required"),
         "{message}"
     );
+}
+
+enum TeamAnswer {
+    Granted,
+    Missing,
+    Ambiguous,
+    Unavailable,
+}
+
+#[async_trait]
+impl SearchTeamLookup for TeamAnswer {
+    async fn team_object(
+        &self,
+        team_id: &str,
+    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
+        assert_eq!(team_id, "team-1");
+        match self {
+            Self::Granted => Ok(LiteLLMTeamTableCachedObj {
+                team: serde_json::from_str(RESTRICTED_TEAM).unwrap(),
+                last_refreshed_at: None,
+            }),
+            Self::Missing => Err(TeamLookupError::TeamNotFound {
+                team_id: team_id.to_owned(),
+            }),
+            Self::Ambiguous => Err(TeamLookupError::AliasAmbiguous {
+                team_alias: "ambiguous".to_owned(),
+            }),
+            Self::Unavailable => Err(TeamLookupError::AccessPolicyUnavailable {
+                access_group_id: "group".to_owned(),
+                cause: Box::new(TeamFailure::Throttled),
+            }),
+        }
+    }
+}
+
+fn team_app(state: &Arc<ServerState>, answer: TeamAnswer) -> Router {
+    let calls = router_calls(state).unwrap();
+    let app = super::search_router(state, &calls, Arc::new(answer));
+    app.layer(Extension(caller_through_key_stage(RESTRICTED_KEY)))
+}
+
+#[rstest::rstest]
+#[case::absent(r#"{"query":"rust"}"#)]
+#[case::null(r#"{"model":null,"query":"rust"}"#)]
+#[tokio::test]
+async fn team_default_search(#[case] body: &str) {
+    let mock = serve(
+        reply("200 OK", &SEARCH_HEADERS, SEARCH_REPLY),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = state_for(&empty_config());
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    let deployment = r#"{
+        "model_name":"internal",
+        "litellm_params":{"model":"openai/gpt-4o","api_key":"deployment-key"},
+        "model_info":{"id":"team-deployment","team_id":"team-1","team_public_model_name":"allowed-tool"}
+    }"#;
+    parts
+        .entries
+        .push(serde_json::from_str(deployment).unwrap());
+    let mut tool = search_tool("allowed-tool");
+    tool.litellm_params.api_base = Some(format!("http://{}/team", mock.address));
+    tool.litellm_params.api_key = Some(SecretString::from("team-key"));
+    parts.search_tools.push(tool);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let app = team_app(&state, TeamAnswer::Granted);
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = mock.finish().unwrap();
+    assert_eq!(sent.line, "POST /team/search HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer team-key")
+    );
+}
+
+#[derive(Deserialize)]
+struct SearchFailure {
+    error: SearchFailureBody,
+}
+
+#[derive(Deserialize)]
+struct SearchFailureBody {
+    message: String,
+    code: String,
+}
+
+#[rstest::rstest]
+#[case::missing(
+    TeamAnswer::Missing,
+    StatusCode::NOT_FOUND,
+    r#"{"error":"Team doesn't exist in db. Team=team-1. Create team via `/team/new` call."}"#
+)]
+#[case::ambiguous(
+    TeamAnswer::Ambiguous,
+    StatusCode::BAD_REQUEST,
+    r#"{"error":"Multiple teams found with alias 'ambiguous'. Please use team_id_jwt_field instead or ensure team aliases are unique."}"#
+)]
+#[case::unavailable(
+    TeamAnswer::Unavailable,
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Access group policy is unavailable"
+)]
+#[tokio::test]
+async fn model_search_team_failure(
+    #[case] answer: TeamAnswer,
+    #[case] expected: StatusCode,
+    #[case] detail: &str,
+) {
+    let state = state_for(&empty_config());
+    install_tools(&state, Vec::new());
+    let body = r#"{"model":"allowed-tool","query":"q","num_retries":0}"#;
+    let app = team_app(&state, answer);
+    let (status, bytes) = send(app, "/search", Some(body)).await;
+    assert_eq!(status, expected, "{bytes:?}");
+    let response: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response.error.message, detail);
+    assert_eq!(response.error.code, expected.as_str());
 }

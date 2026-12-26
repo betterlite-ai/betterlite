@@ -11,7 +11,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::search_call_routes::ports::{
-    DispatchCall, PreCallCall, PrepareCall, SearchPipeline,
+    DispatchCall, PreCallCall, PrepareCall, SearchPipeline, SearchTeamLookup,
 };
 use futures_util::future::try_join;
 use http::Uri;
@@ -36,6 +36,7 @@ pub(super) struct SearchSteps {
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(super) client: Arc<SearchClient>,
     pub(super) completion: Arc<RouterCompletion>,
+    pub(super) teams: Arc<dyn SearchTeamLookup>,
     pub(super) routing: Arc<dyn MessagesRouting>,
 }
 
