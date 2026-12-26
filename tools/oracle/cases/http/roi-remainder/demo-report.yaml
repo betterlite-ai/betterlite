@@ -19,6 +19,25 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
+      numeric:
+        - pointer: /report/people/2/hours
+          absolute_tolerance: 0
+          why: &hours LiteLLM writes Jordan's four hours as 4.0 and the decimal serializer writes 4
+        - pointer: /report/pulls/1/estimate/hours
+          absolute_tolerance: 0
+          why: *hours
+        - pointer: /report/trend/1/hours
+          absolute_tolerance: 0
+          why: *hours
+        - pointer: /report/trend/2/hours
+          absolute_tolerance: 0
+          why: Casey is outside the cohort so the daily hours are exactly zero in both number formats
+      expected_difference:
+        - pointer: /report/trend/2/spend
+          reference: 0.0
+          rust: 0
+          why: Casey has no gateway spend and the float and decimal serializers spell exact zero differently
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/roi_calculator.py#L401
       ignore:
         - pointer: /report/synced_at
           why: sample_report stamps the moment each proxy answers, and the two run on independent clocks
