@@ -2,18 +2,22 @@ name: legacy-dynamic-limits-dynamic-default-pool
 config: |
   general_settings:
     master_key: oracle-master
-  litellm_settings:
-    callbacks: [dynamic_rate_limiter_v3]
-    priority_reservation: {high: 0.75}
-    priority_reservation_settings: {saturation_threshold: 0.0, saturation_check_cache_ttl: 0}
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 8
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    litellm_settings:
+      callbacks: [dynamic_rate_limiter_v3]
+      priority_reservation: {high: 0.75}
+      priority_reservation_settings: {saturation_threshold: 0.0, saturation_check_cache_ttl: 0}
+    model_list:
+      - model_name: limited-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 8
+    router_settings: {num_retries: 0}
 env: {}
 database:
   seed:

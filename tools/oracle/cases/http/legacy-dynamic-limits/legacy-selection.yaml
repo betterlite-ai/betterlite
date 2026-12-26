@@ -3,13 +3,17 @@ name: legacy-dynamic-limits-legacy-selection
 config: |
   general_settings:
     master_key: oracle-master
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    model_list:
+      - model_name: limited-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+    router_settings: {num_retries: 0}
 env:
   # the selection lowercases the value, so mixed case still picks the legacy handler
   LEGACY_MULTI_INSTANCE_RATE_LIMITING: "TrUe"
