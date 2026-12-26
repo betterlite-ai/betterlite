@@ -80,7 +80,12 @@ async fn only_hook_metadata_supplies_headers() {
     assert!(clean.get("_hidden_params").is_none());
     assert!(!headers.contains_key("x-fake"));
     let replacement = serde_json::from_str(
-        r#"{"id":"chat","_hidden_params":{"additional_headers":{"x-count":0,"x-label":"low","x-unused":null,"x-bad":"a\nb"}}}"#,
+        r#"{"id":"chat","_hidden_params":{"additional_headers":{
+            "x-count":0,"x-label":"low","x-unused":null,"x-bad":"a\nb",
+            "x-empty":"","x-none":"None","x-word":"none","X-Enabled":true,
+            "x-disabled":false,"x-cost":0.00001,"x-list":[],"x-map":{},
+            "X-LiteLLM-Key-Spend":"None"
+        }}}"#,
     )
     .unwrap();
     test.hooks.set_success(Ok(replacement));
@@ -93,8 +98,21 @@ async fn only_hook_metadata_supplies_headers() {
     assert_eq!(answer, clean);
     assert_eq!(headers["x-count"], "0");
     assert_eq!(headers["x-label"], "high");
-    assert!(!headers.contains_key("x-unused"));
-    assert!(!headers.contains_key("x-bad"));
+    assert_eq!(headers["x-word"], "none");
+    assert_eq!(headers["x-enabled"], "True");
+    assert_eq!(headers["x-disabled"], "False");
+    assert_eq!(headers["x-cost"], "1e-05");
+    for name in [
+        "x-empty",
+        "x-none",
+        "x-unused",
+        "x-bad",
+        "x-list",
+        "x-map",
+        "x-litellm-key-spend",
+    ] {
+        assert!(!headers.contains_key(name), "{name}");
+    }
 }
 
 // precise_minute as the legacy handler formats it, from a moment with at least 15 seconds left in the minute
@@ -190,6 +208,7 @@ async fn dynamic_legacy_uses_the_served_deployment() {
         Some("limited-chat")
     );
     assert!(header_text(&answer, "x-ratelimit-remaining-model-requests").is_some());
+    assert_eq!(header_text(&answer, "x-litellm-key-spend"), None);
     assert!(!answer.text.contains("_hidden_params"), "{}", answer.text);
     assert_eq!(provider_calls(&proxy), 1);
     stop(&proxy).await;

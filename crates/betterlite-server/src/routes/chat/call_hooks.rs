@@ -8,15 +8,14 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, header::Entry};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::{detailed_timing::DetailedTiming, settings::JsonValue};
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -26,11 +25,11 @@ use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::api::request_intake::IntakeCaller;
-use crate::api::vector_management_read::caller::CallerView;
+use crate::api::{request_intake::IntakeCaller, vector_management_read::caller::CallerView};
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
+use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
@@ -248,14 +247,18 @@ impl RouteHooks {
         if let Some(JsonValue::Object(extra)) =
             hidden.and_then(|mut params| params.as_object_mut()?.remove("additional_headers"))
         {
-            let hook_headers = extra.into_iter().filter_map(|(name, value)| {
-                let text = value
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| value.as_number().map(ToString::to_string))?;
-                Some((name, text))
-            });
-            overlay(headers, hook_headers.collect());
+            let mut input = CustomHeadersInput::default();
+            for (name, value) in extra {
+                input.extra.push((name.to_ascii_lowercase(), value));
+            }
+            let mut rendered = custom_headers(&input, DetailedTiming::default());
+            // Only overlay hook fields, leaving the route's own headers intact.
+            for (name, _) in input.extra {
+                if let Ok(Entry::Occupied(entry)) = rendered.try_entry(name.as_str()) {
+                    let (field, value) = entry.remove_entry();
+                    headers.insert(field, value);
+                }
+            }
         }
         guardrail_headers(headers, &*data);
         let request_headers = Some(&self.request_headers);
