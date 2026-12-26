@@ -1,10 +1,7 @@
 use super::{MOCK_KEY, master_view, provider_exchange};
 use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
-use crate::app::inference::response_cache::facade::SlotBackend;
 use crate::auth_context::testing::caller_through_key_stage;
-use crate::cache_settings_update::manager::CacheParams;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app, posted};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::tests::{router, state_for};
 use axum::{
@@ -12,7 +9,6 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use betterlite_cache::backend::CacheBackend as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::agentic_loop_plan::FollowupMessage;
 use betterlite_core::api::responses_agentic_execution::executor::{
@@ -85,25 +81,6 @@ async fn bridge_shares_the_tool_calls_cache() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(master_view(&state).get("call_1").is_some());
     upstream.finish().unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_bridged_write() {
-    let upstream = chat_fixture(true);
-    let (app, state, _hooks) = hooked_app("openai/gpt-4o", upstream.address, "").await;
-    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
-    let opened = state.shared.cache_reinit.init_cache_usage(&params).unwrap();
-    assert!(opened.is_none());
-    let body = r#"{"model":"routed","input":"hello","use_chat_completions_api":true,"stream":true,"cache_key":"bridged","caching":true}"#;
-    let reply = exchanged(app, posted("/v1/responses", body), upstream).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert!(reply.body.contains("response.completed"));
-    drain_tasks(&state).await;
-    state.shared.cache_writes.wait_idle().await;
-    let storage = SlotBackend {
-        cache: state.shared.response_cache.get().unwrap(),
-    };
-    assert!(storage.get_cache("bridged").unwrap().is_some());
 }
 
 #[rstest]

@@ -82,16 +82,16 @@ pub(super) async fn log_terminal(
     rewritten: &BTreeMap<String, String>,
     redactor: &Redactor,
 ) {
-    state.completed_response = Some(completed);
-    let hooks = terminal_hooks(log, redactor);
-    // The chat bridge claims the success log, but its completed Responses event is still cacheable.
-    state.persist_before_logging = false;
-    if let Err(error) = persist_cache(&hooks, state, Dispatch::Spawned) {
-        tracing::warn!(%error, "the completed response was not cached");
-    }
+    // The chat bridge emits response.completed for the caller. Only its inner chat call owns a cache write.
     if log.log_bridged() {
         state.completed_response_logged = true;
         return;
+    }
+    state.completed_response = Some(completed);
+    let hooks = terminal_hooks(log, redactor);
+    state.persist_before_logging = false;
+    if let Err(error) = persist_cache(&hooks, state, Dispatch::Spawned) {
+        tracing::warn!(%error, "the completed response was not cached");
     }
     // The success log keeps the ID the caller saw, just as on an uncached stream.
     if let Some(response) = state

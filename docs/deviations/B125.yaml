@@ -1,5 +1,11 @@
 task: B125
 deviations:
+  - what: A streamed Responses call bridged through chat skips the outer Responses write, but the inner chat call does not cache its assembled chat.completion. Repeated calls can reach the provider again.
+    why: The bridge calls ChatCalls.stream directly. It bypasses the B9560 chat route that builds the inner chat kwargs, selects the chat key and caches the assembled answer. The outer Responses key and event cannot substitute for that chat entry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L1176-L1202
+  - what: A streaming Responses lookup that finds a chat.completion entry under a shared cache_key goes upstream instead of replaying chat.completion.chunk frames.
+    why: B4302 converts that entry to chat chunks. The Responses route accepts Responses bodies and event streams, and does not have the B9560 chat stream replay path for those chunks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L942-L959
   - what: A /v1/messages answer served from the response cache logs no success and records no cache_hit, where LiteLLM's caching handler stamps the hit on the request's logging object and logs it with cache_hit true.
     why: No /v1/messages call logs success in betterlite yet, hit or miss; api/anthropic_messages_routes/pipeline.rs keeps only the pre-call's call id. B10347 logs full replies on the request's logging state, and the cache hit has to be recorded on that same state once it reaches the cache step.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L288-L327
