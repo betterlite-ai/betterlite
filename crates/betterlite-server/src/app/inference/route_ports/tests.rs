@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,25 +12,42 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::response::Parts;
 use axum::http::{HeaderValue, Request, StatusCode};
+use axum::response::Response;
+use axum::routing::post;
+use axum::serve as serve_http;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
+use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::executors::GenericExecutors;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_base::auth_context::testing::master_caller;
+use futures_util::{StreamExt as _, stream};
 use indexmap::IndexMap;
+use opentelemetry::Context;
 use rstest::rstest;
 use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
+use super::vector_store::vector_store_router;
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_calls::{calls_over, router_calls};
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::proxy_router::handle::RouterHandle;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{empty_config, executor_and_shared, state_for};
@@ -65,6 +83,45 @@ fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState>
 
 #[tokio::test]
 async fn rerank_retries_the_next_deployment() {
+    let upstream = serve_each(vec![
+        reply(
+            "500 Internal Server Error",
+            &JSON_HEADERS,
+            r#"{"error":"upstream broke"}"#,
+        ),
+        reply("200 OK", &JSON_HEADERS, RERANKED),
+    ])
+    .unwrap();
+    let address = upstream.address;
+    let state = installed(
+        &format!(
+            "model_list:
+  - model_name: primary
+    model_info: {{id: first}}
+    litellm_params: {{model: hosted_vllm/first-rerank, api_base: 'http://{address}'}}
+  - model_name: primary
+    model_info: {{id: second}}
+    litellm_params: {{model: hosted_vllm/second-rerank, api_base: 'http://{address}'}}
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 1"
+        ),
+        BTreeMap::new(),
+    );
+    let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    let calls = upstream.finish().unwrap();
+    let [failed, retried] = calls.as_slice() else {
+        panic!("expected two attempts");
+    };
+    let first = failed.body.contains("first-rerank");
+    assert_ne!(first, failed.body.contains("second-rerank"));
+    assert_eq!(first, retried.body.contains("second-rerank"));
+    assert_ne!(first, retried.body.contains("first-rerank"));
+}
+
+#[tokio::test]
+async fn rerank_uses_fallback_group() {
     let failing = reply(
         "500 fixture",
         &JSON_HEADERS,
@@ -289,45 +346,51 @@ async fn rerank_router_failure_keeps_the_sdk_message() {
 
 const RESPONSE: &str = r#"{"id":"resp_quiet","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_quiet","status":"completed","role":"assistant","content":[{"type":"output_text","text":"late","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#;
 
+// A delay before the HTTP headers would exercise only the first-byte timer.
+async fn quiet_response() -> Response {
+    let created = stream::once(async {
+        Ok::<_, Infallible>(format!(
+            "data: {{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\n"
+        ))
+    });
+    let completed = stream::once(async {
+        sleep(Duration::from_millis(1500)).await;
+        Ok::<_, Infallible>(format!(
+            "data: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{RESPONSE}}}\n\n"
+        ))
+    });
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(created.chain(completed)))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn responses_quiet_upstream_gets_a_ping() {
-    let created =
-        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
-    let completed =
-        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#);
-    let events = format!("data: {created}\n\ndata: {completed}\n\n");
-    let answer = reply("200 OK", &[("content-type", "text/event-stream")], &events);
-    let upstream = serve(answer, Duration::from_millis(1500)).unwrap();
-    // only the deployment sets the interval, and only the production generator reads deployments
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let app = Router::new().route("/v1/responses", post(quiet_response));
+        serve_http(listener, app).await.unwrap();
+    });
     let state = installed(
         &format!(
-            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n",
-            upstream.address
+            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n"
         ),
         BTreeMap::new(),
     );
-    let request = Request::post("/v1/responses")
-        .header("host", "proxy.local")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
-        ))
-        .unwrap();
-    let response = responses::routes(&state)
-        .layer(Extension(master_caller()))
-        .oneshot(request)
-        .await
-        .unwrap();
-    let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let (head, bytes) = called(
+        responses::routes(&state),
+        "/v1/responses",
+        r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
+    )
+    .await;
     let text = String::from_utf8(bytes.to_vec()).unwrap();
-    assert_eq!(status, 200, "{text}");
-    assert!(text.starts_with(": ping\n\n"), "{text}");
-    assert!(text.contains(r#""type":"response.completed""#), "{text}");
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /v1/responses HTTP/1.1"
-    );
+    assert_eq!(head.status, StatusCode::OK, "{text}");
+    let (before, after) = text.split_once(": ping\n\n").expect("a mid-stream ping");
+    assert!(before.contains(r#""type":"response.created""#), "{text}");
+    assert!(after.contains(r#""type":"response.completed""#), "{text}");
 }
 
 const VECTOR_SEARCH: &str = "/v1/vector_stores/vs_a/search";
@@ -399,18 +462,36 @@ fn assert_vector_calls(upstream: Serving<Vec<CapturedRequest>>, key: &str) {
 #[tokio::test]
 async fn vector_model_uses_deployment() {
     let deployed = vector_upstream();
-    let state = vector_server(&format!("http://{}", deployed.address), UNUSED_BASE);
+    let direct = serve(
+        reply("400 Bad Request", &JSON_HEADERS, "{}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = vector_server(
+        &format!("http://{}", deployed.address),
+        &format!("http://{}", direct.address),
+    );
     search_and_create(&state, r#","model":"vs-group""#).await;
     assert_vector_calls(deployed, "sk-deployment");
+    assert!(matches!(direct.finish(), Err(FixtureError::NoRequest)));
 }
 
 // the router's no-model branch is the SDK call itself, over litellm_settings.api_base and the environment's key
 #[tokio::test]
 async fn vector_without_model_is_direct() {
     let direct = vector_upstream();
-    let state = vector_server(UNUSED_BASE, &format!("http://{}", direct.address));
+    let deployed = serve(
+        reply("400 Bad Request", &JSON_HEADERS, "{}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = vector_server(
+        &format!("http://{}", deployed.address),
+        &format!("http://{}", direct.address),
+    );
     search_and_create(&state, "").await;
     assert_vector_calls(direct, "sk-direct");
+    assert!(matches!(deployed.finish(), Err(FixtureError::NoRequest)));
 }
 
 // a search's status, the two provider headers the route projects, and its body
@@ -446,4 +527,120 @@ async fn vector_router_failure_answers_as_the_sdk_call() {
     ];
     assert_eq!(routed_answer.1, expected.map(Some));
     assert_eq!(upstream.finish().unwrap().len(), 2);
+}
+
+// Observe the context the SDK would use for a router-managed embedding model.
+struct SearchContext;
+
+#[async_trait]
+impl GenericCallExecutor for SearchContext {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        assert_eq!(request.call_type, "avector_store_search");
+        assert!(!request.args.contains_key("router"));
+        assert!(
+            !request
+                .args
+                .contains_key("_direct_vector_store_embedding_executor")
+        );
+        let scope = Context::current();
+        let vector = scope.get::<VectorContext>().unwrap();
+        Ok(GenericOutcome::Json(Json::Bool(vector.router.is_some())))
+    }
+}
+
+#[rstest]
+#[case::absent("", true)]
+#[case::null(r#","model":null"#, true)]
+#[case::deployment(r#","model":"vs-group""#, false)]
+#[tokio::test]
+async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
+    let state = vector_server(UNUSED_BASE, UNUSED_BASE);
+    let seam = proxy_seam(&state).unwrap();
+    let mut calls = calls_over(&state, &seam, router_completion(&state).unwrap()).unwrap();
+    let table = Arc::get_mut(&mut calls.call_types).unwrap();
+    table.executors = GenericExecutors::new(vec![(
+        "avector_store_search".to_owned(),
+        Arc::new(SearchContext),
+    )])
+    .unwrap();
+    state.shared.router_calls.get_or_init(|| calls);
+    let router = vector_store_router(&state);
+    let body = format!(
+        r#"{{"query":"hello","vector_store_id":"vs_a","router":"caller","_direct_vector_store_embedding_executor":"caller"{fields}}}"#
+    );
+    let result = router
+        .search(serde_json::from_str(&body).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, Json::Bool(direct));
+}
+
+#[tokio::test]
+async fn rerank_attempt_uses_log() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, RERANKED), Duration::ZERO).unwrap();
+    let base = format!("http://{}", upstream.address);
+    let state = single_server("", &base);
+    let args = format!(
+        r#"{{"model":"hosted_vllm/primary-rerank","query":"q","documents":["a","b"],"api_base":"{base}","litellm_call_id":"argument-id"}}"#
+    );
+    let request = GenericRequest {
+        call_type: "arerank".to_owned(),
+        args: serde_json::from_str(&args).unwrap(),
+        logging: Some(logging(12.0_f64)),
+        caller: None,
+    };
+    let calls = router_calls(&state).unwrap();
+    let executor = calls.call_types.executors.executor("arerank").unwrap();
+    let GenericOutcome::Json(Json::Object(body)) = executor.call(request).await.unwrap() else {
+        panic!("expected a rerank response");
+    };
+    let Some(Json::Object(hidden)) = body.get("_hidden_params") else {
+        panic!("expected hidden parameters");
+    };
+    assert_eq!(
+        hidden.get("litellm_call_id"),
+        Some(&Json::Text("state-call".to_owned()))
+    );
+    assert_eq!(
+        hidden.get("litellm_model_name"),
+        Some(&Json::Text("hosted_vllm/primary-rerank".to_owned()))
+    );
+    assert!(matches!(hidden.get("_response_ms"), Some(Json::Number(_))));
+    assert!(upstream.finish().unwrap().body.contains("primary-rerank"));
+}
+
+#[rstest]
+#[case::search(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs_a","query":"hello"}"#,
+    SEARCHED
+)]
+#[case::create("avector_store_create", r#"{"name":"notes"}"#, CREATED)]
+#[tokio::test]
+async fn vector_attempt_uses_log(#[case] name: &str, #[case] args: &str, #[case] answer: &str) {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, answer), Duration::ZERO).unwrap();
+    let state = vector_server(UNUSED_BASE, &format!("http://{}", upstream.address));
+    let handle = logging(0.0_f64);
+    let request = GenericRequest {
+        call_type: name.to_owned(),
+        args: serde_json::from_str(args).unwrap(),
+        logging: Some(handle.clone()),
+        caller: None,
+    };
+    let calls = router_calls(&state).unwrap();
+    let executor = calls.call_types.executors.executor(name).unwrap();
+    let GenericOutcome::Json(Json::Object(body)) = executor.call(request).await.unwrap() else {
+        panic!("expected a vector store response");
+    };
+    assert!(!body.contains_key("_hidden_params"));
+    assert!(
+        handle
+            .state
+            .lock()
+            .unwrap()
+            .response_timing_metrics
+            .contains_key("_response_ms")
+    );
+    assert!(upstream.finish().unwrap().line.contains("/vector_stores"));
 }
