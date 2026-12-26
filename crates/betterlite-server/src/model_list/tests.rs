@@ -563,9 +563,9 @@ async fn full_listing_health() {
         timestamp: wall_clock()(),
         reason: "probe failed".to_owned(),
     };
-    let states = HealthSnapshot::from([("four".to_owned(), verdict)]);
+    let snapshot = HealthSnapshot::from([("four".to_owned(), verdict)]);
     let runtime = state.token_limits.as_ref().unwrap();
-    runtime.health.set_states(&states).await.unwrap();
+    runtime.health.set_states(&snapshot).await.unwrap();
     let call = request("/models?healthy_only=true", "{}");
     let (status, body) = answer(Arc::clone(&state), call).await;
     assert_eq!(status, 200);
