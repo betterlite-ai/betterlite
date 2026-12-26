@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::agent_access::error::AgentAccessError;
-use betterlite_auth::agent_access::reads::{GrantSources as _, TargetAgents as _};
+use betterlite_auth::agent_access::reads::{
+    GrantSources as _, HumanSources as _, TargetAgents as _,
+};
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroups;
 use betterlite_auth::agent_access_groups::reads::AccessGroupReads as _;
@@ -19,6 +21,7 @@ use betterlite_auth::agent_permission_handler::reads::AgentTableReads as _;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::agent_store::AgentIdentityStore;
+use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::auth_prefetch::permission::lookup::{
     ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
 };
@@ -31,13 +34,17 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::identity::FailureCode;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::session_auth::own_grant_view;
+use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::a2a_chat::registry::A2aAgentLookup as _;
+use secrecy::SecretString;
 
 use super::a2a_lookup::RegistryA2aLookup;
 use super::access_groups::ServerAccessGroupReads;
@@ -294,6 +301,10 @@ async fn access_group_ids_find_the_agent_by_id_then_by_name() {
     let state = state_for(&empty_config());
     registered(&state, SUPPORT_AGENT);
     registered(&state, PLAIN_AGENT);
+    registered(
+        &state,
+        r#"{"agent_id":"other","agent_name":"agent-1","agent_card_params":{},"access_group_ids":["wrong"]}"#,
+    );
     let reads = access_reads(&state, &Arc::new(Groups::default()));
     assert_eq!(
         reads.agent_access_group_ids("agent-1").await,
@@ -444,7 +455,18 @@ async fn identity_store_exists_only_with_a_database() {
     assert!(identity_store(&state.shared).is_none());
     let with_database = shared_with_database(&state);
     let store = identity_store(&with_database).unwrap();
-    assert!(store.cache.is_some());
+    let cache = store.cache.as_ref().unwrap();
+    with_database
+        .auth_cache
+        .async_set(Some("binding"), &"agent-1", WriteOptions::default())
+        .await
+        .unwrap();
+    let expected = with_database
+        .auth_cache
+        .async_get("binding", false)
+        .await
+        .unwrap();
+    assert_eq!(cache.read("binding").await, Some(expected));
 }
 
 #[tokio::test]
@@ -722,4 +744,245 @@ async fn agent_services_build_the_identity_store_only_with_a_database() {
     assert!(services.store.is_some());
     assert!(services.access_groups.has_database);
     assert!(Arc::ptr_eq(&services.agents, &with_database.agents));
+}
+
+#[tokio::test]
+async fn resolver_shares_registry_grants_and_store() {
+    let state = state_for(&empty_config());
+    let shared = shared_with_database(&state);
+    let services = AgentServices::new(&state.config, &shared);
+    let cloned = services.clone();
+    assert!(Arc::ptr_eq(&services.access, &cloned.access));
+    let access = &cloned.access;
+    assert!(Arc::ptr_eq(&access.registry, &shared.agents.registry));
+    assert!(Arc::ptr_eq(&access.grants.grants, &services.grants.grants));
+    assert!(Arc::ptr_eq(
+        &access.grants.ceilings,
+        &services.grants.ceilings
+    ));
+    assert!(Arc::ptr_eq(
+        &access.targets.store.as_ref().unwrap().agents,
+        &services.store.as_ref().unwrap().agents
+    ));
+    let offline = AgentServices::new(&state.config, &state.shared);
+    assert!(!offline.access.targets.has_database());
+}
+
+#[tokio::test]
+async fn human_reloads_keep_the_database_error_and_recognize_the_master_hash() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master-test"));
+    let state = state_for(&config);
+    let services = AgentServices::new(&config, &state.shared);
+    let humans = &services.access.humans;
+    let master = SecretString::from(hash_token("sk-master-test"));
+    let admin = humans.reload_admitted_key(&master, true).await.unwrap();
+    assert!(own_grant_view(&admin).has_admin_view);
+    assert_eq!(key_identity(&admin).user_id, Some("default_user_id"));
+    let other = SecretString::from(hash_token("sk-other"));
+    let denied = humans.reload_admitted_key(&other, false).await.unwrap_err();
+    assert_eq!(denied.status(), 500);
+    assert_eq!(
+        denied.to_string(),
+        "Server misconfigured: no database connection"
+    );
+    let user = humans
+        .reload_admitted_user("person", true)
+        .await
+        .unwrap_err();
+    assert_eq!(user.status(), 500);
+    assert_eq!(user.to_string(), denied.to_string());
+}
+
+#[tokio::test]
+async fn key_reload_only_uses_the_cached_key_when_allowed() {
+    let state = state_for(&empty_config());
+    let database = AgentDatabase::start().await;
+    let mut shared = shared_with_database(&state);
+    shared.db = Some(Arc::new(database.store()));
+    let services = AgentServices::new(&state.config, &shared);
+    let humans = &services.access.humans;
+    let digest = hash_token("sk-test-key");
+    let fields = BTreeMap::from([("team_id", "cached-team")]);
+    shared
+        .auth_cache
+        .async_set(Some(&digest), &fields, WriteOptions::default())
+        .await
+        .unwrap();
+    let secret = SecretString::from(digest);
+    let cached = humans.reload_admitted_key(&secret, false).await.unwrap();
+    assert_eq!(source_identity(&cached).team_id, Some("cached-team"));
+    let missing = humans.reload_admitted_key(&secret, true).await.unwrap_err();
+    assert_eq!(missing.status(), 401);
+    assert_eq!(missing.to_string(), "Invalid or expired credential");
+    database.close().await;
+}
+
+async fn cache_subject(shared: &Shared) {
+    let user: LiteLLMUserTable = serde_json::from_str(
+        r#"{"user_id":"person","teams":["first","second","other"],"object_permission_id":"own"}"#,
+    )
+    .unwrap();
+    let cache = shared.auth_cache.as_ref();
+    UserCache::write(cache, "person", &user, 60.0)
+        .await
+        .unwrap();
+    let permission =
+        serde_json::from_str(r#"{"object_permission_id":"own","agents":["agent-1"]}"#).unwrap();
+    ObjectPermissionCache::write(cache, "object_permission_id:own", &permission, 60.0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn admitted_user_keeps_freshness_and_loads_the_permission() {
+    let state = state_for(&empty_config());
+    let database = AgentDatabase::start().await;
+    let mut shared = shared_with_database(&state);
+    shared.db = Some(Arc::new(database.store()));
+    cache_subject(&shared).await;
+    let services = AgentServices::new(&state.config, &shared);
+    let humans = &services.access.humans;
+    let cached = humans.reload_admitted_user("person", false).await.unwrap();
+    assert!(key_identity(&cached).mcp_admitted_user_subject);
+    assert!(!source_identity(&cached).requires_fresh_policy);
+    assert!(own_grant_view(&cached).has_object_permission);
+    assert_eq!(own_grant_view(&cached).object_permission_id, Some("own"));
+    let missing = humans
+        .reload_admitted_user("person", true)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.status(), 401);
+    assert_eq!(missing.to_string(), "Invalid or expired credential");
+    database.run(r#"INSERT INTO "LiteLLM_UserTable" (user_id, teams, models) VALUES ('person','{}','{}')"#).await;
+    let stored = humans.reload_admitted_user("person", true).await.unwrap();
+    assert!(source_identity(&stored).requires_fresh_policy);
+    assert_eq!(source_identity(&stored).user_id, Some("person"));
+    assert!(!own_grant_view(&stored).has_object_permission);
+    database.close().await;
+}
+
+async fn cache_teams(services: &AgentServices) {
+    let cache = &services.callers.teams.cache;
+    let first = serde_json::from_str(
+        r#"{"team_id":"first","members_with_roles":[{"user_id":"person","role":"user"}]}"#,
+    )
+    .unwrap();
+    let second = serde_json::from_str(
+        r#"{"team_id":"second","members_with_roles":[{"user_id":"person","role":"admin"}]}"#,
+    )
+    .unwrap();
+    let other = serde_json::from_str(r#"{"team_id":"other","members_with_roles":[]}"#).unwrap();
+    cache
+        .write_team("team_id:first", &first, 60.0)
+        .await
+        .unwrap();
+    cache
+        .write_team("team_id:second", &second, 60.0)
+        .await
+        .unwrap();
+    cache
+        .write_team("team_id:other", &other, 60.0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn human_sources_distinguish_all_no_and_selected_teams() {
+    let state = state_for(&empty_config());
+    let shared = shared_with_database(&state);
+    cache_subject(&shared).await;
+    let services = AgentServices::new(&state.config, &shared);
+    cache_teams(&services).await;
+    let humans = &services.access.humans;
+    let user = humans.reload_admitted_user("person", false).await.unwrap();
+    let all = humans.admitted_subject_sources(&user, None).await.unwrap();
+    assert_eq!(team_ids(&all), [None, Some("first"), Some("second")]);
+    assert!(own_grant_view(all.first().unwrap()).has_object_permission);
+    let own = humans
+        .admitted_subject_sources(&user, Some(&BTreeSet::new()))
+        .await
+        .unwrap();
+    assert_eq!(team_ids(&own), [None]);
+    let selected = humans
+        .admitted_subject_sources(&user, Some(&ids(&["second"])))
+        .await
+        .unwrap();
+    assert_eq!(team_ids(&selected), [None, Some("second")]);
+    assert!(!own_grant_view(selected.last().unwrap()).has_object_permission);
+}
+
+fn team_ids(contexts: &[UserAPIKeyAuth]) -> Vec<Option<&str>> {
+    contexts
+        .iter()
+        .map(|auth| source_identity(auth).team_id)
+        .collect()
+}
+
+#[tokio::test]
+async fn effective_contexts_expand_dashboard_teams_then_append_the_admitted_user() {
+    let state = state_for(&empty_config());
+    let shared = shared_with_database(&state);
+    cache_subject(&shared).await;
+    let services = AgentServices::new(&state.config, &shared);
+    let humans = &services.access.humans;
+    let session = key(r#"{"user_id":"person","team_id":"litellm-dashboard"}"#);
+    let contexts = humans.effective_contexts(&session).await.unwrap();
+    assert_eq!(
+        team_ids(&contexts),
+        [Some("first"), Some("second"), Some("other"), None]
+    );
+    let admitted = contexts.last().unwrap();
+    assert!(key_identity(admitted).mcp_admitted_user_subject);
+    assert!(own_grant_view(admitted).has_object_permission);
+    let ordinary = key(r#"{"user_id":"person","team_id":"ordinary"}"#);
+    let plain = humans.effective_contexts(&ordinary).await.unwrap();
+    assert_eq!(team_ids(&plain), [Some("ordinary")]);
+}
+
+#[tokio::test]
+async fn roster_excludes_teams_over_budget() {
+    let state = state_for(&empty_config());
+    let shared = shared_with_database(&state);
+    cache_subject(&shared).await;
+    let services = AgentServices::new(&state.config, &shared);
+    cache_teams(&services).await;
+    let over = serde_json::from_str(r#"{"team_id":"first","members_with_roles":[{"user_id":"person","role":"user"}],"spend":2,"max_budget":1}"#).unwrap();
+    services
+        .callers
+        .teams
+        .cache
+        .write_team("team_id:first", &over, 60.0)
+        .await
+        .unwrap();
+    let humans = &services.access.humans;
+    let admitted = humans.reload_admitted_user("person", false).await.unwrap();
+    let sources = humans
+        .admitted_subject_sources(&admitted, None)
+        .await
+        .unwrap();
+    assert_eq!(team_ids(&sources), [None, Some("second")]);
+}
+
+struct FailedResync;
+
+impl Resync for FailedResync {
+    fn resync(&self, key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
+        assert_eq!(key, "broken");
+        ready(Err(ResyncError::Failed {
+            message: String::from("failed to refresh"),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn read_through_errors_leave_unknown_agents_without_groups() {
+    let state = state_for(&empty_config());
+    let reads = ServerAccessGroupReads {
+        registry: Arc::clone(&state.shared.agents.registry),
+        read_through: Arc::new(RegistryReadThrough::new(FailedResync)),
+        has_database: true,
+        teams: team_lookup(&Arc::new(Groups::default())),
+    };
+    assert!(reads.agent_access_group_ids("broken").await.is_empty());
 }
