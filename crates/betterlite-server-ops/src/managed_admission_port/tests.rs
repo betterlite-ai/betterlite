@@ -20,11 +20,12 @@ use betterlite_auth::managed_admission::ports::{AdmissionStore, InvocationSource
 use betterlite_auth::managed_admission::{managed_marks, managed_token};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use super::AgentAdmission;
+use super::{AgentAdmission, SharedLookup};
 
 mod postgres;
 
@@ -462,4 +463,51 @@ async fn prepare_asks_the_read_through_once_for_an_unregistered_target() {
         *admission.read_through.asked.lock().unwrap(),
         [String::from("unregistered")]
     );
+}
+
+struct Reload {
+    registry: Arc<AgentRegistry>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Resync for Reload {
+    async fn resync(&self, key: &str) -> Result<bool, ResyncError> {
+        self.asked.lock().unwrap().push(key.to_owned());
+        if key == "managed-agent" {
+            self.registry.register_agent(agent(MANAGED));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prepare_shares_misses_and_checks_a_reloaded_target() {
+    let AgentAdmission {
+        registry,
+        access,
+        store,
+        ..
+    } = without_database();
+    registry.deregister_agent("managed-agent");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let lookup = Arc::new(RegistryReadThrough::new(Reload {
+        registry: Arc::clone(&registry),
+        asked: Arc::clone(&asked),
+    }));
+    let admission = AgentAdmission {
+        registry,
+        access,
+        store,
+        read_through: SharedLookup(Arc::clone(&lookup)),
+    };
+    assert!(!lookup.attempt("absent").await);
+    assert!(!admission.read_through.attempt("absent").await);
+    let mut auth = caller();
+    let outcome = admission.prepare(&mut auth, "managed-agent", true).await;
+    assert_eq!(
+        decision(outcome, &auth),
+        refused(503, "Managed agent policy requires a database")
+    );
+    assert_eq!(*asked.lock().unwrap(), ["absent", "managed-agent"]);
 }
