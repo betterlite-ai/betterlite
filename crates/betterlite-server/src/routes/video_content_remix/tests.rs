@@ -342,8 +342,7 @@ async fn download_and_remix_payloads() {
     assert_eq!(body, overlay);
 }
 
-// These transforms used to return unsupported-operation errors on the shared content and remix adapter.
-mod unsupported_transforms {
+mod openai_transforms {
     use super::{
         Headers, Json, Params, VideoHttpConfig as _, VideoRemixListConfig as _,
         VideoRequestContext, caller, configured, remix,
