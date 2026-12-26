@@ -878,8 +878,23 @@ mod media_providers {
         let artifact = Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(runway_failure(
             "denied", 403, &headers,
         )));
+        let denied = reply("403 Forbidden", &[("x-request-id", "original")], "denied");
+        let origin = serve(denied, Duration::ZERO).unwrap();
+        let url = format!("http://{}/movie", origin.address);
+        let raw = UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: format!(r#"{{"video":{{"url":"{url}"}}}}"#).into_bytes(),
+        };
+        let download = creators
+            .fal
+            .async_transform_video_content_response(&raw, &mut VideoLogging::default())
+            .await
+            .unwrap_err();
+        assert!(origin.finish().unwrap().line.starts_with("GET "));
         for facts in [
             creators.fal.error_facts(&result),
+            creators.fal.error_facts(&download),
             creators.runway.error_facts(&artifact),
         ] {
             assert_eq!(facts.headers.get("x-request-id").unwrap(), "original");

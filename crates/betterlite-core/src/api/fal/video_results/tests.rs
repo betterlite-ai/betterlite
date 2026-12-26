@@ -511,7 +511,7 @@ fn an_unsuccessful_artifact_status_is_an_error() {
     let error = run_content(&transport, ClientKind::Sync, &reply).expect_err("a failed download");
     assert!(matches!(
         error,
-        VideoResultsError::ArtifactStatus { status: 404 }
+        VideoResultsError::ArtifactStatus { status: 404, headers: fields } if fields.is_empty()
     ));
     assert_eq!(transport.recorded().len(), 1);
 }

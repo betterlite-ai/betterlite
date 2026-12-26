@@ -1,3 +1,4 @@
+use betterlite_http::proxy::outbound::text_headers;
 use http::header::HeaderMap;
 use url::Url;
 
@@ -37,6 +38,7 @@ where
     if !(200..=299).contains(&response.status) {
         return Err(VideoResultsError::ArtifactStatus {
             status: response.status,
+            headers: text_headers(&response.headers),
         });
     }
     Ok(response.body)
