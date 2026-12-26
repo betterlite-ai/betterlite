@@ -124,16 +124,12 @@ pub(crate) fn upstream_matches(
 ) -> Result<(), String> {
     let uri = &record.request_uri;
     let query = uri.split_once('?').map_or("", |(_, query)| query);
+    let expected = case.expected_upstream_query.as_deref().unwrap_or_default();
+    let authorized = record.authorization == case.expected_upstream_auth;
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),
-        (
-            query == case.expected_upstream_query.as_deref().unwrap_or(""),
-            "/upstream/query",
-        ),
-        (
-            record.authorization == case.expected_upstream_auth,
-            "/upstream/authorization",
-        ),
+        (query == expected, "/upstream/query"),
+        (authorized, "/upstream/authorization"),
     ])?;
     if case.upstream_status.is_none() {
         direction_matches(&case.frames, &record.frames)?;
@@ -214,7 +210,10 @@ pub fn direction_matches(expected: &[Frame], observed: &[Frame]) -> Result<(), S
     Ok(())
 }
 
-fn compare_frames<'msg, I: Iterator<Item = &'msg Frame>>(wanted: I, seen: I) -> Result<(), String> {
+fn compare_frames<'frame, Frames>(wanted: Frames, seen: Frames) -> Result<(), String>
+where
+    Frames: Iterator<Item = &'frame Frame>,
+{
     let mut actual = seen.enumerate();
     for (index, left) in wanted.enumerate() {
         let mismatch = || changed_peer_path(index, left);
@@ -234,26 +233,27 @@ fn compare_frames<'msg, I: Iterator<Item = &'msg Frame>>(wanted: I, seen: I) -> 
 }
 
 fn same_text(left: &Frame, right: &Frame) -> bool {
-    if left.text == right.text {
-        return true;
-    }
     let decode = |frame: &Frame| serde_json::from_str::<Json>(frame.text.as_deref()?).ok();
-    decode(left)
-        .zip(decode(right))
-        .is_some_and(|(a, b)| event_matches(&a, &b))
+    left.text == right.text
+        || decode(left)
+            .zip(decode(right))
+            .is_some_and(|(expected, observed)| event_matches(&expected, &observed))
 }
 
 // A fixture may mark a generated session, event, or item id. Every other key and array position must match.
 fn event_matches(expected: &Json, observed: &Json) -> bool {
     match (expected, observed) {
         (Json::Text(mark), Json::Text(id)) if mark == "$generated" => !id.is_empty(),
-        (Json::Object(a), Json::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|item| event_matches(v, item)))
+        (Json::Object(fields), Json::Object(values)) => {
+            fields.len() == values.len()
+                && fields.iter().all(|(field, value)| {
+                    let item = values.get(field);
+                    item.is_some_and(|found| event_matches(value, found))
+                })
         }
-        (Json::List(a), Json::List(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| event_matches(x, y))
+        (Json::List(items), Json::List(actual)) => {
+            let mut pairs = items.iter().zip(actual);
+            items.len() == actual.len() && pairs.all(|(want, got)| event_matches(want, got))
         }
         _ => expected == observed,
     }
