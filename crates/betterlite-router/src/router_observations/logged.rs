@@ -89,7 +89,7 @@ pub fn async_failure_event(state: &LoggingState) -> AsyncFailureEvent<'_> {
 }
 
 #[must_use]
-pub fn failure_event<'call>(
+pub const fn failure_event<'call>(
     call_type: &'call str,
     facts: RequestFacts<'call>,
 ) -> AsyncFailureEvent<'call> {
