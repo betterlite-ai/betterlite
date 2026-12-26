@@ -8,7 +8,11 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
-use betterlite_rate_limit::limiter_records::{RateLimitType, create_rate_limit_keys};
+use betterlite_rate_limit::limiter_records::{
+    CacheCounterValue, RateLimitType, create_rate_limit_keys,
+};
+use betterlite_rate_limit::rate_limit_window_store::CounterCache as _;
+use betterlite_rate_limit::token_adjustments::store::UsageIncrements as _;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
@@ -22,8 +26,10 @@ use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
     hashed, header_text, key, open, provider_calls, read, settles_to, stop,
 };
+use crate::budget_services::tests::support::cache;
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::adapters::limiter::tests::support::{event, payload, with_usage};
+use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
 
 const WAIT: Duration = Duration::from_secs(10);
 const SINGLE_SLOT: &str = r#"{"max_parallel_requests":1}"#;
@@ -292,6 +298,28 @@ async fn child_keeps_parent_stash() {
     settles_to(&proxy, &tokens, Stored::Count(27_i64)).await;
     assert_eq!(provider_calls(&proxy), 1_usize);
     stop(&proxy).await;
+}
+
+#[tokio::test]
+async fn settled_counters_preserve_fractions_and_overflow() {
+    let ports = UsageCachePorts { cache: cache() };
+    let keys = [String::from("tokens")];
+    let overflow = 2.0_f64.powi(63);
+    for (amount, expected) in [
+        (0.0_f64, CacheCounterValue::Int(0)),
+        (7.0_f64, CacheCounterValue::Int(7)),
+        (-2.0_f64, CacheCounterValue::Int(-2)),
+        (-overflow, CacheCounterValue::Int(i64::MIN)),
+        (1.5_f64, CacheCounterValue::Float(1.5_f64)),
+        (overflow, CacheCounterValue::Float(overflow)),
+    ] {
+        ports.set_local_counter("tokens", amount, Some(60)).await;
+        assert_eq!(ports.get_cache("tokens", true).await, Some(expected));
+        assert_eq!(
+            ports.batch_get_cache(&keys, true).await,
+            Some(vec![Some(CacheCounterValue::Float(amount))])
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
