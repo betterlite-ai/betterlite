@@ -150,7 +150,10 @@ impl Call<'_> {
     }
 }
 
-fn internal<Problem: Display>(error: Problem) -> Failure {
+fn internal<Problem>(error: Problem) -> Failure
+where
+    Problem: Display,
+{
     Failure::Http {
         status: 500,
         detail: error.to_string(),

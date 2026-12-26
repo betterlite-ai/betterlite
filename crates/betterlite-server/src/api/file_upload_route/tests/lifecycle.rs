@@ -207,7 +207,6 @@ async fn metadata_priority() {
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
         .await
         .unwrap();
-    let principal = &context.principal;
     let key = default_management_auth(None).unwrap();
     let data = serde_json::from_str(
         r#"{"metadata":{"keep":true},"litellm_metadata":{"_guardrail_pipelines":["scan"]}}"#,
@@ -216,7 +215,7 @@ async fn metadata_priority() {
     let mut call = Call {
         server: &state,
         caller: &caller,
-        principal,
+        principal: &context.principal,
         key: &key,
         data,
         azure: None,

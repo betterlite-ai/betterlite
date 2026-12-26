@@ -91,7 +91,10 @@ impl Default for Upload<'_> {
 }
 
 impl Upload<'_> {
-    fn part<Data: AsRef<[u8]>>(mut self, name: &str, filename: Option<&str>, data: Data) -> Self {
+    fn part<Data>(mut self, name: &str, filename: Option<&str>, data: Data) -> Self
+    where
+        Data: AsRef<[u8]>,
+    {
         self.parts.push(MultipartPart {
             name: name.to_owned(),
             file_name: filename.map(str::to_owned),
@@ -125,7 +128,7 @@ impl Upload<'_> {
             .await
             .unwrap();
         let (head, stream) = response.into_parts();
-        let body = to_bytes(stream, 65_536).await.unwrap();
+        let body = to_bytes(stream, 0x0001_0000).await.unwrap();
         assert_eq!(head.status.as_u16(), status, "{body:?}");
         (head.headers, serde_json::from_slice(&body).unwrap())
     }
@@ -315,7 +318,7 @@ async fn batch_validation_before_forward() {
     let (app, _, remote) = provider("200 OK", &RECORD.replace("assistants", "batch"), "");
     Upload::batch(ROW.as_bytes()).send(app, 200).await;
     assert!(captured(remote).await.contains(ROW));
-    let large = vec![b'a'; 1_048_577];
+    let large = vec![b'a'; 0x0010_0001];
     let message = Upload::default()
         .part("purpose", None, "assistants")
         .part("file", Some("note.txt"), large)
@@ -521,7 +524,7 @@ async fn team_upload(
     } else {
         assert_eq!(reply.status(), 500);
     }
-    let bytes = to_bytes(reply.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(reply.into_body(), 0x0001_0000).await.unwrap();
     (serde_json::from_slice(&bytes).unwrap(), hooks)
 }
 
@@ -620,7 +623,7 @@ async fn create_file_empty_500() {
         .unwrap_err();
     let response = call.failure(problem).await;
     assert_eq!(response.status(), 500);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body_json = serde_json::from_slice(&bytes).unwrap();
     assert_internal(
         &body_json,
@@ -802,16 +805,16 @@ async fn file_size_boundaries() {
     let (app, _, remote) = provider("200 OK", RECORD, "  max_file_size_mb: 1");
     Upload::default()
         .part("purpose", None, "assistants")
-        .part("file", Some("full.txt"), vec![b'a'; 1_048_576])
+        .part("file", Some("full.txt"), vec![b'a'; 0x0010_0000])
         .send(app, 200)
         .await;
-    assert!(captured(remote).await.contains(&"a".repeat(1_048_576)));
-    let batch = Upload::batch(&vec![b'x'; 1_048_577])
+    assert!(captured(remote).await.contains(&"a".repeat(0x0010_0000)));
+    let batch = Upload::batch(&vec![b'x'; 0x0010_0001])
         .reject("  max_batch_file_size_mb: 1", 413, Some("file"))
         .await;
     assert!(batch.contains("max_batch_file_size_mb"));
     let (limited, hooks) = gateway("");
-    let (_, answer) = Upload::batch(&vec![b'a'; 16_777_217])
+    let (_, answer) = Upload::batch(&vec![b'a'; 0x0100_0001])
         .send(limited, 413)
         .await;
     assert_eq!(answer.pointer("/error/code").unwrap(), "request_too_large");

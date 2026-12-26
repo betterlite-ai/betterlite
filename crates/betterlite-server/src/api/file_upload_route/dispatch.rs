@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::executed_batch_input::provider::HttpFilesApiProbe;
 use betterlite_core::api::file_azure_storage::AzureFileStorageDeps;
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
@@ -19,8 +20,7 @@ use betterlite_core::api::file_storage_service::error::StorageServiceError;
 use betterlite_core::api::file_storage_service::factory::StorageBackendDeps;
 use betterlite_core::api::file_storage_service::service::StorageUploadDeps;
 use betterlite_core::api::file_upload_options::FileCreationParams;
-use betterlite_core::api::file_upload_route::Purpose;
-use betterlite_core::api::file_upload_route::validation::Checked;
+use betterlite_core::api::file_upload_route::{Purpose, validation::Checked};
 use betterlite_core::api::file_upload_routing::error::{RouteError, UploadPolicyError};
 use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
 use betterlite_core::api::file_upload_routing::passthrough::{
@@ -132,8 +132,7 @@ impl Call<'_> {
             files: &sections.file_upload_routing,
         };
         let routed = route_create_file(deps, request).await;
-        let result = routed.map_err(route_error)?;
-        Ok(Some(match result {
+        Ok(Some(match routed.map_err(route_error)? {
             RoutedFile::Stored(stored) => stored.file,
             RoutedFile::Provider(file) => file,
         }))
@@ -165,7 +164,7 @@ impl Call<'_> {
         expires_after: Option<ExpiresAfter>,
     ) -> UploadInput<(), ()> {
         let (purpose, extra_body) = checked.sdk_fields();
-        let passthrough = self.data.get("passthrough").and_then(|flag| flag.as_bool());
+        let passthrough = self.data.get("passthrough").and_then(JsonValue::as_bool);
         let params = WriteParams {
             api_key: None,
             api_base: None,
