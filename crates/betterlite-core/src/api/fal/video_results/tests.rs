@@ -31,6 +31,8 @@ use crate::api::fal::video_results::tests::support::{
     outbound_client, run_content, run_status, serve_artifact, status_reply, status_request,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::limits::body_text::DecodeError;
 
 #[test]
 fn a_completed_job_probe_error_fails_the_video() {
@@ -515,6 +517,62 @@ fn an_unsuccessful_artifact_status_is_an_error() {
             if fields.is_empty() && text == "gone"
     ));
     assert_eq!(transport.recorded().len(), 1);
+}
+
+const UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+const UTF32_UNMARKED_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-32\r\nx-request-id: fal-artifact\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody";
+
+#[rstest]
+#[case::utf16le(UTF16LE_TIMEOUT_ANSWER)]
+#[case::utf16be(UTF16BE_TIMEOUT_ANSWER)]
+#[tokio::test]
+async fn hyphenated_utf16_charset_decodes_the_timeout(#[case] answer: &'static [u8]) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    let client = outbound_client(TransportLimits::DEFAULT);
+    let clients = VideoClients {
+        sync: &client,
+        asynchronous: &client,
+    };
+    let body = format!(r#"{{"video": {{"url": "http://{address}/out.mp4"}}}}"#);
+    let reply = content_reply(200, VideoHeaders::new(), body.as_bytes());
+    let (result, ()) = tokio::join!(
+        content_response(&clients, ClientKind::Sync, &reply),
+        serve_artifact(listener, answer)
+    );
+    let error = result.expect_err("a failed download");
+    assert!(matches!(
+        error,
+        VideoResultsError::ArtifactStatus { status: 504, text, .. }
+            if text == "Request timed out"
+    ));
+}
+
+#[tokio::test]
+async fn an_unmarked_utf32_artifact_error_is_a_decode_failure() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    let client = outbound_client(TransportLimits::DEFAULT);
+    let clients = VideoClients {
+        sync: &client,
+        asynchronous: &client,
+    };
+    let body = format!(r#"{{"video": {{"url": "http://{address}/out.mp4"}}}}"#);
+    let reply = content_reply(200, VideoHeaders::new(), body.as_bytes());
+    let (result, ()) = tokio::join!(
+        content_response(&clients, ClientKind::Sync, &reply),
+        serve_artifact(listener, UTF32_UNMARKED_ANSWER)
+    );
+    let error = result.expect_err("a failed download");
+    assert!(matches!(
+        error,
+        VideoResultsError::ArtifactDecode(DecodeError::MissingUtf32Bom)
+    ));
 }
 
 #[test]

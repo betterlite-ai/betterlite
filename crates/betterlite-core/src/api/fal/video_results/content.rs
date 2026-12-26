@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
+use betterlite_http::proxy::limits::body_text::body_text;
 use betterlite_http::proxy::outbound::text_headers;
-use betterlite_models::utf8_text::decode_replacing_invalid;
-use http::header::HeaderMap;
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use url::Url;
 
 use crate::api::fal::video_prepare::VideoHeaders;
@@ -42,10 +41,9 @@ where
         .await
         .map_err(VideoResultsError::ArtifactTransport)?;
     if !(200..=299).contains(&response.status) {
-        let text = match body_text(&response.headers, &response.body) {
-            Ok(text) => text,
-            Err(DecodeError::MissingUtf32Bom) => decode_replacing_invalid(&response.body),
-        };
+        let headers = artifact_headers(&response.headers);
+        let text =
+            body_text(&headers, &response.body).map_err(VideoResultsError::ArtifactDecode)?;
         return Err(VideoResultsError::ArtifactStatus {
             status: response.status,
             headers: joined_headers(&response.headers),
@@ -53,6 +51,65 @@ where
         });
     }
     Ok(response.body)
+}
+
+// httpx resolves the declared charset through Python's codec registry, which accepts separated UTF-16 endian labels.
+fn artifact_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut normalized = HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        if name == CONTENT_TYPE
+            && let Some(replacement) = normalized_content_type(value)
+        {
+            normalized.append(name.clone(), replacement);
+            continue;
+        }
+        normalized.append(name.clone(), value.clone());
+    }
+    normalized
+}
+
+fn normalized_content_type(value: &HeaderValue) -> Option<HeaderValue> {
+    let text = value.to_str().ok()?;
+    let mut changed = false;
+    let mut parameters = Vec::new();
+    for part in text.split(';') {
+        let mut parameter = part.to_owned();
+        if let Some((name, raw)) = part.split_once('=')
+            && name.trim().eq_ignore_ascii_case("charset")
+        {
+            let trimmed = raw.trim();
+            let quoted = trimmed
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'));
+            let label = quoted.unwrap_or(trimmed);
+            if let Some(alias) = utf16_alias(label.trim()) {
+                parameter = if quoted.is_some() {
+                    format!("{name}=\"{alias}\"")
+                } else {
+                    format!("{name}={alias}")
+                };
+                changed = true;
+            }
+        }
+        parameters.push(parameter);
+    }
+    if !changed {
+        return None;
+    }
+    HeaderValue::from_str(&parameters.join(";")).ok()
+}
+
+fn utf16_alias(label: &str) -> Option<&'static str> {
+    let normalized = label.to_ascii_lowercase();
+    let parts: Vec<&str> = normalized
+        .split(['-', '_', ' '])
+        .filter(|part| !part.is_empty())
+        .collect();
+    match parts.as_slice() {
+        ["utf", "16", "le"] => Some("utf-16le"),
+        ["utf", "16", "be"] => Some("utf-16be"),
+        _ => None,
+    }
 }
 
 #[must_use]

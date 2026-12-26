@@ -1,3 +1,4 @@
+use betterlite_http::proxy::limits::body_text::DecodeError;
 use betterlite_http::proxy::transport_error::TransportError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use thiserror::Error;
@@ -41,6 +42,8 @@ pub enum VideoResultsError {
     #[error("the fal.ai video artifact answered HTTP {status}")]
     #[rustfmt::skip]
     ArtifactStatus { status: u16, headers: VideoHeaders, text: String },
+    #[error("the fal.ai video artifact response text could not be decoded")]
+    ArtifactDecode(#[source] DecodeError),
     #[error("the fal.ai video artifact could not be downloaded")]
     ArtifactTransport(#[source] TransportError),
     #[error(transparent)]
