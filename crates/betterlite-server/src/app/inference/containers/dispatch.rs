@@ -43,7 +43,7 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
-    pub(super) fn new(state: &ServerState) -> Result<Self, DuplicateCallType> {
+    pub(super) fn new(state: &Arc<ServerState>) -> Result<Self, DuplicateCallType> {
         let sdk: Arc<dyn ContainerSdk> = Arc::new(Upstream::new(state));
         let executors = GenericExecutors::new(container_executors(&sdk))?;
         let router = state

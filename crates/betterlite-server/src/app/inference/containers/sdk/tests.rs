@@ -23,13 +23,14 @@ use betterlite_openai::containers::costs::ContainerCosts as _;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_sdk::router_container::sdk::ContainerSdk as _;
+use betterlite_sdk::router_container::stack::{SessionIds, logging_state};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 
 use super::files::{direct_list, direct_upload, file_logging};
-use super::{Function, SessionPrice, Upstream};
+use super::{SessionPrice, Upstream};
 use crate::routes::tests::{empty_config, state_for};
 
 #[test]
@@ -42,7 +43,8 @@ fn cost_scales_with_sessions() {
 fn transport_uses_call_deadline() {
     let state = state_for(&empty_config());
     let upstream = Upstream::new(&state);
-    let pool = upstream.pool(Some(Duration::from_secs(17))).unwrap();
+    let client = upstream.client(Some(Duration::from_secs(17))).unwrap();
+    let pool = client.transport;
     assert_eq!(
         pool.async_client(None).unwrap().deadline,
         Duration::from_secs(17)
@@ -115,24 +117,33 @@ async fn file_sdk_preserves_json() {
 fn logging_preserves_correlation() {
     let state = state_for(&empty_config());
     let upstream = Upstream::new(&state);
-    let route = Function::Explicit(ContainerRouteType::Create);
+    let route = ContainerRouteType::Create;
     let logging = upstream.logging(route, Some("call_1")).unwrap();
     let record = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(record.call_type, "create_container");
     assert_eq!(record.litellm_call_id, "call_1");
     let name = ContainerRouteType::ListFiles.name();
-    let generated = upstream.logging(Function::Generated(name), None).unwrap();
+    let client = upstream.client(None).unwrap();
+    let generated = logging_state(
+        name,
+        Some("call_2"),
+        &client.redactor,
+        &SessionIds,
+        &client.clock,
+    )
+    .unwrap();
     let raw = generated
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     assert_eq!(raw.call_type, "alist_container_files");
+    assert_eq!(raw.litellm_call_id, "call_2");
 }
 
 #[test]
 fn rejects_negative_timeout() {
     let state = state_for(&empty_config());
     let upstream = Upstream::new(&state);
-    let route = Function::Explicit(ContainerRouteType::List);
+    let route = ContainerRouteType::List;
     let logging = upstream.logging(route, None).unwrap();
     let result = upstream.collection(&logging, Some(-1.0_f64));
     let Err(ContainerSdkError::Argument { key, expected }) = result else {
@@ -155,10 +166,8 @@ fn configured_credentials(#[case] settings: &str, #[case] auth: &str) {
     );
     let config = loader.load(&yaml).unwrap();
     let upstream = Upstream::new(&state_for(&config));
-    let provider = upstream
-        .configs
-        .container_config(ProviderId::Openai)
-        .unwrap();
+    let client = upstream.client(None).unwrap();
+    let provider = client.configs.container_config(ProviderId::Openai).unwrap();
     let headers = provider.validate_environment(&BTreeMap::new(), None);
     assert_eq!(headers["Authorization"], auth);
     assert_eq!(

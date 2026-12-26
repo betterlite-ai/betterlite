@@ -11,27 +11,24 @@ use betterlite_core::api::container_create_list::{
     ContainerCallDeps, ContainerCreateCall, ContainerListCall, acreate_container, alist_containers,
 };
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
-use betterlite_core::api::container_resource_http::ContainerResourceHandler;
-use betterlite_core::api::container_resource_ops::ContainerOperations;
 use betterlite_core::api::container_router_calls::types::ContainerRouteType::{Create, List};
 use betterlite_core::api::container_router_calls::types::{
     ContainerReply, ContainerRouteType, ContainerSdkError,
 };
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::tool_fees::scalar::code_interpreter_fee;
 use betterlite_openai::containers::costs::ContainerCosts;
 use betterlite_openai::credentials::LiteLlmGlobals;
-use betterlite_redact::secret::Redactor;
+use betterlite_sdk::router_container::client::ContainerClient;
 use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{
-    Configs, Decoder, NoPreCall, SessionClock, SessionIds, logging_state,
+    Configs, NoPreCall, SessionClock, SessionIds, logging_state,
 };
 use betterlite_sdk::router_container::transport::AsyncTransport;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use self::files::{direct_list, direct_upload, file_logging, generated};
+use self::files::{direct_list, direct_upload, file_logging};
 use super::input::resource_request;
 use crate::state::ServerState;
 
@@ -59,9 +56,8 @@ impl ContainerCosts for SessionPrice {
 }
 
 pub(super) struct Upstream {
-    configs: Configs,
-    client: ProxiedClient,
-    redactor: Arc<Redactor>,
+    state: Arc<ServerState>,
+    costs: Arc<dyn ContainerCosts>,
     clock: SessionClock,
     timeout: f64,
 }
@@ -71,12 +67,6 @@ fn argument(key: &str, expected: &'static str) -> ContainerSdkError {
         key: key.to_owned(),
         expected,
     }
-}
-
-#[derive(Clone, Copy)]
-enum Function<'name> {
-    Explicit(ContainerRouteType),
-    Generated(&'name str),
 }
 
 enum CollectionRequest<'call> {
@@ -100,8 +90,22 @@ where
 }
 
 impl Upstream {
-    pub(super) fn new(state: &ServerState) -> Self {
-        let sections = &state.config.sections;
+    pub(super) fn new(state: &Arc<ServerState>) -> Self {
+        let timeout = state
+            .config
+            .litellm_settings
+            .request_timeout
+            .unwrap_or(state.config.sections.routing_timeouts.global.seconds);
+        Self {
+            state: Arc::clone(state),
+            costs: Arc::new(SessionPrice::from_state(state)),
+            clock: SessionClock::start(),
+            timeout,
+        }
+    }
+
+    fn configs(&self) -> Configs {
+        let sections = &self.state.config.sections;
         let resources = &sections.resource_sdk_settings;
         let globals = LiteLlmGlobals {
             organization: resources
@@ -113,38 +117,22 @@ impl Upstream {
             api_key: resources.api_key.clone(),
             openai_key: resources.openai_key.clone(),
         };
-        let configs = Configs::new(
+        Configs::new(
             sections.openai_credentials.clone(),
             globals,
             resources.openai_api_key.clone(),
-            Arc::new(SessionPrice::from_state(state)),
-        );
-        Self {
-            configs,
-            client: state.shared.client.clone(),
-            redactor: Arc::clone(&state.redactor),
-            clock: SessionClock::start(),
-            timeout: state
-                .config
-                .litellm_settings
-                .request_timeout
-                .unwrap_or(sections.routing_timeouts.global.seconds),
-        }
+            Arc::clone(&self.costs),
+        )
     }
 
     fn logging(
         &self,
-        function: Function<'_>,
+        route: ContainerRouteType,
         id: Option<&str>,
     ) -> Result<Mutex<LoggingState>, ContainerSdkError> {
-        let name = match function {
-            Function::Explicit(route) => {
-                let endpoint = route.name();
-                endpoint.strip_prefix('a').unwrap_or(endpoint)
-            }
-            Function::Generated(endpoint) => endpoint,
-        };
-        logging_state(name, id, &self.redactor, &SessionIds, &self.clock)
+        let endpoint = route.name();
+        let name = endpoint.strip_prefix('a').unwrap_or(endpoint);
+        logging_state(name, id, &self.state.redactor, &SessionIds, &self.clock)
             .map_err(|_error| argument("litellm_call_id", "a valid logging context"))
     }
 
@@ -155,7 +143,7 @@ impl Upstream {
                 .map_err(|_error| argument("timeout", "seconds"))?,
         };
         Ok(AsyncTransport {
-            client: self.client.clone(),
+            client: self.state.shared.client.clone(),
             deadline,
         })
     }
@@ -175,7 +163,7 @@ impl Upstream {
         };
         let deps = ContainerCallDeps {
             logging,
-            redactor: &self.redactor,
+            redactor: &self.state.redactor,
             request_timeout_seconds: self.timeout,
         };
         Ok((handler, deps))
@@ -189,11 +177,11 @@ impl Upstream {
             CollectionRequest::Create(call) => (Create, &call.litellm_call_id, call.timeout),
             CollectionRequest::List(call) => (List, &call.litellm_call_id, call.timeout),
         };
-        let logging = self.logging(Function::Explicit(route), id.as_deref())?;
+        let logging = self.logging(route, id.as_deref())?;
         let (handler, deps) = self.collection(&logging, timeout)?;
         match request {
             CollectionRequest::Create(call) => {
-                let answer = acreate_container(&handler, &self.configs, deps, call)
+                let answer = acreate_container(&handler, &self.configs(), deps, call)
                     .await
                     .map_err(|failure| ContainerSdkError::Class(failure.class))?;
                 let mut reply = encode(&answer)?;
@@ -206,7 +194,7 @@ impl Upstream {
                 Ok(reply)
             }
             CollectionRequest::List(call) => {
-                let page = alist_containers(&handler, &self.configs, deps, call)
+                let page = alist_containers(&handler, &self.configs(), deps, call)
                     .await
                     .map_err(|failure| ContainerSdkError::Class(failure.class))?;
                 encode(page)
@@ -214,38 +202,16 @@ impl Upstream {
         }
     }
 
-    async fn resource(
-        &self,
-        call: ContainerFileCall,
-        route: ContainerRouteType,
-    ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.logging(Function::Explicit(route), call.litellm_call_id.as_deref())?;
-        let handler = ContainerResourceHandler {
-            clients: self.pool(call.timeout)?,
-            logging: NoPreCall,
-        };
-        let operations = ContainerOperations {
-            handler: &handler,
-            decoder: &Decoder,
-            configs: &self.configs,
-            logging: &logging,
-            redactor: &self.redactor,
-            request_timeout_seconds: self.timeout,
-        };
-        let request = resource_request(&call)?;
-        if route == ContainerRouteType::Delete {
-            let removed = operations
-                .adelete_container(&request)
-                .await
-                .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-            encode(removed)
-        } else {
-            let container = operations
-                .aretrieve_container(&request)
-                .await
-                .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-            encode(container)
-        }
+    // Each SDK client keeps the requested deadline on the shared HTTP pool.
+    fn client(&self, timeout: Option<Duration>) -> Result<ContainerClient, ContainerSdkError> {
+        let transport = self.pool(timeout)?;
+        Ok(ContainerClient {
+            configs: self.configs(),
+            transport,
+            timeout_seconds: self.timeout,
+            redactor: Arc::clone(&self.state.redactor),
+            clock: SessionClock::start(),
+        })
     }
 }
 
@@ -260,11 +226,11 @@ impl ContainerSdk for Upstream {
     }
 
     async fn retrieve(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
-        self.resource(call, ContainerRouteType::Retrieve).await
+        self.client(call.timeout)?.retrieve(call).await
     }
 
     async fn delete(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
-        self.resource(call, ContainerRouteType::Delete).await
+        self.client(call.timeout)?.delete(call).await
     }
 
     async fn file_call(
@@ -272,7 +238,7 @@ impl ContainerSdk for Upstream {
         endpoint: &str,
         call: ContainerFileCall,
     ) -> Result<ContainerReply, ContainerSdkError> {
-        generated(self, endpoint, &call).await
+        self.client(call.timeout)?.file_call(endpoint, call).await
     }
 
     async fn list_files(
