@@ -357,21 +357,22 @@ async fn service_cost_unmapped_model_returns_port_failure() {
 #[test]
 fn service_cost_native_policy_delegates_vertex_routes() {
     let pricing = ProviderPricing;
+    let catalog = BundledCatalog::default().get();
     assert_eq!(
         pricing
-            .vertex_route("gemini-2.0-flash", CallType::Completion)
+            .vertex_route("gemini-2.0-flash", CallType::Completion, &catalog)
             .expect("gemini is priced"),
         VertexRoute::Token
     );
     assert_eq!(
         pricing
-            .vertex_route("chirp", CallType::Embedding)
+            .vertex_route("chirp", CallType::Embedding, &catalog)
             .expect("chirp embedding is priced"),
         VertexRoute::Token
     );
     assert_eq!(
         pricing
-            .vertex_route("chirp", CallType::Completion)
+            .vertex_route("chirp", CallType::Completion, &catalog)
             .expect("chirp speech is priced"),
         VertexRoute::Character
     );
@@ -390,6 +391,7 @@ fn service_cost_native_policy_delegates_token_and_character_cost() {
         numeric_extras: BTreeMap::new(),
     };
     let extras = PromptExtras::default();
+    let catalog = BundledCatalog::default().get();
     let token = TokenPriceRequest {
         provider: "vertex_ai",
         model: "gemini-2.0-flash",
@@ -397,6 +399,7 @@ fn service_cost_native_policy_delegates_token_and_character_cost() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     let token_cost = pricing.token_cost(&token).expect("the token cost prices");
     assert_eq!(token_cost.prompt_cost, dec("0.00015"));
@@ -410,6 +413,7 @@ fn service_cost_native_policy_delegates_token_and_character_cost() {
         prompt_extras: &extras,
         service_tier: None,
         vertex_location: None,
+        catalog: &catalog,
     };
     let char_cost = pricing
         .character_cost(&character)

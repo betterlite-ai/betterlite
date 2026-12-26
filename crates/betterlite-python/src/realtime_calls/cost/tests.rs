@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rust_decimal::Decimal;
 
-use super::RealtimeSuccessCost;
+use super::{RealtimeSuccessCost, RegionPorts};
 use crate::cost::convert::parse;
 use crate::cost::settings::SettingsWire;
 use crate::native_api::bundled_model_cost_json;
@@ -86,7 +86,8 @@ fn realtime_cost_answers_what_the_core_recorder_answers_over_the_bundled_map() {
     let result = transcript();
     let mut ported = session_log();
     let answered = get_runtime().block_on(port.response_cost(&mut ported, &result));
-    let ports = port.ports();
+    let loaded = port.engine.settings.lookup.model_cost.load();
+    let ports = RegionPorts::over(&loaded.catalog, &port.mantle);
     let mut recorded = session_log();
     let expected = get_runtime().block_on(record_success(
         &port.recorder(&ports),

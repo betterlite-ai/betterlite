@@ -13,6 +13,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::ollama_model_metadata::KnownModelNames;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot as LookupSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
@@ -38,6 +39,13 @@ mod tests;
 pub struct SelfHostedLookups {
     pub client: ProxiedClient,
     pub credentials: SelfHostedCredentials,
+}
+
+// What a live router reads outside its parts: the server's one cost map store and the self-hosted servers.
+#[derive(Clone)]
+pub struct LiveSources {
+    pub model_cost: Arc<CatalogStore>,
+    pub lookups: SelfHostedLookups,
 }
 // Whether a router reads self-hosted metadata or only its cost map.
 #[derive(Debug)]
@@ -120,15 +128,16 @@ pub struct InstalledRouter<'router> {
 }
 
 impl<'router> InstalledRouter<'router> {
+    // the resolver reads the map the caller loaded once for this whole read
     #[must_use]
-    pub fn new(router: &'router ProxyRouter) -> Self {
+    pub fn new(router: &'router ProxyRouter, loaded: &'router LookupSnapshot) -> Self {
         let registry = router
             .registry
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Self {
             snapshot: router.catalog_snapshot(),
-            resolution: router.lookup.resolution(),
+            resolution: router.lookup.resolution(loaded),
             discovery: &router.discovery,
             source: RouterModelMetadata { router },
             registry,
@@ -191,7 +200,8 @@ async fn router_model_info(
     custom_llm_provider: Option<&str>,
     keys: &mut ModelCostKeys,
 ) -> Option<JsonObject> {
-    let resolution = router.lookup.resolution();
+    let loaded = router.lookup.model_cost.load();
+    let resolution = router.lookup.resolution(&loaded);
     let request = MetadataRequest {
         model,
         custom_llm_provider,

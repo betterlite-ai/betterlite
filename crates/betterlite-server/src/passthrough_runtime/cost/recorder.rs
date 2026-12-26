@@ -35,8 +35,9 @@ impl StreamCostRecorder for ServiceRecorder {
             service: self.service.as_ref(),
             counter: self.counter.as_ref(),
         };
+        let loaded = lookup.model_cost.load();
         let regions = CatalogRegions {
-            catalog: lookup.resolution().catalog,
+            catalog: &loaded.catalog,
         };
         let mantle = MantleRegions {
             globals: &self.mantle,

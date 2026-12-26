@@ -72,7 +72,8 @@ fn can_fall_back(
         disable_fallbacks: matches!(request.get("disable_fallbacks"), Some(Json::Bool(true))),
         attempted_targets: attempted.as_ref().unwrap_or(&empty),
     };
-    let tables = ProviderTables::new(router);
+    let loaded = router.lookup.model_cost.load();
+    let tables = ProviderTables::new(router, &loaded);
     let router_fallbacks = RouterFallbacks {
         settings: &config.plans,
         weighted_failover: config.weighted_failover,
@@ -90,7 +91,8 @@ fn fallback_arguments(
     model_group: String,
     hop: RequestMap,
 ) -> Arguments {
-    let tables = ProviderTables::new(router);
+    let loaded = router.lookup.model_cost.load();
+    let tables = ProviderTables::new(router, &loaded);
     let names = tables.provider_names();
     let call = RefusalCall("anthropic_messages", RefusalWithStopDetails);
     let refusal = refusal_available(&hop, &model_group, &config.plans, &names, &call);

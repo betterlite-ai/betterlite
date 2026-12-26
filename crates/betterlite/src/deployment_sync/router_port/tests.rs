@@ -17,6 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup as _};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
@@ -30,7 +31,7 @@ use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -103,7 +104,10 @@ pub(super) fn port_with_lookups(
         environment,
         SecretLookup::environment_only(),
         TimeZoneDatabase::from_env(),
-        lookups,
+        LiveSources {
+            model_cost: Arc::new(CatalogStore::bundled()),
+            lookups,
+        },
     );
     (handle, port)
 }
@@ -283,7 +287,7 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
         providers: &providers,
         parameters: &parameters,
         cost_map: &router.cost_map_snapshot(),
-        fast_mode_catalog: &router.fast_mode,
+        fast_mode_catalog: &router.fast_mode_snapshot(),
     };
     let mut keys = ModelCostKeys::default();
     queries
@@ -654,7 +658,8 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let (handle, port) = router();
     port.build(build(Vec::new()));
     let installed = handle.get().unwrap();
-    let resolution = installed.lookup.resolution();
+    let loaded = installed.lookup.model_cost.load();
+    let resolution = installed.lookup.resolution(&loaded);
     let policy = LiveRuntime {
         router: &installed,
         environment: Some("production"),

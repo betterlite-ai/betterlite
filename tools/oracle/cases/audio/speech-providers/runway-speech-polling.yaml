@@ -1,0 +1,41 @@
+# A runwayml deployment's speech call submits Runway's text_to_speech task with Bearer the deployment key; LiteLLM polls the fixed api.dev.runwayml.com host, so these steps end before the poll.
+kind: http_scenario
+name: audio-speech-providers-runway-speech-polling
+config: |-
+  model_list:
+    - model_name: runway-voice
+      litellm_params:
+        model: runwayml/eleven_multilingual_v2
+        api_base: "{{upstream}}"
+        api_key: oracle-runway-key
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: submission-refused
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: runway-voice, input: hello, voice: alloy}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: Invalid voice preset}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore: []
+  - name: submission-without-task-id
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: runway-voice, input: hello, voice: nova}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore: []

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use tokio::time::timeout;
 
 use crate::classifier_context::payload::{ContextRequest, build_context};
@@ -22,7 +22,8 @@ use super::wire::build_jev_request;
 pub struct JevServiceDeps {
     pub transport: Arc<dyn JevTransport>,
     pub scorer: Scorer,
-    pub catalog: Arc<ModelCatalog>,
+    // the live cost map the classifier's own cost is priced from, loaded per verdict
+    pub model_cost: Arc<CatalogStore>,
     pub observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
@@ -32,7 +33,7 @@ pub struct JevClassifierService {
     pub(super) settings: Settings,
     pub(super) transport: Arc<dyn JevTransport>,
     pub(super) scorer: Scorer,
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     pub(super) circuit: Option<ClassifierCircuit>,
 }
@@ -47,7 +48,7 @@ impl JevClassifierService {
             settings,
             transport: deps.transport,
             scorer: deps.scorer,
-            catalog: deps.catalog,
+            model_cost: deps.model_cost,
             observer: deps.observer,
             circuit,
         }

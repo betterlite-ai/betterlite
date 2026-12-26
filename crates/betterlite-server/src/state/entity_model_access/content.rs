@@ -54,7 +54,7 @@ where
         tasks: tasks.clone(),
     };
     let (team_rows, membership_rule) = database_sources(&stores, &context);
-    let provider = ProviderCatalog(Arc::clone(&state.shared.bundled_catalog));
+    let provider = ProviderCatalog(Arc::clone(&state.shared.model_cost.load().catalog));
     let projects = OrgLookup {
         store: Some(Arc::new(DatabaseOrgStore {
             reader: stores.reader.as_ref().clone(),

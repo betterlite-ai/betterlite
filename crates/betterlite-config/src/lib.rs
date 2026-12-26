@@ -16,7 +16,7 @@ pub mod loader;
 pub mod microsoft_group_sync;
 pub mod microsoft_login;
 pub mod provider_budget_view;
-mod providers;
+pub mod providers;
 pub mod proxy;
 pub mod ptu_pricing;
 pub mod rag;

@@ -36,7 +36,8 @@ impl DeploymentLookup for ConfiguredDeployments {
         // get_llm_provider's inference, from the same lookup the route's cost service prices with.
         let inferred = |name: &str| -> Option<String> {
             let service = server?.cost_service.service.as_ref().ok()?;
-            let resolution = service.lookup.resolution();
+            let loaded = service.lookup.model_cost.load();
+            let resolution = service.lookup.resolution(&loaded);
             inferred_provider(name, &resolution).map(|identity| identity.slug().to_owned())
         };
         let lookup = CatalogLookup {

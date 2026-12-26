@@ -14,8 +14,8 @@ use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::prompt_affinity::service::{InjectionDefaults, TokenGate};
@@ -166,9 +166,7 @@ pub(crate) fn inputs(
         cache,
         gate: Arc::new(AllowAll),
         facts: Arc::new(NoFacts),
-        catalog: Arc::new(
-            ModelCatalog::parse(b"{}", UnknownFields::Warn).expect("an empty catalog parses"),
-        ),
+        model_cost: Arc::new(CatalogStore::default()),
         settings: PromptCacheSettings::default(),
         defaults: InjectionDefaults::default(),
     }

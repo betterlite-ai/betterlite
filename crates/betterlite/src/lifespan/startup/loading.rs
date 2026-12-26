@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_pyhost::json_values::JsonObject;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
@@ -99,13 +101,20 @@ async fn router(
     apply_store_environment(&mut runner.inputs.config, &shared.live_secrets)
         .await
         .map_err(|error| StepError::new("routing_state_store", error))?;
+    let live = LiveSources {
+        model_cost: Arc::clone(&resolved.cost_map.current),
+        lookups: SelfHostedLookups {
+            client: resolved.chat.client.clone(),
+            credentials: SelfHostedCredentials::from_config(&runner.inputs.config),
+        },
+    };
     boot_router(RouterBootInputs {
         config: &mut runner.inputs.config,
         secrets: shared.secrets.as_ref(),
         references: &resolved.references,
         environment: &runner.inputs.environment,
         timezones: &timezones,
-        client: &resolved.chat.client,
+        live,
         cache,
         handle: shared.router.as_ref(),
         plugins,

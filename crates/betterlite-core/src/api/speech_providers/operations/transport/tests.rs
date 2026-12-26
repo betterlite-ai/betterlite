@@ -7,7 +7,7 @@ use futures_util::stream;
 use http::HeaderMap;
 use rstest::rstest;
 
-use super::content;
+use super::buffered;
 use crate::api::speech_call::error::SpeechCallError;
 
 #[rstest]
@@ -30,7 +30,7 @@ async fn speech_providers_error_body(
         error_type,
         param,
         code,
-    }) = content(reply).await
+    }) = buffered(reply).await
     else {
         panic!("the upstream status must remain a provider error");
     };

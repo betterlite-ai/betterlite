@@ -8,6 +8,7 @@ use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::response_retrieval::PolicyRouterView;
 use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router_ports::proxy_router::group_info;
 
 use crate::keepalive_interval::DeploymentLookup;
 use crate::proxy_router::router::ProxyRouter;
@@ -54,7 +55,7 @@ impl RouterModelInfo for RouterView {
     }
 
     fn cached_model_group_info(&self, model_name: &str) -> ReadResult {
-        source::model_group_info(&self.router, model_name)
+        group_info::model_group_info(&self.router, model_name)
             .map(|info| info.map(|group| group.to_json()))
             .map_err(|error| {
                 tracing::debug!(%error, "the model group info read failed");

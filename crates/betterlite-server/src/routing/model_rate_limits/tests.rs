@@ -10,9 +10,9 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::routing_state_store::connection::Connection;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -352,9 +352,7 @@ fn inputs() -> PromptAffinityInputs<LocalMemoryOps> {
         )),
         gate: Arc::new(AllowAll),
         facts: Arc::new(NoFacts),
-        catalog: Arc::new(
-            ModelCatalog::parse(b"{}", UnknownFields::Warn).expect("an empty catalog parses"),
-        ),
+        model_cost: Arc::new(CatalogStore::default()),
         settings: PromptCacheSettings::default(),
         defaults: InjectionDefaults::default(),
     }

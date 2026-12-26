@@ -17,5 +17,6 @@ pub(super) fn policy_tokens(
         prompt_extras: &call.view.extras,
         service_tier,
         vertex_location,
+        catalog: call.env.resolution.catalog,
     })?)
 }

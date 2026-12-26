@@ -18,6 +18,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::chat::{RouterProjection, messages_with_defaults};
@@ -52,13 +54,24 @@ pub(crate) const MARKED_MESSAGES: &str = r#"[{"role":"system","content":"be brie
 pub(crate) const PLAIN_MESSAGES: &str =
     r#"[{"role":"system","content":"be brief"},{"role":"user","content":"why is the sky blue"}]"#;
 
-const CATALOG: &str = r#"{
+pub(super) const CATALOG: &str = r#"{
   "claude-min": {"litellm_provider": "anthropic", "supports_prompt_caching": true, "prompt_cache_min_tokens": 400},
   "claude-plain": {"litellm_provider": "anthropic", "supports_prompt_caching": true}
 }"#;
 
-pub(super) fn catalog() -> Arc<ModelCatalog> {
-    Arc::new(ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn).unwrap())
+// claude-min needs 500 prompt tokens in this map, so a swap to it raises the minimum CATALOG sets
+pub(super) const RAISED_CATALOG: &str = r#"{
+  "claude-min": {"litellm_provider": "anthropic", "supports_prompt_caching": true, "prompt_cache_min_tokens": 500},
+  "claude-plain": {"litellm_provider": "anthropic", "supports_prompt_caching": true}
+}"#;
+
+pub(super) fn model_cost(text: &str) -> Arc<CatalogStore> {
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(text.as_bytes(), UnknownFields::Warn).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(text.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    };
+    Arc::new(CatalogStore::from(Arc::new(snapshot)))
 }
 
 pub(super) fn truncator() -> Base64Truncator {
@@ -124,14 +137,15 @@ impl PinCache for FakePins {
 pub(super) struct FakeGate {
     pub(super) counted: u64,
     pub(super) settings: PromptCacheSettings,
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
 }
 
 #[async_trait]
 impl TokenGate for FakeGate {
     async fn meets_minimum(&self, model: &str, _messages: &[Json], minimum: Option<u64>) -> bool {
+        let loaded = self.model_cost.load();
         let threshold = minimum
-            .unwrap_or_else(|| get_prompt_cache_min_tokens(model, self.settings, &self.catalog));
+            .unwrap_or_else(|| get_prompt_cache_min_tokens(model, self.settings, &loaded.catalog));
         self.counted >= threshold
     }
 }
@@ -155,16 +169,25 @@ impl CacheFacts for ClaudeFacts {
 }
 
 pub(crate) fn service(pins: Arc<FakePins>, counted: u64, global_enabled: bool) -> PromptAffinity {
-    let catalog = catalog();
+    service_over(pins, counted, global_enabled, model_cost(CATALOG))
+}
+
+// the check over a store the test may swap, the way a reload swaps the server's
+pub(super) fn service_over(
+    pins: Arc<FakePins>,
+    counted: u64,
+    global_enabled: bool,
+    store: Arc<CatalogStore>,
+) -> PromptAffinity {
     PromptAffinity::from(PromptAffinityDependencies {
         pins,
         gate: Arc::new(FakeGate {
             counted,
             settings: PromptCacheSettings::default(),
-            catalog: Arc::clone(&catalog),
+            model_cost: Arc::clone(&store),
         }),
         facts: Arc::new(ClaudeFacts),
-        catalog,
+        model_cost: store,
         settings: PromptCacheSettings::default(),
         truncator: truncator(),
         defaults: InjectionDefaults {

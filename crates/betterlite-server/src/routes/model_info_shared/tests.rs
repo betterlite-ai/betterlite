@@ -12,7 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{LiveSources, SelfHostedLookups};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
@@ -85,12 +85,15 @@ pub(crate) fn install_live_router(state: &ServerState, limit: &Json) {
     parts.entries[0]
         .model_info
         .insert("max_input_tokens".to_owned(), limit.clone());
-    let lookups = SelfHostedLookups {
-        client: state.shared.client.clone(),
-        credentials: SelfHostedCredentials::from_config(&state.config),
+    let live = LiveSources {
+        model_cost: Arc::clone(&state.shared.model_cost),
+        lookups: SelfHostedLookups {
+            client: state.shared.client.clone(),
+            credentials: SelfHostedCredentials::from_config(&state.config),
+        },
     };
-    let live = ProxyRouter::build_live(parts, lookups).expect("the live router builds");
-    assert!(state.shared.router.install(live));
+    let router = ProxyRouter::build_live(parts, live).expect("the live router builds");
+    assert!(state.shared.router.install(router));
 }
 
 #[test]

@@ -3,22 +3,34 @@ use super::error::SpeechError;
 // B591's non_llm_region_name fallback; Polly's own DEFAULT_REGION is the URL and signing default
 pub const FALLBACK_REGION: &str = "us-west-2";
 
+// the two names get_aws_region_name_for_non_llm_api_calls reads, AWS_REGION winning
+pub const REGION_NAME_VARIABLE: &str = "AWS_REGION_NAME";
+pub const REGION_VARIABLE: &str = "AWS_REGION";
+
 #[derive(Clone, Copy)]
 pub struct RegionEnvironment<'text> {
     pub region_name: Option<&'text str>,
     pub region: Option<&'text str>,
 }
 
-// dispatch takes a truthy kwargs region, then a non-null optional region, and only a null one asks the environment
+// a truthy kwargs region, then a non-null optional region; with neither, dispatch asks the environment
+#[must_use]
+pub const fn explicit_region<'text>(
+    kwargs_region: Option<&'text str>,
+    optional_region: Option<&'text str>,
+) -> Option<&'text str> {
+    match kwargs_region {
+        Some(region) if !region.is_empty() => Some(region),
+        Some(_) | None => optional_region,
+    }
+}
+
 pub fn dispatch_region(
     kwargs_region: Option<&str>,
     optional_region: Option<&str>,
     environment: RegionEnvironment<'_>,
 ) -> Result<String, SpeechError> {
-    if let Some(region) = kwargs_region.filter(|value| !value.is_empty()) {
-        return Ok(region.to_owned());
-    }
-    if let Some(region) = optional_region {
+    if let Some(region) = explicit_region(kwargs_region, optional_region) {
         return Ok(region.to_owned());
     }
     resolved_region(environment)

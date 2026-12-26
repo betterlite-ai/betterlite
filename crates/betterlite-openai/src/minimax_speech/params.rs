@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use crate::api::speech_provider_contract::SpeechVoice;
 use crate::openai_base_config::Object;
 
 use super::error::MinimaxSpeechError;
@@ -26,6 +27,16 @@ const DEFAULT_FORMAT: &str = "mp3";
 pub enum VoiceInput<'voice> {
     Text(&'voice str),
     Fields(&'voice Object),
+}
+
+// the speech call's voice, a name or the object LiteLLM reads the id from
+impl<'voice> From<&'voice SpeechVoice> for VoiceInput<'voice> {
+    fn from(voice: &'voice SpeechVoice) -> Self {
+        match voice {
+            SpeechVoice::Name(name) => Self::Text(name),
+            SpeechVoice::Options(fields) => Self::Fields(fields),
+        }
+    }
 }
 
 #[derive(Debug)]

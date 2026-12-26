@@ -15,6 +15,7 @@ use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_core::cost::completion::lookup::LookupError;
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
 use betterlite_models::catalog::{BundledCatalog, CatalogError};
 use betterlite_models::model_registration::JsonObject;
@@ -27,7 +28,7 @@ use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::cost_estimate_route::error::EstimateError;
 use crate::cost_estimate_route::estimate::estimate;
 use crate::cost_estimate_route::testing;
-use crate::cost_service::NeverCounts;
+use crate::cost_service::{CostServiceError, NeverCounts};
 use crate::proxy_request_contracts::cost_estimate::{CostEstimateRequest, CostEstimateResponse};
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -664,11 +665,9 @@ async fn answers_not_found_for_an_unpriceable_model() {
 async fn answers_not_found_when_the_cost_service_is_unavailable() {
     let owned = config(AUTH);
     let mut state = state_for(&owned);
+    let refused = LookupError::Catalog(CatalogError::TooLarge { size: 2, limit: 1 });
     Arc::get_mut(&mut state).unwrap().cost_service = Slot {
-        service: Err(SlotError::Bundled(CatalogError::TooLarge {
-            size: 2,
-            limit: 1,
-        })),
+        service: Err(SlotError::Service(CostServiceError::Lookup(refused))),
     };
     let app = routes::tests::router(state, Router::new(), Router::new());
     let (status, body) = post(

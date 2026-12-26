@@ -188,7 +188,8 @@ pub(super) async fn listen_outcome(
     kwargs: &PassThroughLoggingKwargs,
 ) -> Result<DeepgramListenOutcome, Box<HelperError>> {
     let stage = build_stage(entries)?;
-    let resolution = stage.lookup.resolution();
+    let loaded = stage.lookup.model_cost.load();
+    let resolution = stage.lookup.resolution(&loaded);
     let image = SyncImage {
         build: |price_lookup, zone_database, moment| ProviderImagePricing {
             lookup: price_lookup,

@@ -77,7 +77,9 @@ where
     Clock: FnMut() -> SystemTime + Send,
 {
     let reads = Arc::new(ToolReads::default());
-    let bound = service.bound_at(call.args.billing.model, reading(clock)?, Arc::clone(&reads));
+    let loaded = service.lookup.model_cost.load();
+    let moment = reading(clock)?;
+    let bound = service.bound_at(call.args.billing.model, moment, Arc::clone(&reads), &loaded);
     let tools = if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
         prefetch_for_charge(service, call, target.is_some(), bound.image.moment, reads).await
     } else {
@@ -189,12 +191,13 @@ fn rate_key(
     if args.charge.custom_cost_per_token.is_some() || args.charge.custom_cost_per_second.is_some() {
         return None;
     }
+    let loaded = lookup.model_cost.load();
     let names = names_for(
         &target.model,
         target.provider.as_deref(),
         target.region.as_deref(),
         lookup,
-        &lookup.resolution(),
+        &lookup.resolution(&loaded),
     )
     .ok()?;
     let cache = if uses_full_cache(kind) {

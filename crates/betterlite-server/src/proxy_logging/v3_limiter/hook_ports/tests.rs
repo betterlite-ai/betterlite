@@ -21,8 +21,11 @@ use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_rate_limit::limiter_records::TagRateLimitResolver as _;
 use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::ResponsesInputRequest;
@@ -208,7 +211,7 @@ async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
 #[tokio::test]
 async fn hook_ports_translation_reads_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let translation = OwnedTranslation::new(Arc::clone(&handle));
+    let translation = OwnedTranslation::new(Arc::clone(&handle), Arc::new(CatalogStore::bundled()));
     let before = translation.select_resolution(|resolution| resolution.known_model_names.clone());
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
@@ -571,6 +574,7 @@ fn hook_ports_agents_answer_registered_policy() {
         responses_cache: responses_cache(),
         master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+        model_cost: Arc::new(CatalogStore::bundled()),
     });
     assert!(ports.agents.agent_by_id("agent-1").is_none());
     let agent: AgentResponse = serde_json::from_str(
@@ -742,4 +746,26 @@ async fn hook_ports_input_tokens_count_through_counter() {
         .count_tokens(&token_request(Some(&messages), Some(&text)))
         .await;
     assert_eq!(failed, None);
+}
+
+const TEXT_ONLY: &str = r#"{"lane-text-model": {"litellm_provider": "text-completion-openai", "mode": "completion", "input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06}}"#;
+
+#[test]
+fn estimation_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::bundled());
+    let translation = OwnedTranslation::new(Arc::new(RouterHandle::default()), Arc::clone(&store));
+    let before = translation.capabilities();
+    assert!(!before.text_models.contains("lane-text-model"));
+    assert!(Arc::ptr_eq(&before, &translation.capabilities()));
+    let swapped = CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(TEXT_ONLY.as_bytes(), UnknownFields::Warn).unwrap()),
+        cost_map: Arc::new(ModelCostMap::parse(TEXT_ONLY.as_bytes()).unwrap()),
+        provenance: CatalogProvenance::default(),
+    };
+    store.store(Arc::new(swapped));
+    let after = translation.capabilities();
+    assert!(after.text_models.contains("lane-text-model"));
+    assert!(after.is_catalog_model("lane-text-model"));
+    let known = translation.select_resolution(|resolution| resolution.catalog.entries.len());
+    assert_eq!(known, 1);
 }

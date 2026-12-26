@@ -5,12 +5,14 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::genai_chat_input::TranslationContext;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::schema::SchemaLimits;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_rate_limit::token_estimation::services::responses::CachedResponsesInput;
@@ -24,13 +26,15 @@ use crate::proxy_router::handle::RouterHandle;
 
 pub(super) struct OwnedTranslation {
     router: Arc<RouterHandle>,
+    // the server's live cost map, read per call while no router is installed
+    model_cost: Arc<CatalogStore>,
     resolution: OwnedResolution,
-    capabilities: CatalogCapabilities,
+    // the chat and text completion model sets of the loaded map, rebuilt once a swap replaced it
+    capabilities: CatalogDerived<CatalogCapabilities>,
     limits: SchemaLimits,
 }
 
 struct OwnedResolution {
-    catalog: Arc<ModelCatalog>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     environment: BTreeMap<String, String>,
@@ -41,10 +45,7 @@ struct OwnedResolution {
 
 impl OwnedResolution {
     fn new() -> Self {
-        let mut bundled = BundledCatalog::default();
-        let catalog = bundled.get();
         Self {
-            catalog,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),
@@ -54,9 +55,9 @@ impl OwnedResolution {
         }
     }
 
-    fn context(&self) -> ResolutionContext<'_> {
+    fn context<'call>(&'call self, catalog: &'call ModelCatalog) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog,
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -69,17 +70,12 @@ impl OwnedResolution {
 
 impl OwnedTranslation {
     #[must_use]
-    pub(super) fn new(router: Arc<RouterHandle>) -> Self {
-        let resolution = OwnedResolution::new();
-        let completion = CompletionCatalog::new(resolution.catalog.as_ref());
-        let capabilities = CatalogCapabilities {
-            chat_models: completion.chat_models,
-            text_models: completion.text_models,
-        };
+    pub(super) fn new(router: Arc<RouterHandle>, model_cost: Arc<CatalogStore>) -> Self {
         Self {
             router,
-            resolution,
-            capabilities,
+            model_cost,
+            resolution: OwnedResolution::new(),
+            capabilities: CatalogDerived::default(),
             limits: SchemaLimits::default(),
         }
     }
@@ -90,11 +86,26 @@ impl OwnedTranslation {
         Visit: FnOnce(&ResolutionContext<'_>) -> Answer,
     {
         let Some(router) = self.router.get() else {
-            let owned_resolution = self.resolution.context();
+            let loaded = self.model_cost.load();
+            let owned_resolution = self.resolution.context(&loaded.catalog);
             return visit(&owned_resolution);
         };
-        let router_resolution = router.lookup.resolution();
+        let router_loaded = router.lookup.model_cost.load();
+        let router_resolution = router.lookup.resolution(&router_loaded);
         visit(&router_resolution)
+    }
+
+    // CompletionCatalog's model sets of the map loaded now, built once per reload
+    #[must_use]
+    pub(super) fn capabilities(&self) -> Arc<CatalogCapabilities> {
+        let loaded = self.model_cost.load();
+        self.capabilities.get(&loaded, |snapshot, _previous| {
+            let completion = CompletionCatalog::new(&snapshot.catalog);
+            CatalogCapabilities {
+                chat_models: completion.chat_models,
+                text_models: completion.text_models,
+            }
+        })
     }
 }
 
@@ -103,8 +114,9 @@ impl GenAiTranslation for OwnedTranslation {
         &self,
         request: &GenAiTranslationRequest<'_>,
     ) -> Option<TranslatedChat> {
+        let capabilities = self.capabilities();
         self.select_resolution(|resolution| {
-            translate(resolution, &self.capabilities, self.limits, request)
+            translate(resolution, &capabilities, self.limits, request)
         })
     }
 }

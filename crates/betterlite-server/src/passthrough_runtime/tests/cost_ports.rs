@@ -24,7 +24,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::shadow_evidence::cost::PriceMap;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::token_cost::GenericCostResult;
@@ -113,7 +113,12 @@ struct RecordedTokens {
 struct RecordedPolicy(Arc<VertexRecords>);
 
 impl ProviderPricePolicy for RecordedPolicy {
-    fn vertex_route(&self, model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
+    fn vertex_route(
+        &self,
+        model: &str,
+        call_type: CallType,
+        _catalog: &ModelCatalog,
+    ) -> Result<VertexRoute, PolicyError> {
         self.0
             .routes
             .lock()

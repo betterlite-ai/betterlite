@@ -18,7 +18,9 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 
+use crate::api::rerank_routes::RerankCache;
 use crate::api::rerank_routes::RerankRouter as _;
+use crate::api::rerank_routes::cached::{rerank_hit, store_rerank};
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
@@ -36,13 +38,15 @@ pub(crate) struct RerankExecutor {
     direct: DirectRerank,
     metadata: AttemptMetadata,
     clock: Arc<dyn WrapperClock>,
+    cache: RerankCache,
 }
 
 pub(crate) fn rerank_executor(
     state: &Arc<ServerState>,
 ) -> Result<(String, Arc<dyn GenericCallExecutor>), RouterCallsError> {
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog)
+    let snapshot = state.shared.model_cost.load();
+    let counter = runtime_counter(&state.config, &client, &snapshot.catalog)
         .map_err(|source| RouterPortError::Counter(Box::new(source)))?;
     let metadata = AttemptMetadata {
         service: state.cost_service.service.as_ref().ok().map(Arc::clone),
@@ -59,6 +63,7 @@ pub(crate) fn rerank_executor(
         clock: Arc::new(SdkRuntime {
             start: Instant::now(),
         }),
+        cache: RerankCache::new(state),
     });
     Ok((String::from(ARERANK), executor))
 }
@@ -70,12 +75,21 @@ impl GenericCallExecutor for RerankExecutor {
         let args = rerank_args(&request.args)
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
         let model = args.model.clone();
+        // the client decorator looks the formed kwargs up first, and a hit returns before the provider and the metadata step
+        let mut attempt = self.cache.formed(&request.args).await;
+        if let Some(cached) = rerank_hit(attempt.as_deref_mut()).await {
+            return answer_body(&cached).map(GenericOutcome::Json);
+        }
         let response = self.direct.arerank(args).await.map_err(|exception| {
             // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
             let mut class = exception.class;
             set_class_message(&mut class, exception.message);
             GenericError::from(class)
         })?;
+        // async_set_cache runs before update_response_metadata stamps the attempt on the answer
+        if let Some(cache) = attempt.as_deref() {
+            store_rerank(cache, &response);
+        }
         let mut body = answer_body(&response)?;
         // the rerank route builds no logging object, so the step reads the merged arguments instead
         let update = MetadataUpdate {

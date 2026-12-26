@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod construction;
+mod follow;
 mod model_info;
 
 use std::collections::BTreeMap;

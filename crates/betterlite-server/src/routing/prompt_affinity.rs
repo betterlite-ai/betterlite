@@ -6,8 +6,8 @@ use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_config::sections::prompt_affinity as section;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::prompt_affinity::cache::{PIN_TTL_SECONDS, PinCache};
 use betterlite_router::prompt_affinity::service::{
@@ -29,7 +29,8 @@ pub struct PromptAffinityInputs<Memory: MemoryCacheOps> {
     pub cache: Arc<DualCache<Memory>>,
     pub gate: Arc<dyn TokenGate>,
     pub facts: Arc<dyn CacheFacts + Send + Sync>,
-    pub catalog: Arc<ModelCatalog>,
+    // the server's live cost map, which the check loads per request
+    pub model_cost: Arc<CatalogStore>,
     pub settings: PromptCacheSettings,
     pub defaults: InjectionDefaults,
 }
@@ -50,7 +51,7 @@ where
         }),
         gate: inputs.gate,
         facts: inputs.facts,
-        catalog: inputs.catalog,
+        model_cost: inputs.model_cost,
         settings: inputs.settings,
         truncator: Base64Truncator::new(limit)?,
         defaults: inputs.defaults,

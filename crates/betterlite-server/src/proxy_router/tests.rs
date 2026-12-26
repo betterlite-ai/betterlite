@@ -5,22 +5,30 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::catalog_source::Settings as CatalogSourceSettings;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router_ports::proxy_router::group_info::model_group_info;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_server_ops::periodic_reloads::sources::{
+    ModelCostMapSource as _, catalog_service, catalog_source,
+};
 use serde_json::Number;
 use uuid::Uuid;
 
 use super::handle::RouterHandle;
+use super::registrations::RouterRegistrations;
 use super::router::ProxyRouter;
-use super::source::{self, ProxyRouterModelInfo};
+use super::source::ProxyRouterModelInfo;
 use crate::model_info_search::enrich::{ModelInfoCatalog as _, RouterSource as _};
 
 const OPENAI_KEY: &str = "OPENAI_KEY";
@@ -207,7 +215,7 @@ fn group_info_lists_parameters() {
     .load(UNCATALOGED_CONFIG)
     .expect("the uncataloged config loads");
     let router = Arc::new(router_from_config(&config, false));
-    let info = source::model_group_info(&router, "uncataloged")
+    let info = model_group_info(&router, "uncataloged")
         .expect("the group info read succeeds")
         .expect("the group resolves");
     let names = info
@@ -225,7 +233,7 @@ fn group_info_lists_parameters_for_a_mapped_deployment() {
     .load(MAPPED_CONFIG)
     .expect("the mapped config loads");
     let router = Arc::new(router_from_config(&config, false));
-    let info = source::model_group_info(&router, "mapped")
+    let info = model_group_info(&router, "mapped")
         .expect("the group info read succeeds")
         .expect("the group resolves");
     let names = info
@@ -253,4 +261,68 @@ fn handle_refuses_a_second_router() {
     let kept = handle.get().expect("the first router stays held");
     assert!(Arc::ptr_eq(&first, &kept));
     assert!(!kept.cache_responses.load(Ordering::SeqCst));
+}
+
+// the uncataloged deployment over the service's store, which starts empty so the bundled reload is new to the router
+fn router_over(store: &Arc<CatalogStore>) -> ProxyRouter {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(UNCATALOGED_CONFIG)
+    .expect("the uncataloged config loads");
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    ProxyRouter::build_over(parts, Arc::clone(store)).expect("the router builds over the store")
+}
+
+// a local reload through the pod's cost map source, with the router replay over the handle
+async fn reload_bundled(store: &Arc<CatalogStore>, handle: &Arc<RouterHandle>) {
+    let settings = CatalogSourceSettings {
+        local: true,
+        url: String::new(),
+    };
+    let registrations = Arc::new(RouterRegistrations {
+        router: Arc::clone(handle),
+    });
+    let service = catalog_service(&settings, Arc::clone(store), registrations);
+    let source = catalog_source(service, ProxyTrust::default(), &BTreeMap::new())
+        .expect("the cost map source builds");
+    let outcome = source.refetch_cost_map().await;
+    assert!(matches!(outcome, ReloadOutcome::Reloaded(_)));
+}
+
+#[tokio::test]
+async fn registrations_reach_the_installed_router() {
+    let store = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::default())));
+    let handle = Arc::new(RouterHandle::new(Some(router_over(&store))));
+    let installed = handle.get().expect("the handle holds the router");
+    assert!(
+        installed
+            .model_info("gpt-4o-mini", Some("openai"))
+            .is_none()
+    );
+    reload_bundled(&store, &handle).await;
+    assert!(
+        installed
+            .model_info("gpt-4o-mini", Some("openai"))
+            .is_some()
+    );
+    assert!(
+        installed
+            .cost_map_snapshot()
+            .entries
+            .contains_key("gpt-4o-mini")
+    );
+    let lone_store = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot::default())));
+    let lone = router_over(&lone_store);
+    let empty = Arc::new(RouterHandle::new(None));
+    reload_bundled(&lone_store, &empty).await;
+    assert!(
+        lone_store
+            .load()
+            .cost_map
+            .entries
+            .contains_key("gpt-4o-mini")
+    );
+    assert!(!lone.cost_map_snapshot().entries.contains_key("gpt-4o-mini"));
+    assert!(empty.get().is_none());
 }

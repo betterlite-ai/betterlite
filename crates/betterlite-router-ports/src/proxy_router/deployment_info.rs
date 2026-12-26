@@ -28,7 +28,8 @@ pub fn deployment_model_info(
     spec: &DeploymentSpec,
     model: &str,
 ) -> Result<Option<JsonObject>, DeploymentInfoError> {
-    let installed = InstalledRouter::new(router);
+    let loaded = router.lookup.model_cost.load();
+    let installed = InstalledRouter::new(router, &loaded);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };

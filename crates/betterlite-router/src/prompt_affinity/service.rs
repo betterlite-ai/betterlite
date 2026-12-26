@@ -7,8 +7,8 @@ use betterlite_core::message_utilities::prompt_cache_checks::{
     is_prompt_caching_valid_prompt,
 };
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::cache_defaults::chat::{RouterProjection, messages_with_defaults};
 use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
@@ -40,7 +40,8 @@ pub trait TokenGate: Send + Sync {
 pub struct CountingGate {
     pub counter: Arc<Counter>,
     pub settings: PromptCacheSettings,
-    pub catalog: Arc<ModelCatalog>,
+    // the live cost map, loaded per call so a reload reaches the next check
+    pub model_cost: Arc<CatalogStore>,
 }
 
 #[async_trait]
@@ -53,7 +54,9 @@ impl TokenGate for CountingGate {
             custom_llm_provider: None,
             min_token_count: minimum,
         };
-        is_prompt_caching_valid_prompt(&request, self.settings, &self.counter, &self.catalog).await
+        let loaded = self.model_cost.load();
+        is_prompt_caching_valid_prompt(&request, self.settings, &self.counter, &loaded.catalog)
+            .await
     }
 }
 
@@ -69,7 +72,7 @@ pub struct PromptAffinityDependencies {
     pub pins: Arc<dyn PinCache>,
     pub gate: Arc<dyn TokenGate>,
     pub facts: Arc<dyn CacheFacts + Send + Sync>,
-    pub catalog: Arc<ModelCatalog>,
+    pub model_cost: Arc<CatalogStore>,
     pub settings: PromptCacheSettings,
     pub truncator: Base64Truncator,
     pub defaults: InjectionDefaults,
@@ -184,14 +187,11 @@ impl PromptAffinity {
     }
 
     fn minimum_tokens(&self, pool: &[DeploymentSpec]) -> u64 {
+        let loaded = self.dependencies.model_cost.load();
         pool.iter()
             .filter_map(|deployment| deployment_model(deployment))
             .map(|model| {
-                get_prompt_cache_min_tokens(
-                    model,
-                    self.dependencies.settings,
-                    &self.dependencies.catalog,
-                )
+                get_prompt_cache_min_tokens(model, self.dependencies.settings, &loaded.catalog)
             })
             .min()
             .unwrap_or(DEFAULT_MIN_CACHE_TOKENS)

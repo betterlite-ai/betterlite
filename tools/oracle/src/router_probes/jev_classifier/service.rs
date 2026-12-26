@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use betterlite_config::sections::complexity_scoring as scoring_section;
 use betterlite_config::sections::jev_classifier as section;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::decisions::TokenCount;
 use betterlite_models::decisions::systemone::{DecisionAnswer, DecisionsResponse, DecisionsUsage};
+use betterlite_models::source::CatalogStore;
 use betterlite_router::classifier_context::settings::ContextSettings;
 use betterlite_router::complexity_scoring::classify::Scorer;
 use betterlite_router::complexity_scoring::config as scoring_config;
@@ -65,7 +65,7 @@ pub(super) fn service(
         JevServiceDeps {
             transport,
             scorer,
-            catalog: BundledCatalog::default().get(),
+            model_cost: Arc::new(CatalogStore::bundled()),
             observer: Some(observer),
             clock: wall_clock,
         },

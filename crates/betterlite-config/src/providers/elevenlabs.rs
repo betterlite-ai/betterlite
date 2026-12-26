@@ -5,8 +5,8 @@ use crate::loader::EnvironmentLookup;
 use crate::types::LiteLlmParams;
 
 const DEFAULT_API_BASE: &str = "https://api.elevenlabs.io";
-const API_KEY_VAR: &str = "ELEVENLABS_API_KEY";
-const API_BASE_VAR: &str = "ELEVENLABS_API_BASE";
+pub const API_KEY_VAR: &str = "ELEVENLABS_API_KEY";
+pub const API_BASE_VAR: &str = "ELEVENLABS_API_BASE";
 
 impl LiteLlmParams {
     // get_secret_str reads true or false as unset; the key comes last in an `or` chain, so an empty one stays as given

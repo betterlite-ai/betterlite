@@ -14,6 +14,7 @@ use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::price_fields::PriceFields;
 use betterlite_models::price_fields::nested::{MetadataPricing, ProviderSpecificPricing};
 use betterlite_models::price_fields::values::PricingValues;
@@ -21,6 +22,7 @@ use betterlite_models::price_fields::values::cache::CachePricing;
 use betterlite_models::price_fields::values::input::InputPricing;
 use betterlite_models::price_fields::values::other::OtherPricing;
 use betterlite_models::price_fields::values::output::OutputPricing;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -41,6 +43,7 @@ use super::wire::{ChoiceType, JevChoiceAnswer, JevSystemOneResponse, JevUsage, p
 mod jev_classifier_behaviors;
 mod jev_classifier_boundaries;
 mod jev_classifier_cancellation;
+mod jev_classifier_cost_map;
 
 pub(super) const PROMPT: &str = "api";
 
@@ -167,10 +170,15 @@ pub(super) fn scorer() -> Scorer {
 
 // the catalog's priced entries: jev-latest at 42e-9 per input token, jev-large at 1e-7/2e-7, and jev-input-only with no output price
 pub(super) fn catalog() -> Arc<ModelCatalog> {
+    priced_catalog("0.000000042")
+}
+
+// the same entries with jev-latest at the given input price, as a reload could reprice it
+pub(super) fn priced_catalog(latest_input: &str) -> Arc<ModelCatalog> {
     let mut entries = BTreeMap::new();
     entries.insert(
         "typesafe/jev-latest".to_owned(),
-        entry("typesafe/jev-latest", Some("0.000000042"), Some("0")),
+        entry("typesafe/jev-latest", Some(latest_input), Some("0")),
     );
     entries.insert(
         "typesafe/jev-large".to_owned(),
@@ -191,6 +199,19 @@ pub(super) fn catalog() -> Arc<ModelCatalog> {
         warnings: Vec::new(),
         revision: None,
         adopted_size: 0,
+    })
+}
+
+// a store over one catalog, which a test swaps the way a reload swaps the server's
+pub(super) fn model_cost(catalog: Arc<ModelCatalog>) -> Arc<CatalogStore> {
+    Arc::new(CatalogStore::from(snapshot(catalog)))
+}
+
+pub(super) fn snapshot(catalog: Arc<ModelCatalog>) -> Arc<CatalogSnapshot> {
+    Arc::new(CatalogSnapshot {
+        catalog,
+        cost_map: Arc::new(ModelCostMap::default()),
+        provenance: CatalogProvenance::default(),
     })
 }
 
@@ -236,7 +257,7 @@ pub(super) fn service(
         JevServiceDeps {
             transport,
             scorer: scorer(),
-            catalog: catalog(),
+            model_cost: model_cost(catalog()),
             observer,
             clock: clock_fn(clock),
         },

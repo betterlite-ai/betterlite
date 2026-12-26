@@ -41,7 +41,8 @@ impl DeploymentPricing {
         model_id: &str,
         model_name: &str,
     ) -> Option<JsonObject> {
-        let resolution = lookup.resolution();
+        let loaded = lookup.model_cost.load();
+        let resolution = lookup.resolution(&loaded);
         let source = PublicModelInfo { lookup };
         let snapshot = CatalogSnapshot {
             catalog: &self.catalog,
@@ -97,7 +98,8 @@ impl SavingsPricingContext for Context<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<ModelIdentity> {
-        let resolution = self.lookup.resolution();
+        let loaded = self.lookup.model_cost.load();
+        let resolution = self.lookup.resolution(&loaded);
         let request = ResolutionRequest {
             model,
             custom_llm_provider,

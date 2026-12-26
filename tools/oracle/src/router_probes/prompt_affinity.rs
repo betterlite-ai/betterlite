@@ -6,6 +6,7 @@ use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
@@ -142,19 +143,24 @@ pub(crate) fn run(
 
 fn service(input: &Input) -> Result<PromptAffinity, String> {
     let (counter, catalog) = counter::counting_pieces().map_err(|error| error.to_string())?;
+    let model_cost = Arc::new(CatalogStore::from(Arc::new(CatalogSnapshot {
+        catalog,
+        cost_map: Arc::default(),
+        provenance: CatalogProvenance::default(),
+    })));
     let settings = PromptCacheSettings::default();
     Ok(PromptAffinity::from(PromptAffinityDependencies {
         pins: Arc::new(ProbePins::default()),
         gate: Arc::new(CountingGate {
             counter: Arc::new(counter),
             settings,
-            catalog: Arc::clone(&catalog),
+            model_cost: Arc::clone(&model_cost),
         }),
         facts: Arc::new(InputFacts {
             providers: input.facts.providers.clone(),
             supports: input.facts.supports.clone(),
         }),
-        catalog: Arc::clone(&catalog),
+        model_cost,
         settings,
         truncator: Base64Truncator::from_env(None).map_err(|error| error.to_string())?,
         defaults: InjectionDefaults {

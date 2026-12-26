@@ -53,6 +53,13 @@ pub fn dispatch(call: Dispatch<'_>) -> Result<Dispatched, SpeechError> {
     })
 }
 
+// whether dispatch's region comes from the call, so the environment's region names stay unread
+pub fn region_given(kwargs: &Object, optional_params: &Object) -> Result<bool, SpeechError> {
+    let kwargs_region = text_field(kwargs, "aws_region_name")?;
+    let optional_region = text_field(optional_params, "aws_region_name")?;
+    Ok(region::explicit_region(kwargs_region, optional_region).is_some())
+}
+
 // get_complete_url reads both names off litellm_params, and a null base means the partition host
 pub fn configured_url(litellm_params: &Object) -> Result<String, SpeechError> {
     let api_base = text_field(litellm_params, "api_base")?;

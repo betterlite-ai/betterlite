@@ -122,7 +122,8 @@ impl Listener {
         messages: &[Json],
         caller: &PassThroughLoggingKwargs,
     ) -> Result<HandlerOutcome, MediaRelayLoggingError> {
-        let resolution = self.lookup.resolution();
+        let loaded = self.lookup.model_cost.load();
+        let resolution = self.lookup.resolution(&loaded);
         let image = SyncImage {
             build: |lookup, database, moment| ProviderImagePricing {
                 lookup,

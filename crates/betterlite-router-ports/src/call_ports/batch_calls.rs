@@ -42,13 +42,14 @@ impl LlmProviderLookup for LlmProviderAdapter {
         custom_llm_provider: Option<&str>,
     ) -> Result<ResolvedModel, RouterError> {
         let router = self.source.current().map_err(RouterError::from)?;
+        let loaded = router.lookup.model_cost.load();
         let request = ResolutionRequest {
             model,
             custom_llm_provider,
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &router.lookup.resolution()).map_err(|error| {
+        resolve(&request, &router.lookup.resolution(&loaded)).map_err(|error| {
             let failure = error.get_llm_provider_failure(model);
             let details = ResponseDetails::for_provider(failure.message, Some(failure.model), "");
             RouterError::from(ErrorClass::BadRequest(Box::new(details)))

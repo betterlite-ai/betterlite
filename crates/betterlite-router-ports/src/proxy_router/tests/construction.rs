@@ -19,13 +19,13 @@ use super::capture_logs;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
-const CUSTOM_INPUT_COST: f64 = 0.001;
+pub(super) const CUSTOM_INPUT_COST: f64 = 0.001;
 
 const CORTECS: &str = "https://api.cortecs.ai/v1";
 
 const VLLM_BASE: &str = "https://vllm.example/v1";
 
-fn parts(
+pub(super) fn parts(
     entries: Vec<ModelEntry>,
     environment: Option<&str>,
     timezones: TimeZoneDatabase,
@@ -61,7 +61,7 @@ fn entry(model_name: &str, litellm_params: JsonObject, model_info: JsonObject) -
     }
 }
 
-fn plain(model_name: &str, model: &str) -> ModelEntry {
+pub(super) fn plain(model_name: &str, model: &str) -> ModelEntry {
     entry(model_name, params(model), JsonObject::new())
 }
 
@@ -70,14 +70,14 @@ fn build(entries: Vec<ModelEntry>) -> ProxyRouter {
         .expect("the router builds")
 }
 
-fn object<'map>(fields: &'map JsonObject, key: &str) -> &'map JsonObject {
+pub(super) fn object<'map>(fields: &'map JsonObject, key: &str) -> &'map JsonObject {
     match fields.get(key) {
         Some(Json::Object(entry)) => entry,
         other => panic!("expected an object under {key}, got {other:?}"),
     }
 }
 
-fn number(entry: &JsonObject, field: &str) -> Option<f64> {
+pub(super) fn number(entry: &JsonObject, field: &str) -> Option<f64> {
     match entry.get(field) {
         Some(Json::Number(value)) => value.as_f64(),
         _ => None,
@@ -118,8 +118,8 @@ fn prompt_management_model_skips_the_check() {
     assert!(snapshot.provider_unresolved.is_empty());
 }
 
-#[test]
-fn deployment_pricing_registered_by_id() {
+// A gpt-4o deployment with its own input price, registered under its own id.
+pub(super) fn priced_deployment() -> ModelEntry {
     let mut litellm_params = params("gpt-4o");
     litellm_params.insert(
         "input_cost_per_token".to_owned(),
@@ -127,7 +127,12 @@ fn deployment_pricing_registered_by_id() {
     );
     let model_info =
         JsonObject::from_iter([("id".to_owned(), Json::Text("deploy-price".to_owned()))]);
-    let router = build(vec![entry("price-chat", litellm_params, model_info)]);
+    entry("price-chat", litellm_params, model_info)
+}
+
+#[test]
+fn deployment_pricing_registered_by_id() {
+    let router = build(vec![priced_deployment()]);
     let registry = router.registry.lock().unwrap();
     let by_id = object(&registry.model_cost, "deploy-price");
     assert_eq!(
@@ -423,6 +428,7 @@ fn json_endpoint_deployment_stays_in_the_catalog() {
     assert!(snapshot.provider_unresolved.is_empty());
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "cortecs-chat");
+    let loaded = router.lookup.model_cost.load();
     let resolved = resolve(
         &ResolutionRequest {
             model: "some-model",
@@ -430,7 +436,7 @@ fn json_endpoint_deployment_stays_in_the_catalog() {
             api_base: Some(CORTECS),
             api_key: None,
         },
-        &router.lookup.resolution(),
+        &router.lookup.resolution(&loaded),
     )
     .expect("the cortecs base names its provider");
     assert_eq!(
@@ -448,6 +454,7 @@ fn hosted_vllm_environment() -> BTreeMap<String, String> {
 
 // The api_base and api_key the router's lookup gives hosted_vllm/qwen, as the model info refresh reads them.
 fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>) {
+    let loaded = router.lookup.model_cost.load();
     let resolved = resolve(
         &ResolutionRequest {
             model: "hosted_vllm/qwen",
@@ -455,7 +462,7 @@ fn hosted_vllm_defaults(router: &ProxyRouter) -> (Option<String>, Option<String>
             api_base: None,
             api_key: None,
         },
-        &router.lookup.resolution(),
+        &router.lookup.resolution(&loaded),
     )
     .expect("hosted_vllm resolves");
     let api_key = resolved

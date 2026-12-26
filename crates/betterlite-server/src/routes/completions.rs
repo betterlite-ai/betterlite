@@ -29,6 +29,8 @@ use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
 
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
@@ -37,12 +39,14 @@ use crate::state::ServerState;
 use self::answer::completion_answer;
 use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
+use self::cached::{store_completion, storing};
 use self::error::{failure_answer, render, request_failure};
 use self::stepped::{StepRequest, stepped_completion};
 
 mod answer;
 mod blocked;
 mod bridge;
+mod cached;
 mod error;
 mod options;
 mod read_through;
@@ -61,7 +65,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         state: Arc::clone(state),
         execution: Arc::new(CompletionExecutor {
             client: executor.client.clone(),
-            bundled_catalog: Arc::clone(&executor.bundled_catalog),
+            bundled_catalog: Arc::clone(&executor.model_cost.load().catalog),
             catalog: OnceCell::new(),
         }),
         dispatch: Arc::new(Dispatch::new(
@@ -77,6 +81,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
+        cache: Arc::new(OnceCell::new()),
     })
 }
 
@@ -91,6 +96,7 @@ struct CompletionState {
     // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    cache: CacheStepSlot,
 }
 
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
@@ -191,7 +197,7 @@ async fn completions(
         include_call_id: state.include_call_id,
         stepped: None,
     };
-    Box::pin(execute(&state, request, &deployment, call)).await
+    Box::pin(execute(&state, request, &deployment, call, None)).await
 }
 
 async fn execute(
@@ -199,6 +205,7 @@ async fn execute(
     request: CompletionRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
+    attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
     let include = call.include_call_id;
     let asked_model = request.model.clone();
@@ -209,7 +216,7 @@ async fn execute(
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, &call).await;
+            return streaming::render(storing(stream, attempt), deployment, &call).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
@@ -224,6 +231,7 @@ async fn execute(
             return Box::pin(hook_answer(error, streaming, deployment, call)).await;
         }
     };
+    store_completion(attempt.as_deref(), &result);
     // common_request_processing._override_openai_response_model answers the model the client named
     if let Some(model) = asked_model {
         result.response.model = Some(model);

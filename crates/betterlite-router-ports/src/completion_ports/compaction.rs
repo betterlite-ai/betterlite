@@ -91,7 +91,8 @@ pub(super) fn deployment_limits(
     litellm_params: &JsonObject,
     received_model_name: &str,
 ) -> ModelLimits {
-    let installed = InstalledRouter::new(router);
+    let loaded = router.lookup.model_cost.load();
+    let installed = InstalledRouter::new(router, &loaded);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
