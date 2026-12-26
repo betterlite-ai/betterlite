@@ -24,7 +24,7 @@ pub struct Jwt {
     pub(super) configured: AuthSwitch,
     pub(super) premium: bool,
     pub(super) database: bool,
-    pub(super) mapping: bool,
+    pub(super) mapping: AuthSwitch,
 }
 impl Jwt {
     async fn verify(
@@ -76,7 +76,7 @@ impl JwtAdmission for Jwt {
         self.configured.0 && self.premium && self.database
     }
     fn mapping_configured(&self) -> bool {
-        self.mapping
+        self.mapping.0
     }
     async fn map_to_key(&self, token: &SecretString) -> Result<JwtKeyMapping, JwtFault> {
         let state = self.installed().await?;

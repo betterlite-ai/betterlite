@@ -31,10 +31,8 @@ use betterlite_mcp::oauth_identity_binding::{
     UserCredentialStore,
 };
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_server_mcp::mcp::active_subjects::{
-    ActiveSubjectSettings, ActiveSubjects, UserRowSource, live_store::LiveSubjectStore,
-    user_reload::ActiveUserLoad as _,
+    UserRowSource, live_store::LiveSubjectStore, user_reload::ActiveUserLoad as _,
 };
 use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
 use http::{HeaderMap, Method};
@@ -42,11 +40,11 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use url::Url;
-pub(super) fn store(
+pub(super) fn stores(
     users: &Users,
     config: &Config,
     shared: &Shared,
-) -> Result<LiveSubjectStore, BuildError> {
+) -> Result<[LiveSubjectStore; 2], BuildError> {
     let reader = shared_stores(shared)
         .map(|stores| key_reader(config, shared, stores))
         .transpose()?;
@@ -63,25 +61,27 @@ pub(super) fn store(
         access_group_ttl: config.sections.auth_invalidation.access_group_ttl,
     });
     let permissions = Arc::new(users.clone());
-    let keys = KeyLookups {
+    let keys = Arc::new(KeyLookups {
         reader: reader.clone(),
         cache: Arc::<GatewayCache>::clone(cache),
         writer: Arc::<AuthInvalidation>::clone(&writer),
         permissions: Some(Arc::<Users>::clone(&permissions)),
-    };
+    });
     let dependencies = Dependencies {
         reader,
         cache: Arc::<GatewayCache>::clone(cache),
         permissions,
         writer,
     };
-    Ok(LiveSubjectStore {
-        key_lookups: Arc::new(keys),
+    let identities = IdentityStore::new(dependencies, None, false);
+    let store = || LiveSubjectStore {
+        key_lookups: Arc::clone(&keys),
         user_lookup: Arc::clone(&users.lookup),
-        identities: IdentityStore::new(dependencies, None, false),
+        identities: identities.clone(),
         database: shared.db.clone(),
         clock: Arc::new(SystemWallClock),
-    })
+    };
+    Ok([store(), store()])
 }
 fn key_reader(
     config: &Config,
@@ -109,26 +109,6 @@ fn key_reader(
         tasks: tasks.clone(),
         default_deadline_seconds: limits.deadline_seconds,
     }))
-}
-pub(super) fn active(
-    store: &LiveSubjectStore,
-    settings: &ActiveSubjectSettings,
-    config: &Config,
-) -> ActiveSubjects<LiveSubjectStore> {
-    let shared = LiveSubjectStore {
-        key_lookups: Arc::clone(&store.key_lookups),
-        user_lookup: Arc::clone(&store.user_lookup),
-        identities: store.identities.clone(),
-        database: store.database.clone(),
-        clock: Arc::clone(&store.clock),
-    };
-    ActiveSubjects {
-        store: shared,
-        settings: settings.clone(),
-        secret: config.general_settings.cipher.signing_key.clone(),
-        clock: Arc::clone(&store.clock),
-        nonces: Arc::new(OsNonces),
-    }
 }
 impl ActiveUserEmail for Callers {
     async fn active_user_email(&self, user_id: &str) -> Option<String> {
@@ -167,7 +147,10 @@ impl UserCredentialStore for Credentials {
         }))
     }
 }
-pub struct Documents(pub ProxiedClient);
+pub struct Documents {
+    pub(super) client: ProxiedClient,
+    pub(super) deadline: Duration,
+}
 impl JsonGet for Documents {
     async fn get_json(&self, url: &str) -> Result<JsonValue, JsonGetError> {
         let failure = |error: &dyn Display| JsonGetError {
@@ -179,20 +162,29 @@ impl JsonGet for Documents {
             query: Vec::new(),
             headers: HeaderMap::new(),
             body: RequestBody::Empty,
-            deadline: Duration::from_secs(600),
+            deadline: self.deadline,
         };
         let stream = self
-            .0
+            .client
             .send_following(request)
             .await
             .map_err(|error| failure(&error))?;
         let response = stream
-            .buffered(self.0.limits.body_bytes)
+            .buffered(self.client.limits.body_bytes)
             .await
             .map_err(|error| failure(&error))?;
         if !(200..300).contains(&response.status) {
             return Err(failure(&format!("HTTP {}", response.status)));
         }
         serde_json::from_slice(&response.body).map_err(|error| failure(&error))
+    }
+}
+
+pub(super) fn deadline(config: &Config) -> Duration {
+    let timeout = config.sections.routing_timeouts.global;
+    if timeout.explicitly_set {
+        Duration::try_from_secs_f64(timeout.seconds).unwrap_or_default()
+    } else {
+        Duration::from_secs(600)
     }
 }

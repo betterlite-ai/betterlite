@@ -12,16 +12,18 @@ use crate::app::agents::services::AgentServices;
 use crate::app::mcp::core::McpCore;
 use crate::state::shared::{Shared, shared_stores};
 use crate::state::{ServerState, central_auth_checks::CentralPorts};
-use betterlite_config::types::Config;
+use betterlite_config::{sections::auth_backend_dispatch::AuthSwitch, types::Config};
 use betterlite_db::migration_ledger::lock::LockError;
 use betterlite_mcp::oauth_identity_binding::jwks::IssuerJwks;
-use betterlite_server_mcp::mcp::active_subjects::live_store::LiveSubjectStore;
+use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_server_mcp::mcp::active_subjects::{ActiveSubjects, live_store::LiveSubjectStore};
 use betterlite_server_mcp::mcp::bridge_prepare::BridgePrep;
 use betterlite_server_mcp::mcp::credential_write::CredentialWrites;
 use betterlite_server_mcp::mcp::live_admission::LiveAdmissionSettings;
 use betterlite_server_mcp::mcp::request_admission::RequestAdmissionSettings;
 use chrono::Utc;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+use tokio::sync::OnceCell;
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error("the MCP user lookup could not be initialized")]
@@ -31,7 +33,7 @@ pub enum BuildError {
 }
 // The server owns the area. A strong back reference here would keep every pool alive after shutdown.
 #[derive(Clone, Default)]
-pub struct Gateway(Arc<OnceLock<Weak<ServerState>>>);
+pub struct Gateway(Arc<OnceCell<Weak<ServerState>>>);
 impl Gateway {
     pub(super) fn bind(&self, state: &Arc<ServerState>) {
         if self.0.set(Arc::downgrade(state)).is_err() {
@@ -73,8 +75,18 @@ impl McpIdentity {
     #[must_use]
     pub fn build(core: &McpCore, config: &Config, shared: &Shared) -> Self {
         let gateway = Gateway::default();
-        let docs = Documents(shared.http.clone());
-        let callers = compose(core, config, shared, &gateway);
+        let docs = Documents {
+            client: shared.http.clone(),
+            deadline: subjects::deadline(config),
+        };
+        let jwt = Jwt {
+            gateway: gateway.clone(),
+            configured: config.sections.auth_backend_dispatch.enable_jwt_auth,
+            premium: shared.proxy_logging.premium_user(),
+            database: shared.db.is_some(),
+            mapping: AuthSwitch(config.sections.jwt_settings.mapping_configured()),
+        };
+        let callers = compose(core, config, shared, jwt);
         if let Err(error) = &callers {
             tracing::error!(%error,"MCP caller authentication unavailable");
         }
@@ -93,7 +105,7 @@ fn compose(
     core: &McpCore,
     config: &Config,
     shared: &Shared,
-    gateway: &Gateway,
+    jwt: Jwt,
 ) -> Result<Callers, BuildError> {
     let settings = settings::load(core, config, shared);
     let services = AgentServices::new(config, shared);
@@ -101,31 +113,29 @@ fn compose(
         lookup: services.callers.users.ok_or(BuildError::Users)?,
         teams: services.callers.teams,
     };
-    let store = subjects::store(&users, config, shared)?;
-    let access = Access::build(core, config, shared, services.access_groups, gateway);
+    let [bridge, writes] = subjects::stores(&users, config, shared)?.map(|store| ActiveSubjects {
+        clock: Arc::clone(&store.clock),
+        store,
+        settings: settings.active.clone(),
+        secret: config.general_settings.cipher.signing_key.clone(),
+        nonces: Arc::new(OsNonces),
+    });
+    let access = Access::build(core, config, shared, services.access_groups, &jwt.gateway);
     let sources = LiveAccessibleSources {
         access: Arc::new(access),
         users: users.clone(),
     };
-    let jwt = Jwt {
-        gateway: gateway.clone(),
-        configured: config.sections.auth_backend_dispatch.enable_jwt_auth,
-        premium: shared.proxy_logging.premium_user(),
-        database: shared.db.is_some(),
-        mapping: config.sections.jwt_settings.mapping_configured(),
-    };
-    let active = || subjects::active(&store, &settings.active, config);
     Ok(Callers {
         users,
         bridge: BridgePrep {
-            subjects: active(),
+            subjects: bridge,
             jwt: jwt.clone(),
             settings: settings.bridge,
         },
         writes: CredentialWrites {
-            subjects: active(),
+            subjects: writes,
+            checks: jwt.gateway.clone(),
             jwt,
-            checks: gateway.clone(),
             servers: sources.clone(),
         },
         live: settings.live,

@@ -7,22 +7,18 @@ use betterlite_server_mcp::mcp::credential_write::JwtAdmission as _;
 use rstest::rstest;
 
 #[rstest]
-#[case::configured(true, true, true, true)]
-#[case::no_database(true, true, false, false)]
-#[case::no_premium(true, false, true, false)]
-#[case::disabled(false, true, true, false)]
-fn enabled_requires_every_gate(
-    #[case] configured: bool,
-    #[case] premium: bool,
-    #[case] database: bool,
-    #[case] expected: bool,
-) {
+#[case::configured([true, true, true], true)]
+#[case::no_database([true, true, false], false)]
+#[case::no_premium([true, false, true], false)]
+#[case::disabled([false, true, true], false)]
+fn enabled_requires_every_gate(#[case] gates: [bool; 3], #[case] expected: bool) {
+    let [configured, premium, database] = gates;
     let jwt = Jwt {
         gateway: Gateway::default(),
         configured: AuthSwitch(configured),
         premium,
         database,
-        mapping: true,
+        mapping: AuthSwitch(true),
     };
     assert_eq!(jwt.enabled(), expected);
     assert!(jwt.mapping_configured());
