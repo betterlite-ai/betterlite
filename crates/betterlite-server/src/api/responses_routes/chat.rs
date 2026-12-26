@@ -177,6 +177,19 @@ impl CompletionClient for Provider {
         }
         // the Responses pre-call writes the proxy's call id into the body; LiteLLM's own kwargs stay out of it
         fields.retain(|name, _value| !is_litellm_owned_kwarg(name));
+        // Session replay represents stored assistant messages as tool-repair instances.
+        // Their attributes carry the repaired calls and the role ChatRequest requires.
+        if let Some(messages) = fields.get_mut("messages")
+            && let Some(entries) = messages.as_array_mut()
+        {
+            for message in entries {
+                if message.get("role").is_none()
+                    && let Some(attrs) = message.pointer_mut("/__object__/attrs")
+                {
+                    *message = attrs.take();
+                }
+            }
+        }
         let request: ChatRequest = serde_json::to_vec(&fields)
             .and_then(|bytes| serde_json::from_slice(&bytes))
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;

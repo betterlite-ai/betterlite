@@ -168,9 +168,12 @@ async fn create(state: Arc<ServerState>, body: &'static str) -> Response {
 
 // the create answered and the provider got one chat request, whose messages come back once the database is gone
 async fn sent_messages(seeded: Seeded, response: Response) -> Vec<SentMessage> {
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body:?}");
     let captured = seeded.upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(!captured.body.contains("__object__"), "{}", captured.body);
     seeded.fixture.close_async().await.unwrap();
     let sent: SentChat = serde_json::from_str(&captured.body).unwrap();
     sent.messages
@@ -250,6 +253,8 @@ async fn session_history_reads_a_truncated_turn_from_cold_storage() {
     .await;
     let messages = sent_messages(seeded, response).await;
     assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].content, Some(Json::Text(String::from("4"))));
     assert_eq!(
         messages[0].content,
         Some(Json::Text(String::from("What is 2+2?")))
