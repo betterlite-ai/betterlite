@@ -1,0 +1,34 @@
+name: route-azure-ai-rerank
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: trees
+      litellm_params:
+        model: azure_ai/cohere-rerank-v3-english
+        api_base: "{{upstream}}"
+        api_key: oracle-azure_ai
+env: {}
+request:
+  method: POST
+  path: /v1/rerank
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: trees
+    query: tree
+    documents: [grass, birch]
+    top_n: 1
+    return_documents: true
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: ranked-hit
+      results: [{index: 1, relevance_score: 0.875, document: {text: birch}}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

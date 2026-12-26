@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::regional_host_keys::Settings;
+use crate::api::rerank_contracts::BaseRerankConfig as _;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::dashscope_family::DashscopeFamily;
 use betterlite_openai::dashscope_image::error::DashscopeImageError;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use std::sync::Arc;
 
 use crate::regional_host_dispatch::configs::{
     ImageSecretAnswers, RegionalImageConfig, RegionalImageKind, image_kind, rerank_config,
@@ -163,22 +165,36 @@ fn other_image_tags_build_no_config(#[case] tag: ImageGenerationConfigTag) {
     "sk-qwen-platform",
     "https://dashscope.aliyuncs.com/compatible-api/v1/reranks"
 )]
-fn dashscope_rerank_selection_builds_the_rerank_config(
+#[tokio::test]
+async fn dashscope_rerank_selection_builds_the_rerank_config(
     #[case] provider: ProviderId,
     #[case] expected_env: &str,
     #[case] expected_key: &str,
     #[case] expected_default: &str,
 ) {
-    let mut settings = Settings::default();
-    settings.environment.dashscope_rerank_base = Some(String::from("https://dash-rerank.example"));
-    settings.environment.qwencloud_rerank_base =
-        Some(String::from("https://qwencloud-rerank.example"));
-    settings.environment.qwen_ai_platform_rerank_base =
-        Some(String::from("https://qwen-platform-rerank.example"));
-    settings.environment.dashscope_api_key = Some(secret("sk-dashscope"));
-    settings.environment.qwencloud_key = Some(secret("sk-qwencloud"));
-    settings.environment.qwen_ai_platform_key = Some(secret("sk-qwen-platform"));
-    let config = rerank_config(provider, &settings).expect("the brand has a rerank config");
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().extend(
+        [
+            ("DASHSCOPE_API_KEY", "sk-dashscope"),
+            ("QWENCLOUD_API_KEY", "sk-qwencloud"),
+            ("QWEN_AI_PLATFORM_API_KEY", "sk-qwen-platform"),
+            ("DASHSCOPE_API_BASE_RERANK", "https://dash-rerank.example"),
+            (
+                "QWENCLOUD_API_BASE_RERANK",
+                "https://qwencloud-rerank.example",
+            ),
+            (
+                "QWEN_AI_PLATFORM_API_BASE_RERANK",
+                "https://qwen-platform-rerank.example",
+            ),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())),
+    );
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let config = rerank_config(provider, None, None, &secrets)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(config.rerank_env_value, expected_env);
     assert_eq!(config.default_rerank_url, expected_default);
     assert_eq!(
@@ -191,8 +207,58 @@ fn dashscope_rerank_selection_builds_the_rerank_config(
     );
 }
 
-#[test]
-fn other_rerank_providers_build_no_config() {
-    let settings = Settings::default();
-    assert!(rerank_config(ProviderId::Cohere, &settings).is_none());
+#[tokio::test]
+async fn other_rerank_providers_build_no_config() {
+    let reader = Arc::new(RecordingReader::default());
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    assert!(
+        rerank_config(ProviderId::Cohere, None, None, &secrets)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::default_url(
+    None,
+    "https://dashscope-intl.aliyuncs.com/compatible-api/v1/reranks",
+    true
+)]
+#[case::chat(
+    Some("https://custom.aliyuncs.com/compatible-mode/v1/"),
+    "https://custom.aliyuncs.com/compatible-api/v1/reranks",
+    true
+)]
+#[case::other_host(
+    Some("https://other.example/compatible-mode/v1"),
+    "https://other.example/compatible-mode/v1/reranks",
+    false
+)]
+#[case::empty(Some(""), "/reranks", false)]
+#[tokio::test]
+async fn base_after_call_key(
+    #[case] base: Option<&str>,
+    #[case] expected: &str,
+    #[case] reads_base: bool,
+) {
+    let reader = Arc::new(RecordingReader::default());
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let config = rerank_config(
+        ProviderId::Qwencloud,
+        Some(&secret("given")),
+        base,
+        &secrets,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(config.get_complete_url(base, "", None), expected);
+    let names = reader.reads.lock().unwrap();
+    if reads_base {
+        assert_eq!(names.as_slice(), ["QWENCLOUD_API_BASE_RERANK"]);
+    } else {
+        assert!(names.is_empty());
+    }
 }
