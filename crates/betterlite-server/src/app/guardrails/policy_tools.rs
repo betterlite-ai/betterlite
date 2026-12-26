@@ -2,6 +2,7 @@ mod agent_chat;
 pub(crate) mod completion;
 mod decisions;
 mod embedder;
+mod pipeline_test;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -41,12 +42,20 @@ use crate::state::ServerState;
 
 const ROW_LIMIT: &str = "MAX_POLICY_ESTIMATE_IMPACT_ROWS";
 
+// The impact path already matches /policies/attachments/{attachment_id} in policy_mount::PATHS.
+pub(crate) const PATHS: [&str; 4] = [
+    "/policy/templates",
+    "/policy/templates/suggest",
+    "/policy/templates/test",
+    "/utils/test_policies_and_guardrails",
+];
+
 // estimate_attachment_impact reads the key and team tables, so it needs the proxy's database
 fn attachment_impact(
     state: &ServerState,
     routes: &GuardrailRouteState,
 ) -> Option<AttachmentImpact> {
-    let store = &routes.policies.as_ref()?.client.store;
+    let store = &routes.policies.as_ref()?.client.stores.writer;
     let pool = store.pool.as_ref()?;
     let configured = state.shared.environment.get(ROW_LIMIT).map(String::as_str);
     let row_limit = row_limit_from_env(configured)
@@ -91,7 +100,9 @@ fn compliance_state(state: &Arc<ServerState>) -> ComplianceState {
         policies: Arc::clone(&state.shared.policy_registry),
         guardrails,
         chat: Arc::new(RouterAgentChat {
-            completion: router_completion(state).map_err(Arc::new),
+            completion: router_completion(state)
+                .map(|assembled| assembled.completion)
+                .map_err(Arc::new),
         }),
         host: Arc::clone(&classes.custom_code().module),
         code_clock: || UnixClock.now_unix(),
@@ -135,6 +146,9 @@ pub fn mount(
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
+        .merge(pipeline_test::routes(Arc::clone(
+            &state.shared.proxy_logging,
+        )))
 }
 
 // The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs

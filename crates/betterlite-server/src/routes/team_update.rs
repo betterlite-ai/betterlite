@@ -33,7 +33,7 @@ use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use self::effects::UpdateEffects;
-use self::state::{TeamUpdateRouteState, router_view};
+use self::state::{TeamUpdateRouteState, member_defaults, router_view};
 
 mod effects;
 mod error;
@@ -207,7 +207,7 @@ fn effects_of<'state>(
         global_model_aliases: &state.global_model_aliases,
         catalog: state.catalog.as_ref(),
         router_configured: state.router_configured,
-        member_defaults: &state.member_defaults,
+        member_defaults: member_defaults(&state.server),
         member_caller: &presented.member_caller,
         invalidation: state.invalidation.as_deref(),
         inflight: &state.inflight,

@@ -38,7 +38,9 @@ use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
-use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
+use crate::db_config_overlay::general::{
+    CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
+};
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
 use crate::db_config_overlay::reload::{
     apply_stored_rows, finish_reload, prepare_reload, reload_stores, resolve_reload,
@@ -642,7 +644,7 @@ impl Fixture {
     ) -> Result<(), OverlayError> {
         let context = self.schedule.context();
         let cleanup = CleanupInputs {
-            scheduler: Some(&mut self.scheduler),
+            scheduler: CleanupTarget::Live(&mut self.scheduler),
             context: &context,
             job: noop_job(),
         };

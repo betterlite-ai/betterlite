@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::routing::RoutingDatabase;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
@@ -29,16 +27,16 @@ pub async fn get_and_validate_existing_key(
     prisma_client: Option<PrismaClient<'_>>,
 ) -> Result<LiteLLMVerificationToken, KeyReassignmentError> {
     let client = require_prisma_client(prisma_client)?;
-    // one snapshot keeps the row and the relation it carries on the same read side
-    let availability = read_availability(client);
+    // routing copies the shared flags once, so the row and the relation it carries stay on the same read side
+    let routing = client.routing(&[TOKEN_TABLE_ATTRIBUTE]);
     let routed = PrismaClient {
         writer: client.writer,
         reader: client.reader,
-        availability: &availability,
+        availability: &routing.availability,
     };
     if let Some(supplied) = token {
         let hash = KeyHash::from(hash_token_if_needed(supplied));
-        let rows = find_token_rows(routed, TokenLookup::Token(&hash)).await?;
+        let rows = find_token_rows(&routing, TokenLookup::Token(&hash)).await?;
         let Some(row) = rows.into_iter().next() else {
             return Err(KeyReassignmentError::from(KeyPatchError::KeyNotFound));
         };
@@ -47,7 +45,7 @@ pub async fn get_and_validate_existing_key(
     let Some(alias) = key_alias else {
         return Err(KeyReassignmentError::MissingKeyIdentifier);
     };
-    let rows = find_token_rows(routed, TokenLookup::Alias(alias)).await?;
+    let rows = find_token_rows(&routing, TokenLookup::Alias(alias)).await?;
     let [row] = rows.as_slice() else {
         return Err(match rows.len() {
             0 => KeyReassignmentError::AliasNotFound {
@@ -61,14 +59,6 @@ pub async fn get_and_validate_existing_key(
     decode_key(None, row.clone()).await
 }
 
-fn read_availability(client: PrismaClient<'_>) -> Availability {
-    let availability = client.availability;
-    Availability {
-        reader_unavailable: AtomicBool::new(availability.reader_unavailable.load(Ordering::SeqCst)),
-        writer_unavailable: AtomicBool::new(availability.writer_unavailable.load(Ordering::SeqCst)),
-    }
-}
-
 // the identifier the read starts from: a token is one unique row, an alias asks for two
 #[derive(Clone, Copy)]
 enum TokenLookup<'key> {
@@ -77,22 +67,11 @@ enum TokenLookup<'key> {
 }
 
 async fn find_token_rows(
-    client: PrismaClient<'_>,
+    routing: &RoutingDatabase<StoreTableClient<'_>>,
     lookup: TokenLookup<'_>,
 ) -> Result<Vec<RawTokenRow>, KeyReassignmentError> {
-    let availability = client.availability;
-    let store = if availability.reader_unavailable.load(Ordering::SeqCst) {
-        client.writer
-    } else {
-        client.reader
-    };
-    // the store is already the routed read side, so the repository needs no routing of its own
-    let token_client = StoreTableClient {
-        store,
-        attributes: &[TOKEN_TABLE_ATTRIBUTE],
-    };
     let repository = VerificationTokenRepository {
-        database: Some(WriterPinnedClient::Writer(&token_client)),
+        database: Some(WriterPinnedClient::Routed(routing)),
     };
     let table = repository.table()?;
     match lookup {

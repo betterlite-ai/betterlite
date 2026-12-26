@@ -14,6 +14,7 @@ use betterlite_azure::azure_default_chain::provider::{
 use betterlite_azure::azure_hosted_identity::request::HostedIo;
 use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnvironment;
 use betterlite_azure::azure_managed_identity::runtime::{FsTokenFiles, ImdsIo};
+use betterlite_azure::credentials::source::{CallableTokenProvider, ProviderFailure, TokenReply};
 use betterlite_azure::oidc_exchange::AzureOidcExchange;
 use betterlite_azure::oidc_exchange::OidcExchangeError;
 use betterlite_azure::oidc_exchange::transport::Clock as ExchangeClock;
@@ -41,6 +42,24 @@ use crate::redis_cloud_auth::azure_runtime::{ProductionClock, ProductionHost, Th
 // get_azure_ad_token_provider with the credential type inferred from the environment, as the oidc/azure/<aud> name asks
 pub struct ProductionAzureTokens {
     pub environment: BTreeMap<String, String>,
+}
+
+// the provider a caller hands the Azure SDK: each call fetches a token for its scope, and a failure is the SDK's ClientAuthenticationError
+pub struct EntraTokens {
+    pub tokens: ProductionAzureTokens,
+    pub scope: String,
+}
+
+impl CallableTokenProvider for EntraTokens {
+    fn token(&self) -> Result<TokenReply, ProviderFailure> {
+        match self.tokens.token(&self.scope) {
+            Ok(Some(token)) => Ok(TokenReply::Text(token)),
+            Ok(None) | Err(_) => Err(ProviderFailure {
+                class: "ClientAuthenticationError".to_owned(),
+                message: "Azure token unavailable".to_owned(),
+            }),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

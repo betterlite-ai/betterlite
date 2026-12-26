@@ -9,14 +9,16 @@ use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::provider_fields::provider_body;
 
-use super::error::{internal_failure, pre_call_failure, render, request_failure};
+use super::cached::cached_call;
+use super::error::{internal_failure, render, request_failure};
+use super::failed::pre_call_failed;
 use super::options::parse_input;
-use super::{CompletionState, execute, read_through};
+use super::{CompletionState, read_through};
 
 pub(super) struct StepRequest<'req> {
     pub(super) parts: &'req Parts,
@@ -47,7 +49,10 @@ pub(super) async fn stepped_completion(
     let outcome = state.step.pre_call(input).await;
     match outcome {
         Ok(output) => Box::pin(routed_completion(state, request, hooks, output, caller)).await,
-        Err(error) => pre_call_failure(error, include),
+        Err(error) => {
+            let path = request.parts.uri.path();
+            Box::pin(pre_call_failed(state, error, &hooks.key, path)).await
+        }
     }
 }
 
@@ -96,6 +101,7 @@ async fn routed_completion(
         started: request.started,
         include_call_id: include,
         stepped: Some(hooked),
+        exit: None,
     };
-    Box::pin(execute(state, parsed, &deployment, call)).await
+    Box::pin(cached_call(state, parsed, &deployment, call)).await
 }

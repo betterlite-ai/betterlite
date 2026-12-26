@@ -1,0 +1,20 @@
+# A JSON list is not a request object, so the decisions path answers the 400 Invalid Decisions request error with an empty model.
+name: decisions-routes-invalid-body-decisions
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/decisions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: [{"model": "decider", "input": "hello"}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the text after Invalid Decisions request: is pydantic's, betterlite writes B3510's validator text"}

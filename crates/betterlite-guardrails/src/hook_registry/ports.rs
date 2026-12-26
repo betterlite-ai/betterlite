@@ -1,15 +1,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::Client;
 
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::mcp_jwt_signer::JwtSigner;
 use crate::mcp_jwt_signer_init::{CallbackRegistry, JwtSignerSlot};
 
 // what the initializers take besides the params and the guardrail name
 pub struct HookPorts {
-    pub secrets: Arc<dyn SecretLookup + Send + Sync>,
+    pub secrets: LiveSecrets,
     pub environment: Arc<dyn EnvironmentLookup>,
     pub router_present: bool,
     pub slot: Arc<JwtSignerSlot>,

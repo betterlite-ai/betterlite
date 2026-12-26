@@ -25,6 +25,7 @@ use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -161,7 +162,7 @@ async fn failure_stops_downstream() {
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&reached));
-    let application = routes::router(
+    let application = routes::tests::router(
         state,
         Router::new().route(CHAT_ROUTE, get(mark_called)),
         Router::new(),
@@ -407,4 +408,26 @@ async fn built_user_lookup_keeps_ports() {
         .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::clone(&replacement));
     let installed = state.auth_key_validation.user_lookup(&state, None).unwrap();
     assert!(Arc::ptr_eq(&replacement, &installed));
+}
+
+// budget_throttle_percentage reads the module attribute per request, so a stored percentage reaches the next validation
+#[test]
+fn db_override_budget_exceeded_throttle_percentage() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings:\n  master_key: secret-master-key\nlitellm_settings:\n  budget_exceeded_throttle_percentage: 0.25\n",
+    )
+    .expect("the test config loads");
+    let state = state_for(&config);
+    let ports = Ports::new();
+    let configured = super::dependencies(&state.auth_key_validation, &ports, None).throttle_pct;
+    assert_eq!(configured, Some(0.25_f64));
+    state.shared.config_sync.runtime_overrides.set(
+        "budget_exceeded_throttle_percentage",
+        JsonValue::from(0.5_f64),
+    );
+    let stored = super::dependencies(&state.auth_key_validation, &ports, None).throttle_pct;
+    assert_eq!(stored, Some(0.5_f64));
 }

@@ -4,10 +4,15 @@ use std::sync::Arc;
 use betterlite_config::sections::batch_provider_cancel::Settings;
 use betterlite_openai::api::batch_records::BatchIdRequest;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use crate::api::api_boundaries::{
     ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary, JsonBoundary,
+};
+use crate::api::resource_sdk_settings::live_chains::{
+    AzureCredentials, LiveChainError, VertexTarget,
 };
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
@@ -25,6 +30,7 @@ pub struct BatchProviderCancel<Dispatch> {
     pub dispatch: Dispatch,
     pub limits: ApiLimits,
     pub settings: Settings,
+    pub secrets: LiveSecrets,
 }
 
 // the values every provider branch reads after the shared limit and timeout checks
@@ -34,6 +40,15 @@ struct Prepared {
     timeout: FineTuningTimeout,
     settings: ResourceSdkSettings,
     options: ResourceSdkRequestOptions,
+    live: LiveValues,
+}
+
+// the Azure and Vertex names cancel_batch reads through get_secret_str, read only for the branch that takes them
+#[derive(Default)]
+struct LiveValues {
+    azure: AzureCredentials,
+    vertex: VertexTarget,
+    vertex_credentials: Option<SecretString>,
 }
 
 impl<Dispatch> BatchProviderCancel<Dispatch>
@@ -60,6 +75,10 @@ where
         call: &CancelBatchCall,
     ) -> Result<BatchProviderCancelResult, BatchProviderCancelError<Dispatch::Error>> {
         check_cancel_limits(&self.limits, call)?;
+        let timeout = connection::resolve_timeout(call)?;
+        let settings = ResourceSdkSettings::from(&self.settings);
+        let options = ResourceSdkRequestOptions::from(&call.params);
+        let live = live_values(&call.provider.0, &settings, &options, &self.secrets).await?;
         let prepared = Prepared {
             is_async: matches!(&call.call, CancelCall::Async { .. }),
             request: BatchIdRequest {
@@ -68,9 +87,10 @@ where
                 extra_body: call.extra_body.clone(),
                 timeout: None,
             },
-            timeout: connection::resolve_timeout(call)?,
-            settings: ResourceSdkSettings::from(&self.settings),
-            options: ResourceSdkRequestOptions::from(&call.params),
+            timeout,
+            settings,
+            options,
+            live,
         };
         let batch = self.dispatch_branch(call, &prepared).await?;
         Ok(BatchProviderCancelResult {
@@ -127,17 +147,17 @@ fn cancel_target<'call>(
         }
         "azure" => Some(CancelTarget::Azure(AzureCancelCall {
             values,
-            api_base: prepared.settings.azure_base(&prepared.options),
-            api_key: prepared.settings.azure_api_key(&prepared.options),
-            api_version: prepared.settings.azure_version(&prepared.options),
+            api_base: prepared.live.azure.api_base.as_deref(),
+            api_key: prepared.live.azure.api_key.as_ref(),
+            api_version: prepared.live.azure.api_version.as_deref(),
             azure_ad_token: connection::azure_ad_token(&call.params, &prepared.settings),
         })),
         "vertex_ai" => Some(CancelTarget::Vertex(VertexCancelCall {
             values,
             api_base: prepared.options.api_base.as_deref(),
-            vertex_project: prepared.settings.vertex_project(&prepared.options),
-            vertex_location: prepared.settings.vertex_location(&prepared.options),
-            vertex_credentials: prepared.settings.vertex_credentials(&prepared.options),
+            vertex_project: prepared.live.vertex.project.as_deref(),
+            vertex_location: prepared.live.vertex.location.as_deref(),
+            vertex_credentials: prepared.live.vertex_credentials.as_ref(),
         })),
         "xai" => Some(CancelTarget::Xai(XaiCancelCall {
             values,
@@ -150,6 +170,25 @@ fn cancel_target<'call>(
         })),
         _ => None,
     }
+}
+
+async fn live_values(
+    provider: &str,
+    settings: &ResourceSdkSettings,
+    options: &ResourceSdkRequestOptions,
+    secrets: &LiveSecrets,
+) -> Result<LiveValues, LiveChainError> {
+    let mut live = LiveValues::default();
+    match provider {
+        "azure" => live.azure = settings.azure_credentials(options, secrets).await?,
+        "vertex_ai" => {
+            live.vertex = settings.vertex_target(options, secrets).await?;
+            live.vertex_credentials =
+                ResourceSdkSettings::vertex_credential_text(options, secrets).await?;
+        }
+        _ => {}
+    }
+    Ok(live)
 }
 
 fn effective_model(call: &CancelBatchCall) -> Option<String> {

@@ -15,9 +15,6 @@ const NULL: &str = "litellm_settings: null\n";
 
 #[derive(Clone, Copy)]
 enum Field {
-    AnthropicApiBase,
-    AnthropicApiKey,
-    AnthropicBase,
     ApiBase,
     ApiKey,
     ApiVersion,
@@ -48,9 +45,6 @@ fn exposed(secret: Option<&SecretString>) -> Option<String> {
 fn value(settings: &Settings, field: Field) -> Option<String> {
     let resources = &settings.resources;
     match field {
-        Field::AnthropicApiBase => settings.anthropic_api_base.clone(),
-        Field::AnthropicApiKey => exposed(settings.anthropic_api_key.as_ref()),
-        Field::AnthropicBase => settings.anthropic_base().map(str::to_owned),
         Field::ApiBase => resources.api_base.clone(),
         Field::ApiKey => exposed(resources.api_key.as_ref()),
         Field::ApiVersion => resources.api_version.clone(),
@@ -130,18 +124,8 @@ type Case = Result<(Field, Option<&'static str>), &'static str>;
 #[case::vertexai_location_unset(EMPTY, &[], Ok((Field::VertexaiLocation, None)))]
 #[case::vertexai_credentials_environment(EMPTY, &[("VERTEXAI_CREDENTIALS", "env-credentials")], Ok((Field::VertexaiCredentials, Some("env-credentials"))))]
 #[case::vertexai_credentials_unset(EMPTY, &[], Ok((Field::VertexaiCredentials, None)))]
-#[case::anthropic_api_base_environment(EMPTY, &[("ANTHROPIC_API_BASE", "https://api-base.example")], Ok((Field::AnthropicApiBase, Some("https://api-base.example"))))]
-#[case::anthropic_api_base_unset(EMPTY, &[], Ok((Field::AnthropicApiBase, None)))]
-#[case::anthropic_base_url_environment(EMPTY, &[("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://base-url.example"))))]
-#[case::anthropic_base_prefers_api_base(EMPTY, &[("ANTHROPIC_API_BASE", "https://api-base.example"), ("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://api-base.example"))))]
-#[case::anthropic_base_skips_empty_api_base(EMPTY, &[("ANTHROPIC_API_BASE", ""), ("ANTHROPIC_BASE_URL", "https://base-url.example")], Ok((Field::AnthropicBase, Some("https://base-url.example"))))]
-#[case::anthropic_base_skips_empty_base_url(EMPTY, &[("ANTHROPIC_BASE_URL", "")], Ok((Field::AnthropicBase, None)))]
-#[case::anthropic_base_unset(EMPTY, &[], Ok((Field::AnthropicBase, None)))]
-#[case::anthropic_api_key_environment(EMPTY, &[("ANTHROPIC_API_KEY", "env-anthropic")], Ok((Field::AnthropicApiKey, Some("env-anthropic"))))]
-#[case::anthropic_api_key_empty_environment(EMPTY, &[("ANTHROPIC_API_KEY", "")], Ok((Field::AnthropicApiKey, Some(""))))]
-#[case::anthropic_api_key_unset(EMPTY, &[], Ok((Field::AnthropicApiKey, None)))]
 #[case::null_settings(NULL, &[], Ok((Field::ApiKey, None)))]
-#[case::null_settings_still_reads_environment(NULL, &[("ANTHROPIC_API_KEY", "env-anthropic")], Ok((Field::AnthropicApiKey, Some("env-anthropic"))))]
+#[case::null_settings_still_reads_environment(NULL, &[("OPENAI_API_KEY", "env-openai")], Ok((Field::OpenaiApiKey, Some("env-openai"))))]
 fn loads_settings(
     #[case] yaml: &str,
     #[case] environment: &[(&str, &str)],

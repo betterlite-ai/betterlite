@@ -1,0 +1,70 @@
+# UIAccessControlForm PATCHes /update/sso_settings with ui_access_mode alone: an object with type, the restricted group
+# and the JWT group field for restricted_sso_group, and the literal string "none" for all_authenticated_users. The page
+# sends no other SSO field, so the handler's whole-record replacement clears the Google provider saved before it; the
+# case keeps that upstream behavior and does not resend the old provider values. Each save is read back through the
+# GET the form loads its mode from.
+name: ui-identity-settings-access-mode-only-patches
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-access-mode-only-patches}
+upstream: []
+database:
+  seed:
+    users: [{user_id: sso-admin, user_email: admin@example.com}]
+    keys: [{token: sk-sso-admin, user_id: sso-admin, role: proxy_admin}]
+steps:
+  # a Google provider saved through the SSO modal first
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: &admin {authorization: Bearer sk-sso-admin, content-type: application/json}
+      body: {sso_provider: google, google_client_id: oracle-google-client, google_client_secret: google-oracle-secret, user_email: admin@example.com, proxy_base_url: "https://proxy.example.test"}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # restricted_sso_group: the only body key is the access-mode object
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body: {ui_access_mode: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings/ui_access_mode, reference: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, rust: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, why: the object validates as the restricted access mode, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1185-L1322"}
+        - {pointer: /settings/google_client_id, reference: null, rust: null, why: "the body names no provider field, so the validated record has none", link: *update}
+  - request: &read {method: GET, path: /get/sso_settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/ui_access_mode, reference: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, rust: {type: restricted_sso_group, restricted_sso_group: ui-admins, sso_group_jwt_field: groups}, why: the form reloads the stored mode with its group and JWT field, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1130-L1183"}
+        - {pointer: /values/google_client_id, reference: null, rust: null, why: the access-mode save replaced the Google record, link: *update}
+        - {pointer: /values/google_client_secret, reference: null, rust: null, why: the access-mode save replaced the Google record, link: *update}
+        - {pointer: /values/user_email, reference: null, rust: null, why: the admin email is not part of the access-mode body, link: *update}
+        - {pointer: /provenance/google_client_id, reference: unset, rust: unset, why: the save also dropped GOOGLE_CLIENT_ID from the environment, link: *update}
+  # all_authenticated_users is sent as the literal string "none"
+  - request:
+      method: PATCH
+      path: /update/sso_settings
+      headers: *admin
+      body: {ui_access_mode: "none"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings/ui_access_mode, reference: "none", rust: "none", why: the string member of the access-mode union keeps the literal, link: &form "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/UIAccessControlForm.tsx#L113-L139"}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/ui_access_mode, reference: "none", rust: "none", why: the stored string replaces the restricted object, link: *get}
+        - {pointer: /values/google_client_id, reference: null, rust: null, why: no provider was stored again, link: *update}

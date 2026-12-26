@@ -45,8 +45,6 @@ fn request_value(runtime: &Runtime, step: &RequestStep) -> Value {
         api_base: step.api_base.as_deref(),
         env_base: step.env_base.as_deref(),
         api_key: None,
-        credentials: None,
-        fallback_key: None,
         caller_headers: &step.headers,
         optional_params: &step.params,
     };

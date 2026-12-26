@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
@@ -455,7 +455,7 @@ impl StreamHarness {
         })));
         let dispatches = Arc::new(AtomicUsize::new(0));
         let callbacks = Arc::new(OwnedSuccessHandler {
-            registry: Arc::new(CallbackRegistry::new(0)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(0))),
             payload_builder: Arc::new(NoPayload),
             stream_assembler: Arc::new(CountingAssembler(Arc::clone(&dispatches))),
             clock: Arc::new(FixedClock),

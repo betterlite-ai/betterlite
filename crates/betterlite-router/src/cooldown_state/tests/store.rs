@@ -17,7 +17,7 @@ use crate::routing_state_store::{
     BreakerClock, RedisSettings, RoutingStateStore, Settings as StoreSettings,
 };
 
-fn store(
+pub(super) fn store(
     server: &FakeRedis,
     failure_threshold: u32,
     namespace: Option<&str>,

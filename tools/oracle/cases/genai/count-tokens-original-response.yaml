@@ -1,0 +1,31 @@
+kind: http_scenario
+name: genai-count-tokens-original-response
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+steps:
+  - name: provider-count-keeps-its-modality-details
+    request:
+      method: POST
+      path: /v1beta/models/studio-flash:countTokens
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        contents:
+          - {role: user, parts: [{text: hello}]}
+          - {role: model, parts: [{text: world}]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          totalTokens: 41
+          promptTokensDetails:
+            - {modality: TEXT, tokenCount: 17}
+            - {modality: IMAGE, tokenCount: 24}
+    compare:
+      body: whole
+      upstream_headers: [x-goog-api-key, content-type]

@@ -101,7 +101,8 @@ fn find_basic_week_separator(chars: &[char]) -> usize {
 }
 
 // Mirrors _parse_isoformat_date: YYYY-MM-DD, YYYYMMDD, YYYY-Www[-D] or YYYYWww[D], a dash used everywhere or nowhere, and a year outside 1..=9999 or a day outside its month rejected by chrono.
-fn parse_date(chars: &[char]) -> Option<NaiveDate> {
+#[must_use]
+pub fn parse_date(chars: &[char]) -> Option<NaiveDate> {
     let len = chars.len();
     if !matches!(len, 7 | 8 | 10) || !chars.iter().all(char::is_ascii) {
         return None;

@@ -1,0 +1,33 @@
+kind: http_scenario
+name: stability-generation
+config: |-
+  model_list:
+    - model_name: stability-image
+      litellm_params:
+        model: stability/sd3.5-large
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  STABILITY_API_KEY: sk-stability-env
+steps:
+  # no deployment key, so the Stability config reads STABILITY_API_KEY at the call and posts the prompt as form fields
+  - name: form-body-with-the-env-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: stability-image, prompt: a lighthouse, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {image: aGVsbG8=, finish_reason: SUCCESS, seed: 7}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, accept]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}

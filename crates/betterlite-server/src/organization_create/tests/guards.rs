@@ -14,7 +14,7 @@ use super::support::{
     Reply, TestApp, admin_caller, assert_number, key_caller, master_caller, parsed,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const DEFAULT_BODY: &str = r#"{"organization_alias":"acme"}"#;

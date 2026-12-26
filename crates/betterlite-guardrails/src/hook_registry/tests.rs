@@ -14,10 +14,13 @@ use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks:
     RealtimeInputTranscription,
 };
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt;
 
@@ -34,7 +37,6 @@ use crate::guardrail_registry::callback::CallbackSpec;
 use crate::guardrail_registry::error::RegistryError;
 use crate::guardrail_startup::from_config::skips_startup;
 use crate::hook_initializers::azure::AzureArgs;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::mcp_jwt_signer_init::JwtSignerSlot;
 use crate::mcp_security::init::Violation;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup};
@@ -60,17 +62,12 @@ fn test_params(kind: &str) -> LitellmParams {
     params_from(&body)
 }
 
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
 fn test_ports() -> HookPorts {
     HookPorts {
-        secrets: Arc::new(NoSecrets),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         environment: Arc::new(BTreeMap::<String, String>::new()),
         router_present: true,
         slot: Arc::new(JwtSignerSlot::new()),
@@ -83,15 +80,17 @@ fn exposed(secret: Option<&SecretString>) -> Option<&str> {
     secret.map(SecretString::expose_secret)
 }
 
-fn build_ok(kind: &str) -> HookSpec {
+async fn build_ok(kind: &str) -> HookSpec {
     let params = test_params(kind);
     build_hook_spec(kind, &params, "test-guard", &test_ports())
+        .await
         .expect("wire name is built")
         .expect("initializer succeeds")
 }
 
-fn build_error_on(kind: &str, params: &LitellmParams) -> HookRegistryError {
+async fn build_error_on(kind: &str, params: &LitellmParams) -> HookRegistryError {
     build_hook_spec(kind, params, "test-guard", &test_ports())
+        .await
         .expect("wire name is built")
         .err()
         .expect("build fails")
@@ -200,11 +199,12 @@ fn factories() -> GuardrailFactories {
 #[case::hooks_vigil_guard(wire::VIGIL_GUARD, &[PreCall, PostCall])]
 #[case::hooks_xecguard(wire::XECGUARD, &[PreCall, DuringCall, PostCall, LoggingOnly])]
 #[case::hooks_zscaler_ai_guard(wire::ZSCALER_AI_GUARD, &[PreCall, PostCall])]
-fn test_every_wire_name_builds_with_its_supported_hooks(
+#[tokio::test]
+async fn test_every_wire_name_builds_with_its_supported_hooks(
     #[case] kind: &str,
     #[case] hooks: &[GuardrailEventHooks],
 ) {
-    let spec = build_ok(kind);
+    let spec = build_ok(kind).await;
     let settings = spec.settings();
     assert_eq!(
         settings.guardrail_name.as_deref(),
@@ -234,57 +234,32 @@ fn test_every_wire_name_builds_with_its_supported_hooks(
 #[case::a_guardrails_ai(wire::GUARDRAILS_AI)]
 #[case::a_headroom(wire::HEADROOM)]
 #[case::a_lasso(wire::LASSO)]
-fn test_third_party_a_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_third_party_a_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
-        wire::AIM => assert!(matches!(&build_ok(kind).kind, HookKind::Aim(_)), "{kind}"),
-        wire::AKTO => assert!(matches!(&build_ok(kind).kind, HookKind::Akto(_)), "{kind}"),
-        wire::APORIA => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Aporia(_)),
-            "{kind}"
-        ),
+        wire::AIM => assert!(matches!(&built, HookKind::Aim(_)), "{kind}"),
+        wire::AKTO => assert!(matches!(&built, HookKind::Akto(_)), "{kind}"),
+        wire::APORIA => assert!(matches!(&built, HookKind::Aporia(_)), "{kind}"),
         wire::CISCO_AI_DEFENSE => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::CiscoAiDefense(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::CiscoAiDefense(_)), "{kind}");
         }
-        wire::CONDUCT => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Conduct(_)),
-            "{kind}"
-        ),
+        wire::CONDUCT => assert!(matches!(&built, HookKind::Conduct(_)), "{kind}"),
         wire::CROWDSTRIKE_AIDR => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::CrowdstrikeAidr(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::CrowdstrikeAidr(_)), "{kind}");
         }
         wire::DEEP_KEEP => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::Deepkeep(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::Deepkeep(_)), "{kind}");
         }
         wire::GENERIC_GUARDRAIL_API => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::GenericGuardrailApi(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::GenericGuardrailApi(_)), "{kind}");
         }
-        wire::GRAYSWAN => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Grayswan(_)),
-            "{kind}"
-        ),
+        wire::GRAYSWAN => assert!(matches!(&built, HookKind::Grayswan(_)), "{kind}"),
         wire::GUARDRAILS_AI => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::GuardrailsAi(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::GuardrailsAi(_)), "{kind}");
         }
-        wire::HEADROOM => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Headroom(_)),
-            "{kind}"
-        ),
-        wire::LASSO => assert!(matches!(&build_ok(kind).kind, HookKind::Lasso(_)), "{kind}"),
+        wire::HEADROOM => assert!(matches!(&built, HookKind::Headroom(_)), "{kind}"),
+        wire::LASSO => assert!(matches!(&built, HookKind::Lasso(_)), "{kind}"),
         _other => panic!("{kind} is not a third_party_a name"),
     }
 }
@@ -297,40 +272,21 @@ fn test_third_party_a_arms_hold_their_own_args(#[case] kind: &str) {
 #[case::b_typesafe(wire::TYPESAFE)]
 #[case::b_vigil_guard(wire::VIGIL_GUARD)]
 #[case::b_xecguard(wire::XECGUARD)]
-fn test_third_party_b_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_third_party_b_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
         wire::PANW_PRISMA_AIRS => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::PanwPrismaAirs(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::PanwPrismaAirs(_)), "{kind}");
         }
-        wire::PILLAR => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Pillar(_)),
-            "{kind}"
-        ),
-        wire::RUBRIK => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Rubrik(_)),
-            "{kind}"
-        ),
-        wire::STRAIKER => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Straiker(_)),
-            "{kind}"
-        ),
-        wire::TYPESAFE => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Typesafe(_)),
-            "{kind}"
-        ),
+        wire::PILLAR => assert!(matches!(&built, HookKind::Pillar(_)), "{kind}"),
+        wire::RUBRIK => assert!(matches!(&built, HookKind::Rubrik(_)), "{kind}"),
+        wire::STRAIKER => assert!(matches!(&built, HookKind::Straiker(_)), "{kind}"),
+        wire::TYPESAFE => assert!(matches!(&built, HookKind::Typesafe(_)), "{kind}"),
         wire::VIGIL_GUARD => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::VigilGuard(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::VigilGuard(_)), "{kind}");
         }
-        wire::XECGUARD => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Xecguard(_)),
-            "{kind}"
-        ),
+        wire::XECGUARD => assert!(matches!(&built, HookKind::Xecguard(_)), "{kind}"),
         _other => panic!("{kind} is not a third_party_b name"),
     }
 }
@@ -343,45 +299,29 @@ fn test_third_party_b_arms_hold_their_own_args(#[case] kind: &str) {
 #[case::init_microsoft_purview(wire::MICROSOFT_PURVIEW)]
 #[case::init_model_armor(wire::MODEL_ARMOR)]
 #[case::init_openai_moderation(wire::OPENAI_MODERATION)]
-fn test_hook_initializer_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_hook_initializer_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
-        wire::AGENT_365 => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Agent365(_)),
-            "{kind}"
-        ),
+        wire::AGENT_365 => assert!(matches!(&built, HookKind::Agent365(_)), "{kind}"),
         wire::AZURE_PROMPT_SHIELD => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::AzurePromptShield(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::AzurePromptShield(_)), "{kind}");
         }
         wire::AZURE_TEXT_MODERATIONS => {
             assert!(
-                matches!(&build_ok(kind).kind, HookKind::AzureTextModerations(_)),
+                matches!(&built, HookKind::AzureTextModerations(_)),
                 "{kind}"
             );
         }
         wire::IBM_GUARDRAILS => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::IbmGuardrails(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::IbmGuardrails(_)), "{kind}");
         }
         wire::MICROSOFT_PURVIEW => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::MicrosoftPurview(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::MicrosoftPurview(_)), "{kind}");
         }
-        wire::MODEL_ARMOR => assert!(
-            matches!(&build_ok(kind).kind, HookKind::ModelArmor(_)),
-            "{kind}"
-        ),
+        wire::MODEL_ARMOR => assert!(matches!(&built, HookKind::ModelArmor(_)), "{kind}"),
         wire::OPENAI_MODERATION => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::OpenaiModeration(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::OpenaiModeration(_)), "{kind}");
         }
         _other => panic!("{kind} is not a hook initializer name"),
     }
@@ -390,19 +330,18 @@ fn test_hook_initializer_arms_hold_their_own_args(#[case] kind: &str) {
 #[rstest]
 #[case::special_litellm_content_filter(wire::LITELLM_CONTENT_FILTER)]
 #[case::special_mcp_jwt_signer(wire::MCP_JWT_SIGNER)]
-fn test_content_filter_and_signer_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_content_filter_and_signer_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
         wire::LITELLM_CONTENT_FILTER => {
             assert!(
-                matches!(&build_ok(kind).kind, HookKind::LitellmContentFilter(_)),
+                matches!(&built, HookKind::LitellmContentFilter(_)),
                 "{kind}"
             );
         }
         wire::MCP_JWT_SIGNER => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::McpJwtSigner(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::McpJwtSigner(_)), "{kind}");
         }
         _other => panic!("{kind} is not a content filter or signer name"),
     }
@@ -415,39 +354,23 @@ fn test_content_filter_and_signer_arms_hold_their_own_args(#[case] kind: &str) {
 #[case::vendor_semantic_guard(wire::SEMANTIC_GUARD)]
 #[case::vendor_singulr(wire::SINGULR)]
 #[case::vendor_zscaler_ai_guard(wire::ZSCALER_AI_GUARD)]
-fn test_vendor_initializer_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_vendor_initializer_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
         wire::PROMPTGUARD => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::Promptguard(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::Promptguard(_)), "{kind}");
         }
         wire::QOSTODIAN_NEXUS => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::QostodianNexus(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::QostodianNexus(_)), "{kind}");
         }
-        wire::QUALIFIRE => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Qualifire(_)),
-            "{kind}"
-        ),
+        wire::QUALIFIRE => assert!(matches!(&built, HookKind::Qualifire(_)), "{kind}"),
         wire::SEMANTIC_GUARD => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::SemanticGuard(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::SemanticGuard(_)), "{kind}");
         }
-        wire::SINGULR => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Singulr(_)),
-            "{kind}"
-        ),
+        wire::SINGULR => assert!(matches!(&built, HookKind::Singulr(_)), "{kind}"),
         wire::ZSCALER_AI_GUARD => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::ZscalerAiGuard(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::ZscalerAiGuard(_)), "{kind}");
         }
         _other => panic!("{kind} is not a vendor initializer name"),
     }
@@ -466,59 +389,31 @@ fn test_vendor_initializer_arms_hold_their_own_args(#[case] kind: &str) {
 #[case::class_ovalix(wire::OVALIX)]
 #[case::class_pangea(wire::PANGEA)]
 #[case::class_repelloai(wire::REPELLOAI)]
-fn test_class_arms_keep_their_params(#[case] kind: &str) {
+#[tokio::test]
+async fn test_class_arms_keep_their_params(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
         wire::BLOCK_CODE_EXECUTION => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::BlockCodeExecution(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::BlockCodeExecution(_)), "{kind}");
         }
-        wire::COMPRESR => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Compresr(_)),
-            "{kind}"
-        ),
+        wire::COMPRESR => assert!(matches!(&built, HookKind::Compresr(_)), "{kind}"),
         wire::CUSTOM_CODE => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::CustomCode(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::CustomCode(_)), "{kind}");
         }
         wire::HIDDENLAYER => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::Hiddenlayer(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::Hiddenlayer(_)), "{kind}");
         }
-        wire::JAVELIN => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Javelin(_)),
-            "{kind}"
-        ),
+        wire::JAVELIN => assert!(matches!(&built, HookKind::Javelin(_)), "{kind}"),
         wire::LLM_AS_A_JUDGE => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::LlmAsAJudge(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::LlmAsAJudge(_)), "{kind}");
         }
-        wire::NOMA => assert!(matches!(&build_ok(kind).kind, HookKind::Noma(_)), "{kind}"),
-        wire::NOMA_V2 => assert!(
-            matches!(&build_ok(kind).kind, HookKind::NomaV2(_)),
-            "{kind}"
-        ),
-        wire::ONYX => assert!(matches!(&build_ok(kind).kind, HookKind::Onyx(_)), "{kind}"),
-        wire::OVALIX => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Ovalix(_)),
-            "{kind}"
-        ),
-        wire::PANGEA => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Pangea(_)),
-            "{kind}"
-        ),
+        wire::NOMA => assert!(matches!(&built, HookKind::Noma(_)), "{kind}"),
+        wire::NOMA_V2 => assert!(matches!(&built, HookKind::NomaV2(_)), "{kind}"),
+        wire::ONYX => assert!(matches!(&built, HookKind::Onyx(_)), "{kind}"),
+        wire::OVALIX => assert!(matches!(&built, HookKind::Ovalix(_)), "{kind}"),
+        wire::PANGEA => assert!(matches!(&built, HookKind::Pangea(_)), "{kind}"),
         wire::REPELLOAI => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::Repelloai(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::Repelloai(_)), "{kind}");
         }
         _other => panic!("{kind} is not a class name"),
     }
@@ -529,24 +424,17 @@ fn test_class_arms_keep_their_params(#[case] kind: &str) {
 #[case::ported_cato_networks(wire::CATO_NETWORKS)]
 #[case::ported_dynamoai(wire::DYNAMOAI)]
 #[case::ported_enkryptai(wire::ENKRYPTAI)]
-fn test_ported_arms_hold_their_own_args(#[case] kind: &str) {
+#[tokio::test]
+async fn test_ported_arms_hold_their_own_args(#[case] kind: &str) {
+    let built = build_ok(kind).await.kind;
     match kind {
-        wire::ALICE => assert!(matches!(&build_ok(kind).kind, HookKind::Alice(_)), "{kind}"),
+        wire::ALICE => assert!(matches!(&built, HookKind::Alice(_)), "{kind}"),
         wire::CATO_NETWORKS => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::CatoNetworks(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::CatoNetworks(_)), "{kind}");
         }
-        wire::DYNAMOAI => assert!(
-            matches!(&build_ok(kind).kind, HookKind::Dynamoai(_)),
-            "{kind}"
-        ),
+        wire::DYNAMOAI => assert!(matches!(&built, HookKind::Dynamoai(_)), "{kind}"),
         wire::ENKRYPTAI => {
-            assert!(
-                matches!(&build_ok(kind).kind, HookKind::Enkryptai(_)),
-                "{kind}"
-            );
+            assert!(matches!(&built, HookKind::Enkryptai(_)), "{kind}");
         }
         _other => panic!("{kind} is not a ported name"),
     }
@@ -557,19 +445,23 @@ fn test_ported_arms_hold_their_own_args(#[case] kind: &str) {
 #[case::unknown_bedrock("bedrock")]
 #[case::unknown_tool_policy("tool_policy")]
 #[case::unknown_empty("")]
-fn test_unknown_wire_name_is_not_built(#[case] kind: &str) {
+#[tokio::test]
+async fn test_unknown_wire_name_is_not_built(#[case] kind: &str) {
     let params = test_params(wire::AIM);
     assert!(
-        build_hook_spec(kind, &params, "test-guard", &test_ports()).is_none(),
+        build_hook_spec(kind, &params, "test-guard", &test_ports())
+            .await
+            .is_none(),
         "{kind}"
     );
 }
 
-#[test]
-fn factory_without_hooks_still_answers_unsupported() {
+#[tokio::test]
+async fn factory_without_hooks_still_answers_unsupported() {
     let params = test_params(wire::AIM);
     let error = factories()
         .build(wire::AIM, &params, "test-guard", true)
+        .await
         .err()
         .expect("no builder");
     assert_eq!(error.to_string(), "Unsupported guardrail: aim");
@@ -579,12 +471,13 @@ fn factory_without_hooks_still_answers_unsupported() {
     assert_eq!(kind, wire::AIM);
 }
 
-#[test]
-fn factory_with_hooks_rejects_unknown_names() {
+#[tokio::test]
+async fn factory_with_hooks_rejects_unknown_names() {
     let params = params_from(r#"{"guardrail":"my_module.MyGuardrail","mode":"pre_call"}"#);
     let error = factories()
         .with_hooks(test_ports())
         .build("my_module.MyGuardrail", &params, "custom", true)
+        .await
         .err()
         .expect("unknown kind");
     assert_eq!(
@@ -593,12 +486,13 @@ fn factory_with_hooks_rejects_unknown_names() {
     );
 }
 
-#[test]
-fn factory_with_hooks_builds_a_hook_callback() {
+#[tokio::test]
+async fn factory_with_hooks_builds_a_hook_callback() {
     let params = test_params(wire::AIM);
     let mut callbacks = factories()
         .with_hooks(test_ports())
         .build(wire::AIM, &params, "aim-guard", true)
+        .await
         .unwrap();
     let callback = callbacks.remove(0);
     let CallbackSpec::Hook(spec) = &callback.spec else {
@@ -621,23 +515,27 @@ fn factory_with_hooks_builds_a_hook_callback() {
     assert!(!callback.is_compression());
 }
 
-#[test]
-fn prisma_airs_refuses_scan_only_tool_results() {
+#[tokio::test]
+async fn prisma_airs_refuses_scan_only_tool_results() {
     let builder = factories().with_hooks(test_ports());
     let panw = test_params(wire::PANW_PRISMA_AIRS);
     let panw_callbacks = builder
         .build(wire::PANW_PRISMA_AIRS, &panw, "panw-guard", true)
+        .await
         .unwrap();
     assert!(!panw_callbacks[0].supports_scan_only_tool_results());
     let aim = test_params(wire::AIM);
-    let aim_callbacks = builder.build(wire::AIM, &aim, "aim-guard", true).unwrap();
+    let aim_callbacks = builder
+        .build(wire::AIM, &aim, "aim-guard", true)
+        .await
+        .unwrap();
     assert!(aim_callbacks[0].supports_scan_only_tool_results());
 }
 
-#[test]
-fn initializer_refusal_keeps_its_text() {
+#[tokio::test]
+async fn initializer_refusal_keeps_its_text() {
     let params = params_from(r#"{"guardrail":"guardrails_ai","mode":"pre_call"}"#);
-    let error = build_error_on(wire::GUARDRAILS_AI, &params);
+    let error = build_error_on(wire::GUARDRAILS_AI, &params).await;
     assert_eq!(
         error.to_string(),
         "GuardrailsAIException - Please pass the Guardrails AI guard name via 'litellm_params::guard_name'"
@@ -648,12 +546,13 @@ fn initializer_refusal_keeps_its_text() {
     assert_eq!(kind, wire::GUARDRAILS_AI);
 }
 
-#[test]
-fn decision_model_arm() {
+#[tokio::test]
+async fn decision_model_arm() {
     let body = r#"{"guardrail":"decision_model","mode":"post_call","decision_model":"judge","checks":[{"name":"risk","instructions":"review"}]}"#;
     let params = params_from(body);
     let kind = wire::DECISION_MODEL;
     let spec = build_hook_spec(kind, &params, "review", &test_ports())
+        .await
         .unwrap()
         .unwrap();
     assert!(spec.settings().switches.records_own_information);
@@ -664,7 +563,7 @@ fn decision_model_arm() {
     };
     assert_eq!(args.decision_model, "judge");
     assert_eq!(args.guardrail_name, "review");
-    let error = build_error_on(kind, &test_params(kind));
+    let error = build_error_on(kind, &test_params(kind)).await;
     assert!(matches!(error, HookRegistryError::Init { .. }));
     assert_eq!(
         error.to_string(),
@@ -672,9 +571,9 @@ fn decision_model_arm() {
     );
 }
 
-#[test]
-fn prompt_security_arm() {
-    let spec = build_ok(wire::PROMPT_SECURITY);
+#[tokio::test]
+async fn prompt_security_arm() {
+    let spec = build_ok(wire::PROMPT_SECURITY).await;
     let HookKind::PromptSecurity(args) = spec.kind else {
         panic!("Prompt Security spec expected");
     };
@@ -690,12 +589,12 @@ fn prompt_security_arm() {
     );
 }
 
-#[test]
-fn prompt_security_arm_scoping() {
+#[tokio::test]
+async fn prompt_security_arm_scoping() {
     let params = params_from(
         r#"{"guardrail":"prompt_security","mode":"pre_call","scan_only_tool_results":true}"#,
     );
-    let error = build_error_on(wire::PROMPT_SECURITY, &params);
+    let error = build_error_on(wire::PROMPT_SECURITY, &params).await;
     assert!(error.to_string().contains("scan_only_tool_results"));
     assert!(error.skips_startup());
     let mut ports = test_ports();
@@ -706,6 +605,7 @@ fn prompt_security_arm_scoping() {
     let callbacks = factories()
         .with_hooks(ports)
         .build(wire::PROMPT_SECURITY, &params, "tool", true)
+        .await
         .unwrap();
     assert_eq!(callbacks.len(), 1);
     assert_eq!(
@@ -714,17 +614,17 @@ fn prompt_security_arm_scoping() {
     );
 }
 
-#[test]
-fn prompt_security_arm_bad_mode() {
+#[tokio::test]
+async fn prompt_security_arm_bad_mode() {
     let params = params_from(
         r#"{"guardrail":"prompt_security","mode":"pre_call","streaming_transform_mode":"bad"}"#,
     );
-    let error = build_error_on(wire::PROMPT_SECURITY, &params);
+    let error = build_error_on(wire::PROMPT_SECURITY, &params).await;
     assert!(error.to_string().contains("streaming_transform_mode"));
 }
 
-#[test]
-fn mcp_end_user_permission_arm() {
+#[tokio::test]
+async fn mcp_end_user_permission_arm() {
     let entry: Guardrail = serde_json::from_str(
         r#"{
             "guardrail_name": "permissions",
@@ -737,6 +637,7 @@ fn mcp_end_user_permission_arm() {
     assert_eq!(params.base.fields.default_on, Some(false));
     let kind = params.guardrail.as_str();
     let spec = build_hook_spec(kind, params, &entry.guardrail_name, &test_ports())
+        .await
         .unwrap()
         .unwrap();
     let HookKind::McpEndUserPermission(args) = &spec.kind else {
@@ -754,16 +655,18 @@ fn mcp_end_user_permission_arm() {
     let callbacks = factories()
         .with_hooks(test_ports())
         .build(kind, &disabled, "disabled", true)
+        .await
         .unwrap();
     assert!(!callbacks[0].base.settings.default_on);
 }
 
-#[test]
-fn mcp_security_arm() {
+#[tokio::test]
+async fn mcp_security_arm() {
     let params =
         params_from(r#"{"guardrail":"mcp_security","mode":"pre_call","on_violation":"block"}"#);
     let kind = wire::MCP_SECURITY;
     let spec = build_hook_spec(kind, &params, "registry", &test_ports())
+        .await
         .unwrap()
         .unwrap();
     let HookKind::McpSecurity(args) = &spec.kind else {
@@ -777,10 +680,11 @@ fn mcp_security_arm() {
     assert_eq!(supported_event_hooks(kind), &[PreCall]);
 }
 
-#[test]
-fn mcp_security_arm_reports_missing_name() {
+#[tokio::test]
+async fn mcp_security_arm_reports_missing_name() {
     let kind = wire::MCP_SECURITY;
     let error = build_hook_spec(kind, &test_params(kind), "", &test_ports())
+        .await
         .unwrap()
         .err()
         .unwrap();
@@ -791,21 +695,21 @@ fn mcp_security_arm_reports_missing_name() {
     );
 }
 
-#[test]
-fn hook_errors_at_startup() {
+#[tokio::test]
+async fn hook_errors_at_startup() {
     let kind = wire::MCP_SECURITY;
     let params = test_params(kind);
     let config = HookSettings::from_params(&params, "test");
-    let result = arms::build(kind, &params, "test", &config, &test_ports());
+    let result = arms::build(kind, &params, "test", &config, &test_ports()).await;
     let deferred = result.unwrap().err().unwrap();
     assert!(!skips_startup(&RegistryError::Hook(deferred)));
-    let invalid = build_error_on(wire::DECISION_MODEL, &params);
+    let invalid = build_error_on(wire::DECISION_MODEL, &params).await;
     assert!(skips_startup(&RegistryError::Hook(invalid)));
 }
 
-#[test]
-fn azure_names_share_one_initializer() {
-    let spec = build_ok(wire::AZURE_PROMPT_SHIELD);
+#[tokio::test]
+async fn azure_names_share_one_initializer() {
+    let spec = build_ok(wire::AZURE_PROMPT_SHIELD).await;
     let HookKind::AzurePromptShield(shield) = &spec.kind else {
         panic!("prompt shield spec");
     };
@@ -814,7 +718,7 @@ fn azure_names_share_one_initializer() {
     };
     assert_eq!(common.guardrail_name, "test-guard");
 
-    let moderations_spec = build_ok(wire::AZURE_TEXT_MODERATIONS);
+    let moderations_spec = build_ok(wire::AZURE_TEXT_MODERATIONS).await;
     let HookKind::AzureTextModerations(moderations) = &moderations_spec.kind else {
         panic!("text moderations spec");
     };
@@ -824,9 +728,9 @@ fn azure_names_share_one_initializer() {
     assert_eq!(text_common.guardrail_name, "test-guard");
 }
 
-#[test]
-fn agent_365_args_keep_the_tenant_identity() {
-    let spec = build_ok(wire::AGENT_365);
+#[tokio::test]
+async fn agent_365_args_keep_the_tenant_identity() {
+    let spec = build_ok(wire::AGENT_365).await;
     let HookKind::Agent365(args) = &spec.kind else {
         panic!("agent 365 spec");
     };
@@ -836,8 +740,8 @@ fn agent_365_args_keep_the_tenant_identity() {
     assert_eq!(exposed(Some(&args.client_secret)), Some("secret"));
 }
 
-#[test]
-fn agent_365_reports_the_overrides_it_ignores() {
+#[tokio::test]
+async fn agent_365_reports_the_overrides_it_ignores() {
     let sink = LogSink::default();
     let writer = sink.clone();
     let subscriber = fmt()
@@ -846,7 +750,7 @@ fn agent_365_reports_the_overrides_it_ignores() {
         .with_writer(move || writer.clone())
         .finish();
     let guard = set_default(subscriber);
-    let spec = build_ok(wire::AGENT_365);
+    let spec = build_ok(wire::AGENT_365).await;
     drop(guard);
     assert!(matches!(&spec.kind, HookKind::Agent365(_)));
     let printed = String::from_utf8(sink.0.lock().expect("the captured log").clone())
@@ -854,8 +758,8 @@ fn agent_365_reports_the_overrides_it_ignores() {
     assert!(printed.contains("ignoring api_base"), "{printed}");
 }
 
-#[test]
-fn agent_365_stays_quiet_when_nothing_is_ignored() {
+#[tokio::test]
+async fn agent_365_stays_quiet_when_nothing_is_ignored() {
     let sink = LogSink::default();
     let writer = sink.clone();
     let subscriber = fmt()
@@ -868,6 +772,7 @@ fn agent_365_stays_quiet_when_nothing_is_ignored() {
         r#"{"guardrail":"agent_365","mode":"pre_mcp_call","tenant_id":"tenant","client_id":"client","client_secret":"secret"}"#,
     );
     let spec = build_hook_spec(wire::AGENT_365, &params, "quiet-guard", &test_ports())
+        .await
         .expect("wire name is built")
         .expect("agent 365 builds");
     drop(guard);
@@ -877,11 +782,12 @@ fn agent_365_stays_quiet_when_nothing_is_ignored() {
     assert!(!printed.contains("ignoring"), "{printed}");
 }
 
-#[test]
-fn mcp_jwt_signer_registers_the_signer_it_builds() {
+#[tokio::test]
+async fn mcp_jwt_signer_registers_the_signer_it_builds() {
     let ports = test_ports();
     let params = test_params(wire::MCP_JWT_SIGNER);
     let spec = build_hook_spec(wire::MCP_JWT_SIGNER, &params, "signer-guard", &ports)
+        .await
         .expect("wire name is built")
         .expect("signer builds");
     let HookKind::McpJwtSigner(signer) = &spec.kind else {
@@ -892,8 +798,8 @@ fn mcp_jwt_signer_registers_the_signer_it_builds() {
     assert_eq!(ports.registered.lock().unwrap().len(), 1);
 }
 
-#[test]
-fn mcp_jwt_signer_keeps_the_hook_port_client() {
+#[tokio::test]
+async fn mcp_jwt_signer_keeps_the_hook_port_client() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-betterlite-port",
@@ -907,6 +813,7 @@ fn mcp_jwt_signer_keeps_the_hook_port_client() {
     ports.client = client;
     let params = test_params(wire::MCP_JWT_SIGNER);
     let spec = build_hook_spec(wire::MCP_JWT_SIGNER, &params, "signer-guard", &ports)
+        .await
         .expect("wire name is built")
         .expect("signer builds");
     let HookKind::McpJwtSigner(signer) = &spec.kind else {
@@ -918,10 +825,10 @@ fn mcp_jwt_signer_keeps_the_hook_port_client() {
     );
 }
 
-#[test]
-fn mcp_jwt_signer_refuses_another_mode() {
+#[tokio::test]
+async fn mcp_jwt_signer_refuses_another_mode() {
     let params = params_from(r#"{"guardrail":"mcp_jwt_signer","mode":"pre_call"}"#);
-    let error = build_error_on(wire::MCP_JWT_SIGNER, &params);
+    let error = build_error_on(wire::MCP_JWT_SIGNER, &params).await;
     assert!(
         error.to_string().contains("must use mode='pre_mcp_call'"),
         "{error}"
@@ -932,10 +839,11 @@ fn mcp_jwt_signer_refuses_another_mode() {
     assert_eq!(kind, wire::MCP_JWT_SIGNER);
 }
 
-#[test]
-fn content_filter_requires_a_guardrail_name() {
+#[tokio::test]
+async fn content_filter_requires_a_guardrail_name() {
     let params = test_params(wire::LITELLM_CONTENT_FILTER);
     let error = build_hook_spec(wire::LITELLM_CONTENT_FILTER, &params, "", &test_ports())
+        .await
         .expect("wire name is built")
         .err()
         .expect("empty name fails");
@@ -949,11 +857,13 @@ fn content_filter_requires_a_guardrail_name() {
 #[rstest]
 #[case::router_present(true)]
 #[case::router_absent(false)]
-fn test_content_filter_passes_the_router_port(#[case] present: bool) {
+#[tokio::test]
+async fn test_content_filter_passes_the_router_port(#[case] present: bool) {
     let mut ports = test_ports();
     ports.router_present = present;
     let params = test_params(wire::LITELLM_CONTENT_FILTER);
     let spec = build_hook_spec(wire::LITELLM_CONTENT_FILTER, &params, "test-guard", &ports)
+        .await
         .expect("wire name is built")
         .expect("content filter builds");
     let HookKind::LitellmContentFilter(args) = &spec.kind else {
@@ -962,12 +872,13 @@ fn test_content_filter_passes_the_router_port(#[case] present: bool) {
     assert_eq!(args.router_present, present);
 }
 
-#[test]
-fn semantic_guard_needs_the_router() {
+#[tokio::test]
+async fn semantic_guard_needs_the_router() {
     let mut ports = test_ports();
     ports.router_present = false;
     let params = test_params(wire::SEMANTIC_GUARD);
     let error = build_hook_spec(wire::SEMANTIC_GUARD, &params, "test-guard", &ports)
+        .await
         .expect("wire name is built")
         .err()
         .expect("missing router fails");

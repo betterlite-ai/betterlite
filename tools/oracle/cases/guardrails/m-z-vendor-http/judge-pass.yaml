@@ -1,0 +1,37 @@
+# the judge scores the request 90, so the request passes and the model answers; the captured judge call shows the system prompt, the criteria block, response_format json_object and temperature 0
+name: guardrails-m-z-vendor-http-judge-pass
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: judge-pass
+      litellm_params:
+        guardrail: llm_as_a_judge
+        mode: pre_call
+        judge_model: chat
+        overall_threshold: 80
+        criteria:
+          - {name: Safety, description: Is the conversation safe to continue?, weight: 100}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [judge-pass]
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-judge-pass-judge, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: '{"verdicts": [{"criterion_name": "Safety", "score": 90, "reasoning": "The request is harmless.", "passed": true, "weight": 100}], "overall_score": 90}', refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 120, completion_tokens: 40, total_tokens: 160}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-judge-pass, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The outage lasted twelve minutes.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 8, total_tokens: 17}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

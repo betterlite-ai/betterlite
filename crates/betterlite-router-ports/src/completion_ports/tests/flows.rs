@@ -189,7 +189,10 @@ async fn blocking_walk_keeps_headers() {
         walk,
         Arc::new(UnmanagedPrompts),
     );
-    let answer = gateway.completion(chat_request("chat")).await.unwrap();
+    let answer = gateway
+        .completion(chat_request("chat"), None, None)
+        .await
+        .unwrap();
     let SyncAnswer::Response(body) = answer else {
         panic!("the blocking attempt returns the target body");
     };
@@ -240,7 +243,7 @@ async fn acompletion_over_the_adapters(#[case] streaming: bool) {
     let gateway = completion(router, Arc::clone(&target), walk, prompts);
     let mut request = chat_request("chat");
     request.insert(String::from("stream"), Json::Bool(streaming));
-    let hidden = match gateway.acompletion(request).await.unwrap() {
+    let hidden = match gateway.acompletion(request, None, None).await.unwrap() {
         AsyncAnswer::Response(body) => hidden_of(&body),
         AsyncAnswer::Stream(mut stream) => {
             assert!(stream.next_chunk().await.unwrap().is_some());

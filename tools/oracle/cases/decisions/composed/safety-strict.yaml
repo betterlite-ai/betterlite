@@ -1,0 +1,45 @@
+kind: http_scenario
+name: decisions-composed-safety-strict
+config: |-
+  model_list:
+    - model_name: jev
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: systemone-safety-identifier-is-unsupported-without-drop-params
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-safety-strict-systemone}
+      body:
+        model: jev
+        state: {text: "Please close my account."}
+        questions:
+          wants_closure: {type: noul, instructions: "Does the customer want the account closed?"}
+        safety_identifier: end-user-5c21
+    compare: &rejected
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error wording}
+      body: whole
+  - name: decisions-safety-identifier-is-unsupported-without-drop-params
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-safety-strict-openai}
+      body:
+        model: jev
+        input: "Please close my account."
+        questions:
+          - {type: predicate, name: wants_closure, instructions: "Does the customer want the account closed?"}
+        safety_identifier: end-user-5c21
+    compare: *rejected

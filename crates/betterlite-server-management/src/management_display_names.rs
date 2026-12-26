@@ -12,8 +12,6 @@ use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_repository::{TokenRepositoryError, VerificationTokenRepository};
 use betterlite_db::postgres_store::errors::{DbError, backend};
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use secrecy::ExposeSecret as _;
@@ -137,20 +135,18 @@ impl DisplayNameStore for PrismaClient<'_> {
         &self,
         tokens: BTreeSet<String>,
     ) -> impl Future<Output = Result<BTreeMap<String, String>, DisplayNameError>> + Send {
-        token_names(self.writer, tokens)
+        token_names(*self, tokens)
     }
 }
 
+// the key alias batch reads prisma_client.db, so the replica answers it while it is available
 async fn token_names(
-    store: &PostgresStore,
+    client: PrismaClient<'_>,
     tokens: BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>, DisplayNameError> {
-    let client = StoreTableClient {
-        store,
-        attributes: &[TOKEN_TABLE_ATTRIBUTE],
-    };
+    let routing = client.routing(&[TOKEN_TABLE_ATTRIBUTE]);
     let repository = VerificationTokenRepository {
-        database: Some(WriterPinnedClient::Writer(&client)),
+        database: Some(WriterPinnedClient::Routed(&routing)),
     };
     let hashes: Vec<KeyHash> = tokens.into_iter().map(KeyHash::from).collect();
     let mut names = BTreeMap::new();

@@ -145,7 +145,7 @@ async fn with_database(
     let store = stores.writer.as_ref();
     let rows = PostgresKeyRows { store };
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let teams = team_lookup(&stores.writer, deadline, call.tasks.clone());
+    let teams = team_lookup(stores, deadline, call.tasks.clone());
     let parts = row_parts(state, invalidation, store, call.auth, prisma);
     let runtime = row_runtime(collabs, stores, call.tasks, cache, prisma);
     let effects = row_effects(&parts, &runtime, cipher);

@@ -1,0 +1,46 @@
+# B4723 through B8700's mount: an internal user stores a BYOK key on a BYOK server it can reach, then the admin's per-server list shows the row typed byok with no secret
+name: mcp-user-credentials-byok-store-then-admin-list
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+env: {}
+database:
+  seed:
+    users: [{user_id: cred-user}]
+    keys: [{token: sk-cred-user, user_id: cred-user, role: internal_user}]
+upstream: []
+steps:
+  # config servers never carry is_byok, so the admin creates the BYOK server; allow_all_keys lets the internal user reach it
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-user-cred-master, content-type: application/json}
+      body: {server_id: oracle-byok, server_name: oracle_byok, url: "https://mcp.example.test/byok/mcp", transport: http, is_byok: true, allow_all_keys: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: setup step that seats the BYOK server and the server create cases compare its answer}
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-byok/user-credential
+      headers: {authorization: Bearer sk-cred-user, content-type: application/json}
+      body: {credential: oracle-byok-secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-byok/user-credentials
+      headers: {authorization: Bearer sk-user-cred-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/updated_at, why: each database stamps its own row update time}

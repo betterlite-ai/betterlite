@@ -61,7 +61,7 @@ async fn direct_leg_calls_target_once() {
     let info = object(&[("id", text("prompt-dep"))]);
     call.insert(String::from("model_info"), Json::Object(info));
     call.insert(String::from("api_base"), text("https://direct.example"));
-    let answer = harness.router.acompletion(call).await.unwrap();
+    let answer = harness.router.acompletion(call, None, None).await.unwrap();
     let factory = lock(&harness.prompts.factory_requests).clone();
     let handed = factory.first().unwrap();
     assert_eq!(handed.get(ORIGINAL_FUNCTION), Some(&text("_acompletion")));
@@ -93,7 +93,7 @@ async fn routed_leg_takes_second_pick() {
     Arc::get_mut(&mut harness.router.parts).unwrap().fallbacks = Arc::new(BackupWalk);
     let answer = harness
         .router
-        .acompletion(chat_request("group"))
+        .acompletion(chat_request("group"), None, None)
         .await
         .unwrap();
     let first = Some(String::from("openai/first"));

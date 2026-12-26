@@ -1,5 +1,6 @@
 use betterlite_config::scim_role_settings::Settings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -64,13 +65,13 @@ fn team_alias(team: &TeamRecord) -> Option<String> {
 }
 
 pub async fn scim_groups_from_team_ids(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     team_ids: &[String],
 ) -> Result<Vec<UserGroup>, ScimRoleError> {
     let teams = TeamRepository {
         database: TeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: &stores.writer,
         },
         use_writer: false,
     };
@@ -88,7 +89,7 @@ pub async fn scim_groups_from_team_ids(
 }
 
 pub async fn recompute_scim_member_roles(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     user_ids: &[String],
     settings: &Settings,
 ) -> Result<(), ScimRoleError> {
@@ -97,16 +98,16 @@ pub async fn recompute_scim_member_roles(
     };
     let default_role = default_scim_user_role(settings);
     for user_id in user_ids {
-        let Some(user) = find_user(store, user_id).await? else {
+        let Some(user) = find_user(stores.read_target(), user_id).await? else {
             continue;
         };
-        let groups = scim_groups_from_team_ids(store, &user.teams).await?;
+        let groups = scim_groups_from_team_ids(stores, &user.teams).await?;
         let Some(resolved) = resolve_scim_user_role(&groups, Some(admin_group), default_role)
         else {
             continue;
         };
         let role_text = resolved.to_string();
-        update_user_role(store, user_id, &role_text).await?;
+        update_user_role(&stores.writer, user_id, &role_text).await?;
     }
     Ok(())
 }

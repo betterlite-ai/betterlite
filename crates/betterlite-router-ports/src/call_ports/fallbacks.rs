@@ -123,8 +123,11 @@ pub struct BlockingFallbacksAdapter {
 }
 #[async_trait]
 impl BlockingFallbacks for BlockingFallbacksAdapter {
+    // text_completion fills in self.num_retries, which update_settings may have replaced; the walk reports a missing router
     fn num_retries(&self) -> i64 {
-        self.config.num_retries
+        let current = self.source.current().ok();
+        let applied = current.and_then(|router| router.applied_settings().num_retries);
+        applied.unwrap_or(self.config.num_retries)
     }
     async fn run(
         &self,

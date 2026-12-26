@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
@@ -20,6 +19,7 @@ use betterlite_openai::gigachat_files::GigachatFileUploader;
 use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
 use crate::embedding_rerank_providers::FamilySettings;
@@ -41,7 +41,6 @@ pub(crate) struct ReasoningFlags {
 
 pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
-    pub(crate) gigachat_route: GigachatRoute,
     pub(super) policy: UserUrlPolicy,
     pub(super) client: ProxiedClient,
     // the one bundled model cost map, for the capability answers a provider config asks the catalog
@@ -55,6 +54,8 @@ pub struct RegionalRuntime {
     pub(crate) hosted: HostedSettings,
     pub(crate) compatible: compatible_provider_settings::Settings,
     pub(crate) compatible_m_z: compatible_providers_m_z::Settings,
+    // the live reader every per-call provider variable goes through, so a manager-held or rotated value reaches the next call
+    pub(crate) secrets: LiveSecrets,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -69,9 +70,10 @@ impl RegionalRuntime {
         config: &Config,
         client: &ProxiedClient,
         catalog: Arc<ModelCatalog>,
+        secrets: LiveSecrets,
     ) -> Result<Self, RegionalRuntimeError> {
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
-            config.sections.gigachat_auth.clone(),
+            secrets.clone(),
             client.client.clone(),
             SystemRuntime,
         ));
@@ -83,7 +85,6 @@ impl RegionalRuntime {
         };
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
-            gigachat_route: config.sections.gigachat_route.clone(),
             policy: config.sections.user_url_policy.clone(),
             client: client.clone(),
             catalog,
@@ -98,6 +99,7 @@ impl RegionalRuntime {
             hosted,
             compatible: config.sections.compatible_provider_settings.clone(),
             compatible_m_z: config.sections.compatible_providers_m_z.clone(),
+            secrets,
         })
     }
 

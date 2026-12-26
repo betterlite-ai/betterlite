@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use super::{
     ClaudeGatewaySettingsState, LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH, mount,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: (&str, &str) = ("authorization", "Bearer oracle-master-gateway");

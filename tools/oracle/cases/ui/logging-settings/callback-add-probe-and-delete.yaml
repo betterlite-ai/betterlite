@@ -1,0 +1,112 @@
+# The logging callbacks table reads GET /get/config/callbacks. Adding a callback POSTs /config/update with every
+# form value as environment_variables (the callback picker's own "callback" field and blank text inputs included)
+# and litellm_settings.success_callback = [name], then reads the callbacks again. Langfuse comes from the catalog
+# with its four dynamic params. The page's health probe GET /health/services?service=langfuse runs against a closed
+# local port set through LANGFUSE_HOST, so it fails in a controlled way and no real account is contacted. Deleting
+# POSTs /config/callback/delete with callback_name and reads again; a second delete from a stale page is a 404.
+name: ui-logging-settings-callback-add-probe-and-delete
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-callback-add-probe-and-delete, LANGFUSE_HOST: "http://127.0.0.1:9"}
+upstream: []
+database:
+  seed:
+    users: [{user_id: callbacks-admin, user_email: admin@example.com}]
+    keys: [{token: sk-callbacks-admin, user_id: callbacks-admin, role: proxy_admin}]
+steps:
+  # the page's mount read: no callback is configured yet
+  - request: &callbacks
+      method: GET
+      path: /get/config/callbacks
+      headers: &admin {authorization: Bearer sk-callbacks-admin, content-type: application/json}
+      body: null
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # add Langfuse: both keys and the host filled, the tracing environment left blank
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        environment_variables:
+          callback: langfuse
+          langfuse_public_key: pk-lf-oracle
+          langfuse_secret_key: sk-lf-oracle-secret
+          langfuse_host: "http://127.0.0.1:9"
+          langfuse_environment: ""
+        litellm_settings:
+          success_callback: [langfuse]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the save stores the variables and unions the callback into success_callback
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  # the refetch lists the saved callback with its variables as the admin sees them
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /callbacks/0/name
+          reference: langfuse
+          rust: langfuse
+          why: configured success callbacks come first in the table
+          link: &read "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19141-L19306"
+        - pointer: /callbacks/0/type
+          reference: success
+          rust: success
+          why: success_callback entries are typed success
+          link: *read
+  # the Test button probes the saved callback; the closed port makes it a controlled failure
+  - request:
+      method: GET
+      path: /health/services?service=langfuse
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: the failure text comes from the Langfuse client's own connection or credential error, so status, type, param and code compare
+  # delete from the table, then the refetch
+  - request:
+      method: POST
+      path: /config/callback/delete
+      headers: *admin
+      body: {callback_name: langfuse}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /deleted_at
+          why: the delete stamps its own wall-clock time
+      expected_difference:
+        - pointer: /removed_callback
+          reference: langfuse
+          rust: langfuse
+          why: the lowercased name leaves success_callback
+          link: &delete "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18991-L19078"
+        - pointer: /remaining_callbacks
+          reference: []
+          rust: []
+          why: langfuse was the only configured success callback
+          link: *delete
+  - request: *callbacks
+    compare: *json
+  # a stale second tab deletes the same callback again
+  - request:
+      method: POST
+      path: /config/callback/delete
+      headers: *admin
+      body: {callback_name: langfuse}
+    compare: *json

@@ -1,0 +1,134 @@
+# a generated key's nonempty allowed_cache_controls admits no-cache and an absent cache object and refuses no-store with 403 before the provider; an empty list admits no-store
+name: guardrails-builtin-content-http-cache-control-permissions
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database: {seed: {}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-cache-allowed}
+    body:
+      id: chatcmpl-builtin-cache-allowed
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-cache-absent}
+    body:
+      id: chatcmpl-builtin-cache-absent
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-cache-empty-list}
+    body:
+      id: chatcmpl-builtin-cache-empty-list
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {models: [chat], allowed_cache_controls: [no-cache]}
+    captures:
+      - {name: limited-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:limited-key:raw}}", x-litellm-call-id: oracle-call-builtin-cache-allowed}
+      body:
+        model: chat
+        messages:
+          - {role: user, content: Say hello.}
+        cache: {no-cache: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:limited-key:raw}}", x-litellm-call-id: oracle-call-builtin-cache-refused}
+      body:
+        model: chat
+        messages:
+          - {role: user, content: Say hello.}
+        cache: {no-store: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:limited-key:raw}}", x-litellm-call-id: oracle-call-builtin-cache-absent}
+      body:
+        model: chat
+        messages:
+          - {role: user, content: Say hello.}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {models: [chat], allowed_cache_controls: []}
+    captures:
+      - {name: open-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:open-key:raw}}", x-litellm-call-id: oracle-call-builtin-cache-empty-list}
+      body:
+        model: chat
+        messages:
+          - {role: user, content: Say hello.}
+        cache: {no-store: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

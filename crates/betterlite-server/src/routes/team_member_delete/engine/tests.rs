@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use crate::routes::tests::state_for;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -17,7 +16,7 @@ fn member_delete_route_audits_through_the_shared_pipeline() {
         .audit
         .as_ref()
         .expect("a writer store makes the route audit");
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&audit.membership.sink, &parts.sink));
     assert!(Arc::ptr_eq(&audit.membership.spawner, &parts.spawner));
     assert!(Arc::ptr_eq(&audit.key_audit.settings, &parts.settings));

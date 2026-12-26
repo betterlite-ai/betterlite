@@ -12,6 +12,7 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
@@ -231,6 +232,8 @@ pub enum FileWriteError<ProviderError> {
     )]
     UnsupportedDelete { provider: String },
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Provider(ProviderError),
 }
 impl<ProviderError: Error + 'static> FileWriteError<ProviderError> {
@@ -253,6 +256,7 @@ impl<ProviderError: Error + 'static> FileWriteError<ProviderError> {
             | Self::TimeoutText { .. }
             | Self::Timeout(_)
             | Self::UnknownProvider { .. }
+            | Self::Secret(_)
             | Self::Provider(_) => return None,
         };
         Some(BadRequest {

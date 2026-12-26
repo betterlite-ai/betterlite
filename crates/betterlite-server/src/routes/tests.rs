@@ -1,8 +1,12 @@
 #![cfg(test)]
 
+use crate::app::inference::router_calls::router_calls;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::server::inputs::StartupOutputs;
+use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::tests::shared_for;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -12,6 +16,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -23,9 +28,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio_postgres::NoTls;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::router;
+pub(crate) mod xai_failure;
 
 #[must_use]
 pub(crate) fn empty_config() -> Config {
@@ -41,22 +47,54 @@ pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
     state_over(config, None)
 }
 
-// a server whose startup handed over routed stores, as a lifespan with a read replica does
+// routes::router over the RouterCalls application() builds from the same state once at startup
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
+    let calls = router_calls(&state).unwrap();
+    super::router(state, chat, embeddings, &calls)
+}
+
+// a server whose startup handed over routed stores, as a lifespan with a read replica does; the writer is the database the audit rows and every shared store reach
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    memory.routed_db = routed_db;
+    assembled(config, routed_db, BTreeMap::new())
+}
+
+// a server whose process environment holds these variables, which the callback builders read at startup
+#[must_use]
+pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    assembled(config, None, environment)
+}
+
+fn assembled(
+    config: &Config,
+    routed_db: Option<RoutedStores>,
+    environment: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let (executor, shared) = executor_and_shared(config, environment, routed_db);
     Arc::new(ServerState::new(
         config,
         Arc::new(executor),
-        Arc::new(memory),
+        Arc::new(shared),
     ))
+}
+
+// the executor and the in-memory Shared state_over builds over the process environment and routed stores, so a test can set a Shared field before the state exists
+#[must_use]
+pub(crate) fn executor_and_shared(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    routed_db: Option<RoutedStores>,
+) -> (ChatExecutor, Shared) {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let values = shared_for(
+        config,
+        Arc::clone(&executor.model_cost),
+        executor.client.clone(),
+        environment,
+        routed_db,
+    )
+    .unwrap();
+    (executor, values)
 }
 
 #[derive(Parser)]
@@ -142,6 +180,15 @@ impl ReplicaPair {
             .await
             .expect("the replica fixture closes");
     }
+}
+
+// a state over outputs a test filled first (its hooks, database or audit service), built as the server's start builds it
+pub(crate) async fn state_from(config: &Config, startup: StartupOutputs) -> Arc<ServerState> {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_startup(config, &executor, startup, &TaskTracker::new(), false)
+        .await
+        .unwrap();
+    Arc::new(ServerState::new(config, Arc::new(executor), shared))
 }
 
 #[tokio::test]
@@ -236,4 +283,17 @@ async fn health_area_unknown_path_answers_not_found() {
     assert_eq!(health.status(), StatusCode::NOT_FOUND);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn the_state_builds_its_chat_calls_once() {
+    let state = state_for(&empty_config());
+    let first = state.chat_calls().unwrap();
+    let second = state.chat_calls().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.executor, &state.executor));
+    assert!(Arc::ptr_eq(
+        &first.subscription,
+        &state.subscription_runtime
+    ));
 }

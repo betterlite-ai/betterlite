@@ -13,9 +13,11 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::HookParts;
+use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::slot::LimiterSlot;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::{HookParts, RuntimeAlertHooks, assemble_hooks};
 use crate::proxy_logging::ports::{
     ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
@@ -125,6 +127,8 @@ pub(crate) struct Core {
     premium_user: bool,
     internal_usage_cache: Arc<DualCache<LocalMemoryOps>>,
     slack_alerting: Arc<AlertRuntime>,
+    // the tracker the hanging request checks run on, kept for the hook parts startup installs later
+    tasks: TaskTracker,
     pub(crate) capability_cache: Arc<CallbackCache>,
     // ProxyLogging::new's literal sits in getters.rs, so the registry ProxyLogging keeps lives on its core
     pub(crate) translations: OnceCell<Arc<ProductionRegistry>>,
@@ -146,11 +150,20 @@ impl Core {
             user_api_key_cache,
             premium_user,
             internal_usage_cache,
+            tasks: runtime.tasks.clone(),
             slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
             capability_cache: Arc::new(CallbackCache::default()),
             translations: OnceCell::new(),
             listed: RwLock::new(Arc::from(Vec::new())),
             semantic_filter: OnceCell::new(),
+        })
+    }
+
+    // the pre-call hook's hanging request check over ProxyLogging's own SlackAlerting runtime
+    fn alert_hooks(&self) -> Arc<dyn AlertHooks> {
+        Arc::new(RuntimeAlertHooks {
+            runtime: Arc::clone(&self.slack_alerting),
+            tasks: self.tasks.clone(),
         })
     }
 }
@@ -167,6 +180,26 @@ pub fn listed_callbacks(logging: &ProxyLogging) -> Arc<[Arc<dyn ProxyCallback>]>
     )
 }
 
+// ProxyLogging::new's assembly for the parts startup builds once the router, the held guardrails and the alerts exist
+pub fn install_hook_parts(logging: &ProxyLogging, parts: HookParts) {
+    let live = assemble_hooks(
+        parts,
+        Arc::clone(&logging.core.capability_cache),
+        logging.core.alert_hooks(),
+    );
+    // install_limiter hands its endpoint hook to the pre-call hook it found, and this one replaces that hook
+    if let Some(limiter) = logging.limiter.get() {
+        live.pre_call
+            .set_endpoint_pre_call_hook(Arc::clone(&limiter.callbacks.endpoint_hook));
+    }
+    logging
+        .pre_call
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(Arc::clone(&live.pre_call));
+    callbacks::install_hooks_service(logging, Arc::new(live));
+}
+
 pub struct ProxyLogging {
     pub(crate) core: Core,
     pub(crate) callbacks: RwLock<Vec<CallbackEntry>>,
@@ -178,6 +211,8 @@ pub struct ProxyLogging {
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
     pub(crate) limiter: LimiterSlot,
+    // the dynamic v3 limiter's stashes, here so a stream's disconnect release can drop the one its call claimed
+    pub(crate) dynamic_stashes: Arc<RequestStashes>,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,

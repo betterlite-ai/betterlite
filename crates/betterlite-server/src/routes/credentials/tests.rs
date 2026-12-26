@@ -30,7 +30,7 @@ use super::routes;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::auth::route_match::admit;
 use crate::credentials::encryption::{decrypt_credential_values, encrypt_credential_values};
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -75,7 +75,7 @@ async fn database_state(seed: &FixtureSeed, yaml: &str) -> (PostgresFixture, Arc
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
     let mut services = shared(
-        Arc::clone(&chat.bundled_catalog),
+        Arc::clone(&chat.model_cost),
         chat.client.clone(),
         BTreeMap::new(),
     )

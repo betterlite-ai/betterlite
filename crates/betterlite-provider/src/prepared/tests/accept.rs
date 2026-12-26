@@ -11,6 +11,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -37,12 +39,15 @@ fn deployment() -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -54,8 +59,16 @@ fn regional_runtime(experimental: bool) -> Arc<RegionalRuntime> {
     }
     .load("model_list: []\n")
     .expect("a config");
-    let mut built =
-        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).expect("runtime");
+    let mut built = RegionalRuntime::new(
+        &config,
+        &client,
+        Arc::new(ModelCatalog::default()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
+    )
+    .expect("runtime");
     built.hosted.experimental_handler = experimental;
     Arc::new(built)
 }

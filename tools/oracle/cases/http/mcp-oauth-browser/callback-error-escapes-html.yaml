@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: the error page escapes & < > " and ' in both the error and the description, as html.escape with quote=True does
+name: mcp-oauth-browser-callback-error-escapes-html
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E&error_description=a%20%26%20b%20%22quoted%22%20%27single%27
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

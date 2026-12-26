@@ -155,7 +155,7 @@ impl<'route> ProductionEffects<'route> {
             tasks: context.tasks,
         });
         Ok(PostgresKeyLimitReads {
-            store: stores.writer.as_ref().clone(),
+            stores: stores.clone(),
             projects,
             users,
             now: timestamp(),

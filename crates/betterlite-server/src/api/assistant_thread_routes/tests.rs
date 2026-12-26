@@ -6,6 +6,7 @@
 )]
 
 mod auth;
+mod live_secrets;
 mod metadata;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -62,6 +63,7 @@ const ASSISTANT_CONFIG: &str = "assistant_settings:\n  custom_llm_provider: open
 struct Seen {
     method: String,
     url: String,
+    api_key: Option<String>,
     body: Json,
 }
 
@@ -117,6 +119,11 @@ impl AssistantsTransport for Recorder {
             .push(Seen {
                 method: request.method.as_str().to_owned(),
                 url: url.to_string(),
+                api_key: request
+                    .headers
+                    .get("api-key")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
                 body: body_of(&request.body),
             });
         let (status, body) = self.next();

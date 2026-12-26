@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::model_routes;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;

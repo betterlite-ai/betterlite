@@ -6,6 +6,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::api::api_boundaries::ApiLimits;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutValue,
 };
@@ -16,7 +17,7 @@ use super::super::{
 };
 use super::{
     BatchProviderCancel, Recorded, SECOND, ScriptFailure, Scripted, answer, base_params,
-    base_settings, first_call, recorded_calls, request, scripted, service, values,
+    base_settings, first_call, first_call_with, recorded_calls, request, scripted, service, values,
 };
 
 // the structured timeout the source keeps as httpx.Timeout on the providers that declare it
@@ -95,7 +96,7 @@ async fn batch_cancel_forwards_the_extra_headers_body_and_retries() {
         call: CancelCall::Sync,
     }));
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     service.run(&input).await.expect("answered");
     let entries = recorded_calls(&calls);
     let forwarded = values(&entries[0]);
@@ -206,15 +207,17 @@ async fn batch_cancel_skips_empty_bases_and_credentials() {
 #[tokio::test]
 async fn batch_cancel_resolves_azure_settings() {
     let mut settings = base_settings();
-    settings.azure_api_base = Some("https://azure.example".to_owned());
-    settings.azure_api_version = Some("2024-06-01".to_owned());
     settings.azure_key = Some(SecretString::from("azure-key".to_owned()));
+    let environment = environment_only(&[
+        ("AZURE_API_BASE", "https://azure.example"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+    ]);
     let Recorded::Azure {
         api_base,
         api_key,
         api_version,
         ..
-    } = first_call(settings, "azure", base_params()).await
+    } = first_call_with(settings, "azure", base_params(), environment).await
     else {
         panic!("azure takes its branch");
     };
@@ -266,9 +269,10 @@ async fn batch_cancel_leaves_unset_settings_empty() {
 
 #[tokio::test]
 async fn batch_cancel_reads_the_azure_openai_key() {
-    let mut settings = base_settings();
-    settings.azure_openai_api_key = Some(SecretString::from("azure-openai-key".to_owned()));
-    let Recorded::Azure { api_key, .. } = first_call(settings, "azure", base_params()).await else {
+    let environment = environment_only(&[("AZURE_OPENAI_API_KEY", "azure-openai-key")]);
+    let Recorded::Azure { api_key, .. } =
+        first_call_with(base_settings(), "azure", base_params(), environment).await
+    else {
         panic!("azure takes its branch");
     };
     assert_eq!(api_key.as_deref(), Some("azure-openai-key"));
@@ -276,9 +280,10 @@ async fn batch_cancel_reads_the_azure_openai_key() {
 
 #[tokio::test]
 async fn batch_cancel_reads_the_azure_api_key() {
-    let mut settings = base_settings();
-    settings.azure_api_key = Some(SecretString::from("azure-api-key".to_owned()));
-    let Recorded::Azure { api_key, .. } = first_call(settings, "azure", base_params()).await else {
+    let environment = environment_only(&[("AZURE_API_KEY", "azure-api-key")]);
+    let Recorded::Azure { api_key, .. } =
+        first_call_with(base_settings(), "azure", base_params(), environment).await
+    else {
         panic!("azure takes its branch");
     };
     assert_eq!(api_key.as_deref(), Some("azure-api-key"));
@@ -314,15 +319,17 @@ async fn batch_cancel_resolves_the_azure_ad_token() {
 async fn batch_cancel_resolves_vertex_settings() {
     let mut settings = base_settings();
     settings.vertex_project = Some("project-settings".to_owned());
-    settings.vertexai_project = Some("project-env".to_owned());
-    settings.vertexai_location = Some("location-env".to_owned());
-    settings.vertexai_credentials = Some(SecretString::from("vertex-token".to_owned()));
+    let environment = environment_only(&[
+        ("VERTEXAI_PROJECT", "project-env"),
+        ("VERTEXAI_LOCATION", "location-env"),
+        ("VERTEXAI_CREDENTIALS", "vertex-token"),
+    ]);
     let Recorded::Vertex {
         vertex_project,
         vertex_location,
         vertex_credentials,
         ..
-    } = first_call(settings, "vertex_ai", base_params()).await
+    } = first_call_with(settings, "vertex_ai", base_params(), environment).await
     else {
         panic!("vertex takes its branch");
     };
@@ -335,10 +342,10 @@ async fn batch_cancel_resolves_vertex_settings() {
 async fn batch_cancel_reads_the_vertex_location_setting() {
     let mut settings = base_settings();
     settings.vertex_location = Some("location-settings".to_owned());
-    settings.vertexai_location = Some("location-env".to_owned());
+    let environment = environment_only(&[("VERTEXAI_LOCATION", "location-env")]);
     let Recorded::Vertex {
         vertex_location, ..
-    } = first_call(settings, "vertex_ai", base_params()).await
+    } = first_call_with(settings, "vertex_ai", base_params(), environment).await
     else {
         panic!("vertex takes its branch");
     };
@@ -360,10 +367,9 @@ async fn batch_cancel_reads_the_vertex_location_setting_alone() {
 
 #[tokio::test]
 async fn batch_cancel_reads_the_vertex_project_environment() {
-    let mut settings = base_settings();
-    settings.vertexai_project = Some("project-env".to_owned());
+    let environment = environment_only(&[("VERTEXAI_PROJECT", "project-env")]);
     let Recorded::Vertex { vertex_project, .. } =
-        first_call(settings, "vertex_ai", base_params()).await
+        first_call_with(base_settings(), "vertex_ai", base_params(), environment).await
     else {
         panic!("vertex takes its branch");
     };
@@ -471,7 +477,7 @@ async fn batch_cancel_rejects_a_timeout_that_is_not_a_number() {
         "later".to_owned(),
     )));
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     let error = service
         .run(&request("openai", params, CancelCall::Sync))
         .await
@@ -503,7 +509,7 @@ async fn batch_cancel_merges_the_model(
         call,
     }));
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     let result = service.run(&input).await.expect("answered");
     assert_eq!(result.model.as_deref(), expected);
     assert_eq!(values(&recorded_calls(&calls)[0]).is_async, is_async);
@@ -512,7 +518,7 @@ async fn batch_cancel_merges_the_model(
 #[tokio::test]
 async fn batch_cancel_rejects_an_unsupported_provider_with_400() {
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     let error = service
         .run(&request("mistral", base_params(), CancelCall::Sync))
         .await
@@ -533,7 +539,7 @@ async fn batch_cancel_rejects_an_unsupported_provider_with_400() {
 #[tokio::test]
 async fn batch_cancel_preserves_the_provider_status(#[case] status: BatchStatus) {
     let (dispatch, _calls) = scripted(status);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     let result = service
         .run(&request("openai", base_params(), CancelCall::Sync))
         .await
@@ -552,6 +558,7 @@ async fn batch_cancel_surfaces_a_provider_error() {
                 message: "the provider refused".to_owned(),
             }),
         },
+        environment_only(&[]),
     );
     let error = service
         .run(&request("openai", base_params(), CancelCall::Sync))
@@ -594,6 +601,7 @@ async fn batch_cancel_bounds_the_extra_bytes(
         dispatch,
         limits,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let outcome = service.run(&input).await;
     assert_eq!(
@@ -619,7 +627,7 @@ async fn batch_cancel_bounds_the_extra_entries() {
         call: CancelCall::Sync,
     }));
     let (dispatch, calls) = scripted(BatchStatus::Cancelling);
-    let service = service(base_settings(), dispatch);
+    let service = service(base_settings(), dispatch, environment_only(&[]));
     let error = service.run(&input).await.expect_err("too many entries");
     assert!(matches!(error, BatchProviderCancelError::Limits(_)));
     assert!(recorded_calls(&calls).is_empty());

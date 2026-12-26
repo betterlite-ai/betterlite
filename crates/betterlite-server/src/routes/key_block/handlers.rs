@@ -233,8 +233,8 @@ async fn run_block(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyBlock
     let table = change
         .state
         .database
-        .as_deref()
-        .map(|store| PostgresKeyBlock { store });
+        .as_ref()
+        .map(|stores| PostgresKeyBlock { stores });
     let store: Option<&dyn KeyBlockStore> =
         table.as_ref().map(|block| -> &dyn KeyBlockStore { block });
     let team_caller = change.caller.team_caller();

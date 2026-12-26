@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -55,6 +56,7 @@ pub(super) fn wrap(
     let launcher = Box::new(AdapterLauncher {
         fallbacks: Arc::clone(runs),
         attempt: takeover.attempt,
+        caller: plan.caller,
     });
     let hold = takeover
         .slot
@@ -112,6 +114,8 @@ impl PrimaryStream for PrimarySource {
 struct AdapterLauncher {
     fallbacks: Arc<dyn FallbackRuns>,
     attempt: Arc<dyn AsyncAttempt>,
+    // the call's caller, which the mid-stream walk's access and budget checks decide on like the first one
+    caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 #[async_trait]
@@ -139,6 +143,7 @@ impl FallbackLauncher for AdapterLauncher {
             context_window_fallbacks,
             content_policy_fallbacks,
             include_fallback_errors,
+            caller: self.caller.clone(),
         };
         match self
             .fallbacks

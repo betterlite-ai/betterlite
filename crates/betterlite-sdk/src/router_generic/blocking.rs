@@ -107,6 +107,8 @@ async fn blocking_execute(
         .call(GenericRequest {
             call_type: call.call_type.to_owned(),
             args,
+            logging: None,
+            caller: None,
         })
         .await?;
     call.parts

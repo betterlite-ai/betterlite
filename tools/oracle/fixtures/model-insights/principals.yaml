@@ -1,0 +1,11 @@
+seed:
+  users:
+    - {user_id: insights-viewer}
+    - {user_id: insights-member}
+  keys:
+    - {token: sk-b075-insights-viewer, user_id: insights-viewer, role: proxy_admin_viewer}
+    # the route list lets the internal user past the route gate, so its request reaches each handler's role check
+    - token: sk-b075-insights-member
+      user_id: insights-member
+      role: internal_user
+      allowed_routes: [/model-insights, /cost_optimization/prompt_caching/requests]

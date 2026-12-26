@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::batch_provider_read::Raw;
@@ -15,11 +16,14 @@ use betterlite_core::api::batch_provider_read::{
 use betterlite_openai::api::batch_records::RetrieveBatchRequest;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::batches::sdk::Timeout;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::runtime::Builder;
+use tokio::sync::Mutex;
 
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -193,6 +197,7 @@ fn failure(error: &BatchProviderReadError<ScriptedStatus>) -> Box<HelperError> {
             ("ValueError", None)
         }
         BatchProviderReadError::Dispatch(failure) => ("APIError", Some(failure.status)),
+        BatchProviderReadError::Secret(_) => ("InternalServerError", Some(500)),
     };
     Box::new(HelperError {
         class: class.to_owned(),
@@ -230,6 +235,11 @@ impl Helper for Op {
             },
             limits: ApiLimits::default(),
             settings,
+            // the Azure, Vertex and Anthropic fallbacks are get_secret reads of the case environment
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(input.environment.clone())),
+            },
         };
         let runtime = Builder::new_current_thread().build().map_err(|error| {
             Box::new(HelperError {

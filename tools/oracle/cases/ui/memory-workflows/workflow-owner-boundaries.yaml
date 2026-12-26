@@ -1,0 +1,129 @@
+# WorkflowRuns for two internal users whose keys allowed_routes admits the workflow family. Each run is stamped with
+# the key that created it, so each user's limit=100 list holds only their own run, and a selected foreign run's
+# events and messages are a 404 that names the run. The admin's list holds both runs and reads either timeline.
+# An internal user without the grant gets the route policy's admin-only refusal on the page's first request.
+name: ui-memory-workflows-workflow-owner-boundaries
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-memory-workflows-workflow-owner-boundaries}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: workflow-admin}
+      - {user_id: workflow-alice}
+      - {user_id: workflow-bob}
+      - {user_id: workflow-dave}
+    keys:
+      - {token: sk-workflow-admin, user_id: workflow-admin, role: proxy_admin}
+      - {token: sk-workflow-alice, user_id: workflow-alice, role: internal_user, allowed_routes: ["/v1/workflows/*"]}
+      - {token: sk-workflow-bob, user_id: workflow-bob, role: internal_user, allowed_routes: ["/v1/workflows/*"]}
+      - {token: sk-workflow-dave, user_id: workflow-dave, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: {authorization: Bearer sk-workflow-alice, content-type: application/json}
+      body: {workflow_type: pr-review, metadata: {title: Alice fixes the cache, state: open}}
+    captures: [{name: alice_run, source: {body: {pointer: /run_id}}}]
+    compare: &run
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /run_id, why: &run_id each proxy generates its own run id}
+        - {pointer: /session_id, why: &session each proxy generates its own session id}
+        - {pointer: /created_at, why: &clock independent database clocks}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: &alice_events /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: {authorization: Bearer sk-workflow-alice, content-type: application/json}
+      body: {event_type: step.started, step_name: edit, data: {files: 2}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /event_id, why: &event_id each proxy generates its own event id}
+        - {pointer: /run_id, why: &record_run the record names each proxy's generated run id}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: &alice_messages /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: {authorization: Bearer sk-workflow-alice, content-type: application/json}
+      body: {role: user, content: Keep the cache warm.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message_id, why: &message_id each proxy generates its own message id}
+        - {pointer: /run_id, why: *record_run}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: {authorization: Bearer sk-workflow-bob, content-type: application/json}
+      body: {workflow_type: pr-review, metadata: {title: Bob updates the docs, state: draft}}
+    compare: *run
+  - request: {method: GET, path: &list /v1/workflows/runs?limit=100, headers: &alice {authorization: Bearer sk-workflow-alice}, body: null}
+    compare: &one_run
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /runs/0/run_id, why: *run_id}
+        - {pointer: /runs/0/session_id, why: *session}
+        - {pointer: /runs/0/created_at, why: *clock}
+        - {pointer: /runs/0/updated_at, why: *clock}
+  - request: {method: GET, path: *list, headers: &bob {authorization: Bearer sk-workflow-bob}, body: null}
+    compare: *one_run
+  - request: {method: GET, path: *alice_events, headers: *bob, body: null}
+    compare: &foreign
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: the 404 detail names each proxy's generated run id}]
+  - request: {method: GET, path: *alice_messages, headers: *bob, body: null}
+    compare: *foreign
+  - request: {method: GET, path: *alice_events, headers: *alice, body: null}
+    compare: &one_event
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /events/0/event_id, why: *event_id}
+        - {pointer: /events/0/run_id, why: *record_run}
+        - {pointer: /events/0/created_at, why: *clock}
+  - request: {method: GET, path: *list, headers: &admin {authorization: Bearer sk-workflow-admin}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /runs/0/run_id, why: *run_id}
+        - {pointer: /runs/0/session_id, why: *session}
+        - {pointer: /runs/0/created_at, why: *clock}
+        - {pointer: /runs/0/updated_at, why: *clock}
+        - {pointer: /runs/1/run_id, why: *run_id}
+        - {pointer: /runs/1/session_id, why: *session}
+        - {pointer: /runs/1/created_at, why: *clock}
+        - {pointer: /runs/1/updated_at, why: *clock}
+  - request: {method: GET, path: *alice_events, headers: *admin, body: null}
+    compare: *one_event
+  - request: {method: GET, path: *alice_messages, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /messages/0/message_id, why: *message_id}
+        - {pointer: /messages/0/run_id, why: *record_run}
+        - {pointer: /messages/0/created_at, why: *clock}
+  - request: {method: GET, path: *list, headers: {authorization: Bearer sk-workflow-dave}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite supplies its own wording}]

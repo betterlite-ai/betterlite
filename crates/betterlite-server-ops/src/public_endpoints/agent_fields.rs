@@ -28,7 +28,6 @@ pub async fn get_agent_fields(
     }
 }
 
-// Awaits a future B003 integration task that merges this into the server's main router.
 pub fn agent_fields_routes() -> Router {
     let fields: AgentFieldsState = Arc::new(agent_fields());
     Router::new()

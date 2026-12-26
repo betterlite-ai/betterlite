@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::Settings;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
@@ -33,7 +32,6 @@ use betterlite_guardrails::guardrail_records::record::{
 };
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
-use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 use serde::{Deserialize, Serialize};
@@ -44,7 +42,7 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, VendorStream};
 use super::super::tests::test_ports::{clock, ports, stream_parts};
-use super::super::tests::{NoAssembly, PERMISSION, install, row, runtime};
+use super::super::tests::{NoAssembly, PERMISSION, install, runtime};
 use super::contract_hook::ContractHook;
 use super::{HookFuture, SharedEnvironment, VendorHook};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -757,28 +755,6 @@ fn seam_arc_span_sink_forwards_emit() {
         *spans.0.lock().unwrap(),
         vec![GuardrailStatus::GuardrailIntervened]
     );
-}
-
-#[tokio::test]
-async fn seam_mcp_security_stops_startup() {
-    let (held, store) = runtime(ports());
-    let config = Settings {
-        guardrails: vec![row(
-            "custom",
-            r#"{"guardrail":"mcp_security","mode":"pre_call"}"#,
-        )],
-        rejected: Vec::new(),
-    };
-    let failure = start_from_config(&held, &config).await.unwrap_err();
-    assert!(
-        GuardrailClasses::new(held, store)
-            .live("custom")
-            .await
-            .is_none()
-    );
-    let message = failure.to_string();
-    assert!(message.contains("guard-custom"));
-    assert!(message.contains("guardrail mcp_security has no runtime"));
 }
 
 #[tokio::test]

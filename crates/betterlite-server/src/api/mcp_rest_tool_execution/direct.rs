@@ -25,7 +25,7 @@ use crate::api::mcp_rest_tools::reply::ToolListReply;
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::ops_execution::types::RequestData;
 use crate::mcp::upstream_auth::Headers as UpstreamHeaders;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 
 use super::ToolCallState;
 use super::failure::ToolCallFailure;

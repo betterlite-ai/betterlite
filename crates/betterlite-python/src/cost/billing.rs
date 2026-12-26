@@ -1,7 +1,7 @@
 use betterlite_core::cost::call_price::{CallPriceInput, CustomCostPerToken};
 use betterlite_core::cost::completion::args::{ChargeInputs, ResponseParts, ToolInputs};
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
-use betterlite_core::cost::prepare::{CompletionBillingInput, ResponseView};
+use betterlite_core::cost::prepare::{CompletionBillingInput, ResponseView, TypedResponse};
 use betterlite_core::cost::special::replicate::ReplicateStamps;
 use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
@@ -188,6 +188,20 @@ pub(crate) struct CompletionRequest {
 }
 
 impl CompletionRequest {
+    // The response Python read, typed for completion_cost; a call with no response prices no answer.
+    #[must_use]
+    pub(crate) fn response_view(&self) -> Option<ResponseView<'_>> {
+        self.response.as_ref().map(|wire| {
+            ResponseView::Typed(TypedResponse {
+                kind: wire.kind(),
+                model: wire.model.as_deref(),
+                usage: wire.billing_usage(),
+                service_tier: wire.service_tier.as_deref(),
+                hidden_params: wire.hidden_params.as_ref(),
+            })
+        })
+    }
+
     #[must_use]
     pub(crate) fn billing<'request>(
         &'request self,

@@ -3,6 +3,7 @@ use std::error::Error;
 
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 // The parts of the placeholder response LiteLLM attaches to its rejected-provider 400
@@ -44,6 +45,8 @@ where
     #[error("the file content dispatch answered with another reply kind")]
     Reply,
     #[error(transparent)]
+    Secret(#[from] LiveChainError),
+    #[error(transparent)]
     Dispatch(DispatchError),
 }
 
@@ -59,9 +62,11 @@ where
                 (provider.as_str(), "CREATE_THREAD")
             }
             Self::SyncVertexStreaming => ("vertex_ai", "FILE_CONTENT"),
-            Self::Timeout(_) | Self::UnknownProvider { .. } | Self::Reply | Self::Dispatch(_) => {
-                return None;
-            }
+            Self::Timeout(_)
+            | Self::UnknownProvider { .. }
+            | Self::Reply
+            | Self::Secret(_)
+            | Self::Dispatch(_) => return None,
         };
         Some(BadRequest {
             model: UNSUPPORTED_MODEL,

@@ -1,0 +1,18 @@
+# The decisions path without a key answers LiteLLM's 401 before any routing.
+name: decisions-routes-auth-required-decisions
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/decisions
+  headers: {content-type: application/json}
+  body: {"model": "decider", "input": "hello", "questions": [{"type": "predicate", "name": "refund", "instructions": "Is this a refund request?"}]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ModelRepository;
@@ -54,7 +52,7 @@ impl<'db> Ports<'db> {
                 store: database.writer.as_ref(),
             },
             team_rows: WriterTeamRows {
-                writer: Arc::clone(&database.writer),
+                stores: database.clone(),
             },
             cache: UnwiredModelCache,
             checks: RouteChecks {

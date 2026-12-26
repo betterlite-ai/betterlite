@@ -40,8 +40,8 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, ToolStream};
 use super::{
-    PERMISSION, POLICY, SEMANTIC, TestSecrets, caller, compression_live, install, ports, runtime,
-    semantic_guard, vendor_classes,
+    PERMISSION, POLICY, SEMANTIC, VENDOR_SECRETS, caller, compression_live, install, ports,
+    runtime, semantic_guard, test_secrets, vendor_classes,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -645,10 +645,7 @@ async fn classes_typesafe_overrides_and_defaults() {
 
 async fn live_vigil_credentials_check(id: &str, url: &str, key: &str) {
     let mut settings = ports();
-    settings.secrets = Arc::new(TestSecrets {
-        presidio: false,
-        vendor: true,
-    });
+    settings.secrets = test_secrets(VENDOR_SECRETS);
     let (held, store) = runtime(settings);
     install(
         &held,

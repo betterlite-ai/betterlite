@@ -114,7 +114,7 @@ fn configured(
 }
 
 // LiteLLM validates the ordinary and content-policy lists only, and context-window chains keep bare and multi-key entries
-fn one_group_entries(
+pub fn one_group_entries(
     entries: Vec<FallbackChainEntry>,
     path: &str,
 ) -> Result<Vec<FallbackChainEntry>, ConfigError> {

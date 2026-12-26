@@ -1,0 +1,31 @@
+# unreachable_fallback fail_open lets the request through after a 503 from the analyzer, so the model answers
+name: guardrails-m-z-vendor-http-repello-fail-open
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: repello-open
+      litellm_params: {guardrail: repelloai, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-repello-key, asset_id: oracle-asset, unreachable_fallback: fail_open}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [repello-open]
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {detail: analyzer overloaded}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-repello-open, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The outage lasted twelve minutes.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 8, total_tokens: 17}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore: []

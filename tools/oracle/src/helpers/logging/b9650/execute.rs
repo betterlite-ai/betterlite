@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -34,7 +34,7 @@ const START_TIME: &str = "2026-01-01T00:00:00+00:00";
 const END_TIME: &str = "2026-01-01T00:00:01+00:00";
 
 pub(super) async fn execute(input: &Input, logs: &ErrorLines) -> HelperResult {
-    let registry = registry_for(input)?;
+    let registry = RwLock::new(registry_for(input)?);
     let start_time =
         DateTime::parse_from_rfc3339(START_TIME).map_err(|error| failure(error.to_string()))?;
     let end_time =

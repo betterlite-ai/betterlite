@@ -1,0 +1,30 @@
+kind: helper
+name: chat-params-compatible-and-json
+call:
+  b10542:
+    calls:
+      - {model: swiss-ai/apertus-8b-instruct, custom_llm_provider: publicai, base_model: null}
+      - {model: qwen/qwen3-235b-a22b-instruct-2507, custom_llm_provider: scaleway, base_model: null}
+      - {model: deepseek-ai/DeepSeek-R1-0528, custom_llm_provider: crusoe, base_model: null}
+      - {model: sarvam-m, custom_llm_provider: sarvam, base_model: null}
+      - {model: my-model, custom_llm_provider: openai_like, base_model: null}
+      - {model: my-model, custom_llm_provider: custom, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: aiohttp_openai, base_model: null}
+      - {model: Qwen/Qwen3-235B-A22B, custom_llm_provider: nebius, base_model: null}
+      - {model: deepseek-chat, custom_llm_provider: deepseek, base_model: null}
+      - {model: deepseek-reasoner, custom_llm_provider: deepseek, base_model: null}
+      - {model: openai/gpt-4o, custom_llm_provider: openrouter, base_model: null}
+      - {model: openai/gpt-4o, custom_llm_provider: vercel_ai_gateway, base_model: null}
+      - {model: Meta-Llama-3.1-8B-Instruct, custom_llm_provider: sambanova, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: litellm_proxy, base_model: null}
+      - {model: grok-3-mini, custom_llm_provider: xai, base_model: null}
+      - {model: grok-2, custom_llm_provider: xai, base_model: null}
+      - {model: mistral-large-latest, custom_llm_provider: mistral, base_model: null}
+      - {model: magistral-medium-latest, custom_llm_provider: mistral, base_model: null}
+      - {model: moonshot-v1-8k, custom_llm_provider: moonshot, base_model: null}
+      - {model: glm-4.6, custom_llm_provider: zai, base_model: null}
+      - {model: meta-llama/Meta-Llama-3.1-8B-Instruct, custom_llm_provider: deepinfra, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: azure_ai, base_model: null}
+      - {model: claude-sonnet-4-5, custom_llm_provider: azure_ai, base_model: null}
+env: {}
+compare: {ignore: []}

@@ -9,6 +9,7 @@ use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::pipeline_executor::hooks::{OwnGuardrailHooks, PipelineUnifiedHooks};
 use crate::guardrails::unified_guardrail::hooks::{GuardrailSkipDefaults, UnifiedGuardrailHooks};
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::translations::assembler::CollectedAssembler;
 use crate::proxy_logging::translations::post_call::RegistryPostCall;
 use crate::proxy_logging::translations::registry::translations;
@@ -33,6 +34,8 @@ pub(super) type InnerHooks = UnifiedGuardrailHooks<
 pub struct ProductionUnifiedHooks {
     pub(super) unified: Arc<InnerHooks>,
     pub(super) own_hooks: Arc<dyn OwnGuardrailHooks>,
+    // each hook call reads the tool-call view of the key it authenticated with
+    pub(super) tool_calls: CallerToolCallStore,
 }
 
 impl ProductionUnifiedHooks {
@@ -66,5 +69,6 @@ pub fn unified_hooks(
     Ok(Arc::new(ProductionUnifiedHooks {
         unified: inner,
         own_hooks,
+        tool_calls: CallerToolCallStore::of_server(state),
     }))
 }

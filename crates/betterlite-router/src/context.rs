@@ -5,7 +5,6 @@ pub mod cooldown_state;
 pub mod deployment_affinity;
 pub mod fallback_attempts;
 pub mod generalization_integration;
-pub mod model_rate_limits;
 pub mod native_stream_fallback;
 pub mod prompt_affinity;
 pub mod request_scheduler;
@@ -30,7 +29,6 @@ pub enum RouteStage {
     ChatStreamFallback,
     NativeStreamFallback,
     GeneralizationIntegration,
-    ModelRateLimits,
     TagRouting,
     AccessWindows,
     RoutingGroups,
@@ -64,7 +62,6 @@ pub async fn apply(
         RouteStage::GeneralizationIntegration => {
             Box::pin(generalization_integration::apply(candidates, route))
         }
-        RouteStage::ModelRateLimits => Box::pin(model_rate_limits::apply(candidates, route)),
         RouteStage::TagRouting => Box::pin(tag_routing::apply(candidates, route)),
         RouteStage::AccessWindows => Box::pin(access_windows::apply(candidates, route)),
         RouteStage::RoutingGroups => Box::pin(routing_groups::apply(candidates, route)),
@@ -79,7 +76,7 @@ pub async fn apply(
 }
 
 // Every stage's own CONFIGURED flag, keyed by the stage it belongs to.
-const STAGE_FLAGS: [(RouteStage, bool); 15] = [
+const STAGE_FLAGS: [(RouteStage, bool); 14] = [
     (RouteStage::CooldownState, cooldown_state::CONFIGURED),
     (RouteStage::CooldownPolicy, cooldown_policy::CONFIGURED),
     (RouteStage::FallbackAttempts, fallback_attempts::CONFIGURED),
@@ -95,7 +92,6 @@ const STAGE_FLAGS: [(RouteStage, bool); 15] = [
         RouteStage::GeneralizationIntegration,
         generalization_integration::CONFIGURED,
     ),
-    (RouteStage::ModelRateLimits, model_rate_limits::CONFIGURED),
     (RouteStage::TagRouting, tag_routing::CONFIGURED),
     (RouteStage::AccessWindows, access_windows::CONFIGURED),
     (RouteStage::RoutingGroups, routing_groups::CONFIGURED),

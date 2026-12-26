@@ -201,3 +201,36 @@ fn the_chatgpt_display_prints_the_login_instructions() {
     assert!(printed.contains("device-user-code"), "{printed}");
     assert!(printed.contains("Never share this code"), "{printed}");
 }
+
+// LiteLLM reads litellm.api_key and litellm.xai_key from the loaded settings, never from a second environment read
+#[test]
+fn runtime_loads_the_xai_account() {
+    let lookup = BTreeMap::from([
+        (String::from("XAI_API_KEY"), String::from("env-key")),
+        (
+            String::from("XAI_OAUTH_API_BASE"),
+            String::from("https://oauth.example/v1"),
+        ),
+    ]);
+    let config = ConfigLoader { lookup }
+        .load("litellm_settings:\n  api_key: generic-key\n  xai_key: module-key\n")
+        .expect("a config with xAI keys");
+    let runtime = SubscriptionRuntime::new(&config, &client());
+    let identity = &runtime.xai_account.identity;
+    let generic = identity
+        .generic_api_key
+        .as_ref()
+        .map(SecretString::expose_secret);
+    assert_eq!(generic, Some("generic-key"));
+    let module = identity.xai_key.as_ref().map(SecretString::expose_secret);
+    assert_eq!(module, Some("module-key"));
+    let environment = identity
+        .environment_key
+        .as_ref()
+        .map(SecretString::expose_secret);
+    assert_eq!(environment, Some("env-key"));
+    assert_eq!(
+        runtime.xai_account.oauth.api_base,
+        "https://oauth.example/v1"
+    );
+}

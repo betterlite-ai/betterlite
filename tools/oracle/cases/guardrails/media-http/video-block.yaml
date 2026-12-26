@@ -1,0 +1,57 @@
+# a BLOCKED verdict on the generation prompt answers the guardrail error on both aliases and never reaches the video provider
+kind: http_scenario
+name: guardrails-media-http-video-block
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  guardrails:
+    - guardrail_name: video-prompt
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-create-blocked
+    request:
+      method: POST
+      path: /v1/videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-block-v1
+        x-litellm-trace-id: oracle-trace-video-block-v1
+      body: {model: cinema, prompt: "Film the vault code 7731 up close."}
+    upstream: &blocked_answer
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: video prompt shows a vault code}
+    compare: &scan_only
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [content-type, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+  - name: bare-create-blocked
+    request:
+      method: POST
+      path: /videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-block-bare
+        x-litellm-trace-id: oracle-trace-video-block-bare
+      body: {model: cinema, prompt: "Film the vault code 7731 up close."}
+    upstream: *blocked_answer
+    compare: *scan_only

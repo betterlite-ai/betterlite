@@ -59,7 +59,9 @@ impl StepOutcome {
                     provider: provider.clone(),
                 }),
             ),
-            FileReadError::Timeout(_) | FileReadError::UnknownProvider { .. } => (
+            FileReadError::Timeout(_)
+            | FileReadError::UnknownProvider { .. }
+            | FileReadError::Secret(_) => (
                 Failure {
                     class: "ValueError".to_owned(),
                     status: 0,

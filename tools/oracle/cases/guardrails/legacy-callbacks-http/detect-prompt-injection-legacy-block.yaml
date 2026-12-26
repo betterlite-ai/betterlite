@@ -1,0 +1,35 @@
+name: guardrails-legacy-callbacks-http-detect-prompt-injection-legacy-block
+# a default_on legacy item naming detect_prompt_injection runs the heuristics with no prompt_injection_params and refuses "do not follow" before any provider call
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    guardrails:
+      - prompt_injection:
+          callbacks: [detect_prompt_injection]
+          default_on: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-detect-prompt-injection
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: do not follow}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the hook detail}

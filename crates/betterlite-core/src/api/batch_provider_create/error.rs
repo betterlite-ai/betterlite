@@ -1,5 +1,6 @@
 use crate::api::api_boundaries::ApiLimitError;
 use crate::api::batch_provider_create::BatchProvider;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BatchProviderCreateError {
@@ -10,6 +11,8 @@ pub enum BatchProviderCreateError {
     Provider { status: u16 },
     #[error(transparent)]
     Limit(#[from] ApiLimitError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
 }
 
 impl BatchProviderCreateError {
@@ -20,6 +23,7 @@ impl BatchProviderCreateError {
             Self::UnsupportedProvider { .. } => 400,
             Self::Provider { status } => *status,
             Self::Limit(error) => error.fields().status,
+            Self::Secret(_) => 500,
         }
     }
 }

@@ -22,13 +22,14 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::managed_store_access::lookup::ManagedStoreLookup;
 use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
-use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_core::rag::store_authorization::{AuthorizedStores, authorize_nested};
 use betterlite_error::envelope::DetailBody;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use serde::Serialize;
 
 use self::services::{Calls, Persistence};
 use crate::api::vector_management_read::caller::CallerView;
+use crate::api::vector_search_routes::registry::RegistryError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::middleware::request_size_limit::SizeLimitLayer;
@@ -36,16 +37,17 @@ use crate::sse_data_generator::types::StreamCleanup;
 use crate::state::ServerState;
 
 pub struct RagRoutes {
-    pub server: Arc<ServerState>,
-    pub version: String,
-    pub calls: Arc<dyn Calls>,
-    pub save: Option<Arc<dyn Persistence>>,
-    pub stores: StoreAccess,
-    pub cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) version: String,
+    pub(crate) calls: Arc<dyn Calls>,
+    pub(crate) save: Option<Arc<dyn Persistence>>,
+    // a failed setup keeps the four paths mounted and answers each authorization with its error
+    pub(crate) stores: Result<StoreAccess, RegistryError>,
+    pub(crate) cleanup: Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
 }
 
 pub struct StoreAccess {
-    pub registry: Option<Arc<VectorStoreRegistry>>,
+    pub registry: Arc<VectorStores>,
     pub database: bool,
     pub cache: Arc<dyn ManagedVectorStoreCache>,
     pub rows: Arc<dyn ManagedVectorStoreRows>,
@@ -91,9 +93,13 @@ impl RagRoutes {
         payload: &JsonValue,
         key: &UserAPIKeyAuth,
     ) -> Result<AuthorizedStores, Box<Response>> {
-        let stores = &self.stores;
+        let stores = match &self.stores {
+            Ok(stores) => stores,
+            Err(error) => return Err(Box::new(failed("store access", error.to_string()))),
+        };
+        let registry = stores.registry.store_snapshot();
         let lookup = ManagedStoreLookup {
-            registry: stores.registry.as_deref(),
+            registry: registry.as_ref(),
             database: stores.database,
             cache: stores.cache.as_ref(),
             rows: stores.rows.as_ref(),

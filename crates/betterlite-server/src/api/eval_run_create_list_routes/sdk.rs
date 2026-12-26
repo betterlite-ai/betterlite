@@ -17,8 +17,7 @@ use betterlite_models::decisions::Extra;
 use betterlite_openai::evals::openai::OpenAiEvalsConfig;
 use betterlite_openai::evals::types::{ListRunsResponse, Run};
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use serde::Deserialize;
 
 use super::Operation;
@@ -34,19 +33,19 @@ pub(super) enum Answer {
     Listed(Box<ListRunsResponse>),
 }
 
-pub(super) fn service(server: &ServerState) -> Result<Service, RedactionError> {
+pub(super) fn service(server: &ServerState) -> Service {
     let settings = &server.config.sections.resource_sdk_settings;
     let openai = OpenAiEvalsConfig {
         api_key: settings.api_key.clone(),
         openai_key: settings.openai_key.clone(),
         env_api_key: settings.openai_api_key.clone(),
     };
-    Ok(EvalRunCreateList {
+    EvalRunCreateList {
         providers: Configs(openai),
         transport: server.shared.client.clone(),
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        redactor: Redactor::clone(&server.redactor),
         request_timeout: server.shared.client.limits.read_timeout,
-    })
+    }
 }
 
 impl EvalRunProviders for Configs {

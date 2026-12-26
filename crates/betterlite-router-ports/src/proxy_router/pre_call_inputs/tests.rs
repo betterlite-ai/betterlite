@@ -11,7 +11,10 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::context_placement::error::PlacementError;
+use betterlite_router::context_placement::request::RequestCounter as _;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::params::{ParamSupport as _, ResolvedProvider};
 use betterlite_router::static_eligibility::filter::Cause;
@@ -21,7 +24,7 @@ use betterlite_router::static_eligibility::tokens::{
     TokenCountError, TokenCounter as _, TokenLimits as _,
 };
 use betterlite_tokenizer::count::error::CountError;
-use betterlite_tokenizer::count::request::{Message, TokenRequest};
+use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use serde_json::Number;
 
@@ -446,4 +449,67 @@ async fn token_counter_maps_counter_errors() {
         panic!("expected the counter's unsupported content error");
     };
     assert_eq!(kind, "image_url");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn request_counter_adds_the_out_of_band_text_to_the_messages() {
+    let router_counter = token_counter();
+    let chat: Vec<ChatMessage> = serde_json::from_str(MESSAGES).expect("the chat messages parse");
+    let messages: Vec<Message> = serde_json::from_str(MESSAGES).expect("the messages parse");
+    let message_tokens = router_counter
+        .counter
+        .count(&token_request(&messages, None))
+        .await
+        .expect("the runtime request counts");
+    let input = TextInput::One("Answer in one word.".to_owned());
+    let text_request = TokenRequest {
+        model: "",
+        custom_tokenizer: None,
+        text: Some(&input),
+        messages: None,
+        count_response_tokens: Some(false),
+        tools: None,
+        tool_choice: None,
+    };
+    let text_tokens = router_counter
+        .counter
+        .count(&text_request)
+        .await
+        .expect("the runtime text counts");
+    let alone = router_counter
+        .count(&chat, "")
+        .await
+        .expect("the messages count");
+    let with_text = router_counter
+        .count(&chat, "Answer in one word.")
+        .await
+        .expect("the messages and the text count");
+    let total = message_tokens
+        .checked_add(text_tokens)
+        .expect("the counts add");
+    assert!(text_tokens > 0);
+    assert_eq!(
+        alone,
+        u64::try_from(message_tokens).expect("the count fits")
+    );
+    assert_eq!(with_text, u64::try_from(total).expect("the count fits"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn request_counter_reports_a_failed_count() {
+    let router_counter = token_counter();
+    let chat: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/image.png"}}]}]"#,
+    )
+    .expect("the message parses");
+    let error = router_counter
+        .count(&chat, "")
+        .await
+        .expect_err("the block type is not counted");
+    assert_eq!(
+        error,
+        PlacementError::Count {
+            message: "content block type image_url is not counted".to_owned(),
+        }
+    );
 }

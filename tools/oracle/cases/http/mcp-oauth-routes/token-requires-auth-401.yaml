@@ -1,0 +1,20 @@
+# B4719 through B8702's mount: an authorization_code form with no key and no delegated server still needs the auth builder, so 401
+name: mcp-oauth-routes-token-requires-auth-401
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/oracle_missing/token
+  headers: {host: proxy.example.test}
+  body_kind: bytes
+  body: {fixture: mcp-oauth-routes/token-code.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the auth error text is betterlite's own (rules.yaml error rule)}

@@ -24,6 +24,7 @@ use crate::operation::{OperationError, success};
 use crate::prepared::deployment::Deployment;
 
 pub(crate) mod headers;
+pub(crate) mod stream_options;
 // LiteLLM's DEFAULT_CHAT_COMPLETION_PARAM_VALUES: these go through the OpenAI parameter policy, the rest are forwarded
 const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream stream_options stop max_tokens max_completion_tokens modalities prediction audio presence_penalty frequency_penalty logit_bias user model custom_llm_provider response_format seed tools tool_choice max_retries logprobs top_logprobs extra_headers api_version parallel_tool_calls drop_params allowed_openai_params additional_drop_params messages reasoning_effort verbosity thinking web_search_options include_server_side_tool_invocations service_tier safety_identifier prompt_cache_key prompt_cache_retention store metadata context_management";
 // LiteLLM reads these call kwargs itself, so they never reach the provider body
@@ -88,7 +89,9 @@ pub(crate) fn chat_fields(
         .into_iter()
         .filter(|(name, _value)| mapping.standard.contains_key(name))
         .collect();
-    append_stream_options(request, &mut optional);
+    if request.stream {
+        optional.insert(String::from("stream"), JsonValue::Bool(true));
+    }
     let extra = provider_extra_body(&mut forwarded, &mapping, &drop_policy);
     optional.insert(String::from("extra_body"), JsonValue::Object(extra));
     drop_nested_paths(&mut optional, &drop_policy.additional_drop_params)?;
@@ -233,22 +236,6 @@ where
 pub(crate) fn encode(fields: IndexMap<String, JsonValue>) -> Result<Vec<u8>, OperationError> {
     serde_json::to_vec(&JsonValue::Object(fields))
         .map_err(|source| OperationError::Encode { source })
-}
-
-fn append_stream_options(request: &ChatRequest, optional: &mut IndexMap<String, JsonValue>) {
-    if !request.stream {
-        return;
-    }
-    optional.insert(String::from("stream"), JsonValue::Bool(true));
-    if optional.contains_key("stream_options") {
-        return;
-    }
-    let mut stream_options = IndexMap::new();
-    stream_options.insert(String::from("include_usage"), JsonValue::Bool(true));
-    optional.insert(
-        String::from("stream_options"),
-        JsonValue::Object(stream_options),
-    );
 }
 
 pub(crate) fn request_fields<T>(

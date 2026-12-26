@@ -9,10 +9,10 @@ use std::sync::Arc;
 use crate::app::inference::chat_stream::guardrail_headers;
 use crate::app::inference::success_logging::chat_reply;
 
-use super::blocked::hook_answer;
+use super::failed_call::hook_failed;
 use super::failure::internal_failure;
 use super::headers::success_headers;
-use super::{CallContext, PreparedChat, Stepped};
+use super::{CallContext, PreparedChat};
 
 // the JSON answer with the deployment's success headers; a stepped request's body is what post_call_success_hook hands back
 pub(super) async fn completion_response(
@@ -28,7 +28,7 @@ pub(super) async fn completion_response(
         answer.upstream_time,
         call.started.elapsed(),
     );
-    let Some(stepped) = prepared.stepped else {
+    let Some(mut stepped) = prepared.stepped else {
         if let Some(bare) = &prepared.stream {
             guardrail_headers(&mut response_headers, &bare.data);
         }
@@ -44,15 +44,17 @@ pub(super) async fn completion_response(
         Ok(reply) => reply,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
-    let Stepped {
-        hooked: mut step,
-        exit,
-        ..
-    } = stepped;
-    let logging = Arc::clone(&step.logging);
-    let post_call = step.post_call(body, &mut response_headers);
-    match exit.log_around_hook(&logging, reply, post_call).await {
+    let logging = Arc::clone(&stepped.hooked.logging);
+    let post_call = stepped.hooked.post_call(body, &mut response_headers);
+    let outcome = stepped
+        .exit
+        .log_around_hook(&logging, reply, post_call)
+        .await;
+    match outcome {
         Ok(answered) => (response_headers, Json(answered)).into_response(),
-        Err(error) => hook_answer(error, &prepared.request, call),
+        Err(error) => {
+            let failed = hook_failed(error, &stepped, &prepared.request, call, Some(deployment));
+            Box::pin(failed).await
+        }
     }
 }

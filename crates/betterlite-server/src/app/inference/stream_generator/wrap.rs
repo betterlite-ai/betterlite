@@ -7,6 +7,7 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{
     RequestData, StreamItem as GuardItem,
 };
@@ -37,6 +38,8 @@ pub(super) struct WrapInput {
     pub(super) logging: Arc<ProxyLogging>,
     pub(super) parking: Option<Arc<RequestParking>>,
     pub(super) key: UserAPIKeyAuth,
+    // the tool-call view of that key, which the pipeline gate's guardrails read beside its principal
+    pub(super) tool_calls: Arc<DualLocalCache>,
     pub(super) request_data: JsonObject,
 }
 
@@ -72,8 +75,10 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
             registry: &parts.registry,
             routes: &parts.routes,
             principal: &parts.principal,
+            tool_calls: &input.tool_calls,
             request_route: parts.route.as_deref(),
             logging: input.parking.as_deref().map(|parking| -> &dyn ParkedStreamLogging { parking }),
+            live_data: input.parking.as_deref().map(|parking| &parking.request_data),
         };
         let mut guarded = pin!(wrapper.wrap(upstream, &parts.key_fields, &mut parts.data));
         while let Some(item) = guarded.next().await {

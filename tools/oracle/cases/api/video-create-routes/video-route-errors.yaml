@@ -1,0 +1,90 @@
+kind: http_scenario
+name: video-create-route-errors
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: create-failure
+    request:
+      method: POST
+      path: /videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {model: cinema, prompt: new}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {message: bad prompt, type: invalid_request_error}}
+    compare:
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
+  - name: status-not-found
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpmaXhlZDt2aWRlb19pZDp2aWRlb18xMjM=
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 404
+        headers: {content-type: application/json}
+        body: {error: {message: video not found}}
+    compare:
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: each proxy writes its own provider error message}]
+  - name: unknown-status-provider
+    request:
+      method: GET
+      path: /videos/video_123
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: other
+    upstream: []
+    compare:
+      headers_present: [x-litellm-call-id]
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
+  - name: unknown-list-provider
+    request:
+      method: GET
+      path: /v1/videos?custom_llm_provider=other
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers_present: [x-litellm-call-id]
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
+  - name: create-without-model
+    request:
+      method: POST
+      path: /v1/videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body: {prompt: new}
+    upstream: []
+    compare:
+      headers_present: [x-litellm-call-id]
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
+  - name: malformed-body
+    request:
+      method: POST
+      path: /videos
+      headers:
+        authorization: Bearer sk-test
+      body_kind: bytes
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
+    upstream: []
+    compare:
+      ignore: [{pointer: /error/message, why: each proxy writes its own error message}]

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::javelin::error::JavelinError;
 use betterlite_guardrails::javelin::{
     AppliedGuardrailsHeader, JavelinGuardrail, JavelinGuardrailParams, initialize_guardrail,
@@ -84,7 +83,8 @@ fn javelin_failure(error: JavelinError) -> GuardrailFailure {
         | JavelinError::Request { .. }
         | JavelinError::HttpStatus { .. }
         | JavelinError::ResponseTooLarge { .. }
-        | JavelinError::ResponseJson { .. }) => GuardrailFailure::Http {
+        | JavelinError::ResponseJson { .. }
+        | JavelinError::Secret(_)) => GuardrailFailure::Http {
             status: 500_u16,
             detail: other.to_string(),
         },
@@ -106,7 +106,7 @@ where
         .map_err(|source| PromptVendorError::InvalidParam(field, format!("{expected}: {source}")))
 }
 
-pub(crate) fn build(
+pub(crate) async fn build(
     ports: &ClassPorts,
     args: &LitellmParams,
     base: &GuardrailBase,
@@ -133,15 +133,15 @@ pub(crate) fn build(
         )?,
         application: extra_field::<String>(extra, "application", "expected a string")?,
     };
-    let secrets: &dyn SecretLookup = ports.secrets.as_ref();
     let mut collected = Collected::<JavelinGuardrail>(None);
     let guard = initialize_guardrail(
         params,
-        secrets,
+        &ports.secrets,
         ports.client.client.clone(),
         timeout,
         &mut collected,
     )
+    .await
     .map_err(PromptVendorError::from)?;
     Ok(LiveGuardrail::Vendor(Box::new(JavelinVendorHook {
         guard,

@@ -64,9 +64,9 @@ pub(crate) struct Stores {
     pub(crate) credentials: Arc<ConfigCredentials>,
     pub(crate) next_id: fn() -> Uuid,
     pub(crate) deadline: Duration,
-    teams: TeamLookup,
-    pub(super) users: Arc<UserLookup>,
-    cache: Arc<GatewayCache>,
+    pub(crate) teams: Arc<TeamLookup>,
+    pub(crate) users: Arc<UserLookup>,
+    pub(crate) cache: Arc<GatewayCache>,
     reads: ReadContext,
 }
 
@@ -83,7 +83,7 @@ impl Stores {
         let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let mut teams = empty_team_lookup();
         if let Some(stores) = &db {
-            teams = team_lookup(&stores.writer, settings.deadline_seconds, tasks.clone());
+            teams = team_lookup(stores, settings.deadline_seconds, tasks.clone());
             if let Some(database) = &mut teams.database {
                 let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, false));
                 let writer: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, true));
@@ -99,11 +99,11 @@ impl Stores {
                 settings: studio::settings(&state.config, &state.shared.environment),
                 local: LocalTimeContext { zone: TimeZone::UTC },
             },
-            database: db.map(|stores| PostgresVectorDatabase::new(stores.writer)),
+            database: db.map(|stores| PostgresVectorDatabase { stores }),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
-            teams,
+            teams: Arc::new(teams),
             users,
             cache,
             reads: ReadContext { default_deadline_seconds: settings.deadline_seconds, tracker: Arc::new(tracker()), tasks: tasks.clone() },
@@ -132,7 +132,7 @@ impl Stores {
         if let Some(key) = auth {
             let access = VectorStoreAccess {
                 permissions: self,
-                teams: &self.teams,
+                teams: self.teams.as_ref(),
                 session_teams: self.users.as_ref(),
             };
             let assertion = assert_can_access_vector_store(&access, &store, key, None);
@@ -147,7 +147,7 @@ impl Stores {
 }
 
 #[rustfmt::skip]
-fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
+pub(crate) fn load_registry(state: &ServerState) -> Result<(VectorStoreRegistry, Arc<ConfigCredentials>), VectorStoreRegistryError> {
     let credentials = Arc::new(ConfigCredentials(state.config.sections.credential_list.credentials.clone()));
     let clock = Arc::clone(&state.virtual_key_auth.clock);
     let stored: Arc<dyn VectorStoreCredentials> = Arc::<ConfigCredentials>::clone(&credentials);
@@ -202,7 +202,7 @@ impl ManagedVectorStoreRows for Stores {
             .database
             .as_ref()
             .ok_or_else(|| failure(DbError::NoDbConnected))?;
-        let client = db.client().reader.session().await.map_err(|error| {
+        let client = db.stores.read_target().session().await.map_err(|error| {
             if let DbError::Pool { source } = error {
                 failure(DbError::Pool { source })
             } else {

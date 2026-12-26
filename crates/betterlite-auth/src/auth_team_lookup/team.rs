@@ -46,6 +46,19 @@ pub async fn get_team_object(
     }
 }
 
+// get_team_object(team_id) with its default flags: the cache, then the reader, and no team_id_upsert
+pub async fn get_team_by_id(
+    lookup: &TeamLookup,
+    team_id: &str,
+) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
+    let request = TeamRequest {
+        team_id,
+        source: TeamSource::CacheThenDatabase,
+        team_id_upsert: false,
+    };
+    get_team_object(lookup, request).await
+}
+
 // _get_team_object_from_user_api_key_cache: check_db_only still waits out a recent miss
 async fn database_team(
     lookup: &TeamLookup,

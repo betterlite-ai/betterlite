@@ -1,0 +1,18 @@
+name: fastcrw
+# fastCRW supplies its default scrapeOptions and prefers markdown to description.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-fastcrw, litellm_params: {search_provider: fastcrw, api_key: sk-fastcrw-fixture, api_base: "{{upstream}}/api/v1"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-fastcrw
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: fastcrw crawl, max_results: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {success: true, data: [{title: fastCRW fixture result, url: "https://fastcrw.example.test/page", markdown: "# fastCRW markdown body", description: Unused description.}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

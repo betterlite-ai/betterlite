@@ -104,9 +104,11 @@ impl RouterGuardCompletion {
             judge: Arc::new(JudgeLookup {
                 router: LiveJudgeRouter {
                     handle: Arc::clone(&state.shared.router),
-                    completion: router_completion(state).map_err(Arc::new),
+                    completion: router_completion(state)
+                        .map(|assembled| assembled.completion)
+                        .map_err(Arc::new),
                 },
-                tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
             }),
             sdk: SdkJudge(sdk),
         }
@@ -170,7 +172,7 @@ fn choice_contents(body: &Json) -> Result<Vec<Option<String>>, CallFault> {
 }
 
 // A non-streaming call answers one body; a stream is closed and refused
-pub(super) async fn answer_body(answer: AsyncAnswer) -> Option<Box<Json>> {
+pub(crate) async fn answer_body(answer: AsyncAnswer) -> Option<Box<Json>> {
     match answer {
         AsyncAnswer::Response(body) => Some(body),
         AsyncAnswer::Stream(mut source) => {
@@ -240,7 +242,7 @@ async fn image_call(
         .as_ref()
         .map_err(|error| CallFault::Setup(Arc::clone(error)))?;
     let arguments = image_arguments(request).map_err(CallFault::Body)?;
-    let answer = Box::pin(service.acompletion(arguments))
+    let answer = Box::pin(service.acompletion(arguments, None, None))
         .await
         .map_err(|error| CallFault::Router(Box::new(error)))?;
     let reply = answer_body(answer).await.ok_or(CallFault::Streamed)?;

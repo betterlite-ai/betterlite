@@ -26,10 +26,13 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::FilesApi;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use pyo3::PyErr;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use serde::Deserialize;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::file_calls::convert::{Call, ConvertError};
@@ -72,6 +75,7 @@ pub(crate) struct FileCallCore {
     registry: JSONProviderRegistry,
     policies: ProviderPolicies,
     globals: GlobalCredentials,
+    secrets: LiveSecrets,
 }
 
 enum WriteInput<'input> {
@@ -104,7 +108,7 @@ impl FileCallCore {
         Ok(Self {
             client,
             settings,
-            environment,
+            environment: environment.clone(),
             endpoints,
             catalog: BundledCatalog::default().get(),
             known_models: BTreeSet::new(),
@@ -112,6 +116,10 @@ impl FileCallCore {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals,
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment)),
+            },
         })
     }
 
@@ -168,6 +176,7 @@ impl FileCallCore {
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
             call_ids: Uuid::new_v4,
+            secrets: self.secrets.clone(),
         };
         match input {
             WriteInput::Upload(upload) => {
@@ -201,6 +210,7 @@ impl FileCallCore {
             settings: self.settings.clone(),
             clock: || Utc::now().fixed_offset(),
             call_ids: Uuid::new_v4,
+            secrets: self.secrets.clone(),
         };
         let context: ReadContext<'_, ()> = ReadContext {
             trusted: Some(trusted),

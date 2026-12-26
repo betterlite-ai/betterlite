@@ -78,7 +78,7 @@ impl RouterCompetitorClient {
         if streaming {
             args.insert(String::from("stream"), Json::Bool(true));
         }
-        Ok(Box::pin(service.acompletion(args))
+        Ok(Box::pin(service.acompletion(args, None, None))
             .await
             .map_err(Box::new)?)
     }

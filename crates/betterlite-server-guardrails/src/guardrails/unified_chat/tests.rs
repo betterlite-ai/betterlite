@@ -20,7 +20,7 @@ use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
 };
 use indexmap::IndexMap;
 
-use self::support::{FakeGuardrail, context, principal, texts_reply};
+use self::support::{FakeGuardrail, cache, context, principal, texts_reply};
 use super::{GuardrailToApply, failure_message, failure_parts, modify_response};
 
 struct DefaultGuardrail;
@@ -172,6 +172,7 @@ fn contract_keeps_the_guarded_guardrail_contract_defaults() {
         guardrail: Arc::new(DefaultGuardrail),
         guardrail_name: None,
         principal: principal(),
+        tool_calls: Arc::new(cache()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     };

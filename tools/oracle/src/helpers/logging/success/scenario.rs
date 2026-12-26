@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -33,7 +33,7 @@ pub(crate) struct ScenarioSpec<'probe> {
 }
 
 pub(crate) struct Scenario {
-    pub(crate) registry: CallbackRegistry,
+    pub(crate) registry: RwLock<CallbackRegistry>,
     pub(crate) builder: FixedBuilder,
     pub(crate) assembler: FixedAssembler,
     pub(crate) clock: FixedClock,
@@ -49,7 +49,7 @@ impl Scenario {
         let stamp = stamp_value(spec.stamp);
         let (registry, loggers, counters) = loggers(spec.loggers, &stamp)?;
         Ok(Self {
-            registry,
+            registry: RwLock::new(registry),
             builder: FixedBuilder {
                 payload: spec
                     .built_payload

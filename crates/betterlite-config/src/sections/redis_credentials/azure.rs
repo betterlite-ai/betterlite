@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_secret;
 
-use super::{RawSettings, non_empty, resolve_string_opt};
+use super::{ConfiguredCredentials, non_empty, resolve_string_opt};
 
 pub const AZURE_REDIS_SCOPE: &str = "https://redis.azure.com/.default";
 
@@ -96,7 +96,7 @@ where
 }
 
 fn resolve_azure_client_secret<L>(
-    settings: &RawSettings,
+    settings: &ConfiguredCredentials,
     lookup: &L,
 ) -> Result<Option<SecretString>, ConfigError>
 where
@@ -132,7 +132,7 @@ const fn select_credential(
 }
 
 pub(super) fn resolve_azure<L>(
-    settings: &RawSettings,
+    settings: &ConfiguredCredentials,
     lookup: &L,
 ) -> Result<AzureSettings, ConfigError>
 where

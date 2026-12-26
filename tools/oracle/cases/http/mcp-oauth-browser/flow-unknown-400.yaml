@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: a flow handle with no matching flow cookie is the 400 invalid_request "unknown or expired connect flow"
+name: mcp-oauth-browser-flow-unknown-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /authorize/flow?flow=oracle-unknown-flow
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

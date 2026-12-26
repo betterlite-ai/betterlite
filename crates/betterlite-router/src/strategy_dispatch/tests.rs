@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod strategy_dispatch_accepted;
 mod strategy_dispatch_behaviors;
 mod strategy_dispatch_boundaries;
 

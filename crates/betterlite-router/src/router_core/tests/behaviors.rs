@@ -9,8 +9,8 @@ use rand::rngs::StdRng;
 use super::support::{
     Checked, Counted, Fixture, LastOnly, NoLimits, NoServices, Providers, RequestSetup, RpmUsed,
     Windows, body, clock, deployment, group_and_ids, hidden, in_flight_store, metadata, number,
-    object, paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded,
-    text, weighted, with_info,
+    object, paused, picked, pinned_parts, run_checked, run_healthy, run_route, run_simple,
+    run_windowed, seeded, text, weighted, with_info,
 };
 use crate::deployment_catalog::types::{AliasSource, AliasStep, Candidates};
 use crate::deployment_clients::clients::{CachedClient, CachedClients, ClientCredential};
@@ -100,7 +100,7 @@ pub(super) async fn specific_deployment_pool() {
 pub(super) async fn pinned_short_circuit() {
     let fixture = Fixture::plain(group_and_ids(&[("gpt-4o", "a"), ("gpt-4o", "b")]));
     let mut pinned = RequestSetup::new("gpt-4o");
-    pinned.pinned = true;
+    pinned.affinity = Some(pinned_parts());
     pinned.excluded = vec![String::from("b")];
     let mut bare = RequestSetup::new("gpt-4o");
     bare.excluded = vec![String::from("b")];

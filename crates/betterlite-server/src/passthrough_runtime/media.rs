@@ -1,7 +1,7 @@
 use super::RuntimeInputs;
 use super::cost::B068Costs;
 use super::rates::CatalogSpeechRates;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::background_tasks::BackgroundTasks;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::deepgram::DeepgramListenLogger;
@@ -85,7 +85,7 @@ impl LivePricing for AwsLivePricing {
 
 // LiteLLM reads the Agent API key from the pass-through credential router on every poll.
 pub struct TinyfishCredentials {
-    pub(super) router: Arc<PassthroughEndpointRouter>,
+    pub(super) router: Arc<SharedEndpointRouter>,
 }
 #[async_trait]
 impl RunCredentials for TinyfishCredentials {

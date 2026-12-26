@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::types::Config;
@@ -12,6 +11,7 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_policy::registry::PolicySource;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
@@ -30,7 +30,10 @@ fn no_guardrails() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     let names = Arc::new(AuthToolNames::new().expect("the tool routes parse"));
     let handler = InMemoryGuardrailHandler::new(
         GuardrailFactories::new(policies, names),
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings::default(),
     );
     let rows = DatabaseGuardrailRows::new(

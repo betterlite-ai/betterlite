@@ -1,7 +1,7 @@
 pub mod client;
 pub mod upstream;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::future::Future;
 use std::pin::Pin;

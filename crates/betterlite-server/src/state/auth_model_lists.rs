@@ -24,14 +24,15 @@ mod tests;
 
 pub struct Slot {
     pub(crate) service: ListingService,
-    providers: CatalogModels,
+    // the one provider listing of the process, which /model_group/info expands its wildcards through too
+    pub(crate) providers: Arc<CatalogModels>,
 }
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
             service: ListingService::from_config(config),
-            providers: CatalogModels::from_config(config, shared),
+            providers: Arc::new(CatalogModels::from_config(config, shared)),
         }
     }
 
@@ -40,10 +41,10 @@ impl Slot {
         request: &ListingRequest<'_>,
     ) -> Result<Vec<String>, WildcardError> {
         self.service
-            .authorized_models(request, &self.providers, None)
+            .authorized_models(request, &*self.providers, None)
     }
 }
-struct CatalogModels {
+pub(crate) struct CatalogModels {
     models_by_provider: BTreeMap<ProviderId, Vec<String>>,
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,
@@ -53,7 +54,7 @@ struct CatalogModels {
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared) -> Self {
         let mut sets = ProviderModelSets::default();
-        sets.add_known_models(&shared.bundled_catalog);
+        sets.add_known_models(&shared.model_cost.load().catalog);
         Self {
             models_by_provider: sets
                 .models_by_provider

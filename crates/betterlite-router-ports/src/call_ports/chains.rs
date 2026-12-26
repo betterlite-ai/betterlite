@@ -134,7 +134,7 @@ pub(super) fn refusal_available(
     };
     raises_anthropic_refusal(call.0, call.1, &gate)
 }
-pub(super) fn chain_json(entries: &[FallbackChainEntry]) -> Json {
+pub(crate) fn chain_json(entries: &[FallbackChainEntry]) -> Json {
     if entries.is_empty() {
         return Json::Null;
     }

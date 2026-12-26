@@ -10,7 +10,6 @@ use betterlite_guardrails::generic_guardrail_contracts::{
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -131,14 +130,6 @@ struct AliceOutcome {
     blocked_content: Option<bool>,
 }
 
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
 fn guardrail_from(
     args: &AliceApplyArgs,
     endpoint: &Endpoint,
@@ -150,7 +141,7 @@ fn guardrail_from(
             api_base: Some(endpoint.base().to_owned()),
             unreachable_fallback: Some(args.unreachable_fallback),
         },
-        &NoSecrets,
+        &BTreeMap::<String, String>::new(),
         build_client()?,
         timeout,
     )

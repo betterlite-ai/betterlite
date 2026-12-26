@@ -8,8 +8,8 @@ use crate::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::{
-    allowed_ip_routes::overlay as ips, sso_settings_routes::state as sso,
-    ui_theme_routes::ports as theme,
+    allowed_ip_routes::overlay as ips, model_info_v2::overlay as model_info,
+    sso_settings_routes::state as sso, ui_theme_routes::ports as theme,
 };
 use betterlite_server_spend::cost_settings_routes::port as cost;
 use rstest::rstest;
@@ -22,33 +22,47 @@ use std::{
 #[rstest]
 #[case::unavailable(
     ConfigOverlayPortError::DatabaseUnavailable,
-    sso::ConfigOverlayPortError::DatabaseUnavailable,
-    theme::ConfigOverlayPortError::DatabaseUnavailable,
+    (
+        sso::ConfigOverlayPortError::DatabaseUnavailable,
+        theme::ConfigOverlayPortError::DatabaseUnavailable,
+        model_info::ConfigOverlayPortError::DatabaseUnavailable,
+    ),
     ips::ConfigOverlayPortError::DatabaseUnavailable,
     cost::ConfigOverlayPortError::DatabaseUnavailable
 )]
 #[case::reload(
     ConfigOverlayPortError::Reload,
-    sso::ConfigOverlayPortError::Reload,
-    theme::ConfigOverlayPortError::Reload,
+    (
+        sso::ConfigOverlayPortError::Reload,
+        theme::ConfigOverlayPortError::Reload,
+        model_info::ConfigOverlayPortError::Reload,
+    ),
     ips::ConfigOverlayPortError::Reload,
     cost::ConfigOverlayPortError::Reload
 )]
 #[case::pass(
     ConfigOverlayPortError::PassThrough,
-    sso::ConfigOverlayPortError::PassThrough,
-    theme::ConfigOverlayPortError::PassThrough,
+    (
+        sso::ConfigOverlayPortError::PassThrough,
+        theme::ConfigOverlayPortError::PassThrough,
+        model_info::ConfigOverlayPortError::PassThrough,
+    ),
     ips::ConfigOverlayPortError::PassThrough,
     cost::ConfigOverlayPortError::Reload
 )]
 #[tokio::test]
 async fn overlay_failures(
     #[case] error: ConfigOverlayPortError,
-    #[case] sso_error: sso::ConfigOverlayPortError,
-    #[case] theme_error: theme::ConfigOverlayPortError,
+    // SSO, the UI theme and model info all reload through ReloadOverlay, so they share one case argument
+    #[case] reload_errors: (
+        sso::ConfigOverlayPortError,
+        theme::ConfigOverlayPortError,
+        model_info::ConfigOverlayPortError,
+    ),
     #[case] ip_error: ips::ConfigOverlayPortError,
     #[case] cost_error: cost::ConfigOverlayPortError,
 ) {
+    let (sso_error, theme_error, model_info_error) = reload_errors;
     let fake = Fixture {
         failure: Some(error),
         config: BTreeMap::new(),
@@ -72,6 +86,12 @@ async fn overlay_failures(
             .await
             .unwrap_err(),
         theme_error
+    );
+    assert_eq!(
+        model_info::ConfigOverlayPort::reload_config(&reload)
+            .await
+            .unwrap_err(),
+        model_info_error
     );
     let ip = IpOverlay {
         reload: Arc::<Fixture>::clone(&shared),

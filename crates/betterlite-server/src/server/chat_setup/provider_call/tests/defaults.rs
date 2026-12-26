@@ -15,32 +15,47 @@ use rstest::rstest;
 use crate::server::chat_setup::chat_executor;
 use crate::state::azure_runtime;
 
+// _complete_aiohttp_openai fills an absent base and key from litellm.api_base, OPENAI_BASE_URL, OPENAI_API_BASE and the /v1 host, and from OPENAI_API_KEY
 #[rstest]
 #[case::aiohttp_without_a_base_or_key(
     "aiohttp_openai/up",
-    "https://api.openai.com/chat/completions",
-    "Bearer None"
+    true,
+    "http://127.0.0.1:1/chat/completions",
+    "Bearer env-key"
 )]
 #[case::aiohttp_custom_provider_without_a_base_or_key(
     "up, custom_llm_provider: aiohttp_openai",
-    "https://api.openai.com/chat/completions",
+    true,
+    "http://127.0.0.1:1/chat/completions",
+    "Bearer env-key"
+)]
+#[case::aiohttp_without_the_environment(
+    "aiohttp_openai/up",
+    false,
+    "https://api.openai.com/v1/chat/completions",
     "Bearer None"
 )]
 fn provider_framework_tests_behavior(
     #[case] model: &str,
+    #[case] with_environment: bool,
     #[case] url: &str,
     #[case] authorization: &str,
 ) {
     let source = format!(
         "model_list:\n  - {{model_name: g, litellm_params: {{model: {model}}}, model_info: {{id: dep-1}}}}\n"
     );
-    let environment = BTreeMap::from([
+    let given = BTreeMap::from([
         ("OPENAI_API_KEY".to_owned(), "env-key".to_owned()),
         (
             "OPENAI_BASE_URL".to_owned(),
             "http://127.0.0.1:1".to_owned(),
         ),
     ]);
+    let environment = if with_environment {
+        given
+    } else {
+        BTreeMap::new()
+    };
     let config = ConfigLoader {
         lookup: environment.clone(),
     }

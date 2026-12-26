@@ -13,6 +13,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use url::Url;
 use uuid::Uuid;
 
@@ -37,6 +38,7 @@ pub struct PassThroughDeps {
     pub client_pool: Arc<dyn PassThroughClientPool>,
     pub config: Settings,
     pub logs: Arc<dyn LoggingObjectFactory>,
+    pub redactor: Arc<Redactor>,
 }
 
 pub trait PassThroughClientPool: Send + Sync {
@@ -90,7 +92,7 @@ impl RequestPrep {
             body,
         };
         let started = self.start_call(args, req, logged, &mut progress)?;
-        close_call(args, started, &mut progress)
+        close_call(args, started, &mut progress, &self.deps.redactor)
     }
 
     fn create_logging(

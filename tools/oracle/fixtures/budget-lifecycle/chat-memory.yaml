@@ -1,0 +1,12 @@
+general_settings:
+  master_key: oracle-master
+model_list:
+  # dyadic tariffs keep every cost exact in binary floating point, so both peers agree to the last digit
+  - model_name: budget-chat
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      input_cost_per_token: 0.0000152587890625
+      output_cost_per_token: 0.000030517578125
+router_settings: {num_retries: 0}

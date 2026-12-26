@@ -28,6 +28,7 @@ use betterlite_bedrock::openai_invoke::{
     Surface,
     body::{TransformMode, transform_request},
 };
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as Tag;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
@@ -52,6 +53,8 @@ pub(crate) struct Inputs<'call> {
     pub chat: &'call ChatOperation,
     pub call: &'call Completion,
     pub deployment: &'call Deployment,
+    // the Claude platform names this call read, or none when it is no platform call
+    pub platform: &'call PlatformEnvironment,
 }
 pub(crate) enum Payload {
     Signed(Signed),

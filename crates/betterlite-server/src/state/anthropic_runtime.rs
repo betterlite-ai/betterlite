@@ -16,8 +16,9 @@ impl Slot {
         let runtime = AnthropicRuntime::new(
             config,
             &shared.client,
-            Arc::clone(&shared.bundled_catalog),
+            Arc::clone(&shared.model_cost.load().catalog),
             Arc::clone(&shared.model_sync.beta_headers),
+            shared.live_secrets.clone(),
         )
         .map(Arc::new)
         .map_err(Arc::new);

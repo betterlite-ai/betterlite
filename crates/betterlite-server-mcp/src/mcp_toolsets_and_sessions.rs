@@ -33,7 +33,7 @@ use self::session::get::get_mcp_gateway_sessions;
 
 pub(crate) mod error;
 pub mod models;
-pub(crate) mod ports;
+pub mod ports;
 
 mod audit;
 mod session;
@@ -46,8 +46,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // LiteLLM mounts the MCP router at /v1/mcp, so every path carries the whole prefix
 pub(crate) const SESSIONS_PATH: &str = "/v1/mcp/sessions";
-pub(crate) const TOOLSET_PATH: &str = "/v1/mcp/toolset";
-pub(crate) const TOOLSET_DETAIL_PATH: &str = "/v1/mcp/toolset/{toolset_id}";
+pub const TOOLSET_PATH: &str = "/v1/mcp/toolset";
+pub const TOOLSET_DETAIL_PATH: &str = "/v1/mcp/toolset/{toolset_id}";
 
 // get_prisma_client_or_throw's message on every toolset route
 pub(crate) const DATABASE_MESSAGE: &str =
@@ -58,10 +58,10 @@ const TERMINATE_SESSIONS: &str = "delete_mcp_gateway_sessions";
 
 // The management span hooks, the V2 flag and the clock the mounting task injects; no hooks means no span is sent
 #[derive(Clone)]
-pub(crate) struct SpanEffects {
-    pub(crate) hooks: Option<Arc<dyn ports::ManagementSpanHooks>>,
-    pub(crate) otel_v2_enabled: bool,
-    pub(crate) clock: Arc<dyn Clock>,
+pub struct SpanEffects {
+    pub hooks: Option<Arc<dyn ports::ManagementSpanHooks>>,
+    pub otel_v2_enabled: bool,
+    pub clock: Arc<dyn Clock>,
 }
 
 impl Default for SpanEffects {
@@ -81,11 +81,11 @@ pub struct RequestParentSpan(pub LiveSpan);
 // The database handle and the three ports the five toolset routes read; B8701 builds this once
 #[derive(Clone)]
 pub struct ToolsetState {
-    pub(crate) database: Option<Arc<PostgresStore>>,
-    pub(crate) store: Arc<dyn ports::McpToolsetStore>,
-    pub(crate) cache: Arc<dyn ports::ToolsetCacheInvalidator>,
-    pub(crate) grants: Arc<dyn ports::GrantedToolsetIds>,
-    pub(crate) span: SpanEffects,
+    pub database: Option<Arc<PostgresStore>>,
+    pub store: Arc<dyn ports::McpToolsetStore>,
+    pub cache: Arc<dyn ports::ToolsetCacheInvalidator>,
+    pub grants: Arc<dyn ports::GrantedToolsetIds>,
+    pub span: SpanEffects,
 }
 
 // The report and terminate ports the two session routes read; B9950 builds this over its registry

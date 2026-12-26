@@ -2,10 +2,10 @@ use betterlite_config::sections::guardrail_identity::item::{GuardrailFlag, Guard
 use betterlite_config::sections::guardrail_params::base::UnreachableFallback;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::error::HookInitError;
-use super::secret_lookup::SecretLookup;
 use super::{ParamMap, read, required_name};
 
 mod tests;
@@ -46,12 +46,12 @@ pub struct Agent365Args {
     pub default_on: GuardrailFlag,
 }
 
-pub fn initialize_agent_365(
+pub async fn initialize_agent_365(
     params: &LitellmParams,
     guardrail_name: Option<&str>,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
 ) -> Result<(Agent365Args, Vec<IgnoredOverride>), HookInitError> {
-    let (tenant_id, client_id, client_secret) = credentials(params, lookup)?;
+    let (tenant_id, client_id, client_secret) = credentials(params, secrets).await?;
     let name = required_name(guardrail_name, VENDOR)?;
     let args = Agent365Args {
         guardrail_name: name,
@@ -91,24 +91,15 @@ fn ignored_overrides(params: &LitellmParams) -> Vec<IgnoredOverride> {
     overrides
 }
 
-fn credentials(
+// LiteLLM reads all three names before its first required check
+async fn credentials(
     params: &LitellmParams,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
 ) -> Result<(String, String, SecretString), HookInitError> {
     let extra = &params.base.extra.0;
-    let tenant_id = text_or_secret(extra, "tenant_id", lookup, TENANT_ID_ENV)?.ok_or(
-        HookInitError::Required {
-            vendor: VENDOR,
-            setting: "tenant_id",
-        },
-    )?;
-    let client_id = text_or_secret(extra, "client_id", lookup, CLIENT_ID_ENV)?.ok_or(
-        HookInitError::Required {
-            vendor: VENDOR,
-            setting: "client_id",
-        },
-    )?;
-    let client_secret = read::<String>(extra, VENDOR, "client_secret")?
+    let tenant_id = text_or_secret(extra, "tenant_id", secrets, TENANT_ID_ENV).await?;
+    let client_id = text_or_secret(extra, "client_id", secrets, CLIENT_ID_ENV).await?;
+    let configured_secret = read::<String>(extra, VENDOR, "client_secret")?
         .filter(|value| !value.is_empty())
         .map(SecretString::from)
         .or_else(|| {
@@ -118,28 +109,32 @@ fn credentials(
                 .api_key
                 .clone()
                 .filter(|key| !key.expose_secret().is_empty())
-        })
-        .or_else(|| {
-            lookup
-                .get_secret_str(CLIENT_SECRET_ENV)
-                .filter(|secret| !secret.expose_secret().is_empty())
-        })
-        .ok_or(HookInitError::Agent365ClientSecretRequired)?;
-    Ok((tenant_id, client_id, client_secret))
+        });
+    let client_secret = match configured_secret {
+        Some(secret) => Some(secret),
+        None => secrets.secret_str(CLIENT_SECRET_ENV).await?,
+    };
+    let tenant = tenant_id.ok_or(HookInitError::Required {
+        vendor: VENDOR,
+        setting: "tenant_id",
+    })?;
+    let client = client_id.ok_or(HookInitError::Required {
+        vendor: VENDOR,
+        setting: "client_id",
+    })?;
+    let secret = client_secret.ok_or(HookInitError::Agent365ClientSecretRequired)?;
+    Ok((tenant, client, secret))
 }
 
-fn text_or_secret(
+async fn text_or_secret(
     map: &ParamMap,
     key: &str,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
     env: &str,
 ) -> Result<Option<String>, HookInitError> {
-    Ok(read::<String>(map, VENDOR, key)?
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            lookup
-                .get_secret_str(env)
-                .map(|secret| secret.expose_secret().to_owned())
-                .filter(|value| !value.is_empty())
-        }))
+    if let Some(value) = read::<String>(map, VENDOR, key)?.filter(|value| !value.is_empty()) {
+        return Ok(Some(value));
+    }
+    let secret = secrets.secret_str(env).await?;
+    Ok(secret.map(|value| value.expose_secret().to_owned()))
 }

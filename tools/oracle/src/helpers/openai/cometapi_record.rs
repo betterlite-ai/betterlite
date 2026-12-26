@@ -1,4 +1,3 @@
-use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat_content::RefuseDownloads;
 use betterlite_openai::cometapi_wire::chat::{
@@ -6,7 +5,6 @@ use betterlite_openai::cometapi_wire::chat::{
 };
 use betterlite_openai::cometapi_wire::chunk::chunk_parser;
 use betterlite_openai::cometapi_wire::embed::{decode_comet_embedding_reply, validate_environment};
-use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_prompts::arguments::json::Object as JsonObject;
 use secrecy::SecretString;
@@ -54,12 +52,9 @@ impl Helper for Op {
                 Ok(Value::Array(requests.iter().map(request_value).collect()))
             }
             Input::Chunks { chunks } => Ok(Value::Array(chunks.iter().map(chunk_value).collect())),
-            Input::EmbeddingHeaders { calls } => Ok(Value::Array(
-                calls
-                    .iter()
-                    .map(header_value)
-                    .collect::<Result<Vec<Value>, Box<HelperError>>>()?,
-            )),
+            Input::EmbeddingHeaders { calls } => {
+                Ok(Value::Array(calls.iter().map(header_value).collect()))
+            }
             Input::EmbeddingReplies { replies } => {
                 Ok(Value::Array(replies.iter().map(reply_value).collect()))
             }
@@ -90,15 +85,15 @@ fn chunk_value(chunk: &JsonObject) -> Value {
         }),
     }
 }
-fn header_value(call: &HeaderCall) -> Result<Value, Box<HelperError>> {
-    let settings = ConfigLoader {
-        lookup: call.env.clone(),
-    }
-    .load("")
-    .map(|config| config.sections.cometapi_embedding_credentials)
-    .map_err(|error| invalid(error.to_string()))?;
-    let key = call.api_key.clone().map(SecretString::from);
-    Ok(json!({"headers": validate_environment(&call.headers, key.as_ref(), &settings)}))
+// a case with no key stands in for the credential stage's COMETAPI_KEY read with its own env, where an empty value counts as unset
+fn header_value(call: &HeaderCall) -> Value {
+    let staged = call
+        .env
+        .get("COMETAPI_KEY")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    let key = call.api_key.as_deref().or(staged).map(SecretString::from);
+    json!({"headers": validate_environment(&call.headers, key.as_ref())})
 }
 fn reply_value(call: &ReplyCall) -> Value {
     match decode_comet_embedding_reply(call.body.as_bytes(), call.status, &call.headers) {
@@ -109,14 +104,4 @@ fn reply_value(call: &ReplyCall) -> Value {
             "status": error.status_code,
         }),
     }
-}
-fn invalid(message: String) -> Box<HelperError> {
-    Box::new(HelperError {
-        class: String::from("InvalidInput"),
-        status: None,
-        error_type: None,
-        param: None,
-        code: None,
-        message,
-    })
 }

@@ -87,7 +87,7 @@ fn booted(
     environment: &BTreeMap<String, String>,
 ) -> Router {
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment.clone(),
     )

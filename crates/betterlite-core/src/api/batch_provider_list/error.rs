@@ -2,6 +2,8 @@ use std::num::ParseFloatError;
 
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+
 #[derive(Debug, Error)]
 pub enum BatchProviderListError {
     #[error(
@@ -17,4 +19,6 @@ pub enum BatchProviderListError {
     NonFiniteTimeout,
     #[error("vertex_credentials must be a string or an object")]
     InvalidVertexCredentials,
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
 }

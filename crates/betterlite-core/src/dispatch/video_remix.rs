@@ -15,7 +15,7 @@ where
 {
     let kind = VideoCallKind::Remix;
     match plan(request, kind)? {
-        Target::Direct(calls, fields) => calls.remix(fields).await.map_err(rejected),
+        Target::Direct(calls, args) => calls.remix(args.fields).await.map_err(rejected),
         Target::Router(calls, model, args) => {
             match calls.avideo_remix(&model, args).await.map_err(rejected)? {
                 VideoReply::Json(video) => Ok(video),

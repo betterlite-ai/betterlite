@@ -1,0 +1,19 @@
+# B4719 through B8702's mount: a form without grant_type is FastAPI's 422 with loc body, grant_type
+name: mcp-oauth-routes-token-missing-grant-type-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/oracle_missing/token
+  headers: {host: proxy.example.test, authorization: Bearer sk-oauth-routes-master}
+  body_kind: bytes
+  body: {fixture: mcp-oauth-routes/token-no-grant.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

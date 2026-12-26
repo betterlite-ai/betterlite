@@ -82,7 +82,7 @@ async fn scim_directory_reads_routes_without_a_database_report_it(#[case] uri: &
 #[tokio::test]
 async fn scim_directory_reads_users_route_serves_a_scim_page() {
     let (fixture, pool) = database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(application, authorized("/scim/v2/Users?count=1")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -103,7 +103,7 @@ async fn scim_directory_reads_users_route_serves_a_scim_page() {
 #[tokio::test]
 async fn scim_directory_reads_users_route_defaults_without_a_query() {
     let (fixture, pool) = database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(application, authorized("/scim/v2/Users")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
@@ -116,7 +116,7 @@ async fn scim_directory_reads_users_route_defaults_without_a_query() {
 #[tokio::test]
 async fn scim_directory_reads_group_route_serves_scim_json() {
     let (fixture, pool) = database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(application, authorized("/scim/v2/Groups/t_new")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -134,7 +134,7 @@ async fn scim_directory_reads_group_route_serves_scim_json() {
 #[tokio::test]
 async fn scim_directory_reads_user_route_reports_a_missing_id() {
     let (fixture, pool) = database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(application, authorized("/scim/v2/Users/nope")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(
@@ -149,7 +149,7 @@ async fn scim_directory_reads_user_route_reports_a_missing_id() {
 #[tokio::test]
 async fn scim_directory_reads_groups_route_reports_a_split_filter() {
     let (fixture, pool) = database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(
         application,
         authorized("/scim/v2/Groups?filter=displayName+eq"),
@@ -168,7 +168,7 @@ async fn scim_directory_reads_groups_route_reports_a_split_filter() {
 #[tokio::test]
 async fn scim_directory_reads_group_route_reports_a_missing_alias() {
     let (fixture, pool) = null_alias_database().await;
-    let application = routes(Some(Arc::new(store(&pool))));
+    let application = routes(Some(store(&pool)));
     let response = send(application, authorized("/scim/v2/Groups/t_null")).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(

@@ -2,7 +2,9 @@ use betterlite_logging::logging_state::LoggingState;
 use rust_decimal::Decimal;
 
 use super::diagnostics::{self, DiagnosticInput};
+use super::view::JsonResponseError;
 use super::{CostRecorder, Parsed, RecordResponse, flow, parse, view};
+use crate::cost::completion::usage::logging_usage;
 use crate::cost::context::ProviderInference;
 use crate::cost::prepare::ResponseView;
 
@@ -22,10 +24,38 @@ pub fn record_hidden<Inference>(
         background: false,
         body: None,
     };
-    let parsed = match parse(response, &mut request) {
-        Parsed::View(parsed) => parsed,
-        Parsed::GenerateContent(body) => view::body_view(body),
-    };
+    let parsed = parse(response, &mut request);
+    let background = request.background;
+    match parsed {
+        Parsed::View(found) => diagnose(recorder, log, found, background, cost),
+        Parsed::GenerateContent(body) => {
+            diagnose(recorder, log, view::body_view(body), background, cost);
+        }
+        Parsed::Realtime(record) => match logging_usage(&record.usage) {
+            Ok(usage) => {
+                let session = ResponseView::Realtime {
+                    record,
+                    usage: &usage,
+                };
+                diagnose(recorder, log, Ok(Some(session)), background, cost);
+            }
+            Err(error) => {
+                let failed = Err(JsonResponseError::RealtimeUsage(Box::new(error)));
+                diagnose(recorder, log, failed, background, cost);
+            }
+        },
+    }
+}
+
+fn diagnose<Inference>(
+    recorder: &CostRecorder<'_, Inference>,
+    log: &mut LoggingState,
+    parsed: Result<Option<ResponseView<'_>>, JsonResponseError>,
+    background: bool,
+    cost: Decimal,
+) where
+    Inference: ProviderInference,
+{
     let found = match parsed {
         Ok(found) => found,
         Err(error) => {
@@ -36,7 +66,7 @@ pub fn record_hidden<Inference>(
     let answer = found.unwrap_or(ResponseView::Other);
     let input = DiagnosticInput {
         view: &answer,
-        background: request.background,
+        background,
         cost: Some(cost),
         calculation_failed: false,
         litellm_model_name: None,

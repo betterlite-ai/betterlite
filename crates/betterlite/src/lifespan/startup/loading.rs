@@ -7,6 +7,7 @@ use betterlite_pyhost::json_values::JsonObject;
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
+use betterlite_server::routing::routing_value_store::apply_store_environment;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -56,32 +57,18 @@ pub(super) async fn load(
     shared: &Shared,
     startup: StartupConfig<'_>,
 ) -> Result<(Loaded, ConfigRead), LifespanError> {
-    let config_path = startup.path;
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let (config_state, read) = file_state(runner, &values, config_path).await?;
+    let (config_state, read) = file_state(runner, &values, startup.path).await?;
     let cache = caches(runner, first, shared, &values, startup.resolved)?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     register_plugins(shared, config_state.as_ref())?;
     fill_alerts(runner, first, shared)?;
-    let timezones = runner.inputs.startup.timezones();
-    let file = config_path.map(Path::new);
-    let plugins = resolve_plugins(&runner.inputs.config, shared.python_hooks.as_ref(), file)
-        .await
-        .map_err(RouterBootError::from)?;
-    boot_router(RouterBootInputs {
-        config: &mut runner.inputs.config,
-        secrets: shared.secrets.as_ref(),
-        references: &startup.resolved.references,
-        environment: &runner.inputs.environment,
-        timezones: &timezones,
-        cache: &cache,
-        handle: shared.router.as_ref(),
-        plugins,
-    })?;
+    let file = startup.path.map(Path::new);
+    router(runner, shared, startup.resolved, &cache, file).await?;
     let guardrails = guardrails::load(runner.inputs, first, shared, startup, &cache).await?;
     let prompts = load_prompts(&runner.inputs.config, file, Arc::clone(&shared.callbacks)).await?;
     let loaded = Loaded {
@@ -94,6 +81,36 @@ pub(super) async fn load(
         values,
     };
     Ok((loaded, read))
+}
+
+// load_config builds the Router here, and its Redis reads the REDIS_* names through get_secret, so the stores' map comes from the manager first
+async fn router(
+    runner: &mut Runner<'_>,
+    shared: &Shared,
+    resolved: &Resolved,
+    cache: &CacheBoot,
+    file: Option<&Path>,
+) -> Result<(), LifespanError> {
+    let timezones = runner.inputs.startup.timezones();
+    let hooks = shared.python_hooks.as_ref();
+    let plugins = resolve_plugins(&runner.inputs.config, hooks, file)
+        .await
+        .map_err(RouterBootError::from)?;
+    apply_store_environment(&mut runner.inputs.config, &shared.live_secrets)
+        .await
+        .map_err(|error| StepError::new("routing_state_store", error))?;
+    boot_router(RouterBootInputs {
+        config: &mut runner.inputs.config,
+        secrets: shared.secrets.as_ref(),
+        references: &resolved.references,
+        environment: &runner.inputs.environment,
+        timezones: &timezones,
+        client: &resolved.chat.client,
+        cache,
+        handle: shared.router.as_ref(),
+        plugins,
+    })?;
+    Ok(())
 }
 
 // register_plugins_from_config: load_config registers the file's plugins right after setting alerting
@@ -206,6 +223,7 @@ fn caches(
         secrets: shared.secrets.as_ref(),
         references: &resolved.references,
         environment: &runner.inputs.environment,
+        live_secrets: &shared.live_secrets,
         usage_redis: None,
         attach: CacheAttachTargets {
             spend_counter,

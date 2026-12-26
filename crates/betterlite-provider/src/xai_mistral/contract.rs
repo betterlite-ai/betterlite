@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::types::Config;
 use betterlite_context::call_context::CallContext;
@@ -6,6 +6,7 @@ use betterlite_core::dispatch::{Dispatch, error::DispatchError};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_core::xai_mistral::{NativeError, dispatch};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 
@@ -68,12 +69,13 @@ pub struct XaiMistralRuntime {
 }
 
 impl XaiMistralPrepared {
-    pub(super) fn post_failure(&self, error: &OperationError) {
+    // only an xAI chat plan holds a failure record, since _complete_xai is the one handler that posts it
+    pub(crate) fn post_failure(&self, error: &OperationError, logging: &Mutex<LoggingState>) {
         let Self::Http(plan) = self else {
             return;
         };
-        if let Some(log) = &plan.failure {
-            log.post(error);
+        if let Some(record) = &plan.failure {
+            record.post(error, logging);
         }
     }
 

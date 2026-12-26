@@ -18,11 +18,13 @@ use betterlite_provider::{
     prepared::deployment::Deployment,
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::UNIX_EPOCH,
 };
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 const SOURCE: &str = "
@@ -45,6 +47,10 @@ pub(super) fn settings() -> Result<Deployment, Box<HelperError>> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).or_config_error()?;
     let mut client = ProxiedClient::outbound(&Arc::new(policy)).or_config_error()?;
     client.network_mock = true;
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
     let credentials = AwsCredentialChain::from_environment(
         environment,
         &client,
@@ -52,9 +58,9 @@ pub(super) fn settings() -> Result<Deployment, Box<HelperError>> {
     )
     .or_config_error()?;
     let beta = Arc::new(beta_config(&config, &client));
+    let catalog = Arc::new(ModelCatalog::default());
     let mut shared =
-        AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default()), beta)
-            .or_config_error()?;
+        AnthropicRuntime::new(&config, &client, catalog, beta, secrets).or_config_error()?;
     shared.bedrock = Some(runtime(config, client, credentials));
     let mut deployment = Deployment::from_params(serde_json::from_str(r#"{"model":"fixture"}"#)?)
         .or_config_error()?;

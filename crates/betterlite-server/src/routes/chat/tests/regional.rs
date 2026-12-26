@@ -92,8 +92,8 @@ struct Recorded {
 // the booted chat router over one loaded config, with the regional runtime the anthropic helper builds
 fn booted(config: &Config, environment: &BTreeMap<String, String>) -> Router {
     let executor = chat_executor(config, environment, StdRng::seed_from_u64(3)).expect("executor");
-    chat_routes_with_call_id(Arc::new(super::anthropic::calls(config, executor)), false)
-        .expect("routes")
+    let calls = super::anthropic::calls(config, executor, environment);
+    chat_routes_with_call_id(Arc::new(calls), false).expect("routes")
 }
 
 fn source(api_base: &str, model: &str, extra: &str) -> String {

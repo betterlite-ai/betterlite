@@ -1,0 +1,9 @@
+# a url drops the discrete host and comes back redacted
+name: cache-settings-read-get-env-url-wins
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {REDIS_URL: "redis://:oracle-redis-secret@127.0.0.1:1/0", REDIS_HOST: 127.0.0.1}
+request: {method: GET, path: /cache/settings, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -2,6 +2,7 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::search::credentials::ServerCredential;
 use betterlite_openai::search::provider::{
     HttpMethod, ProviderResponse, RequestInput, SearchProvider,
 };
@@ -16,6 +17,12 @@ use request::{DuckDuckGoParams, DuckDuckGoSearchRequest};
 
 const DEFAULT_API_BASE: &str = "https://api.duckduckgo.com";
 const API_BASE_VARIABLE: &str = "DUCKDUCKGO_API_BASE";
+// DuckDuckGo asks for no key, so its calls read only the base, where get_complete_url reads it
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
+    key_vars: &[],
+    base_var: Some(API_BASE_VARIABLE),
+    default_base: Some(DEFAULT_API_BASE),
+};
 
 #[derive(Debug, Error)]
 pub enum DuckDuckGoSearchError {

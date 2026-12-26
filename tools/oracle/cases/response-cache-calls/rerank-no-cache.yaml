@@ -1,0 +1,49 @@
+kind: http_scenario
+name: response-cache-calls-rerank-no-cache
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params: {model: cohere/rerank-english-v3.0, api_base: "{{upstream}}", api_key: oracle-cohere-key}
+    - model_name: rerank-cache-no-cache
+      litellm_params: {model: cohere/rerank-english-v3.0, api_base: "{{upstream}}", api_key: oracle-cohere-key}
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: first-call-fills-the-cache
+    request:
+      method: POST
+      path: /v1/rerank
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cohere/rerank-english-v3.0, query: which document skips the cache, documents: [first, second]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: second}}
+            - {index: 0, relevance_score: 0.9}
+    compare: {headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - name: no-cache-goes-to-the-provider
+    request:
+      method: POST
+      path: /v1/rerank
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cohere/rerank-english-v3.0, query: which document skips the cache, documents: [first, second], cache: {no-cache: true}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: second}}
+            - {index: 0, relevance_score: 0.9}
+    compare: {headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

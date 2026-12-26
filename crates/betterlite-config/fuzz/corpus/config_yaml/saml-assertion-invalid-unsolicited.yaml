@@ -1,0 +1,3 @@
+environment_variables:
+  SAML_ATTRIBUTE_EMAIL: ""
+  SAML_ALLOW_UNSOLICITED: maybe

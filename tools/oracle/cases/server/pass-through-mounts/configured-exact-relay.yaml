@@ -1,0 +1,30 @@
+name: pass-through-mounts-configured-exact-relay
+# A config.yaml pass-through endpoint sends the request to its target with its custom header and hands back the target's status and body.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /mounts-exact
+        target: "{{upstream}}/exact-target"
+        headers:
+          x-mounts-header: mounts-dummy-value
+env: {}
+request:
+  method: POST
+  path: /mounts-exact
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    query: relay this
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      answer: relayed
+      id: mounts-exact-answer
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-mounts-header]
+  ignore: []

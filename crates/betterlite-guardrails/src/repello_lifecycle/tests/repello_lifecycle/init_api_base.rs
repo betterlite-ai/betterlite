@@ -11,46 +11,56 @@ fn params_with_base(api_base: Option<&str>) -> RepelloAIParams {
     configured
 }
 
-#[test]
-fn the_parameter_wins_over_the_environment_and_the_default() {
+#[tokio::test]
+async fn the_parameter_wins_over_the_environment_and_the_default() {
     let env = lookup(&[("REPELLOAI_API_BASE", "http://env.test")]);
-    let settings =
-        RepelloAISettings::resolve(&params_with_base(Some("http://param.test")), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_base(Some("http://param.test")), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_base, "http://param.test");
 }
 
-#[test]
-fn the_environment_name_is_the_second_source() {
+#[tokio::test]
+async fn the_environment_name_is_the_second_source() {
     let env = lookup(&[("REPELLOAI_API_BASE", "http://env.test")]);
-    let settings = RepelloAISettings::resolve(&params_with_base(None), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_base(None), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_base, "http://env.test");
 }
 
-#[test]
-fn the_default_base_is_the_argus_sdk_base() {
-    let settings = RepelloAISettings::resolve(&params_with_base(None), &empty_env()).unwrap();
+#[tokio::test]
+async fn the_default_base_is_the_argus_sdk_base() {
+    let settings = RepelloAISettings::resolve(&params_with_base(None), &empty_env())
+        .await
+        .unwrap();
     assert_eq!(settings.api_base, DEFAULT_API_BASE);
     assert_eq!(settings.api_base, "https://argusapi.repello.ai/sdk/v1");
 }
 
-#[test]
-fn an_empty_parameter_falls_through_to_the_environment() {
+#[tokio::test]
+async fn an_empty_parameter_falls_through_to_the_environment() {
     let env = lookup(&[("REPELLOAI_API_BASE", "http://env.test")]);
-    let settings = RepelloAISettings::resolve(&params_with_base(Some("")), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_base(Some("")), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_base, "http://env.test");
 }
 
-#[test]
-fn an_empty_environment_name_falls_through_to_the_default() {
+#[tokio::test]
+async fn an_empty_environment_name_falls_through_to_the_default() {
     let env = lookup(&[("REPELLOAI_API_BASE", "")]);
-    let settings = RepelloAISettings::resolve(&params_with_base(None), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_base(None), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_base, DEFAULT_API_BASE);
 }
 
-#[test]
-fn a_trailing_slash_is_kept_as_given() {
+#[tokio::test]
+async fn a_trailing_slash_is_kept_as_given() {
     let settings =
         RepelloAISettings::resolve(&params_with_base(Some("http://param.test/")), &empty_env())
+            .await
             .unwrap();
     assert_eq!(settings.api_base, "http://param.test/");
 }

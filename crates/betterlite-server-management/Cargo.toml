@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+saml = ["betterlite-auth/saml"]
 testing = ["dep:opentelemetry_sdk"]
 
 [dependencies]

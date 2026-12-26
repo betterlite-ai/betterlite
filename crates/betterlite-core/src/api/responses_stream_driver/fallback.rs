@@ -53,7 +53,8 @@ pub(super) fn timeout_class(timeout: &StreamDurationTimeout) -> ErrorClass {
         original_status: TimeoutStatus(timeout.status_code),
     }))
 }
-pub(super) fn context(message: String, state: &ResponsesStreamBaseState) -> ErrorContext {
+#[must_use]
+pub fn context(message: String, state: &ResponsesStreamBaseState) -> ErrorContext {
     ErrorContext {
         message,
         model: Some(state.model.clone()),

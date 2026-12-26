@@ -18,7 +18,7 @@ mod order_sync;
 mod raw_request;
 mod steps;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex};
 

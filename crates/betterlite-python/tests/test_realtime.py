@@ -3,15 +3,17 @@ import importlib
 import inspect
 import json
 import threading
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from contextlib import closing
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol, runtime_checkable
+from typing import ClassVar, Final, Protocol, TypeAlias, runtime_checkable
 
 import litellm
 import pytest
 from batch_server import parameter_rows
+from litellm.integrations.custom_logger import CustomLogger as ReferenceLogger
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict, override
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -21,6 +23,7 @@ import betterlite
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._endpoints.payload import CallValue
 from betterlite._native import NativeRealtimeError
+from betterlite.integrations.custom_logger import CustomLogger
 from betterlite.realtime_api import (
     BaseLLMException,
     MaskedHTTPStatusError,
@@ -356,6 +359,15 @@ def test_calls_read_module_globals() -> None:
     assert DUMP.validate_json(ours.model_dump_json()) == CLIENT_SECRET_BODY
 
 
+# opik's catalog arm starts its flush loop while each call's session is built on this thread
+def test_named_callback_session() -> None:
+    betterlite.callbacks.append("opik")
+    try:
+        test_http_calls()
+    finally:
+        betterlite.callbacks.remove("opik")
+
+
 def test_realtime_calls() -> None:
     with closing(RealtimeServer()) as server:
         ours = asyncio.run(
@@ -566,31 +578,38 @@ class NoClose(TextWebSocket):
         pass
 
 
+class RealtimeCall(Protocol):
+    def __call__(
+        self, *, model: str, websocket: FakeSocket, api_base: str, api_key: str
+    ) -> Coroutine[None, None, None]: ...
+
+
 # one session against a local stand-in: the test configures it, this runs or cancels the call
 async def websocket_session(
     fake: FakeSocket,
     stand_in: StandIn,
-    model: str = MODEL,
-    api_key: str = GOOD_KEY,
+    route: tuple[str, str] = (MODEL, GOOD_KEY),
     *,
     cancel: bool = False,
+    call: RealtimeCall = _arealtime,
 ) -> StandIn:
+    model, api_key = route
     async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        call = _arealtime(
+        session = call(
             model=model,
             websocket=fake,
             api_base=bound_url(server),
             api_key=api_key,
         )
         if cancel:
-            task = asyncio.create_task(call)
+            task = asyncio.create_task(session)
             await asyncio.wait_for(stand_in.connected.wait(), TIMEOUT)
             await asyncio.wait_for(fake.waiting.wait(), TIMEOUT)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            await asyncio.wait_for(call, TIMEOUT)
+            await asyncio.wait_for(session, TIMEOUT)
         await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
     return stand_in
 
@@ -646,7 +665,7 @@ def test_realtime_websocket_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SSL_VERIFY", "false")
     fake = FakeSocket()
     stand_in = StandIn(reply=SETUP_COMPLETE, close_after_reply=True)
-    asyncio.run(websocket_session(fake, stand_in, model=GEMINI_MODEL, api_key=GEMINI_KEY))
+    asyncio.run(websocket_session(fake, stand_in, (GEMINI_MODEL, GEMINI_KEY)))
     assert len(stand_in.paths) == 1
     assert stand_in.paths[0].startswith(LIVE_PATH)
     assert f"key={GEMINI_KEY}" in stand_in.paths[0]
@@ -659,3 +678,247 @@ def test_realtime_websocket_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
             case object():
                 continue
     assert created, "the client received no session.created"
+
+
+COST_ROUTE: Final = ("openai/gpt-realtime", GOOD_KEY)
+PRINT_PAYLOAD: Final = "LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD"
+POLL_SECONDS: Final = 0.05
+SESSION_CREATED: Final[dict[str, JsonValue]] = {
+    "type": "session.created",
+    "event_id": "event-1",
+    "session": {"id": SESSION_ID, "object": "realtime.session", "model": "gpt-realtime"},
+}
+RESPONSE_DONE: Final[dict[str, JsonValue]] = {
+    "type": "response.done",
+    "event_id": "event-2",
+    "response": {
+        "id": "resp-1",
+        "object": "realtime.response",
+        "status": "completed",
+        "output": [],
+        "usage": {
+            "total_tokens": 15,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "input_token_details": {"text_tokens": 10, "audio_tokens": 0},
+            "output_token_details": {"text_tokens": 5, "audio_tokens": 0},
+        },
+    },
+}
+COST_EVENTS: Final = (json.dumps(SESSION_CREATED), json.dumps(RESPONSE_DONE))
+
+
+class PrintedPayload(TypedDict):
+    response_cost: float
+
+
+PRINTED: Final[TypeAdapter[PrintedPayload]] = TypeAdapter(PrintedPayload)
+
+
+# a provider that opens the session with its model, answers one response with usage, then closes
+class PricedStandIn(StandIn):
+    @override
+    async def answer(self, connection: ServerConnection) -> None:
+        for frame in COST_EVENTS:
+            await connection.send(frame)
+        await connection.close(CLOSE_CODE, CLOSE_REASON)
+
+
+# the success log runs on a worker after the socket closes; a second payload fails the parse
+async def printed_payload(capfd: pytest.CaptureFixture[str], earlier: str) -> PrintedPayload:
+    printed = earlier
+    async with asyncio.timeout(TIMEOUT):
+        while '"response_cost"' not in printed or not printed.endswith("\n"):
+            await asyncio.sleep(POLL_SECONDS)
+            printed += capfd.readouterr().out
+    return PRINTED.validate_json(printed)
+
+
+class RealtimeModule(Protocol):
+    def __getattr__(self, name: str) -> RealtimeCall: ...
+
+
+REFERENCE_REALTIME: RealtimeModule = importlib.import_module("litellm")
+REFERENCE_AREALTIME: Final = REFERENCE_REALTIME._arealtime  # noqa: SLF001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L348-L360
+
+
+async def session_costs(
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[PrintedPayload, PrintedPayload]:
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE)
+    silent = capfd.readouterr().out
+    monkeypatch.setenv(PRINT_PAYLOAD, "1")
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE)
+    ours = await printed_payload(capfd, silent)
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE, call=REFERENCE_AREALTIME)
+    theirs = await printed_payload(capfd, "")
+    return ours, theirs
+
+
+# the Rust payload is written to file descriptor 1, so capfd reads it; capsys would stay empty
+def test_realtime_websocket_cost(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(PRINT_PAYLOAD, raising=False)
+    ours, theirs = asyncio.run(session_costs(capfd, monkeypatch))
+    assert theirs["response_cost"] > 0
+    assert ours["response_cost"] == pytest.approx(theirs["response_cost"])
+
+
+class LoggedPayload(TypedDict):
+    call_type: str
+    response_cost: float
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+class LoggedEvent(TypedDict):
+    type: str
+
+
+class LoggedSuccess(TypedDict):
+    call_type: str
+    tokens: tuple[int, int, int]
+    response_class: str
+    events: list[str]
+
+
+LOGGED_PAYLOAD: Final[TypeAdapter[LoggedPayload]] = TypeAdapter(LoggedPayload)
+LOGGED_EVENTS: Final[TypeAdapter[list[LoggedEvent]]] = TypeAdapter(list[LoggedEvent])
+
+
+# what a session's CustomLogger and its success function saw, with an event for each
+class SuccessLog:
+    def __init__(self) -> None:
+        self.logged: list[LoggedSuccess] = []
+        self.called: list[LoggedSuccess] = []
+        self.costs: list[float] = []
+        self.logger_done: asyncio.Event = asyncio.Event()
+        self.function_done: asyncio.Event = asyncio.Event()
+
+    def record(self, kwargs: Mapping[str, JsonValue], response_obj: JsonValue) -> LoggedSuccess:
+        payload = LOGGED_PAYLOAD.validate_python(kwargs["standard_logging_object"])
+        self.costs.append(payload["response_cost"])
+        events = LOGGED_EVENTS.validate_python(response_obj)
+        tokens = (payload["prompt_tokens"], payload["completion_tokens"], payload["total_tokens"])
+        return LoggedSuccess(
+            call_type=payload["call_type"],
+            tokens=tokens,
+            response_class=type(response_obj).__name__,
+            events=[event["type"] for event in events],
+        )
+
+    def logger_success(self, kwargs: Mapping[str, JsonValue], response_obj: JsonValue) -> None:
+        self.logged.append(self.record(kwargs, response_obj))
+        self.logger_done.set()
+
+    # LiteLLM's function shape, which CustomLogger.async_log_event calls positionally
+    async def __call__(
+        self,
+        kwargs: dict[str, JsonValue],
+        response_obj: JsonValue,
+        _start_time: datetime,
+        _end_time: datetime,
+    ) -> None:
+        self.called.append(self.record(kwargs, response_obj))
+        self.function_done.set()
+
+
+class OurLogger(CustomLogger):
+    log: SuccessLog
+
+    @override
+    async def async_log_success_event(
+        self,
+        kwargs: Mapping[str, JsonValue],
+        response_obj: JsonValue,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> None:
+        self.log.logger_success(kwargs, response_obj)
+
+
+class TheirLogger(ReferenceLogger):
+    log: SuccessLog
+
+    @override
+    async def async_log_success_event(
+        self,
+        kwargs: Mapping[str, JsonValue],
+        response_obj: JsonValue,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> None:
+        self.log.logger_success(kwargs, response_obj)
+
+
+Registered: TypeAlias = OurLogger | TheirLogger | SuccessLog
+
+
+class CallbackLists(Protocol):
+    def __getattr__(self, name: str) -> list[Registered]: ...
+
+
+# function_setup copies litellm.callbacks into every list, so cleanup goes through its manager
+class CallbackManager(Protocol):
+    def remove_callback_from_all_lists(self, obj: Registered) -> None: ...
+    # ast-grep-ignore: no-long-names
+    def remove_callback_from_list_by_object(
+        self, callback_list: list[Registered], obj: Registered, *, require_self: bool
+    ) -> None: ...
+
+
+class ManagerModule(Protocol):
+    def __getattr__(self, name: str) -> CallbackManager: ...
+
+
+OUR_LISTS: Final[CallbackLists] = importlib.import_module("betterlite")
+THEIR_LISTS: Final[CallbackLists] = importlib.import_module("litellm")
+THEIR_MANAGER: Final[ManagerModule] = importlib.import_module("litellm")
+
+
+async def logged_session(call: RealtimeCall, log: SuccessLog) -> None:
+    await websocket_session(FakeSocket(), PricedStandIn(), COST_ROUTE, call=call)
+    await asyncio.wait_for(log.logger_done.wait(), TIMEOUT)
+    await asyncio.wait_for(log.function_done.wait(), TIMEOUT)
+
+
+# Rust reads betterlite's lists at the call and changes none of them
+def our_run(log: SuccessLog) -> None:
+    logger = OurLogger()
+    logger.log = log
+    OUR_LISTS.callbacks.append(logger)
+    OUR_LISTS.success_callback.append(log)
+    try:
+        asyncio.run(logged_session(_arealtime, log))
+    finally:
+        OUR_LISTS.callbacks.remove(logger)
+        OUR_LISTS.success_callback.remove(log)
+
+
+def their_run(log: SuccessLog) -> None:
+    logger = TheirLogger()
+    logger.log = log
+    THEIR_LISTS.callbacks.append(logger)
+    THEIR_LISTS.success_callback.append(log)
+    manager = THEIR_MANAGER.logging_callback_manager
+    try:
+        asyncio.run(logged_session(REFERENCE_AREALTIME, log))
+    finally:
+        manager.remove_callback_from_all_lists(logger)
+        manager.remove_callback_from_all_lists(log)
+        manager.remove_callback_from_list_by_object(
+            THEIR_LISTS.input_callback, logger, require_self=False
+        )
+
+
+# ast-grep-ignore: no-long-names
+def test_realtime_custom_logger_callbacks() -> None:
+    ours, theirs = SuccessLog(), SuccessLog()
+    our_run(ours)
+    their_run(theirs)
+    assert theirs.costs[0] > 0
+    assert ours.costs == pytest.approx(theirs.costs)
+    assert ours.logged == theirs.logged
+    assert ours.called == theirs.called

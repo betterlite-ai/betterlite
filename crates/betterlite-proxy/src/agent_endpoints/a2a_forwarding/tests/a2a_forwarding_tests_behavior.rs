@@ -358,7 +358,12 @@ fn enforce_inbound_trace_id_refuses_a_required_but_missing_trace_id(
     #[case] chain_id: Option<&str>,
 ) {
     let required = agent(r#"{"require_trace_id_on_calls_to_agent":true}"#);
-    let error = enforce_inbound_trace_id(&required, chain_id).unwrap_err();
+    let error = enforce_inbound_trace_id(
+        &required.agent_id,
+        required.litellm_params.as_ref(),
+        chain_id,
+    )
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Agent 'agent-1' requires x-litellm-trace-id header on all inbound requests."
@@ -378,13 +383,19 @@ fn enforce_inbound_trace_id_passes_otherwise(
     #[case] litellm_params: &str,
     #[case] chain_id: Option<&str>,
 ) {
-    enforce_inbound_trace_id(&agent(litellm_params), chain_id).unwrap();
+    let checked = agent(litellm_params);
+    enforce_inbound_trace_id(&checked.agent_id, checked.litellm_params.as_ref(), chain_id).unwrap();
 }
 
 #[test]
 fn enforce_inbound_trace_id_refuses_a_flag_that_is_no_boolean() {
     let flagged = agent(r#"{"require_trace_id_on_calls_to_agent":"yes"}"#);
-    let error = enforce_inbound_trace_id(&flagged, Some("trace-1")).unwrap_err();
+    let error = enforce_inbound_trace_id(
+        &flagged.agent_id,
+        flagged.litellm_params.as_ref(),
+        Some("trace-1"),
+    )
+    .unwrap_err();
     assert!(matches!(error, ForwardingError::TraceIdFlag));
 }
 

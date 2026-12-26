@@ -23,6 +23,8 @@ use betterlite_openai::chat::deployment::vertex::{
     VertexFrameStream,
 };
 use betterlite_openai::chat_content::RefuseDownloads;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::sdk::SystemClock;
@@ -45,6 +47,7 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::vertex_agent_stream::transport::{StreamHead, StreamTransport};
@@ -318,6 +321,15 @@ pub(super) fn composed() -> VertexChatRuntime<RefuseDownloads> {
         hooks: silent_hooks().expect("the silent hooks build"),
         partner,
         legacy: LegacyState::new(&catalog).expect("the cl100k engine builds"),
+        secrets: unread_secrets(),
+    }
+}
+
+// a lookup with no manager over an empty environment, so every get_secret name the chain reaches answers None
+pub(super) fn unread_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     }
 }
 

@@ -13,8 +13,8 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::DailyActivityScope;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
@@ -48,10 +48,10 @@ pub enum ExportRepositorySource {
     Scripted(Arc<dyn ExportRepository>),
 }
 
-// The route inputs B8482 hands the spend area's mount: the writer pool and the user lookup the resolvers read.
+// The route inputs B8482 hands the spend area's mount: prisma_client.db and the user lookup the resolvers read.
 #[derive(Clone)]
 pub struct ExportState {
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
     pub users: Arc<UserLookup>,
     pub repository: ExportRepositorySource,
 }
@@ -86,17 +86,14 @@ async fn export(
     let Some(database) = state.database.as_ref() else {
         return replies::database_not_connected();
     };
-    let dependencies = match daily_activity_dependencies(
-        Some(database),
-        PostgresStore::clone(database.as_ref()),
-        Arc::new(SpendLogHistory::default()),
-    ) {
-        Ok(dependencies) => dependencies,
-        Err(error) => {
-            let status = error.status_code().as_u16();
-            return ExportError::Http(status, error.to_string()).into_response();
-        }
-    };
+    let dependencies =
+        match daily_activity_dependencies(Some(database), Arc::new(SpendLogHistory::default())) {
+            Ok(dependencies) => dependencies,
+            Err(error) => {
+                let status = error.status_code().as_u16();
+                return ExportError::Http(status, error.to_string()).into_response();
+            }
+        };
     let request = match decoded {
         Ok(request) => request,
         Err(issues) => return replies::validation(issues),
@@ -221,7 +218,7 @@ async fn export_scope(
     entity: Entity,
     auth: &UserAPIKeyAuth,
     lookup: &UserLookup,
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     params: &EntityQueryParams,
 ) -> Result<DailyActivityScope, ExportError> {
     let query = parse_entity_query(params.clone());

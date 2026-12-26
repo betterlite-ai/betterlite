@@ -1,86 +1,63 @@
 mod cache;
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackPhase;
-use chrono::{DateTime, Utc};
-use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::access_windows::reservation::reserved_deployments;
 use crate::budget_windows::budget::BudgetDeployment;
 use crate::budget_windows::keys::{deployment_keys, provider_keys, tag_keys};
 use crate::budget_windows::service::{BudgetWindows, CacheKeys};
-use crate::context::{self, RouteStage};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
-use crate::router_core::error::RoutingError;
-use crate::router_core::route::RouteContext;
 use crate::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
-use crate::tag_routing::request::tags_from_request_kwargs;
 
-#[derive(Debug, Error)]
-pub enum BudgetError {
-    #[error("No deployments available - crossed budget")]
-    Exceeded,
-    #[error(transparent)]
-    Routing(#[from] RoutingError),
-}
+// RouterErrors.no_deployments_with_provider_budget_routing, the ValueError the filter raises when nothing is left
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("No deployments available - crossed budget")]
+pub struct BudgetExceeded;
 
-pub struct Observation<'call> {
-    pub registry: &'call CallbackRegistry,
-    pub record: &'call (dyn Fn(&str, Decimal, Decimal) + Sync),
+// _track_provider_remaining_budget_prometheus: every provider row the filter judges, with its spend and limit
+pub trait BudgetObserver: Send + Sync {
+    fn provider_budget(&self, provider: &str, spend: Decimal, limit: Decimal);
 }
 
 pub trait ProviderLookup: Sync {
     fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>>;
 }
 
+// Where litellm.callbacks lists RouterBudgetLimiting against the deployment affinity and prompt caching checks
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BudgetPosition {
+    // Router.__init__ appends router_budget_limiting after every check the config lists
+    #[default]
+    AfterAffinity,
+    // optional_pre_call_checks names router_budget_limiting ahead of prompt_caching
+    BeforePromptAffinity,
+    // model_group_affinity_config alone registers the affinity check after the listed ones
+    BeforeAffinity,
+}
+
+// The budget callback a router registered, and its place among the callback filters
+pub struct BudgetStage<'call> {
+    pub filter: Filter<'call>,
+    pub position: BudgetPosition,
+}
+
 pub struct Filter<'call> {
     pub windows: &'call BudgetWindows,
     pub cache: &'call dyn SpendRedis,
     pub providers: &'call dyn ProviderLookup,
-    pub observer: Option<Observation<'call>>,
+    pub observer: Option<&'call dyn BudgetObserver>,
 }
 
 impl Filter<'_> {
-    // The policy pass starts with the eligible pool. A stale affinity pin must never restore a refused deployment.
-    pub async fn apply(
-        &self,
-        eligible: CandidateSet,
-        route: &RouteContext<'_>,
-        now: DateTime<Utc>,
-        database: &TimeZoneDatabase,
-    ) -> Result<CandidateSet, BudgetError> {
-        let deployments = reserved_deployments(
-            route.request.model,
-            &eligible.deployments,
-            route.request.authority.team_id,
-            now,
-            database,
-        )
-        .map_err(RoutingError::Catalog)?;
-        let tags = tags_from_request_kwargs(route.policy.prompt.request_kwargs, None);
-        let mut pool = self.filter(CandidateSet { deployments }, &tags).await?;
-        for stage in [
-            RouteStage::DeploymentAffinity,
-            RouteStage::PromptAffinity,
-            RouteStage::TagRouting,
-            RouteStage::RoutingGroups,
-        ] {
-            pool = context::run(stage, pool, route).await?;
-        }
-        Ok(pool)
-    }
-
     pub async fn filter(
         &self,
         mut pool: CandidateSet,
         tags: &[String],
-    ) -> Result<CandidateSet, BudgetError> {
+    ) -> Result<CandidateSet, BudgetExceeded> {
         if pool.deployments.is_empty() {
             return Ok(pool);
         }
@@ -112,7 +89,7 @@ impl Filter<'_> {
             within(spends.get(&key).copied().flatten(), budget.max_budget)
         });
         if pool.deployments.is_empty() {
-            return Err(BudgetError::Exceeded);
+            return Err(BudgetExceeded);
         }
         Ok(pool)
     }
@@ -170,13 +147,8 @@ impl Filter<'_> {
         };
         let key = provider_keys(provider, &budget.period).spend;
         let used = spends.get(&key).copied().flatten();
-        if let Some(observer) = &self.observer
-            && observer
-                .registry
-                .phase_identities(CallbackPhase::Success)
-                .any(|entry| matches!(entry.class_name.as_str(), "PrometheusLogger" | "prometheus"))
-        {
-            (observer.record)(provider, used.unwrap_or_default(), limit);
+        if let Some(observer) = self.observer {
+            observer.provider_budget(provider, used.unwrap_or_default(), limit);
         }
         within(used, limit)
     }

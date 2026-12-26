@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::inspect_vendor_error::InspectVendorError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::hook_initializers::purview::initialize_purview;
 use betterlite_guardrails::microsoft_purview::purview_dlp_hooks::error::PurviewHookError;
 use betterlite_guardrails::panw_prisma_airs::construct::ConstructError as PanwConstructError;
@@ -72,11 +73,12 @@ fn assert_cisco_rules(configured: &CiscoConfigured) {
 
 async fn inspect_build_error(id: &str, params: &str) -> ClassBuildError {
     let (held, _store) = runtime(ports());
-    let result = held
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row(id, params), GuardrailDefinitionLocation::Config);
+    let result = initialize_guardrail(
+        held.handler(),
+        row(id, params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await;
     let Err(RegistryError::Class(error)) = result else {
         panic!("expected inspect vendor class build error");
     };

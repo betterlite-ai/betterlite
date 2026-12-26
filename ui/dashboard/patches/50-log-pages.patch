@@ -1,0 +1,388 @@
+diff --git a/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.test.tsx b/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.test.tsx
+deleted file mode 100644
+--- a/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.test.tsx
++++ /dev/null
+@@ -1,145 +0,0 @@
+-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+-import userEvent from "@testing-library/user-event";
+-import { beforeEach, describe, expect, it, vi } from "vitest";
+-
+-import { chooseSelectOption } from "../../../tests/test-utils";
+-import AuditLogsPanel from "./AuditLogsPanel";
+-
+-vi.mock("../networking", async (importOriginal) => {
+-  const actual = await importOriginal<typeof import("../networking")>();
+-  return { ...actual, uiAuditLogsCall: vi.fn() };
+-});
+-
+-// Resolve the debounced search synchronously so typed input reaches the query within the test tick.
+-vi.mock("@tanstack/react-pacer/debouncer", () => ({
+-  useDebouncedValue: (value: unknown) => [value, { cancel: vi.fn(), flush: vi.fn() }],
+-}));
+-
+-import { uiAuditLogsCall } from "../networking";
+-
+-type AuditLogsParams = NonNullable<Parameters<typeof uiAuditLogsCall>[0]["params"]>;
+-
+-const PAGE_SIZE = 50;
+-
+-const ID_PARAM_KEYS = [
+-  "search",
+-  "object_id",
+-  "changed_by",
+-  "object_team_id",
+-  "object_key_hash",
+-  "action",
+-  "table_name",
+-] as const satisfies readonly (keyof AuditLogsParams)[];
+-
+-const respondWith = (total: number) => {
+-  const response = { audit_logs: [], total, page: 1, page_size: PAGE_SIZE, total_pages: Math.ceil(total / PAGE_SIZE) };
+-  return vi.mocked(uiAuditLogsCall).mockResolvedValue(response);
+-};
+-
+-const lastCall = () => vi.mocked(uiAuditLogsCall).mock.calls.at(-1)?.[0];
+-const sentIdParams = () => ID_PARAM_KEYS.filter((key) => lastCall()?.params?.[key] !== undefined);
+-
+-const defaultProps = {
+-  accessToken: "sk-test",
+-  token: "jwt-test",
+-  userRole: "Admin",
+-  userID: "user-1",
+-  isActive: true,
+-  premiumUser: true,
+-};
+-
+-const renderPanel = () => {
+-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+-  return render(
+-    <QueryClientProvider client={queryClient}>
+-      <AuditLogsPanel {...defaultProps} />
+-    </QueryClientProvider>,
+-  );
+-};
+-
+-const TEXT_FILTERS: { filterId: string; placeholder: string; paramKey: keyof AuditLogsParams }[] = [
+-  { filterId: "object_id", placeholder: "Enter object ID…", paramKey: "object_id" },
+-  { filterId: "changed_by", placeholder: "Enter user ID…", paramKey: "changed_by" },
+-  { filterId: "team_id", placeholder: "Enter team ID…", paramKey: "object_team_id" },
+-  { filterId: "key_hash", placeholder: "Enter key hash…", paramKey: "object_key_hash" },
+-];
+-
+-const SELECT_FILTERS: {
+-  label: string;
+-  comboboxIndex: number;
+-  option: string;
+-  paramKey: keyof AuditLogsParams;
+-  value: string;
+-}[] = [
+-  { label: "Action", comboboxIndex: 0, option: "Created", paramKey: "action", value: "created" },
+-  { label: "Table", comboboxIndex: 1, option: "Teams", paramKey: "table_name", value: "LiteLLM_TeamTable" },
+-];
+-
+-describe("AuditLogsPanel", () => {
+-  beforeEach(() => {
+-    vi.clearAllMocks();
+-    respondWith(0);
+-  });
+-
+-  it("sends the typed search as params.search and returns to the first page", async () => {
+-    const user = userEvent.setup();
+-    respondWith(120);
+-    renderPanel();
+-    await waitFor(() => expect(uiAuditLogsCall).toHaveBeenCalled());
+-    expect(lastCall()?.params?.search).toBeUndefined();
+-
+-    await user.click(screen.getByTestId("pagination-next"));
+-    await waitFor(() => expect(lastCall()?.page).toBe(2));
+-
+-    await user.type(screen.getByTestId("datatable-search"), "team-abc");
+-
+-    await waitFor(() => expect(lastCall()?.params?.search).toBe("team-abc"));
+-    expect(lastCall()?.page).toBe(1);
+-    expect(sentIdParams()).toEqual(["search"]);
+-  });
+-
+-  it("trims the search and drops params.search once the box is cleared", async () => {
+-    const user = userEvent.setup();
+-    renderPanel();
+-    const input = await screen.findByTestId("datatable-search");
+-
+-    await user.type(input, "  abc");
+-    await waitFor(() => expect(lastCall()?.params?.search).toBe("abc"));
+-
+-    await user.clear(input);
+-
+-    await waitFor(() => expect(lastCall()?.params?.search).toBeUndefined());
+-    expect(sentIdParams()).toEqual([]);
+-  });
+-
+-  it.each(TEXT_FILTERS)("maps the $filterId drawer filter to params.$paramKey", async ({ placeholder, paramKey }) => {
+-    const user = userEvent.setup();
+-    renderPanel();
+-    await waitFor(() => expect(uiAuditLogsCall).toHaveBeenCalled());
+-
+-    await user.click(screen.getByTestId("datatable-filters-trigger"));
+-    fireEvent.change(await screen.findByPlaceholderText(placeholder), { target: { value: "val-1" } });
+-    await user.click(screen.getByTestId("filter-drawer-apply"));
+-
+-    await waitFor(() => expect(lastCall()?.params?.[paramKey]).toBe("val-1"));
+-    expect(sentIdParams()).toEqual([paramKey]);
+-  });
+-
+-  it.each(SELECT_FILTERS)(
+-    "maps the $label drawer select to params.$paramKey",
+-    async ({ comboboxIndex, option, paramKey, value }) => {
+-      const user = userEvent.setup();
+-      renderPanel();
+-      await waitFor(() => expect(uiAuditLogsCall).toHaveBeenCalled());
+-
+-      await user.click(screen.getByTestId("datatable-filters-trigger"));
+-      const triggers = await screen.findAllByRole("combobox");
+-      await chooseSelectOption(user, triggers[comboboxIndex], option);
+-      await user.click(screen.getByTestId("filter-drawer-apply"));
+-
+-      await waitFor(() => expect(lastCall()?.params?.[paramKey]).toBe(value));
+-      expect(sentIdParams()).toEqual([paramKey]);
+-    },
+-  );
+-});
+diff --git a/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx b/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx
+--- a/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx
++++ b/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx
+@@ -1,152 +1,10 @@
+-import { useCallback, useState } from "react";
+-import { useDebouncedValue } from "@tanstack/react-pacer/debouncer";
+-import { useQuery, keepPreviousData } from "@tanstack/react-query";
+-import { ColumnFiltersState, OnChangeFn, PaginationState } from "@tanstack/react-table";
+-import { resolveLogoSrc } from "@/lib/assetPaths";
+-import { DEBOUNCE_WAIT_MS } from "@/utils/debounceConstants";
+-import { uiAuditLogsCall } from "../networking";
+-import { AuditLogEntry } from "./AuditLogsTableColumns";
+-import { AuditLogsTable } from "./AuditLogsTable";
+-import { AuditLogDrawer } from "./AuditLogDrawer/AuditLogDrawer";
+-
+-interface AuditLogsProps {
+-  accessToken: string | null;
+-  token: string | null;
+-  userRole: string | null;
+-  userID: string | null;
+-  isActive: boolean;
+-  premiumUser: boolean;
+-}
+-
+-const asset_logos_folder = "/ui/assets/";
+-const auditLogsPreviewImg = `${asset_logos_folder}audit-logs-preview.png`;
+-
+-const PAGE_SIZE = 50;
+-
+-interface AuditLogsResponse {
+-  audit_logs: AuditLogEntry[];
+-  total: number;
+-  page: number;
+-  page_size: number;
+-  total_pages: number;
+-}
+-
+-export default function AuditLogsPanel({
+-  userID,
+-  userRole,
+-  token,
+-  accessToken,
+-  isActive,
+-  premiumUser,
+-}: AuditLogsProps) {
+-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: PAGE_SIZE });
+-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+-  const [searchInput, setSearchInput] = useState("");
+-  const [debouncedSearch] = useDebouncedValue(searchInput, { wait: DEBOUNCE_WAIT_MS });
+-  const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
+-  const [drawerOpen, setDrawerOpen] = useState(false);
+-
+-  const searchTerm = debouncedSearch.trim();
+-
+-  const getFilterValue = (columnId: string): string | undefined => {
+-    const entry = columnFilters.find((filter) => filter.id === columnId);
+-    return typeof entry?.value === "string" && entry.value.trim() ? entry.value.trim() : undefined;
+-  };
+-
+-  const canQueryAuditLogs = !!accessToken && !!token && !!userRole && !!userID && isActive && premiumUser;
+-
+-  const query = useQuery<AuditLogsResponse>({
+-    queryKey: ["audit_logs", pagination.pageIndex, pagination.pageSize, columnFilters, searchTerm],
+-    queryFn: async () => {
+-      if (!accessToken) {
+-        return { audit_logs: [], total: 0, page: 1, page_size: pagination.pageSize, total_pages: 0 };
+-      }
+-      return uiAuditLogsCall({
+-        accessToken,
+-        page: pagination.pageIndex + 1,
+-        page_size: pagination.pageSize,
+-        params: {
+-          search: searchTerm || undefined,
+-          object_id: getFilterValue("object_id"),
+-          changed_by: getFilterValue("changed_by"),
+-          object_key_hash: getFilterValue("key_hash"),
+-          object_team_id: getFilterValue("team_id"),
+-          action: getFilterValue("action"),
+-          table_name: getFilterValue("table_name"),
+-          sort_by: "updated_at",
+-          sort_order: "desc",
+-        },
+-      });
+-    },
+-    enabled: canQueryAuditLogs,
+-    placeholderData: keepPreviousData,
+-  });
+-
+-  const handleColumnFiltersChange = useCallback<OnChangeFn<ColumnFiltersState>>((updaterOrValue) => {
+-    setColumnFilters(updaterOrValue);
+-    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+-  }, []);
+-
+-  const handleSearchChange = useCallback((value: string) => {
+-    setSearchInput(value);
+-    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+-  }, []);
+-
+-  const handleViewLog = useCallback((log: AuditLogEntry) => {
+-    setSelectedLog(log);
+-    setDrawerOpen(true);
+-  }, []);
+-
+-  if (!premiumUser) {
+-    return (
+-      <div style={{ textAlign: "center", marginTop: "20px" }}>
+-        <h1 style={{ display: "block", marginBottom: "10px" }}>✨ Enterprise Feature.</h1>
+-        <p style={{ display: "block", marginBottom: "10px" }}>
+-          This is a LiteLLM Enterprise feature, and requires a valid key to use.
+-        </p>
+-        <p style={{ display: "block", marginBottom: "20px", fontStyle: "italic" }}>
+-          Here&apos;s a preview of what Audit Logs offer:
+-        </p>
+-        <img
+-          src={resolveLogoSrc(auditLogsPreviewImg)}
+-          alt="Audit Logs Preview"
+-          style={{
+-            maxWidth: "100%",
+-            maxHeight: "700px",
+-            borderRadius: "8px",
+-            boxShadow: "0 4px 8px rgba(0,0,0,0.1)",
+-            margin: "0 auto",
+-          }}
+-          onError={(e) => {
+-            (e.target as HTMLImageElement).style.display = "none";
+-          }}
+-        />
+-      </div>
+-    );
+-  }
+-
++export default function AuditLogsPanel() {
+   return (
+-    <>
+-      <div className="flex items-center justify-between mb-4">
+-        <h1 className="text-xl font-semibold">Audit Logs</h1>
+-      </div>
+-
+-      <AuditLogsTable
+-        data={query.data?.audit_logs ?? []}
+-        rowCount={query.data?.total ?? 0}
+-        isLoading={query.isLoading}
+-        isRefreshing={query.isFetching}
+-        pagination={pagination}
+-        onPaginationChange={setPagination}
+-        columnFilters={columnFilters}
+-        onColumnFiltersChange={handleColumnFiltersChange}
+-        searchValue={searchInput}
+-        onSearchChange={handleSearchChange}
+-        onRefresh={() => query.refetch()}
+-        onViewLog={handleViewLog}
+-      />
+-
+-      <AuditLogDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} log={selectedLog} />
+-    </>
++    <div className="mt-5 text-center">
++      <h1 className="mb-2 text-xl font-semibold">Audit Logs</h1>
++      <p role="status" className="text-sm text-muted-foreground">
++        Audit log history is unavailable in this build.
++      </p>
++    </div>
+   );
+ }
+diff --git a/ui/litellm-dashboard/src/components/view_logs/index.integration.test.tsx b/ui/litellm-dashboard/src/components/view_logs/index.integration.test.tsx
+--- a/ui/litellm-dashboard/src/components/view_logs/index.integration.test.tsx
++++ b/ui/litellm-dashboard/src/components/view_logs/index.integration.test.tsx
+@@ -100,5 +100,5 @@
+   });
+
+-  it("fetches deleted teams and audit logs for an admin", async () => {
++  it("fetches deleted teams for an admin and shows audit history as unavailable without querying it", async () => {
+     const user = userEvent.setup();
+     renderAs("Admin");
+@@ -112,8 +112,9 @@
+     await user.click(screen.getByRole("tab", { name: "Audit Logs" }));
+
+-    await waitFor(() => expect(requestedUrls().some((url) => url.includes("/audit"))).toBe(true));
++    expect(await screen.findByText("Audit log history is unavailable in this build.")).toBeInTheDocument();
++    expect(requestedUrls().filter((url) => url.includes("/audit"))).toEqual([]);
+   });
+
+-  it("leaves the audit request unsent when an admin selects a tab after Audit Logs", async () => {
++  it("leaves the audit request unsent when an admin selects Audit Logs after another tab", async () => {
+     const user = userEvent.setup();
+     renderAs("Admin");
+@@ -126,5 +127,6 @@
+     await user.click(screen.getByRole("tab", { name: "Audit Logs" }));
+
+-    await waitFor(() => expect(requestedUrls().some((url) => url.includes("/audit"))).toBe(true));
++    expect(await screen.findByText("Audit log history is unavailable in this build.")).toBeInTheDocument();
++    expect(requestedUrls().filter((url) => url.includes("/audit"))).toEqual([]);
+   });
+ });
+diff --git a/ui/litellm-dashboard/src/components/view_logs/index.test.tsx b/ui/litellm-dashboard/src/components/view_logs/index.test.tsx
+--- a/ui/litellm-dashboard/src/components/view_logs/index.test.tsx
++++ b/ui/litellm-dashboard/src/components/view_logs/index.test.tsx
+@@ -25,6 +25,6 @@
+
+ vi.mock("./AuditLogsPanel", () => ({
+-  default: function AuditLogsPanelMock({ isActive }: { isActive: boolean }) {
+-    return <div data-testid="audit-logs-panel">{isActive ? "active" : "inactive"}</div>;
++  default: function AuditLogsPanelMock() {
++    return <div data-testid="audit-logs-panel" />;
+   },
+ }));
+@@ -84,5 +84,5 @@
+     await user.click(screen.getByRole("tab", { name: "Audit Logs" }));
+
+-    expect(await screen.findByTestId("audit-logs-panel")).toHaveTextContent("active");
++    expect(await screen.findByTestId("audit-logs-panel")).toBeInTheDocument();
+     expect(screen.getByTestId("request-logs-panel")).toHaveTextContent("inactive");
+   });
+diff --git a/ui/litellm-dashboard/src/components/view_logs/index.tsx b/ui/litellm-dashboard/src/components/view_logs/index.tsx
+--- a/ui/litellm-dashboard/src/components/view_logs/index.tsx
++++ b/ui/litellm-dashboard/src/components/view_logs/index.tsx
+@@ -31,5 +31,5 @@
+   tabId === REQUEST_LOGS_TAB.id ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1 overflow-y-auto";
+
+-export default function SpendLogsTable({ accessToken, token, userRole, userID, premiumUser }: SpendLogsTableProps) {
++export default function SpendLogsTable({ accessToken, token, userRole, userID }: SpendLogsTableProps) {
+   const [activeTab, setActiveTab] = useState<LogsTabId>(REQUEST_LOGS_TAB.id);
+   const canViewAuditLogs = useCan("viewAuditLogs");
+@@ -64,14 +64,5 @@
+         );
+       case "audit logs":
+-        return (
+-          <AuditLogsPanel
+-            userID={userID}
+-            userRole={userRole}
+-            token={token}
+-            accessToken={accessToken}
+-            isActive={activeTab === "audit logs"}
+-            premiumUser={premiumUser}
+-          />
+-        );
++        return <AuditLogsPanel />;
+       case "deleted keys":
+         return <DeletedKeysPage />;

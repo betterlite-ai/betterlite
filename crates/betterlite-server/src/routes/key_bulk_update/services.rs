@@ -52,7 +52,7 @@ fn assemble(
         in_memory_ttl: org.in_memory_ttl,
     };
     let reads = PostgresKeyLimitReads {
-        store: stores.writer.as_ref().clone(),
+        stores: stores.clone(),
         projects,
         users: user_store,
         now: SystemTime::now()

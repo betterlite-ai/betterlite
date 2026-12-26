@@ -22,7 +22,11 @@ pub struct MessagesKey {
     aliases: Option<JsonMap>,
     router_settings: Option<JsonValue>,
     pub(crate) is_proxy_admin: bool,
+    // user_api_key_dict.request_route, the route post_call_failure_hook reads to tell proxy-only errors apart
+    pub(crate) request_route: Option<String>,
     pub(crate) headers: KeyHeaderView,
+    // the production pre-call step and ProxyLogging take the whole key, as LiteLLM passes user_api_key_dict on
+    pub(crate) auth: UserAPIKeyAuth,
 }
 
 impl MessagesKey {
@@ -37,6 +41,10 @@ impl MessagesKey {
             .and_then(JsonValue::as_object)
             .cloned();
         let router_settings = encoded.get("router_settings").cloned();
+        let request_route = encoded
+            .get("request_route")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         let is_proxy_admin =
             encoded.get("user_role").and_then(JsonValue::as_str) == Some(PROXY_ADMIN);
         let headers = KeyHeaderView::from_key(auth)?;
@@ -45,7 +53,9 @@ impl MessagesKey {
             aliases,
             router_settings,
             is_proxy_admin,
+            request_route,
             headers,
+            auth: auth.clone(),
         })
     }
 }

@@ -1,0 +1,27 @@
+# The login entry takes no key, while the UI settings and readiness routes answer 401 without one and their bodies with the master key.
+name: sso-services-route-auth-boundaries
+config: |
+  general_settings:
+    master_key: sk-b8770-boundaries
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/readiness, headers: {}, body: null}
+    compare: &denied
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request: {method: GET, path: /sso/get/ui_settings, headers: {}, body: null}
+    compare: *denied
+  - request: {method: GET, path: /sso/readiness, headers: {authorization: Bearer sk-b8770-boundaries}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

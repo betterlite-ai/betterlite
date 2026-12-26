@@ -2,11 +2,16 @@
 
 use super::token_attempt;
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::audit_sink::Slot;
+use crate::server::steps::start_limits;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_router::cooldown_decisions::failure::Seconds;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tokio::task::yield_now;
@@ -23,10 +28,11 @@ async fn server_drains_shared_counters() {
     config.sections.model_rate_limits.enforce_model_rate_limits = true;
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let runtime = state.token_limits.as_ref().unwrap();
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&config, &client, &state.shared.bundled_catalog).unwrap();
+    let counter =
+        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
     drop(token_attempt(&state, Arc::new(counter)).unwrap());
     let (release, pending) = oneshot::channel();
     runtime.refunds.spawn(pending);
@@ -53,10 +59,31 @@ async fn server_drains_shared_counters() {
 async fn abandoned_startup_retires() {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     yield_now().await;
     drop(state);
     advance(Duration::from_secs(1)).await;
     yield_now().await;
     assert!(tasks.is_empty());
+}
+
+#[tokio::test]
+async fn applied_cooldown_time_follows_the_installed_router() {
+    let config = empty_config();
+    let state = state_for(&config);
+    let runtime = state.token_limits.as_ref().unwrap();
+    let startup = Seconds(config.sections.cooldown_decisions.cooldown_time);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), startup);
+    let values = BTreeMap::from([(String::from("cooldown_time"), JsonValue::from(60_i64))]);
+    let applied = AppliedSettings::from_values(&values).unwrap();
+    *state.shared.router.get().unwrap().applied.write().unwrap() = Arc::new(applied);
+    assert_eq!(runtime.cooldowns.applied.cooldown_time(), Seconds(60.0_f64));
 }

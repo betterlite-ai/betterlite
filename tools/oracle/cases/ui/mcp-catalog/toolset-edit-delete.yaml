@@ -1,0 +1,96 @@
+# MCPToolsetsTab creates a toolset with {toolset_name, description, tools}, edits it with the same fields plus toolset_id
+# on PUT /v1/mcp/toolset, deletes it with a bodyless DELETE /v1/mcp/toolset/{id}, and only refetches the bare list after
+# each change. A team granted the toolset keeps seeing it through the edit; a member outside the team never does.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4862-L4896
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/mcp-servers/_components/MCPToolsetsTab.tsx#L388-L402
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3286-L3450
+name: ui-mcp-catalog-toolset-edit-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-toolset-edit-delete}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: support-agent, user_email: agent@example.com}
+      - {user_id: outsider, user_email: outsider@example.com}
+    teams: [{team_id: support}]
+    keys:
+      - {token: sk-support, user_id: support-agent, team_id: support, role: internal_user}
+      - {token: sk-outsider, user_id: outsider, role: internal_user}
+steps:
+  # handleCreate: the name, the description and two picked tools of one server
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        toolset_name: support-tools
+        description: Ticket search and filing
+        tools:
+          - {server_id: zendesk, tool_name: search_tickets}
+          - {server_id: zendesk, tool_name: create_ticket}
+    captures: [{name: toolset-id, source: {body: {pointer: /toolset_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /toolset_id, why: &id each peer generates its own toolset uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  # the refetch after the create: a bare array with the stored tools
+  - request: &list {method: GET, path: /v1/mcp/toolset, headers: *admin, body: null}
+    compare: &listed {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/toolset_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock}]}
+  # setup outside the tab: the support team's object permission grants the new toolset
+  - request:
+      method: POST
+      path: /team/update
+      headers: *admin
+      body: {team_id: support, object_permission: {mcp_toolsets: ["{{capture:toolset-id:raw}}"]}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/created_at, why: *clock}, {pointer: /data/updated_at, why: *clock},
+      {pointer: /data/object_permission_id, why: &permission each peer generates its own object permission id},
+      {pointer: /data/object_permission/object_permission_id, why: *permission},
+      {pointer: /data/object_permission/mcp_toolsets, why: the granted id is each peer's own toolset uuid4},
+      {pointer: /data/litellm_organization_table, why: LiteLLM serializes the unloaded Prisma relation as null; betterlite's response omits the key (B806 response shape; docs/deviations/B9731.yaml)},
+      {pointer: /data/projects, why: LiteLLM serializes the Prisma projects relation; betterlite's response omits the key (B806 response shape; docs/deviations/B9731.yaml)},
+      {pointer: /data/object_permission/agents_table, why: &relation LiteLLM serializes the unloaded Prisma relation as null; betterlite's response omits the key (B806 response shape; docs/deviations/B9731.yaml)},
+      {pointer: /data/object_permission/end_users, why: *relation},
+      {pointer: /data/object_permission/organizations, why: *relation},
+      {pointer: /data/object_permission/projects, why: *relation},
+      {pointer: /data/object_permission/teams, why: *relation},
+      {pointer: /data/object_permission/users, why: *relation},
+      {pointer: /data/object_permission/verification_tokens, why: *relation}],
+      expected_difference: [{pointer: /data/spend, reference: 0.0, rust: 0, why: Exact zero from float and decimal serializers,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"}]}
+  # a team member's tab lists the granted toolset
+  - request: &member_list {method: GET, path: /v1/mcp/toolset, headers: {authorization: Bearer sk-support, content-type: application/json}, body: null}
+    compare: *listed
+  # handleUpdate: the same name and description, one tool dropped from the selection
+  - request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: *admin
+      body:
+        toolset_id: "{{capture:toolset-id:raw}}"
+        toolset_name: support-tools
+        description: Ticket search and filing
+        tools:
+          - {server_id: zendesk, tool_name: search_tickets}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /toolset_id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}]}
+  # the edited selection survives the refetch, for the admin and for the granted team
+  - request: *list
+    compare: *listed
+  - request: *member_list
+    compare: *listed
+  # a member outside the team holds no grant, so the list is empty
+  - request: {method: GET, path: /v1/mcp/toolset, headers: {authorization: Bearer sk-outsider, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # deleteMCPToolset: no body, 202 with an empty answer
+  - request: {method: DELETE, path: "/v1/mcp/toolset/{{capture:toolset-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the deleted toolset is gone from both lists, though the team still names its id
+  - request: *list
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: *member_list
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

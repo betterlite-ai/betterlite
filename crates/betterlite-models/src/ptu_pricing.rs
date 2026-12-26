@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use rust_decimal::Decimal;
 
+use crate::lookup::info::{PtuBounds, validated_ptu};
 use crate::savings_evidence::billed_at::decode_billed_at;
 use crate::tiered_pricing::Scalar;
 
@@ -24,6 +25,19 @@ const MISSING_START: &str = "ptu_effective_from is required when PTU fields are 
      configured today could be billed for days it did not exist";
 const MISSING_TEAM: &str =
     "team_id is required when PTU fields are set (one model maps to one team)";
+
+// A present PTU value of a type ModelInfo's fields refuse, before its bounds are checked.
+#[derive(Debug, thiserror::Error)]
+enum PtuFieldError {
+    #[error("ptu_count must be an integer")]
+    Count,
+    #[error("cost_per_ptu_per_hour must be a number")]
+    Rate,
+    #[error("ptu_effective_from must be a datetime")]
+    Start,
+    #[error("ptu_effective_to must be a datetime")]
+    End,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PtuTerms {
@@ -167,6 +181,45 @@ pub fn declares_ptu(model_info: &PtuModelInfo<'_>) -> bool {
         .ptu_effective_to
         .is_some_and(|source| !matches!(source, PtuInstantSource::Scalar(Scalar::Null)));
     count || rate || start || end
+}
+
+// Deployment(...) builds ModelInfo(**model_info) for every row, so its bounds hold for config and database rows whatever the flag.
+#[must_use]
+pub fn ptu_bounds_error(model_info: &PtuModelInfo<'_>) -> Option<String> {
+    let bounds = match ptu_bounds(model_info) {
+        Ok(bounds) => bounds,
+        Err(error) => return Some(error.to_string()),
+    };
+    validated_ptu(&bounds).err().map(|error| error.to_string())
+}
+
+fn ptu_bounds(model_info: &PtuModelInfo<'_>) -> Result<PtuBounds, PtuFieldError> {
+    let ptu_count = model_info
+        .ptu_count
+        .filter(|value| !matches!(value, Scalar::Null))
+        .map(|value| numeric::whole_count(value).ok_or(PtuFieldError::Count))
+        .transpose()?;
+    let cost_per_ptu_per_hour = model_info
+        .cost_per_ptu_per_hour
+        .filter(|value| !matches!(value, Scalar::Null))
+        .map(|value| numeric::ptu_rate(value).ok_or(PtuFieldError::Rate))
+        .transpose()?;
+    Ok(PtuBounds {
+        ptu_count,
+        cost_per_ptu_per_hour,
+        ptu_effective_from: bound_instant(model_info.ptu_effective_from, PtuFieldError::Start)?,
+        ptu_effective_to: bound_instant(model_info.ptu_effective_to, PtuFieldError::End)?,
+    })
+}
+
+fn bound_instant(
+    source: Option<PtuInstantSource<'_>>,
+    error: PtuFieldError,
+) -> Result<Option<DateTime<Utc>>, PtuFieldError> {
+    match source {
+        None | Some(PtuInstantSource::Scalar(Scalar::Null)) => Ok(None),
+        Some(given) => given.as_utc().map(Some).ok_or(error),
+    }
 }
 
 #[must_use]

@@ -1,10 +1,9 @@
 mod tests;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::resolve::resolve_string;
+use crate::resolve::{RawFlag, resolve_flag, resolve_string};
 use crate::sections::Section;
 
 #[derive(Debug, Default, Deserialize)]
@@ -41,14 +40,6 @@ struct RawInfo {
     team_public_model_name: Option<String>,
     discoverable: Option<RawFlag>,
     base_model: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawFlag {
-    Boolean(bool),
-    Text(String),
-    Other(IgnoredAny),
 }
 
 // the per-deployment keys the route reads besides the typed parameters
@@ -108,7 +99,7 @@ impl RawDeployment {
                 &format!("{base}.team_public_model_name"),
                 lookup,
             )?,
-            discoverable: bool_of(info.discoverable, &format!("{base}.discoverable"), lookup)?,
+            discoverable: resolve_flag(info.discoverable, &format!("{base}.discoverable"), lookup)?,
             base_model: resolve_text(info.base_model, &format!("{base}.base_model"), lookup)?,
         })
     }
@@ -123,29 +114,4 @@ fn resolve_text(
         return Ok(None);
     };
     Ok(Some(resolve_string(text, path, lookup)?))
-}
-
-// A YAML boolean is used as given, an os.environ/ reference is read as the flag it names, and an empty value counts as unset.
-fn bool_of<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<Option<bool>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match value {
-        None => Ok(None),
-        Some(RawFlag::Boolean(enabled)) => Ok(Some(enabled)),
-        Some(RawFlag::Text(text)) => {
-            let Some(name) = text.strip_prefix("os.environ/").map(str::to_owned) else {
-                return Err(ConfigError::InvalidScalar {
-                    path: path.to_owned(),
-                    value: false,
-                });
-            };
-            let resolved = resolve_string(text, path, lookup)?;
-            Ok(betterlite_env::flag(&name, &resolved)?)
-        }
-        Some(RawFlag::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
 }

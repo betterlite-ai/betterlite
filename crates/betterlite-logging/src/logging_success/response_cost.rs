@@ -1,4 +1,5 @@
 use std::str::FromStr as _;
+use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -50,7 +51,8 @@ fn hidden_params(result: &SuccessResult) -> Option<&Json> {
     let response = match result {
         SuccessResult::Chat(response)
         | SuccessResult::Embeddings(response)
-        | SuccessResult::Chunk(response) => response,
+        | SuccessResult::Chunk(response)
+        | SuccessResult::Typed(response) => response,
         SuccessResult::Other(_) => return None,
     };
     match response {
@@ -235,8 +237,13 @@ pub(super) async fn finish_begin(
         SuccessMode::Sync => lists.success,
         SuccessMode::Async => lists.async_success,
     };
-    let callbacks =
-        get_combined_callback_list(dynamic.as_deref(), &global_loggers(handler.registry));
+    let registry = handler
+        .registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let global = global_loggers(&registry);
+    drop(registry);
+    let callbacks = get_combined_callback_list(dynamic.as_deref(), &global);
     let redaction = plan_redaction(state, handler.privacy, &callbacks, mode);
     if redaction.stored_payload_is_redacted() {
         redact_stored_payload(state);

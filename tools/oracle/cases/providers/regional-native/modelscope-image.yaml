@@ -1,0 +1,60 @@
+name: regional-native-modelscope-image
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: modelscope-image
+      litellm_params:
+        model: modelscope/Qwen/Qwen-Image-Edit
+        api_base: "{{upstream}}/v1/"
+      model_info: {id: modelscope-image-deployment}
+env:
+  MODELSCOPE_API_KEY: modelscope-image-key
+# one answer per step: an images reply, then an error object with status 400
+# at the pin ModelScope images go through the OpenAI client (modelscope is OpenAI-compatible and not on the llm_http_handler list), so the 400 comes back as that client's error
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      created: 1741476600
+      data:
+        - {url: "https://modelscope-result.example/edit-1.png", revised_prompt: A red bicycle by a canal.}
+        - {b64_json: aW1hZ2UtYnl0ZXM=, revised_prompt: A red bicycle by a canal at noon.}
+  - status: 400
+    headers: {content-type: application/json}
+    body:
+      error: {message: Image size 800x600 is not supported., type: invalid_request_error, param: size, code: invalid_size}
+steps:
+  - request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json, authorization: Bearer sk-test, x-litellm-call-id: call-modelscope-image}
+      body:
+        model: modelscope-image
+        prompt: A red bicycle by a canal.
+        n: 2
+        size: 1024x1024
+        user: oracle-modelscope-user
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /images/generations
+      headers: {content-type: application/json, authorization: Bearer sk-test, x-litellm-call-id: call-modelscope-image-error}
+      body:
+        model: modelscope-image
+        prompt: A red bicycle by a canal.
+        n: 1
+        size: 800x600
+        user: oracle-modelscope-user
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::decisions::Json;
 use rand::Rng;
 
+use crate::fallback_attempts::cooldown::FallbackCooldown;
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::{
     FallbackAccessCheck, FallbackBudgetCheck, HopRequest, HopSource, handler_name, request_integer,
@@ -21,6 +23,7 @@ use crate::retry_policy::policy::RetryPolicies;
 use crate::router_core::headers::{Response, prepare_response, write_hidden_params};
 use crate::router_predicates::JsonMap;
 use crate::router_predicates::mock_testing::raise_mock_fallback_error;
+use crate::routing_retries::attempt::ProviderFailure;
 use crate::routing_retries::headers::install_retry_headers;
 use crate::routing_retries::run::{Retried, RetryRun, run as retried};
 use crate::routing_retries::trail::RetryTrail;
@@ -44,7 +47,11 @@ pub struct FallbackRun<'run> {
     pub retry: RetrySettings<'run>,
     pub access: Option<&'run dyn FallbackAccessCheck>,
     pub budget: Option<&'run dyn FallbackBudgetCheck>,
+    // the authenticated key of the route, which both checks decide on for every hop
+    pub caller: Option<&'run UserAPIKeyAuth>,
     pub observers: &'run [Arc<dyn FallbackObserver>],
+    // cools each failed fallback target; None walks without the trigger
+    pub cooldown: Option<&'run dyn FallbackCooldown>,
 }
 
 // The request-wide attempts, shared by every level of the walk the way LiteLLM shares attempted_targets.
@@ -135,7 +142,12 @@ where
     );
     let outcome = match mock {
         Ok(()) => attempt_hop(source, request, walk.run.retry, random).await,
-        Err(error) => Err(FallbackError::Provider(Box::new(error))),
+        Err(error) => Err(FallbackError::Provider(Box::new(ProviderFailure {
+            error,
+            deployment_id: None,
+            deployment_num_retries: None,
+            retry_after: None,
+        }))),
     };
     let error = match outcome {
         Ok(response) => return Ok(attach_fallback_headers(response, 0_u32, None)),

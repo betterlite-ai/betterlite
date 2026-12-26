@@ -1,8 +1,10 @@
 use std::error::Error;
 use std::future::Future;
 
+use betterlite_cache::backend::BackendError;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_models::decisions::Json;
+use betterlite_redis::redis_cache::error::RedisCacheError;
 
 use crate::api::batch_enqueued_refund::store::{EnqueuedLocalStore, ReservationRecordScripts};
 use crate::api::batch_enqueued_refund::{
@@ -102,6 +104,24 @@ pub enum BatchCacheError {
     Http { status: u16, detail: Json },
     #[error("the batch cache operation failed: {message}")]
     Failed { message: String },
+}
+
+// a failed read on the response cache's RedisCache, which the hook handles as any cache failure
+impl From<RedisCacheError> for BatchCacheError {
+    fn from(error: RedisCacheError) -> Self {
+        Self::Failed {
+            message: error.to_string(),
+        }
+    }
+}
+
+// a failed read on whichever backend the response cache holds, handled the same way
+impl From<BackendError> for BatchCacheError {
+    fn from(error: BackendError) -> Self {
+        Self::Failed {
+            message: error.to_string(),
+        }
+    }
 }
 
 // cache.in_memory_cache: the proxy's in-memory tier, read synchronously and written with a ttl

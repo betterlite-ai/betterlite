@@ -23,7 +23,10 @@ pub fn is_assembled_stream_success(state: &LoggingState, result: &SuccessResult)
                     None | Some(Json::Null)
                 )
         }
-        SuccessResult::Chat(_) | SuccessResult::Embeddings(_) | SuccessResult::Other(_) => true,
+        SuccessResult::Chat(_)
+        | SuccessResult::Embeddings(_)
+        | SuccessResult::Typed(_)
+        | SuccessResult::Other(_) => true,
     }
 }
 

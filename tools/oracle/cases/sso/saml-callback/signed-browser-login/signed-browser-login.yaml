@@ -1,0 +1,29 @@
+# A signed assertion that answers this browser's AuthnRequest creates the user and sends the browser to the dashboard with its session cookie.
+name: sso-saml-callback-signed-browser-login
+config: |
+  general_settings:
+    master_key: sk-b1626-signed-login
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+        givenName: [Dana]
+        sn: [Reyes]
+        role: [internal_user]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_signed_browser_login
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [], ignore: []}

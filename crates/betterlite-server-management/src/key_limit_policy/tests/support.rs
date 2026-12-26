@@ -13,6 +13,7 @@ use betterlite_config::sections::key_limit_policy::UpperboundKeyGenerateParams;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -201,7 +202,7 @@ impl OrgCache for NoProjects {
 
 pub(super) fn reads(store: &PostgresStore) -> PostgresKeyLimitReads {
     PostgresKeyLimitReads {
-        store: store.clone(),
+        stores: RoutedStores::writer_only(Arc::new(store.clone())),
         projects: OrgLookup {
             store: Some(Arc::new(DatabaseOrgStore {
                 reader: store.clone(),

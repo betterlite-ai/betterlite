@@ -32,9 +32,13 @@ pub struct RootRouteState {
     pub adaptive_routers: Arc<dyn AdaptiveRouterSnapshots>,
 }
 
-pub fn routes(state: RootRouteState) -> Router {
+pub fn home_routes() -> Router {
+    // the gateway mounts home only while no docs route takes "/", since Starlette answers the first match
+    Router::new().route(HOME_PATH, get(|| async { Json("LiteLLM: RUNNING") }))
+}
+
+pub fn adaptive_router_routes(state: RootRouteState) -> Router {
     Router::new()
-        .route(HOME_PATH, get(|| async { Json("LiteLLM: RUNNING") }))
         .route(
             ADAPTIVE_ROUTER_STATE_PATH,
             get(

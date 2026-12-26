@@ -16,8 +16,6 @@ use crate::invitation_routes::state::{
 };
 use crate::invitation_routes::store::PostgresInvitations;
 use crate::management_admins::adapters::{LookupUserReads, PostgresTeamReads};
-use crate::pre_call::rewrites::CliOverrides;
-use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{request_scheduler, routing_timeouts};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{user_lookup, wall_clock};
@@ -52,7 +50,7 @@ pub(super) fn database(state: &ServerState) -> Option<InvitationDatabase> {
 
 pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
     let sections = &state.config.sections;
-    let models = CompletionCatalog::new(&state.executor.bundled_catalog);
+    let models = CompletionCatalog::new(&state.executor.model_cost.load().catalog);
     let router = request_scheduler::build(&state.config).map(|scheduler| QueueRouter {
         scheduler,
         completion: Arc::new(ScheduledChat {
@@ -62,7 +60,7 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
                 chat_models: models.chat_models,
                 text_models: models.text_models,
             },
-            calls: ChatCalls::new(&state.config, Arc::clone(&state.executor), state).map(Arc::new),
+            calls: state.chat_calls(),
         }),
     });
     let timeouts = match routing_timeouts::resolve(&sections.routing_timeouts) {
@@ -84,9 +82,8 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
             router: Arc::clone(&state.shared.router),
         })),
         completion_model: sections.moderation_model.completion_model.clone(),
-        // The gateway currently rejects --model at startup and supplies no CLI overrides.
-        cli_model: None,
-        overrides: CliOverrides::default(),
+        cli_model: state.shared.cli.user_model.clone(),
+        overrides: state.shared.cli.cli_overrides.clone(),
         timeouts,
     }
 }

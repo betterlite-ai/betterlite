@@ -5,5 +5,5 @@ mod binary;
 mod content_type;
 mod error;
 mod provider;
-mod support;
+pub(in crate::api) mod support;
 mod upload;

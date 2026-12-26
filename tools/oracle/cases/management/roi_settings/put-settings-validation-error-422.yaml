@@ -1,0 +1,45 @@
+# The patch model takes 3 minutes, and ROISettings refuses it; the handler answers pydantic's errors without context.
+kind: http_scenario
+name: roi-settings-put-validation-error-422
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-admin
+  keys:
+    - token: sk-roi-admin
+      user_id: roi-admin
+      role: proxy_admin
+steps:
+  - name: interval under five minutes
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        update_interval_minutes: 3
+    compare:
+      headers: [content-type]
+      ignore:
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
+      body: whole
+  - name: plain http url
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: http://github.example
+    compare:
+      headers: [content-type]
+      ignore:
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
+      body: whole

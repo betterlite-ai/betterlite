@@ -58,6 +58,7 @@ pub(super) fn snapshot() -> Arc<CatalogSnapshot> {
         .expect("the snapshot catalog parses");
     Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),
+        cost_map: Arc::default(),
         provenance: provenance(None),
     })
 }
