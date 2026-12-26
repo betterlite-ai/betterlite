@@ -2,8 +2,9 @@
 
 use super::{
     ChatOperation, ChatRequest, ControlOptions, Deployment, OperationError, OperationRequest,
-    PreparedHttp, PreparedRequest, SelfHostedRuntime, XaiMistral, XaiMistralPrepared,
-    XaiMistralRequest, catalog, environment_secrets, listed, live_runtime, shared_environment,
+    PreparedHttp, PreparedRequest, SelfHostedRuntime, SubscriptionRuntime, XaiMistral,
+    XaiMistralPrepared, XaiMistralRequest, catalog, environment_secrets, listed,
+    shared_environment,
 };
 use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::compatible_providers::tests::live_credentials::{config, embedding, entry};
@@ -97,10 +98,9 @@ async fn live_xai_stream_uses_only_the_provider_setting(
         ("XAI_API_BASE", "https://host.example"),
     ]);
     let runtime = regional(&settings, &reader, None, BTreeMap::new());
-    let (_, client, models) = shared_environment(BTreeMap::new());
-    let globals = live_runtime(&settings, &client, models, runtime.secrets.clone());
+    let (_, client, _) = shared_environment(BTreeMap::new());
     let mut call = entry(XAI, None, &runtime);
-    call.anthropic = Some(Arc::new(globals));
+    call.subscription = Some(Arc::new(SubscriptionRuntime::new(&settings, &client)));
     let sent = prepare(&mut call, &OperationRequest::Stream(chat(XAI)))
         .await
         .unwrap();
@@ -206,6 +206,7 @@ async fn live_empty_answers_ignore_startup_values(
     let runtime = regional(&settings, &reader, None, BTreeMap::new());
     let mut call = entry(model, None, &runtime);
     call.self_hosted = Some(Arc::new(startup));
+    call.subscription = Some(Arc::new(SubscriptionRuntime::new(&settings, &client)));
     let sent = prepare(&mut call, &OperationRequest::Chat(chat(model)))
         .await
         .unwrap();

@@ -6,19 +6,11 @@ use betterlite_config::sections::{Section as _, mistral_credentials, xai_identit
 use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::xai_chat;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use url::Url;
 
 const CODESTRAL_BASE: &str = "https://codestral.mistral.ai/v1";
-
-fn xai_key(deployment: &Deployment) -> Option<&SecretString> {
-    if let Some(runtime) = &deployment.subscription {
-        return runtime.xai_account.identity.xai_key.as_ref();
-    }
-    // Calls without a subscription can still carry the provider globals.
-    deployment.anthropic.as_ref()?.credentials.xai_key.as_ref()
-}
 
 pub(super) async fn resolve_live(
     deployment: &Deployment,
@@ -27,10 +19,14 @@ pub(super) async fn resolve_live(
 ) -> Result<Resolved, OperationError> {
     let passed = Passed::from(deployment);
     let (base, default_base, configured, key) = if slug == "xai" {
+        let loaded = deployment
+            .subscription
+            .as_ref()
+            .and_then(|runtime| runtime.xai_account.identity.xai_key.as_ref());
         (
             Link::Variable("XAI_API_BASE"),
             xai_chat::DEFAULT_API_BASE,
-            xai_key(deployment),
+            loaded,
             Link::Variable("XAI_API_KEY"),
         )
     } else {
@@ -69,15 +65,6 @@ pub(super) fn resolve<'call>(
     slug: &str,
 ) -> Result<Cow<'call, Deployment>, OperationError> {
     let mut resolved = Cow::Borrowed(target);
-    // A subscription-only caller has no live stage, but still carries the configured xAI key.
-    if slug == "xai"
-        && target.regional.is_none()
-        && target.api_key.is_none()
-        && target.subscription.is_some()
-        && let Some(key) = xai_key(target)
-    {
-        resolved.to_mut().api_key = Some(key.clone());
-    }
     match slug {
         "xai" | "codestral" if !target.api_base.is_empty() => return Ok(resolved),
         "xai" => xai_chat::DEFAULT_API_BASE.clone_into(&mut resolved.to_mut().api_base),
