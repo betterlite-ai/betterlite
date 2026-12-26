@@ -81,13 +81,15 @@ pub async fn provider_answers(
 ) -> Result<BTreeMap<String, String>, SecretLookupError> {
     let mut answers = BTreeMap::new();
     for name in provider.names(call).into_iter().flatten() {
-        let value = if matches!(provider, AudioProvider::AwsPolly) {
-            secrets.secret_if_text(name).await?
-        } else {
-            secrets
+        let value = match provider {
+            AudioProvider::AwsPolly => secrets.secret_if_text(name).await?,
+            AudioProvider::ElevenLabsSpeech
+            | AudioProvider::ElevenLabsTranscription
+            | AudioProvider::Deepgram
+            | AudioProvider::Soniox => secrets
                 .secret_str(name)
                 .await?
-                .map(|text| text.expose_secret().to_owned())
+                .map(|text| text.expose_secret().to_owned()),
         };
         if let Some(text) = value {
             answers.insert(name.to_owned(), text);
