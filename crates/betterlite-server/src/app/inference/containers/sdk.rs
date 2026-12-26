@@ -1,3 +1,4 @@
+mod files;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,6 @@ use betterlite_core::api::container_create_list::handler::GenericCollectionHandl
 use betterlite_core::api::container_create_list::{
     ContainerCallDeps, ContainerCreateCall, ContainerListCall, acreate_container, alist_containers,
 };
-use betterlite_core::api::container_file_endpoints::ContainerFileEndpoints;
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
 use betterlite_core::api::container_resource_http::ContainerResourceHandler;
 use betterlite_core::api::container_resource_ops::ContainerOperations;
@@ -20,9 +20,6 @@ use betterlite_core::api::container_router_calls::types::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::tool_fees::scalar::code_interpreter_fee;
-use betterlite_openai::containers::container_file_http::{
-    ContainerFileReply, GenericContainerHandler,
-};
 use betterlite_openai::containers::costs::ContainerCosts;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_redact::secret::Redactor;
@@ -31,7 +28,6 @@ use betterlite_sdk::router_container::stack::{
     Configs, Decoder, NoPreCall, SessionClock, SessionIds, logging_state,
 };
 use rust_decimal::Decimal;
-use secrecy::SecretString;
 use serde::Serialize;
 
 use super::input::resource_request;
@@ -40,6 +36,18 @@ use crate::state::ServerState;
 
 #[derive(Debug)]
 struct SessionPrice(Decimal);
+
+impl SessionPrice {
+    fn from_state(state: &ServerState) -> Self {
+        let service = state.cost_service.service.as_ref().ok();
+        let price = service
+            .and_then(|catalog| {
+                code_interpreter_fee(Some(1), Some("openai"), None, &catalog.lookup).ok()
+            })
+            .unwrap_or(Decimal::ZERO);
+        Self(price)
+    }
+}
 
 impl ContainerCosts for SessionPrice {
     fn code_interpreter_cost(&self, sessions: u32, _provider: &str) -> Decimal {
@@ -64,6 +72,12 @@ fn argument(key: &str, expected: &'static str) -> ContainerSdkError {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Function<'name> {
+    Explicit(ContainerRouteType),
+    Generated(&'name str),
+}
+
 enum CollectionRequest<'call> {
     Create(&'call ContainerCreateCall),
     List(&'call ContainerListCall),
@@ -84,26 +98,22 @@ fn encode<T: Serialize>(answer: T) -> Result<JsonValue, ContainerSdkError> {
 impl Upstream {
     pub(super) fn new(state: &ServerState) -> Self {
         let sections = &state.config.sections;
-        let price = state
-            .cost_service
-            .service
-            .as_ref()
-            .ok()
-            .and_then(|service| {
-                code_interpreter_fee(Some(1), Some("openai"), None, &service.lookup).ok()
-            })
-            .unwrap_or(Decimal::ZERO);
-        let key = state
-            .shared
-            .environment
-            .get("OPENAI_API_KEY")
-            .filter(|value| !value.is_empty())
-            .map(|value| SecretString::from(value.as_str()));
+        let resources = &sections.resource_sdk_settings;
+        let globals = LiteLlmGlobals {
+            organization: resources
+                .organization
+                .as_ref()
+                .or(resources.openai_organization.as_ref())
+                .cloned(),
+            api_base: resources.api_base.clone(),
+            api_key: resources.api_key.clone(),
+            openai_key: resources.openai_key.clone(),
+        };
         let configs = Configs::new(
             sections.openai_credentials.clone(),
-            LiteLlmGlobals::default(),
-            key,
-            Arc::new(SessionPrice(price)),
+            globals,
+            resources.openai_api_key.clone(),
+            Arc::new(SessionPrice::from_state(state)),
         );
         Self {
             configs,
@@ -120,10 +130,13 @@ impl Upstream {
 
     fn logging(
         &self,
-        route: &str,
+        function: Function<'_>,
         id: Option<&str>,
     ) -> Result<Mutex<LoggingState>, ContainerSdkError> {
-        let name = route.strip_prefix('a').unwrap_or(route);
+        let name = match function {
+            Function::Explicit(route) => route.name().strip_prefix('a').unwrap_or(route.name()),
+            Function::Generated(endpoint) => endpoint,
+        };
         logging_state(name, id, &self.redactor, &SessionIds, &self.clock)
             .map_err(|_error| argument("litellm_call_id", "a valid logging context"))
     }
@@ -169,7 +182,7 @@ impl Upstream {
             CollectionRequest::Create(call) => (Create, &call.litellm_call_id, call.timeout),
             CollectionRequest::List(call) => (List, &call.litellm_call_id, call.timeout),
         };
-        let logging = self.logging(route.name(), id.as_deref())?;
+        let logging = self.logging(Function::Explicit(route), id.as_deref())?;
         let (handler, deps) = self.collection(&logging, timeout)?;
         match request {
             CollectionRequest::Create(call) => {
@@ -199,7 +212,7 @@ impl Upstream {
         call: ContainerFileCall,
         route: ContainerRouteType,
     ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.logging(route.name(), call.litellm_call_id.as_deref())?;
+        let logging = self.logging(Function::Explicit(route), call.litellm_call_id.as_deref())?;
         let handler = ContainerResourceHandler {
             clients: self.pool(call.timeout)?,
             logging: NoPreCall,
@@ -227,17 +240,6 @@ impl Upstream {
             encode(container)
         }
     }
-
-    async fn file_json(
-        &self,
-        route: ContainerRouteType,
-        call: ContainerFileCall,
-    ) -> Result<JsonValue, ContainerSdkError> {
-        match self.file_call(route.name(), call).await? {
-            ContainerReply::Json(value) => Ok(value),
-            ContainerReply::Bytes(_) => Err(argument("reply", "a JSON object")),
-        }
-    }
 }
 
 #[async_trait]
@@ -263,32 +265,22 @@ impl ContainerSdk for Upstream {
         endpoint: &str,
         call: ContainerFileCall,
     ) -> Result<ContainerReply, ContainerSdkError> {
-        let logging = self.logging(endpoint, call.litellm_call_id.as_deref())?;
-        let handler = GenericContainerHandler {
-            clients: self.pool(call.timeout)?,
-            logging: NoPreCall,
-        };
-        let endpoints =
-            ContainerFileEndpoints::new(&handler, &Decoder, &self.configs, &self.redactor)
-                .map_err(|_error| argument("endpoint", "a container file operation"))?;
-        let reply = endpoints
-            .acontainer_file_call(endpoint, &call, &logging, self.timeout)
-            .await
-            .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-        match reply {
-            ContainerFileReply::Bytes(bytes) => Ok(ContainerReply::Bytes(bytes)),
-            ContainerFileReply::Raw(value) => Ok(ContainerReply::Json(value)),
-            ContainerFileReply::List(list) => encode(list).map(ContainerReply::Json),
-            ContainerFileReply::File(file) => encode(file).map(ContainerReply::Json),
-            ContainerFileReply::Deleted(deleted) => encode(deleted).map(ContainerReply::Json),
-        }
+        self.generated(endpoint, call).await
     }
 
-    async fn list_files(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
-        self.file_json(ContainerRouteType::ListFiles, call).await
+    async fn list_files(
+        &self,
+        mut call: ContainerFileCall,
+    ) -> Result<JsonValue, ContainerSdkError> {
+        let logging = self.file_logging(ContainerRouteType::ListFiles, &mut call)?;
+        self.direct_list(&call, &logging).await
     }
 
-    async fn upload_file(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
-        self.file_json(ContainerRouteType::UploadFile, call).await
+    async fn upload_file(
+        &self,
+        mut call: ContainerFileCall,
+    ) -> Result<JsonValue, ContainerSdkError> {
+        let logging = self.file_logging(ContainerRouteType::UploadFile, &mut call)?;
+        self.direct_upload(&call, &logging).await
     }
 }
