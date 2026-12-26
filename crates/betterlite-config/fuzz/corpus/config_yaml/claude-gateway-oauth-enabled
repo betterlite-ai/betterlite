@@ -1,0 +1,7 @@
+general_settings:
+  enable_claude_code_gateway: true
+  use_x_forwarded_for: true
+  allow_cli_sso_verification_uri_complete: true
+environment_variables:
+  CLI_JWT_EXPIRATION_HOURS: "2"
+  LITELLM_CLI_JWT_EXPIRATION_HOURS: "3"
