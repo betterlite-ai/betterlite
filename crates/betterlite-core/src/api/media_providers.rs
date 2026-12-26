@@ -1,6 +1,11 @@
-use crate::api::fal::bytedance::BytedanceModel;
-use crate::api::fal::flux::FluxProfile;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_openai::api::image_contracts::records::ImageParams;
+
+use crate::api::fal::bytedance::{BytedanceModel, MAPPING_PROFILE};
+use crate::api::fal::flux::{FluxError, FluxProfile};
+use crate::api::fal::images::error::FalImageError;
 use crate::api::fal::images::params::GENERIC_OPENAI_PARAMS;
+use crate::api::fal::images::params::map_openai_params as generic_params;
 use crate::api::fal::images::settings::FalImageSettings;
 use crate::api::fal::{bria, gpt_image, ideogram, imagen, nano_banana, recraft, stable_diffusion};
 
@@ -84,4 +89,44 @@ impl Profile {
         };
         settings.complete_url(base, endpoint)
     }
+
+    pub fn map_openai_params(
+        self,
+        input: &ImageParams,
+        out: ImageParams,
+        model: &str,
+        drop_params: bool,
+        catalog: &ModelCatalog,
+    ) -> Result<ImageParams, MappingError> {
+        Ok(match self {
+            Self::Gpt => {
+                gpt_image::params::map_openai_params(input, out, model, drop_params, catalog)?
+            }
+            Self::Ideogram => ideogram::params::map_openai_params(input, out, model, drop_params)?,
+            Self::Stable => {
+                stable_diffusion::params::map_openai_params(input, out, model, drop_params)?
+            }
+            Self::Flux(profile) => profile.map_openai_params(input, out, model, drop_params)?,
+            Self::Bytedance(_) => {
+                MAPPING_PROFILE.map_openai_params(input, out, model, drop_params)?
+            }
+            Self::Nano => nano_banana::map_openai_params(input, out, model, drop_params)?,
+            Self::Imagen => imagen::map_openai_params(input, out, model, drop_params)?,
+            Self::Recraft => recraft::map_openai_params(input, out, model, drop_params)?,
+            Self::Bria => bria::map_openai_params(input, out, model, drop_params)?,
+            Self::Generic => generic_params(input, out, model, drop_params)?,
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MappingError {
+    #[error(transparent)]
+    Image(#[from] FalImageError),
+    #[error(transparent)]
+    Flux(#[from] FluxError),
+    #[error(transparent)]
+    Ideogram(#[from] ideogram::error::IdeogramError),
+    #[error(transparent)]
+    Stable(#[from] stable_diffusion::error::StableDiffusionError),
 }

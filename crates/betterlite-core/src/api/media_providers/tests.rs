@@ -56,6 +56,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use secrecy::SecretString;
@@ -67,6 +68,23 @@ use crate::api::image_variations::credentials::VariationPolicies;
 use crate::api::image_variations::entry::image_variation;
 use crate::api::image_variations::service::ImageVariations;
 use crate::api::runway::video_create::credentials::VideoCredentials;
+
+#[rstest]
+#[case::ultra("flux-pro/ultra", "aspect_ratio", "16:9")]
+#[case::bytedance("bytedance/seedream", "image_size", "landscape_16_9")]
+fn profile_mapping(#[case] model: &str, #[case] field: &str, #[case] expected: &str) {
+    let given = ImageParams::from([("size".to_owned(), Json::Text("1792x1024".to_owned()))]);
+    let mapped = Profile::select(model)
+        .map_openai_params(
+            &given,
+            ImageParams::new(),
+            model,
+            false,
+            &ModelCatalog::default(),
+        )
+        .unwrap();
+    assert_eq!(mapped.get(field), Some(&Json::Text(expected.to_owned())));
+}
 
 fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
