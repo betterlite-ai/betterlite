@@ -6,4 +6,7 @@ deviations:
   - what: An unregistered call type raises ValueError naming the call type.
     why: The native router can only invoke operations with a provider executor.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6723
+  - what: Passthrough calls return the body as bytes or a byte stream without HTTP status or headers.
+    why: The router endpoint boundary carries JSON, bytes and streams. It has no HTTP response type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6935
 kept_bugs: []

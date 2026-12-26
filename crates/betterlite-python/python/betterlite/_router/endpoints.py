@@ -14,8 +14,8 @@ from betterlite._router.calls import (
 )
 from betterlite._router.endpoint_table import (
     Answer,
+    BoundCall,
     EndpointTable,
-    answer_from,
     endpoint_request,
 )
 from betterlite.types.llms.openai.core.aliases import FileTypes
@@ -39,15 +39,8 @@ def batch_result(items: list[Item]) -> Answers:
 
 
 class RouterEndpoints(EndpointTable):
-    def _invoke(self, kind: str, kwargs: dict[str, CallValue]) -> Answer:
-        with native_errors():
-            raw = self.native_endpoints.call(kind, endpoint_request(kwargs))
-            return answer_from(kind, raw)
-
-    async def _ainvoke(self, kind: str, kwargs: dict[str, CallValue]) -> Answer:
-        with native_errors():
-            raw = await self.native_endpoints.acall(kind, endpoint_request(kwargs))
-            return answer_from(kind, raw)
+    def _bound(self, kind: str) -> BoundCall:
+        return BoundCall(self.native_endpoints, kind, kind)
 
     def embedding(
         self, model: str,
@@ -55,8 +48,7 @@ class RouterEndpoints(EndpointTable):
         is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5867
         **kwargs: CallValue,
     ) -> Answer:
-        kwargs.update(model=model, input=input)
-        return self._invoke("embedding", kwargs)
+        return self._bound("embedding").sync(model=model, input=input, **kwargs)
 
     async def aembedding(
         self, model: str,
@@ -64,32 +56,26 @@ class RouterEndpoints(EndpointTable):
         is_async: bool | None = True,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5934
         **kwargs: CallValue,
     ) -> Answer:
-        kwargs.update(model=model, input=input)
-        return await self._ainvoke("aembedding", kwargs)
+        return await self._bound("aembedding").acall(model=model, input=input, **kwargs)
 
     def image_generation(self, prompt: str, model: str, **kwargs: CallValue) -> Answer:
-        kwargs.update(prompt=prompt, model=model)
-        return self._invoke("image_generation", kwargs)
+        return self._bound("image_generation").sync(prompt=prompt, model=model, **kwargs)
 
     async def aimage_generation(self, prompt: str, model: str, **kwargs: CallValue) -> Answer:
-        kwargs.update(prompt=prompt, model=model)
-        return await self._ainvoke("aimage_generation", kwargs)
+        return await self._bound("aimage_generation").acall(prompt=prompt, model=model, **kwargs)
 
     async def atranscription(self, file: FileTypes, model: str, **kwargs: CallValue) -> Answer:
-        kwargs.update(file=file, model=model)
-        return await self._ainvoke("atranscription", kwargs)
+        return await self._bound("atranscription").acall(file=file, model=model, **kwargs)
 
     async def aspeech(
         self, model: str,
         input: str,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4819
         voice: str | None = None, **kwargs: CallValue,
     ) -> Answer:
-        kwargs.update(model=model, input=input, voice=voice)
-        return await self._ainvoke("aspeech", kwargs)
+        return await self._bound("aspeech").acall(model=model, input=input, voice=voice, **kwargs)
 
     async def arerank(self, model: str, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("arerank", kwargs)
+        return await self._bound("arerank").acall(model=model, **kwargs)
 
     def text_completion(
         self, model: str, prompt: str,
@@ -98,8 +84,7 @@ class RouterEndpoints(EndpointTable):
         is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4977
         **kwargs: CallValue,
     ) -> Answer:
-        kwargs.update(model=model, prompt=prompt)
-        return self._invoke("text_completion", kwargs)
+        return self._bound("text_completion").sync(model=model, prompt=prompt, **kwargs)
 
     async def atext_completion(
         self, model: str, prompt: str,
@@ -108,8 +93,7 @@ class RouterEndpoints(EndpointTable):
         is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5013
         **kwargs: CallValue,
     ) -> Answer:
-        kwargs.update(model=model, prompt=prompt)
-        return await self._ainvoke("atext_completion", kwargs)
+        return await self._bound("atext_completion").acall(model=model, prompt=prompt, **kwargs)
 
     async def aadapter_completion(
         self, adapter_id: str, model: str,
@@ -119,7 +103,7 @@ class RouterEndpoints(EndpointTable):
         **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(adapter_id=adapter_id, model=model)
-        return await self._ainvoke("aadapter_completion", kwargs)
+        return await self._bound("aadapter_completion").acall(**kwargs)
 
     async def abatch_completion(
         self, models: list[str], messages: JsonValue, **kwargs: CallValue,
@@ -143,25 +127,19 @@ class RouterEndpoints(EndpointTable):
         return grouped if grouped else batch_result(flat)
 
     async def acreate_file(self, model: str, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("acreate_file", kwargs)
+        return await self._bound("acreate_file").acall(model=model, **kwargs)
 
     async def avector_store_create(self, model: str | None, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("avector_store_create", kwargs)
+        return await self._bound("avector_store_create").acall(model=model, **kwargs)
 
     async def acreate_batch(self, model: str, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("acreate_batch", kwargs)
+        return await self._bound("acreate_batch").acall(model=model, **kwargs)
 
     async def aretrieve_batch(self, model: str | None = None, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("aretrieve_batch", kwargs)
+        return await self._bound("aretrieve_batch").acall(model=model, **kwargs)
 
     async def acancel_batch(self, model: str, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("acancel_batch", kwargs)
+        return await self._bound("acancel_batch").acall(model=model, **kwargs)
 
     async def alist_batches(self, model: str, **kwargs: CallValue) -> Answer:
-        kwargs["model"] = model
-        return await self._ainvoke("alist_batches", kwargs)
+        return await self._bound("alist_batches").acall(model=model, **kwargs)

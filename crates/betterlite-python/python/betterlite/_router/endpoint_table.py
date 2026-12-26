@@ -21,6 +21,7 @@ from betterlite._router.calls import (
     request_text,
 )
 from betterlite.batches._create_retrieve import LiteLLMBatch
+from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
 from betterlite.types.rerank import RerankResponse
 from betterlite.types.responses.api_response import ResponsesAPIResponse
@@ -44,16 +45,24 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     "text_completion": TextCompletionResponse, "atext_completion": TextCompletionResponse,
     "responses": ResponsesAPIResponse, "aresponses": ResponsesAPIResponse,
     "aget_responses": ResponsesAPIResponse, "acancel_responses": ResponsesAPIResponse,
+    "create_container": ct.ContainerObject, "acreate_container": ct.ContainerObject,
+    "retrieve_container": ct.ContainerObject, "aretrieve_container": ct.ContainerObject,
+    "list_containers": ct.ContainerListResponse, "alist_containers": ct.ContainerListResponse,
+    "delete_container": ct.DeleteContainerResult, "adelete_container": ct.DeleteContainerResult,
+    "alist_container_files": ct.ContainerFileListResponse,
+    "aupload_container_file": ct.ContainerFileObject,
 }
 
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
-    file = kwargs.get("file")
-    if file is not None:
+    for key in ("file", "image", "mask"):
+        file = kwargs.get(key)
+        if file is None:
+            continue
         blobs: list[bytes] = []
-        file_value("file", file, blobs)
+        file_value(key, file, blobs)
         (content,) = blobs
-        kwargs["file"] = b64encode(content).decode("ascii")
+        kwargs[key] = b64encode(content).decode("ascii")
         kwargs["_file_encoding"] = "base64"
     model = MODEL.validate_python(kwargs.pop("model", None))
     messages = JSON.validate_python(kwargs.pop("messages", None))
@@ -104,15 +113,15 @@ class BoundCall:
         return endpoint_request(kwargs)
 
     def sync(
-        self, custom_llm_provider: str | None = None, client: CallValue = None, **kwargs: CallValue,
+        self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
         with native_errors():
             raw = self.native.call(self.call_type, self.request(kwargs))
             return answer_from(self.call_type, raw)
 
-    async def asynchronous(
-        self, custom_llm_provider: str | None = None, client: CallValue = None, **kwargs: CallValue,
+    async def acall(
+        self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
         with native_errors():
@@ -145,7 +154,7 @@ class Endpoint(Generic[Mode]):
         if instance is None:
             return self
         bound = BoundCall(instance.native_endpoints, self.call_type, self.name)
-        return bound.asynchronous if self.asynchronous else bound.sync
+        return bound.acall if self.asynchronous else bound.sync
 
 
 class EndpointTable:
