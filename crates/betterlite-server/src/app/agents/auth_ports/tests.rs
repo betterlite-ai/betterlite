@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_auth::admitted_user::{ReadFault, UserReads as _};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access::reads::{GrantSources, HumanSources};
 use betterlite_auth::agent_access::resolver::AgentAccessResolver;
@@ -34,13 +35,14 @@ use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_user_lookup::cache::UserCache;
 use betterlite_auth::jwt_claims::TypedValue;
-use betterlite_auth::jwt_claims::handler::AgentLookup as HandlerAgentLookup;
+use betterlite_auth::jwt_claims::handler::{AgentLookup as HandlerAgentLookup, JwtHandler};
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
 use betterlite_auth::jwt_keys::agent::AgentLookup;
 use betterlite_auth::jwt_team_authorization::managed::{Delegation, ManagedAgentTeam};
 use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::source_auth::{scoped_source_auth, source_identity};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
@@ -51,12 +53,15 @@ use secrecy::SecretString;
 use super::access_source::RegistryAgentAccess;
 use super::identity::StoreAgentIdentity;
 use super::jwt_agents::RegistryJwtAgents;
+use super::subjects::reads::SubjectReads;
 use super::team::ResolverAgentTeam;
 use crate::app::agents::services::AgentServices;
 use crate::app::agents::services::targets::StoreTargets;
 use crate::app::agents::services::tests::{Groups, access_reads, caller_reads};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
+use crate::state::jwt_provisioning::build::build;
 
 const ONE_GROUP_AGENT: &str = r#"{"agent_id": "agent-3", "agent_name": "one-group",
     "agent_card_params": {"url": "http://one.example"}, "access_group_ids": ["group-1"]}"#;
@@ -226,6 +231,7 @@ fn jwt_agents_answer_an_agent_added_after_build() {
     let handler_lookup: Arc<dyn HandlerAgentLookup> = Arc::new(RegistryJwtAgents {
         registry: Arc::clone(&registry),
     });
+    let handler = JwtHandler::default().bind_agent_lookup(Arc::clone(&handler_lookup));
     assert!(jwt_lookup.get_agent_by_name("late_agent").is_none());
     let agent: AgentResponse = serde_json::from_str(
         r#"{"agent_id":"agent-1","agent_name":"late_agent","agent_card_params":{"model":"gpt-4o"}}"#,
@@ -243,7 +249,7 @@ fn jwt_agents_answer_an_agent_added_after_build() {
         jwt_lookup.get_agent_by_name("late_agent").unwrap().agent_id,
         "agent-1"
     );
-    drop(handler_lookup);
+    assert!(Arc::ptr_eq(&handler.agent_lookup.unwrap(), &handler_lookup));
 }
 
 const BOUND_CLAIMS: &str = r#"{"iss":"issuer","tid":"tenant","azp":"client"}"#;
@@ -709,4 +715,163 @@ async fn failed_authentication_write_keeps_its_status_and_detail() {
         failure.message,
         "Agent authentication could not be recorded"
     );
+}
+
+const DELEGATED_GRANTS: &str = r#"
+    INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, agents)
+        VALUES ('own', ARRAY['personal']), ('grant', ARRAY['shared']);
+    INSERT INTO "LiteLLM_BudgetTable" (budget_id, max_budget, created_by, updated_by)
+        VALUES ('limit', 0, 'test', 'test');
+    INSERT INTO "LiteLLM_OrganizationTable" (organization_id, organization_alias, budget_id, created_by, updated_by, models)
+        VALUES ('capped', 'Capped', 'limit', 'test', 'test', ARRAY[]::text[]);
+    INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles, object_permission_id, max_budget, organization_id)
+        VALUES ('blue', '[{"user_id":"member","role":"user"}]', 'grant', NULL, NULL),
+               ('absent', '[{"user_id":"other","role":"user"}]', 'grant', NULL, NULL),
+               ('', '[{"user_id":"member","role":"user"}]', 'grant', NULL, NULL),
+               ('litellm-dashboard', '[{"user_id":"member","role":"user"}]', 'grant', NULL, NULL),
+               ('limited', '[{"user_id":"member","role":"user"}]', 'grant', 0, NULL),
+               ('org-limited', '[{"user_id":"member","role":"user"}]', 'grant', NULL, 'capped');
+    UPDATE "LiteLLM_TeamTable" SET spend = 10 WHERE team_id = 'limited';
+    INSERT INTO "LiteLLM_UserTable" (user_id, object_permission_id, teams, models)
+        VALUES ('member','own',ARRAY['missing','','absent','limited','org-limited','litellm-dashboard','blue','blue'],ARRAY[]::text[]);
+"#;
+
+fn delegation(agent_id: &str) -> Delegation {
+    Delegation {
+        user_id: Some(String::from("member")),
+        agent_id: agent_id.to_owned(),
+        selected_team: None,
+        explicit_team: false,
+        allowed_team_ids: None,
+    }
+}
+
+#[tokio::test]
+async fn jwt_slot_reloads_grants_and_roster_from_the_writer() {
+    let database = AgentDatabase::start().await;
+    database.run(DELEGATED_GRANTS).await;
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
+    let state = state_over(&empty_config(), Some(stores));
+    let built = build(&state).unwrap();
+    let backend = state.jwt_team_authorization.compose(&state, &built);
+    let managed = &backend.services.managed;
+    let team = managed.resolve(delegation("shared")).await.unwrap();
+    assert_eq!(team.as_deref(), Some("blue"));
+    let mut scoped = delegation("shared");
+    scoped.allowed_team_ids = Some(BTreeSet::new());
+    let denied = managed.resolve(scoped).await.unwrap_err();
+    assert_eq!(denied.into_proxy_exception().code, "403");
+    let own = managed.resolve(delegation("personal")).await.unwrap();
+    assert_eq!(own, None);
+    database.run(r#"UPDATE "LiteLLM_TeamTable" SET members_with_roles = '[]' WHERE team_id = 'blue';
+        UPDATE "LiteLLM_ObjectPermissionTable" SET agents = '{}' WHERE object_permission_id = 'own';"#).await;
+    let revoked = managed.resolve(delegation("shared")).await.unwrap_err();
+    assert_eq!(revoked.into_proxy_exception().code, "403");
+    let removed = managed.resolve(delegation("personal")).await.unwrap_err();
+    assert_eq!(removed.into_proxy_exception().code, "403");
+    database.run(r#"UPDATE "LiteLLM_UserTable" SET metadata = '{"scim_active":false}' WHERE user_id = 'member'"#).await;
+    let disabled = managed.resolve(delegation("shared")).await.unwrap_err();
+    let public = disabled.into_proxy_exception();
+    assert_eq!(public.code, "401");
+    assert_eq!(public.message, "Invalid or expired credential");
+    database.close().await;
+}
+
+#[tokio::test]
+async fn jwt_team_without_an_identity_store_fails_closed() {
+    let state = state_for(&empty_config());
+    let built = build(&state).unwrap();
+    let backend = state.jwt_team_authorization.compose(&state, &built);
+    let reads = SubjectReads {
+        lookup: built.users,
+        teams: built.teams,
+    };
+    assert!(!reads.has_database());
+    assert_eq!(
+        reads.user_by_id("member", true).await.unwrap_err(),
+        ReadFault::Refused
+    );
+    assert_eq!(
+        reads.object_permission("own", true).await.unwrap_err(),
+        ReadFault::Refused
+    );
+    let error = backend
+        .services
+        .managed
+        .resolve(delegation("shared"))
+        .await
+        .unwrap_err();
+    let public = error.into_proxy_exception();
+    assert_eq!(public.code, "500");
+    assert_eq!(public.error_type, "internal_server_error");
+}
+
+#[tokio::test]
+async fn subject_sources_filter_teams_and_keep_personal_grants() {
+    let database = AgentDatabase::start().await;
+    database.run(DELEGATED_GRANTS).await;
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
+    let state = state_over(&empty_config(), Some(stores));
+    let built = build(&state).unwrap();
+    let services = AgentServices::new(&state.config, &state.shared);
+    let resolver = services.delegated_access(&built.central, 10).unwrap();
+    let humans = &resolver.humans;
+    let subject = humans.reload_admitted_user("member", true).await.unwrap();
+    assert!(source_identity(&subject).requires_fresh_policy);
+    assert!(
+        subject
+            .request_quota_view()
+            .source_team_rpm_limits
+            .is_none()
+    );
+    let all = humans
+        .admitted_subject_sources(&subject, None)
+        .await
+        .unwrap();
+    let ids: Vec<_> = all.iter().map(|row| source_identity(row).team_id).collect();
+    assert_eq!(ids, [None, Some("blue")]);
+    let scoped = humans
+        .admitted_subject_sources(&subject, Some(&BTreeSet::new()))
+        .await
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(source_identity(scoped.first().unwrap()).team_id, None);
+    let allowed = BTreeSet::from([String::from("blue")]);
+    let selected = humans
+        .admitted_subject_sources(&subject, Some(&allowed))
+        .await
+        .unwrap();
+    assert_eq!(selected.len(), 2);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn delegated_subjects_accept_only_user_credentials() {
+    let database = AgentDatabase::start().await;
+    database.run(DELEGATED_GRANTS).await;
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
+    let state = state_over(&empty_config(), Some(stores));
+    let built = build(&state).unwrap();
+    let services = AgentServices::new(&state.config, &state.shared);
+    let resolver = services.delegated_access(&built.central, 10).unwrap();
+    assert!(Arc::ptr_eq(&resolver.registry, &services.agents.registry));
+    assert!(Arc::ptr_eq(
+        &resolver.grants.grants,
+        &services.grants.grants
+    ));
+    let humans = &resolver.humans;
+    let subject = humans.reload_admitted_user("member", false).await.unwrap();
+    assert!(!source_identity(&subject).requires_fresh_policy);
+    let contexts = humans.effective_contexts(&subject).await.unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(
+        source_identity(contexts.first().unwrap()).user_id,
+        Some("member")
+    );
+    let key_error = humans
+        .reload_admitted_key(&SecretString::from("unrelated"), true)
+        .await
+        .unwrap_err();
+    assert_eq!(key_error.status(), 401);
+    database.close().await;
 }

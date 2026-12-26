@@ -1,3 +1,5 @@
+use crate::app::agents::auth_ports::team::ResolverAgentTeam;
+use crate::app::agents::services::AgentServices;
 use crate::auth::auth_model_patterns::ModelPatternRule;
 use crate::state::ServerState;
 use crate::state::jwt_provisioning::Services as ProvisioningServices;
@@ -29,6 +31,7 @@ impl fmt::Debug for Services {
     }
 }
 pub struct Slot {
+    agents: AgentServices,
     pub settings: Settings,
     pub policy: Policy,
     pub max_recurse_depth: i64,
@@ -38,8 +41,9 @@ pub(crate) mod backend;
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, _shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
+            agents: AgentServices::new(config, shared),
             settings: config.sections.jwt_settings.clone(),
             policy: config.sections.jwt_team_authorization,
             max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
@@ -71,7 +75,13 @@ impl Slot {
                         object: ModelAccessObject::Team,
                         grant: ModelGrantPattern::default(),
                     }),
-                    managed: Arc::new(backend::MissingManagedTeam),
+                    managed: match self
+                        .agents
+                        .delegated_access(&built.central, self.max_recurse_depth)
+                    {
+                        Some(resolver) => Arc::new(ResolverAgentTeam { resolver }),
+                        None => Arc::new(backend::MissingManagedTeam),
+                    },
                 })
             }))
         };
