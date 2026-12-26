@@ -1,0 +1,100 @@
+# Sharing a caller and workflow type must not share a counter or a history.
+name: workflow-composition-per-run-sequences
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-per-run-sequences}
+upstream: []
+database:
+  seed:
+    users: [{user_id: workflow-admin}]
+    keys: [{token: sk-workflow-admin, user_id: workflow-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &admin {authorization: Bearer sk-workflow-admin, content-type: application/json}
+      body: {workflow_type: roi-audit, metadata: {project: gateway}}
+    captures:
+      - {name: gateway, source: {body: {pointer: /run_id}}}
+    compare: &run
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /run_id, why: &run_id each proxy assigns its own run ID}
+        - {pointer: /session_id, why: each proxy assigns its own session ID}
+        - {pointer: /created_at, why: &clock independent database clocks}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: *admin
+      body: {workflow_type: roi-audit, metadata: {project: console}}
+    captures:
+      - {name: console, source: {body: {pointer: /run_id}}}
+    compare: *run
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:gateway:query}}/events
+      headers: *admin
+      body: {event_type: step.failed, step_name: check-data}
+    compare: &event
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /event_id, why: &event_id each proxy assigns its own event ID}
+        - {pointer: /run_id, why: *run_id}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:console:query}}/events
+      headers: *admin
+      body: {event_type: step.started, step_name: collect}
+    compare: *event
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:console:query}}/messages
+      headers: *admin
+      body: {role: user, content: Read console data}
+    compare: &message
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message_id, why: &message_id each proxy assigns its own message ID}
+        - {pointer: /run_id, why: *run_id}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:gateway:query}}/messages
+      headers: *admin
+      body: {role: assistant, content: No gateway data}
+    compare: *message
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:console:query}}/events
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /events/0/event_id, why: *event_id}
+        - {pointer: /events/0/run_id, why: *run_id}
+        - {pointer: /events/0/created_at, why: *clock}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:gateway:query}}/messages
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /messages/0/message_id, why: *message_id}
+        - {pointer: /messages/0/run_id, why: *run_id}
+        - {pointer: /messages/0/created_at, why: *clock}
