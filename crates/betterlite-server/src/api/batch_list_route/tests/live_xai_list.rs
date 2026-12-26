@@ -1,6 +1,10 @@
 #![cfg(test)]
 
-use super::{assert_error_envelope, authenticated_request, configured_route, load_batch_config};
+use super::{
+    assert_error_envelope, authenticated_request, configured_route, load_batch_config,
+    managed_config, state_for, xai_list_page,
+};
+use crate::api::batch_list_route::BatchListRouteState;
 use crate::api::video_content_remix_routes::tests::captured;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
@@ -90,11 +94,26 @@ async fn live_xai_a_known_key_skips_the_key_read(
 #[tokio::test]
 async fn live_xai_passed_base_skips_only_the_base_read() {
     let reader = Arc::new(RecordingReader::default());
-    let app = application(&reader, "{}");
+    // Only a trusted provider call can supply the destination. Auth rejects it in a request body.
+    let mut state = BatchListRouteState::new(&state_for(&managed_config()));
+    state.secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let server = upstream(&reader, "managed");
-    let body = format!(r#"{{"api_base":"http://{}"}}"#, server.address);
-    assert_page(&app, server, Body::from(body), "Bearer managed").await;
+    let page = xai_list_page(&state, &server.address.to_string(), None).await;
+    assert!(page.data.is_empty());
+    let sent = captured(server).await.unwrap();
+    assert!(sent.head.contains("Bearer managed"));
     assert_eq!(*reader.reads.lock().unwrap(), [KEY]);
+}
+
+#[tokio::test]
+async fn live_xai_untrusted_base_is_rejected_before_lookup() {
+    let reader = Arc::new(RecordingReader::default());
+    let app = application(&reader, "{}");
+    let request = authenticated_request(PATH)
+        .map(|_empty| Body::from(r#"{"api_base":"https://untrusted.example"}"#));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(reader.reads.lock().unwrap().is_empty());
 }
 
 #[rstest]

@@ -167,7 +167,7 @@ async fn run_xai_list(
         timeout,
     };
     let limits = ApiLimits::default();
-    let response = XaiBatches {
+    XaiBatches {
         transport: client.clone(),
         settings: XaiSettings {
             api_base,
@@ -182,11 +182,9 @@ async fn run_xai_list(
         },
     }
     .list_batches(context, window.after.as_deref(), window.limit)
-    .await;
-    match response {
-        Ok(page) => Ok(BatchListRouteResult::from_xai_page(page)),
-        Err(error) => Err(ProviderError::Xai(error)),
-    }
+    .await
+    .map(BatchListRouteResult::from_xai_page)
+    .map_err(ProviderError::Xai)
 }
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
     BatchProviderListInput {
