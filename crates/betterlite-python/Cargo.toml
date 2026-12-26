@@ -16,6 +16,7 @@ aws-smithy-runtime-api = { version = "=1.19.2", features = ["client"] }
 aws-types = "=1.6.0"
 betterlite-a2a = { path = "../betterlite-a2a" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
+betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-cache = { path = "../betterlite-cache" }
@@ -41,6 +42,7 @@ betterlite-rag = { path = "../betterlite-rag" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
@@ -64,6 +66,7 @@ rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false }
 sha2.workspace = true
 thiserror.workspace = true

@@ -16,11 +16,10 @@ use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
-use super::deps::{DeletedHookValues, KeyDeleteState};
+use super::deps::{DeletedHookValues, KeyDeleteState, delete_ports};
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
-use crate::key_archive::clock::SystemArchiveClock;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementDeps, ManagementFailure, NoEffects, SystemClock,
@@ -34,9 +33,6 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use betterlite_server_management::key_delete::caller::DeleteCaller;
 use betterlite_server_management::key_delete::error::KeyDeleteError;
-use betterlite_server_management::key_delete::postgres::{
-    AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
-};
 use betterlite_server_management::key_delete::service::KeyDeleteService;
 use betterlite_server_management::ui_session_cleanup::ports::{
     DeletedKeyHook as _, DeletedKeyHookCall,
@@ -225,26 +221,12 @@ async fn run_delete(
     caller: &DeleteCaller,
     changed_by: Option<&str>,
 ) -> Result<DeleteKeysBody, KeyDeleteError> {
-    let (Some(stores), Some(jwt)) = (state.database.as_ref(), state.jwt.as_ref()) else {
-        return Err(KeyDeleteError::NoDatabase);
-    };
-    let Some(shared) = state.invalidation.as_deref() else {
-        return Err(KeyDeleteError::NoDatabase);
-    };
-    let clock = &SystemArchiveClock;
-    let tables = PostgresKeyDelete { stores, clock };
-    let invalidation = AuthStoreInvalidation {
-        invalidation: shared,
-    };
-    let groups = PostgresKeyGroups {
-        stores,
-        cache: shared,
-    };
+    let ports = delete_ports(state)?;
     let service = KeyDeleteService {
-        tables: &tables,
-        jwt,
-        invalidation: &invalidation,
-        groups: &groups,
+        tables: &ports.tables,
+        jwt: ports.jwt,
+        invalidation: &ports.invalidation,
+        groups: &ports.groups,
     };
     let request = &incoming.request;
     let outcome = service.delete(request, caller, changed_by).await?;
