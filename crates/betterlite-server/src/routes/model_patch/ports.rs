@@ -64,7 +64,7 @@ impl<'db> Ports<'db> {
                 store: database.writer.as_ref(),
             },
             team_rows: WriterTeamRows {
-                writer: Arc::clone(&database.writer),
+                stores: database.clone(),
             },
             cache: UnwiredModelCache,
             credentials,

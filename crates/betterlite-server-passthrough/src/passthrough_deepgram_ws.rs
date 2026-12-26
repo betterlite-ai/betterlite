@@ -18,7 +18,7 @@ use betterlite_core::api::deepgram::listen_metadata::target::{
 use betterlite_models::catalog::ModelCatalog;
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::negotiated_subprotocol;
 use crate::passthrough_openai_routes::socket::{
     RouteSocket, SocketAuth, SocketRoute, SocketServePort, WebSocketRelayPort,
@@ -43,7 +43,7 @@ pub struct DeepgramDeps {
     pub sockets: Arc<dyn SocketServePort>,
     pub auth: Arc<dyn ModelSocketAuth>,
     pub relay: Arc<dyn WebSocketRelayPort>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub catalog: Arc<ModelCatalog>,
 }
 

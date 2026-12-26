@@ -38,6 +38,7 @@ use betterlite_rate_limit::windowed_admission::{UuidSlotIds, WindowedAdmission};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
+use crate::proxy_logging::adapters::limiter::shared::SharedModelGroups;
 use crate::proxy_logging::v3_limiter::batch::install::install_batch_limiter;
 use crate::proxy_logging::v3_limiter::batch::ports::files::ProviderFileRuntime;
 use crate::proxy_logging::v3_limiter::caches::{UsageBatchTokenStore, UsageCachePorts};
@@ -49,6 +50,7 @@ use crate::proxy_logging::v3_limiter::scripts::{
 pub mod batch;
 pub mod caches;
 pub mod hook_ports;
+pub mod owned;
 pub mod scripts;
 pub(crate) mod tests;
 
@@ -99,9 +101,25 @@ fn build_limiter(inputs: V3LimiterInputs) -> (Arc<RateLimitPreCallHook>, batch::
         tasks,
         ports,
     } = inputs;
+    let model_groups = Arc::clone(&ports.model_groups);
+    let (assembly, batch_shared) = build_assembly(settings, usage_cache, model_groups);
+    let hook = build_hook(
+        assembly,
+        ports,
+        tasks,
+        health_settings.error_threshold_per_minute,
+    );
+    (hook, batch_shared)
+}
+
+fn build_assembly(
+    settings: Settings,
+    usage_cache: Arc<DualCache<LocalMemoryOps>>,
+    model_groups: Arc<dyn ModelGroupResolver>,
+) -> (Arc<RateLimiterAssembly>, batch::BatchShared) {
     let scripts = ScriptSet::new(&usage_cache);
     let batch_shared = batch::BatchShared::new(Arc::clone(&usage_cache), &scripts);
-    let stores = build_stores(Arc::clone(&usage_cache), &scripts);
+    let stores = build_stores(usage_cache, &scripts);
     let clock: Arc<dyn LimiterClock> = Arc::new(SystemLimiterClock);
     let limits = build_limits(
         settings,
@@ -119,16 +137,10 @@ fn build_limiter(inputs: V3LimiterInputs) -> (Arc<RateLimitPreCallHook>, batch::
         gauges: limits.gauges,
         admission: limits.admission,
         adjustments: stores.adjustments,
-        model_groups: Box::new(SharedModelGroups(Arc::clone(&ports.model_groups))),
+        model_groups: Box::new(SharedModelGroups(model_groups)),
         batch_limiter: StdMutex::new(None),
     });
-    let hook = build_hook(
-        assembly,
-        ports,
-        tasks,
-        health_settings.error_threshold_per_minute,
-    );
-    (hook, batch_shared)
+    (assembly, batch_shared)
 }
 
 struct CacheStores {
@@ -276,13 +288,5 @@ impl ScriptSet {
             refund: Arc::clone(self.batch_refund.as_ref()?),
             reserve: Arc::clone(self.batch_reserve.as_ref()?),
         })
-    }
-}
-
-struct SharedModelGroups(Arc<dyn ModelGroupResolver>);
-
-impl ModelGroupResolver for SharedModelGroups {
-    fn resolve(&self, model: &str) -> Option<String> {
-        self.0.resolve(model)
     }
 }

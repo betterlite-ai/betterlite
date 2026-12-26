@@ -216,7 +216,7 @@ impl Groups {
         .unwrap();
         let executor = chat_executor(&config, &env, StdRng::seed_from_u64(4)).unwrap();
         let mut shared_state = shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             env,
         )

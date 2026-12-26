@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_end_users::rows::END_USER_ONE_SQL;
 use betterlite_db::auxiliary_repository::bindings::EndUserTable as SharedEndUserTable;
 use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableBinding, TableError,
+    PrismaTableRepository, TableBinding, TableError,
 };
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::{ResourceActions, ResourceBinding, RowWrite};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -54,25 +52,17 @@ pub trait CustomerStore: Send + Sync {
     ) -> Result<(), ObjectPermissionError>;
 }
 
-// One Prisma client over the shared writer pool; the include read needs a session the pool owns.
+// prisma_client.db over the startup pools; the include read needs a session the writer pool owns.
 pub struct PostgresCustomerStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    pub stores: RoutedStores,
 }
 
 impl PostgresCustomerStore {
-    #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
-    // The include read every customer response projects: the row with its budget and its permission.
+    // The include read every customer response projects: the row the create or update just wrote, so the writer answers it.
     pub async fn customer_response(&self, user_id: &str) -> Result<CustomerResponse, StoreError> {
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(|source| StoreError::Table(TableError::Database(source)))?;
@@ -88,21 +78,14 @@ impl PostgresCustomerStore {
             .map_err(|source| StoreError::Table(TableError::Database(backend(source))))?;
         serde_json::from_str(&text).map_err(StoreError::Row)
     }
-
-    fn prisma(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            writer: &self.store,
-            reader: &self.store,
-            availability: &self.availability,
-        }
-    }
 }
 
 #[async_trait]
 impl CustomerStore for PostgresCustomerStore {
     async fn upsert_blocked(&self, user_id: &str) -> Result<LiteLLMEndUserTable, StoreError> {
         let publisher = redis_config_change_publisher(None);
-        let repository = PrismaTableRepository::new(Some(self.prisma()), publisher, EndUserBinding);
+        let repository =
+            PrismaTableRepository::new(Some(self.stores.client()), publisher, EndUserBinding);
         let actions = ResourceActions::<EndUserBinding>::new;
         let table = repository
             .table(actions)
@@ -115,7 +98,7 @@ impl CustomerStore for PostgresCustomerStore {
     }
 
     async fn create_budget(&self, data: BTreeMap<String, JsonData>) -> Result<String, StoreError> {
-        let repository = BudgetRepository::new(Some(self.prisma()));
+        let repository = BudgetRepository::new(Some(self.stores.client()));
         let table = repository.table().map_err(TableError::Database)?;
         let row = table.create(RowWrite(data)).await?;
         let JsonData::Object(fields) = &row else {
@@ -139,7 +122,8 @@ impl CustomerStore for PostgresCustomerStore {
         data: BTreeMap<String, JsonData>,
     ) -> Result<CustomerResponse, StoreError> {
         let publisher = redis_config_change_publisher(None);
-        let repository = PrismaTableRepository::new(Some(self.prisma()), publisher, EndUserBinding);
+        let repository =
+            PrismaTableRepository::new(Some(self.stores.client()), publisher, EndUserBinding);
         let actions = ResourceActions::<EndUserBinding>::new;
         let table = repository
             .table(actions)
@@ -158,7 +142,7 @@ impl CustomerStore for PostgresCustomerStore {
         &self,
         data: &mut BTreeMap<String, JsonData>,
     ) -> Result<(), ObjectPermissionError> {
-        set_object_permission(data, Some(self.prisma()), &[]).await
+        set_object_permission(data, Some(self.stores.client()), &[]).await
     }
 }
 

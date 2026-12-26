@@ -1,0 +1,70 @@
+name: batch-cancel-aliases-and-composition
+# the three cancel aliases each make one upstream cancel, retrieve's GET still answers on the same catch-all, and a POST without the suffix is retrieve's 405; missing or invalid auth answers before any provider call
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}"
+    api_key: sk-batch-env
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000000}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000002}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_a, object: batch, endpoint: /v1/chat/completions, input_file_id: file-in, completion_window: 24h, status: cancelling, created_at: 1700000003}
+steps:
+  - request:
+      method: POST
+      path: /batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /openai/v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, x-litellm-model-id, x-litellm-cache-key, x-litellm-model-api-base], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: GET
+      path: /v1/batches/batch_a
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a
+      body: null
+      headers: {authorization: Bearer oracle-master}
+    compare: {headers: [content-type, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches/batch_a/cancel
+      body: null
+      headers: {authorization: Bearer sk-invalid}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite's shared auth stage words the invalid-key message differently}
