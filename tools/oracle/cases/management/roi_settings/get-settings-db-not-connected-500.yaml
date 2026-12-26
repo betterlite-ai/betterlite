@@ -1,0 +1,18 @@
+# Without a database the read admin passes and the repository dependency answers db_not_connected.
+kind: http_scenario
+name: roi-settings-get-db-not-connected-500
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: read without a database
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
