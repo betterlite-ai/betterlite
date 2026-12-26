@@ -10,6 +10,13 @@ use error::MissingApiKey;
 pub const SESSION_AFFINITY_HEADER: &str = "x-session-affinity";
 pub const AUTHORIZATION_HEADER: &str = "Authorization";
 pub const CONTENT_TYPE_HEADER: &str = "Content-Type";
+// resolve_fireworks_api_key reads these after the passed key, in this order
+pub const FIREWORKS_KEY_NAMES: [&str; 4] = [
+    "FIREWORKS_API_KEY",
+    "FIREWORKS_AI_API_KEY",
+    "FIREWORKSAI_API_KEY",
+    "FIREWORKS_AI_TOKEN",
+];
 const JSON_CONTENT_TYPE: &str = "application/json";
 
 #[derive(Debug, Clone, Default)]
