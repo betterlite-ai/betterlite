@@ -40,7 +40,8 @@ dod:
   - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
     proof: [red-betterlite, red-betterlite-server, red-betterlite-server-management]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^sections::assistant_keepalive::/) | test(/^sections::mcp_gateway_env::/) | test(/^proxy_router::/) | test(/^key_reassignment::/) | test(/^api::responses_routes::/) | test(/^boot_registries::/) | test(/^app::inference::route_ports::/) | test(/^app::mcp::core::/)'
   commands:
     - id: red-betterlite
       why: a test of betterlite that main's scheduled run 51966913627 reported red still fails
