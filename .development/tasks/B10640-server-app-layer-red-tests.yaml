@@ -61,10 +61,11 @@ checks:
     - id: red-betterlite-server
       why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::agents::a2a_ports::/) | test(/^app::agents::api::/) | test(/^app::agents::auth_ports::/) | test(/^app::callbacks::hooks::/) | test(/^app::inference::failure_logging::/) | test(/^app::inference::fine_tuning::/) | test(/^app::inference::google::/) | test(/^app::inference::limit_parity::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::sdk_hooks::/) | test(/^app::inference::shared_stream_ports::/) | test(/^app::inference::user_router::/) | test(/^app::mcp::oauth_flows::/) | test(/^app::mcp::toolsets::/) | test(/^app::pass_through::llm_pipeline::/)'
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::agents::a2a_ports::/) | test(/^app::agents::api::/) | test(/^app::callbacks::hooks::/) | test(/^app::inference::failure_logging::/) | test(/^app::inference::fine_tuning::/) | test(/^app::inference::google::/) | test(/^app::inference::limit_parity::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::sdk_hooks::/) | test(/^app::inference::shared_stream_ports::/) | test(/^app::inference::user_router::/) | test(/^app::mcp::oauth_flows::/) | test(/^app::pass_through::llm_pipeline::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "app::agents::auth_ports tests: B8646 owns that module and its check runs them. app::mcp::toolsets tests: B8701 owns that module and its check runs them."
   - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
 pitfalls:
   - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
