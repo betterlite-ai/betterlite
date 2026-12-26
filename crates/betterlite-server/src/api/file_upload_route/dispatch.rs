@@ -91,7 +91,6 @@ impl Call<'_> {
     ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
         Box::pin(async move {
             let (purpose, extra_body) = checked.purpose.sdk_fields();
-            let passthrough = self.data.get("passthrough").and_then(JsonValue::as_bool);
             let params = WriteParams {
                 api_key: None,
                 api_base: None,
@@ -100,7 +99,7 @@ impl Call<'_> {
                 timeout: None,
                 request_timeout: None,
                 max_retries: None,
-                passthrough,
+                passthrough: self.data.get("passthrough").and_then(JsonValue::as_bool),
                 litellm_call_id: None,
                 id: None,
                 logger: Some(()),
@@ -240,10 +239,8 @@ fn route_error(error: RouteError<ProxyException, ProxyException, Failure, Failur
         RouteError::Policy(UploadPolicyError::Proxy(proxy))
         | RouteError::Storage(StorageServiceError::Proxy(proxy)) => Failure::Proxy(proxy),
         RouteError::Write(FileWriteError::Provider(issue)) | RouteError::Router(issue) => issue,
-        RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(exception))
-        | RouteError::Policy(UploadPolicyError::Unauthorized(exception)) => {
-            Failure::from(exception)
-        }
+        RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(denial))
+        | RouteError::Policy(UploadPolicyError::Unauthorized(denial)) => Failure::from(denial),
         other @ (RouteError::Credentials(_)
         | RouteError::Policy(_)
         | RouteError::Storage(_)
