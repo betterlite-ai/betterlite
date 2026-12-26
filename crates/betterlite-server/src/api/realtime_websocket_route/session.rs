@@ -251,3 +251,5 @@ fn connection_options(data: &Object) -> Result<RealtimeConnectParams, serde_json
     .collect();
     serde_json::from_value(JsonValue::Object(options))
 }
+
+mod tests;

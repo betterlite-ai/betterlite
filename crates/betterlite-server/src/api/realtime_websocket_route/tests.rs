@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::resources::Resources;
+use super::settings::settings;
 use super::{Handshake, denied, mount, synthetic};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::auth::auth_route_patterns::key_auth::with_key_auth;
@@ -8,12 +9,12 @@ use crate::budget_services::tests::support::{cache, counter, seed_spend, service
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
-use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;
-use axum::Extension;
 use axum::extract::OriginalUri;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::{Extension, Router};
 use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::reservation_settlement::entry::ReservationEntry;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -94,12 +95,16 @@ model_list:
         .load(&yaml)
         .unwrap();
         let state = state_for(&config);
-        let pre_call = step.unwrap_or_else(|| pre_call_step(&state));
-        let mut router = mount(Arc::clone(&state), pre_call);
-        if let Some(restricted) = key {
-            router = router.layer(Extension(restricted));
-        }
-        let app = with_key_auth(router, &state);
+        let app = if step.is_none() && key.is_none() {
+            router(state, Router::new(), Router::new())
+        } else {
+            let pre_call = step.unwrap_or_else(|| pre_call_step(&state));
+            let mut mounted = mount(Arc::clone(&state), pre_call);
+            if let Some(restricted) = key {
+                mounted = mounted.layer(Extension(restricted));
+            }
+            with_key_auth(mounted, &state)
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut tasks = JoinSet::new();
@@ -476,7 +481,91 @@ async fn reservation_handoff(#[case] cleanup: Cleanup, #[case] remaining: Decima
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut resources = Resources::take(&state, key, &parts);
     assert!(slot.0.lock().unwrap().is_none());
-    resources.finish(cleanup).await;
+    match cleanup {
+        Cleanup::Unlogged => resources.reject(denied("missing")).await,
+        Cleanup::FailureLogged | Cleanup::SuccessLogged | Cleanup::Cancelled => {
+            resources.finish(cleanup).await
+        }
+    }
     assert_eq!(counter(&store, name).await, Some(remaining));
     assert_eq!(handle.0.lock().unwrap().finalized, remaining.is_zero());
+}
+
+#[tokio::test]
+async fn cancelled_upgrade() {
+    let store = cache();
+    let config = empty_config();
+    let (executor, mut shared) = executor_and_shared(&config);
+    shared.budget = Arc::new(services(&store, true));
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let slot = ReservationSlot::default();
+    let handle = ReservationHandle::new(Decimal::ZERO, Vec::new(), Decimal::ZERO);
+    slot.set(handle.clone());
+    let (mut parts, ()) = Request::new(()).into_parts();
+    parts.extensions.insert(slot);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    drop(Resources::take(&state, key, &parts));
+    let tracker = &state.shared.http.tracker;
+    tracker.close();
+    timeout(LIMIT, tracker.wait()).await.unwrap();
+    assert!(handle.0.lock().unwrap().finalized);
+}
+
+#[tokio::test]
+async fn configured_credentials() {
+    let lookup = BTreeMap::from([
+        (
+            "AZURE_API_BASE".to_owned(),
+            "https://example.test".to_owned(),
+        ),
+        ("OPENAI_API_KEY".to_owned(), "sk-provider".to_owned()),
+        ("VERTEXAI_CREDENTIALS".to_owned(), "test".to_owned()),
+    ]);
+    let config = ConfigLoader { lookup }.load("model_list: []").unwrap();
+    let resolved = settings(&state_for(&config)).unwrap();
+    assert_eq!(
+        resolved.azure_api_base.as_deref(),
+        Some("https://example.test")
+    );
+    assert!(resolved.openai_api_key.is_some());
+    assert!(resolved.vertexai_credentials.is_some());
+}
+
+#[tokio::test]
+async fn upstream_internal_failure() {
+    let mut gateway = Gateway::start(None, None).await;
+    let (mut client, response) = gateway
+        .connect("/v1/realtime?model=api_key%3Dabcdefgh+failed", &[KEY])
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let event = timeout(LIMIT, client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        event,
+        Message::text(
+            r#"{"type":"error","error":{"type":"server_error","message":"no model_list entry is named REDACTED failed"}}"#
+        )
+    );
+    let close = timeout(LIMIT, client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        close,
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: Utf8Bytes::from("no model_list entry is named REDACTED failed")
+        }))
+    );
+    assert!(gateway.provider.accept().now_or_never().is_none());
+    gateway.tasks.shutdown().await;
 }

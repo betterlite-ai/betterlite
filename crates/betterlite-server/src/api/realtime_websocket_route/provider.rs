@@ -284,3 +284,5 @@ impl RealtimeCredentials for Chain<'_> {
         }
     }
 }
+
+mod tests;
