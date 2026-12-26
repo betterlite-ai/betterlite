@@ -1,0 +1,276 @@
+use super::provider::Providers;
+use super::{AzureSettings, Call, Failure, internal};
+use crate::api::batch_create_route::access::ModelAccess;
+use crate::api::batch_list_route::credentials::NoProviders;
+use crate::api::file_content_route::catalog::ConfigCatalog;
+use crate::api::file_content_route::ports::CatalogSlot as _;
+use crate::api::fine_tuning_routes::ports::TuningError;
+use crate::state::shared::Shared;
+use async_trait::async_trait;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_core::api::file_azure_storage::AzureFileStorageDeps;
+use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
+use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
+use betterlite_core::api::file_provider_write::service::FileWrite;
+use betterlite_core::api::file_provider_write::{FileWriteError, UploadInput, WriteParams};
+use betterlite_core::api::file_storage_service::error::StorageServiceError;
+use betterlite_core::api::file_storage_service::factory::StorageBackendDeps;
+use betterlite_core::api::file_storage_service::service::StorageUploadDeps;
+use betterlite_core::api::file_upload_options::FileCreationParams;
+use betterlite_core::api::file_upload_route::Purpose;
+use betterlite_core::api::file_upload_route::validation::Checked;
+use betterlite_core::api::file_upload_routing::error::{RouteError, UploadPolicyError};
+use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
+use betterlite_core::api::file_upload_routing::passthrough::{
+    DeploymentModels, PassthroughUpload, validate_passthrough_upload,
+};
+use betterlite_core::api::file_upload_routing::route::{
+    RouteDeps, RouteRequest, RoutedFile, RouterFileCreate, apply_kwargs, route_create_file,
+};
+use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::azure_storage_logging::{
+    chain::UnwiredChainFactory, filename::RandomIds, transport::PooledTransport,
+};
+use betterlite_logging::datadog_logging::clock::SystemClock;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::CatalogTables;
+use betterlite_openai::files::records::{ExpiresAfter, FileObject, FileUpload};
+use chrono::Utc;
+use std::sync::Arc;
+use uuid::Uuid;
+
+impl DeploymentModels for ConfigCatalog {
+    fn model_list(
+        &self,
+        model_name: &str,
+        _team_id: Option<&str>,
+    ) -> Result<Vec<JsonObject>, ProxyException> {
+        Ok(self
+            .deployments()?
+            .into_iter()
+            .filter(|row| row.model_name == model_name)
+            .map(|row| row.model_info)
+            .collect())
+    }
+}
+
+impl Call<'_> {
+    pub(super) fn passthrough(
+        &self,
+        purpose: &str,
+        params: &FileCreationParams,
+    ) -> Result<(), Failure> {
+        let catalog = ModelAccess::new(self.server).catalog.current();
+        let check = PassthroughUpload {
+            purpose,
+            target_model_names: &params.target_model_names,
+            model: params.model.as_deref(),
+            target_storage: Some(&params.target_storage),
+            team_id: team_id(self.key),
+        };
+        validate_passthrough_upload(&check, catalog.as_deref()).map_err(|issue| match issue {
+            UploadPolicyError::Proxy(exception) => Failure::Proxy(exception),
+            UploadPolicyError::Source { source, .. } => Failure::from(source),
+            UploadPolicyError::Unauthorized(never) => match never {},
+        })
+    }
+
+    pub(super) async fn dispatch(
+        &self,
+        checked: Checked<'_>,
+        provider: &str,
+        model: Option<&str>,
+        expires: Option<ExpiresAfter>,
+    ) -> Result<Option<FileObject>, Failure> {
+        let upload = self.upload(checked.purpose, checked.file, expires);
+        let request = self.request(&checked.params, provider, model, upload);
+        self.route(request).await
+    }
+    async fn route(
+        &self,
+        request: RouteRequest<'_, (), ()>,
+    ) -> Result<Option<FileObject>, Failure> {
+        let shared = &self.server.shared;
+        let tables = CatalogTables::new(Arc::clone(&shared.bundled_catalog));
+        let context = tables.context();
+        let sections = &self.server.config.sections;
+        let write = FileWrite {
+            providers: Providers(shared.client.clone()),
+            settings: ResourceSdkSettings::from(&sections.resource_sdk_settings),
+            resolution: &context,
+            clock: || Utc::now().fixed_offset(),
+            call_ids: Uuid::new_v4,
+            secrets: shared.live_secrets.clone(),
+        };
+        let access = ModelAccess::new(self.server);
+        let catalog = access.catalog.current();
+
+        let balancer = Balance(self, &write);
+        let deps = RouteDeps {
+            router: catalog.as_deref(),
+            balancer: Some(&balancer),
+            grants: &access.grants,
+            probe: ExecutedProbe {
+                probe: &write.providers,
+                context: &context,
+            },
+            expansion: &ExpansionContext {
+                providers: &NoProviders,
+                credentials: &CredentialSnapshot::default(),
+                deployments: None,
+            },
+            write: &write,
+            storage: storage(shared, self.azure.cloned()),
+            files: &sections.file_upload_routing,
+        };
+        let routed = route_create_file(deps, request).await;
+        let result = routed.map_err(route_error)?;
+        Ok(Some(match result {
+            RoutedFile::Stored(stored) => stored.file,
+            RoutedFile::Provider(file) => file,
+        }))
+    }
+    fn request<'a>(
+        &'a self,
+        params: &'a FileCreationParams,
+        provider: &'a str,
+        model: Option<&'a str>,
+        upload: UploadInput<(), ()>,
+    ) -> RouteRequest<'a, (), ()> {
+        let team_id = team_id(self.key);
+        RouteRequest {
+            upload,
+            principal: self.principal,
+            team_id,
+            target_model_names: &params.target_model_names,
+            is_router_model: model.is_some(),
+            router_model: model,
+            custom_llm_provider: provider,
+            model: params.model.as_deref(),
+            target_storage: Some(&params.target_storage),
+        }
+    }
+    fn upload(
+        &self,
+        checked: Purpose<'_>,
+        file: FileUpload,
+        expires_after: Option<ExpiresAfter>,
+    ) -> UploadInput<(), ()> {
+        let (purpose, extra_body) = checked.sdk_fields();
+        let passthrough = self
+            .data
+            .get("passthrough")
+            .and_then(|value| value.as_bool());
+        let params = WriteParams {
+            api_key: None,
+            api_base: None,
+            api_version: None,
+            organization: None,
+            timeout: None,
+            request_timeout: None,
+            max_retries: None,
+            passthrough,
+            litellm_call_id: None,
+            id: None,
+            logger: Some(()),
+            client: None,
+            credentials: None,
+        };
+        UploadInput {
+            file,
+            purpose,
+            expires_after,
+            custom_llm_provider: None,
+            extra_headers: None,
+            extra_body,
+            params,
+        }
+    }
+}
+
+struct Balance<'call>(&'call Call<'call>, &'call FileWrite<'call, Providers>);
+
+#[async_trait]
+impl RouterFileCreate<(), ()> for Balance<'_> {
+    type Error = Failure;
+    async fn acreate_file(
+        &self,
+        model: &str,
+        request: &UploadInput<(), ()>,
+    ) -> Result<FileObject, Failure> {
+        let access = ModelAccess::new(self.0.server);
+        let credentials = access
+            .credentials(self.0.principal, model, "file upload")
+            .await
+            .map_err(|issue| match issue {
+                TuningError::Proxy(proxy) => Failure::Proxy(proxy),
+                TuningError::Http { status, detail } => Failure::Http { status, detail },
+                TuningError::Raised { message, .. } => Failure::Other(message),
+            })?;
+        let mut upload = request.clone();
+
+        if let Some(Json::Text(name)) = credentials.get("custom_llm_provider") {
+            upload.custom_llm_provider = Some(Some(name.clone()));
+        }
+        apply_kwargs(&mut upload.params, &credentials);
+        self.1
+            .create_file(ClientKind::Asynchronous, &upload)
+            .await
+            .map_err(internal)
+    }
+}
+
+fn storage(
+    shared: &Shared,
+    azure_settings: Option<AzureSettings>,
+) -> StorageUploadDeps<'static, ManagedFileContentRepository<'static>> {
+    let environment = Arc::new(shared.environment.clone());
+    let auth = Arc::clone(&environment);
+    let transport = Arc::new(PooledTransport {
+        client: shared.client.clone(),
+    });
+    let azure = AzureFileStorageDeps {
+        transport,
+        clock: Arc::new(SystemClock),
+        environment,
+        ids: Arc::new(RandomIds),
+        chain_factory: Arc::new(UnwiredChainFactory { environment: auth }),
+    };
+    StorageUploadDeps {
+        backend: StorageBackendDeps {
+            azure,
+            azure_settings,
+            database: None,
+        },
+        clock: &SystemClock,
+        ids: &RandomIds,
+    }
+}
+
+fn route_error(error: RouteError<ProxyException, ProxyException, Failure, Failure>) -> Failure {
+    match error {
+        RouteError::Policy(UploadPolicyError::Proxy(proxy))
+        | RouteError::Storage(StorageServiceError::Proxy(proxy)) => Failure::Proxy(proxy),
+        RouteError::Write(FileWriteError::Provider(failure)) | RouteError::Router(failure) => {
+            failure
+        }
+        RouteError::Credentials(AuthorizedCredentialsError::Unauthorized(exception))
+        | RouteError::Policy(UploadPolicyError::Unauthorized(exception)) => {
+            Failure::from(exception)
+        }
+        other @ (RouteError::Credentials(_)
+        | RouteError::Policy(_)
+        | RouteError::Storage(_)
+        | RouteError::Write(_)
+        | RouteError::Team(_)
+        | RouteError::Settings(_)
+        | RouteError::RouterMissing
+        | RouteError::ProviderMissing { .. }) => internal(other),
+    }
+}
