@@ -11,6 +11,7 @@ use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use betterlite_server_ops::policy_catalog_routes::sdk::SdkSuggestModel;
 
+use super::leg_logging::LegLogging;
 use super::router_call::routed_body;
 use crate::state::ServerState;
 
@@ -19,8 +20,9 @@ const SDK_STREAM: &str = "the judge SDK call answered a stream";
 
 // the router judge keeps the router it was resolved from, so one judge call never mixes two routers
 pub struct RouterJudge {
-    pub router: Arc<ProxyRouter>,
-    pub completion: RouterCompletion,
+    pub(crate) router: Arc<ProxyRouter>,
+    pub(crate) completion: RouterCompletion,
+    pub(crate) logging: Arc<LegLogging>,
 }
 
 // litellm.acompletion for a public model name no deployment serves
@@ -30,7 +32,7 @@ pub struct SdkJudge {
 
 // judge_acompletion's two arms: the same request and error text, sent through a different dispatcher
 enum JudgeArm<'arm> {
-    Router(&'arm RouterCompletion),
+    Router(&'arm RouterJudge),
     Sdk(&'arm SdkSuggestModel),
 }
 
@@ -49,8 +51,8 @@ async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, Judg
         message: error.to_string(),
     })?;
     let message = match arm {
-        JudgeArm::Router(completion) => {
-            match routed_body(completion, arguments, ROUTER_STREAM).await {
+        JudgeArm::Router(judge) => {
+            match routed_body(&judge.completion, &judge.logging, arguments, ROUTER_STREAM).await {
                 Ok(body) => return Ok(body),
                 Err(error) => error.to_string(),
             }
@@ -82,7 +84,7 @@ impl JudgeRouter for RouterJudge {
     }
 
     async fn acompletion(&self, call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        judge_dispatch(JudgeArm::Router(&self.completion), call).await
+        judge_dispatch(JudgeArm::Router(self), call).await
     }
 }
 

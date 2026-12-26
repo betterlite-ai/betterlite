@@ -16,6 +16,7 @@ use betterlite_router::router_observations::success::{
 use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
+use betterlite_router_ports::proxy_router::deployment_info::deployment_model_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use chrono::{DateTime, Utc};
 
@@ -54,9 +55,10 @@ impl RouterSuccesses {
             return;
         };
         let request = request_facts(params);
-        let usage = request
-            .deployment_id
-            .and_then(|id| picked_usage(&router, id));
+        let usage = match (request.deployment_id, request.model_group) {
+            (Some(id), Some(group)) => picked_usage(&router, id, group),
+            (Some(_) | None, _) => None,
+        };
         let call_type = match details.get("call_type") {
             Some(Json::Text(kind)) => Some(kind.as_str()),
             Some(
@@ -81,15 +83,29 @@ impl RouterSuccesses {
 }
 
 // the picked deployment's limits come from the live catalog, and a deployment it no longer holds counts nothing
-fn picked_usage(router: &ProxyRouter, deployment_id: &str) -> Option<DeploymentUsage> {
+fn picked_usage(
+    router: &ProxyRouter,
+    deployment_id: &str,
+    model_group: &str,
+) -> Option<DeploymentUsage> {
     let snapshot = router.catalog_snapshot();
     let indexes = router.indexes_snapshot();
     let queries = router.catalog_queries(&snapshot, &indexes);
-    match queries.lookup.get_deployment(deployment_id) {
-        Ok(found) => found.map(deployment_usage),
+    let found = match queries.lookup.get_deployment(deployment_id) {
+        Ok(found) => found?,
         Err(error) => {
             tracing::debug!(%error, "deployment_callback_on_success could not read the deployment");
-            None
+            return None;
+        }
+    };
+    match deployment_model_info(router, found, model_group) {
+        Ok(Some(info)) => Some(deployment_usage(found, &info)),
+        // Router.__init__ registers every deployment in the cost map, so a model the map lacks reads as its own model_info
+        Ok(None) => Some(deployment_usage(found, &found.model_info)),
+        // _increment_deployment_usage raised after the minute success was counted, so no usage is written
+        Err(error) => {
+            tracing::debug!(%error, "deployment_callback_on_success could not read the router model info");
+            Some(DeploymentUsage::default())
         }
     }
 }
