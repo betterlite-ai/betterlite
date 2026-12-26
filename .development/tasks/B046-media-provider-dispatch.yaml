@@ -85,6 +85,8 @@ scope:
     - crates/betterlite-provider/src/pricing/image/**
     - crates/betterlite-provider/src/provider/tests.rs
     - crates/betterlite-provider/src/prepared.rs
+    - crates/betterlite-models/src/image_cost.rs
+    - crates/betterlite-models/src/image_cost/azure/tests.rs
     - crates/betterlite-server-ops/src/media_providers.rs
     - crates/betterlite-server-ops/src/media_providers/**
     - crates/betterlite-server/src/api/image_routes/operations/**
