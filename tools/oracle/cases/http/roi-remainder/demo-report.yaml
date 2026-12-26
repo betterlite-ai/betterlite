@@ -4,36 +4,44 @@ config: |
   general_settings:
     master_key: oracle-master
 env: {ORACLE_CASE_GROUP: roi-remainder-demo-report}
-request:
-  method: GET
-  path: /roi-calculator/report?mode=demo
-  headers: {authorization: Bearer sk-roi-viewer}
-  body: null
 upstream: []
 database:
   seed:
     users: [{user_id: roi-viewer}]
     keys: [{token: sk-roi-viewer, user_id: roi-viewer, role: proxy_admin_viewer}]
-compare:
-  headers: [content-type]
-  headers_present: []
-  upstream_headers: []
-  ignore:
-    - pointer: /report/synced_at
-      why: sample_report stamps the moment each proxy answers, and the two run on independent clocks
-    - pointer: /report/start
-      why: the window starts 29 days before each proxy's own today, which differs across midnight
-    - pointer: /report/end
-      why: the window ends on each proxy's own today, which differs across midnight
-    - pointer: /report/pulls/0/merged_at
-      why: the sample merge dates count from each proxy's own today
-    - pointer: /report/pulls/1/merged_at
-      why: the sample merge dates count from each proxy's own today
-    - pointer: /report/pulls/2/merged_at
-      why: the sample merge dates count from each proxy's own today
-    - pointer: /report/trend/0/date
-      why: the trend days are the sample merge dates, counted from each proxy's own today
-    - pointer: /report/trend/1/date
-      why: the trend days are the sample merge dates, counted from each proxy's own today
-    - pointer: /report/trend/2/date
-      why: the trend days are the sample merge dates, counted from each proxy's own today
+steps:
+  - request:
+      method: GET
+      path: /roi-calculator/report?mode=demo
+      headers: &viewer {authorization: Bearer sk-roi-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /report/synced_at
+          why: sample_report stamps the moment each proxy answers, and the two run on independent clocks
+        - pointer: /report/start
+          why: the window starts 29 days before each proxy's own today, which differs across midnight
+        - pointer: /report/end
+          why: the window ends on each proxy's own today, which differs across midnight
+        - pointer: /report/pulls/0/merged_at
+          why: the sample merge dates count from each proxy's own today
+        - pointer: /report/pulls/1/merged_at
+          why: the sample merge dates count from each proxy's own today
+        - pointer: /report/pulls/2/merged_at
+          why: the sample merge dates count from each proxy's own today
+        - pointer: /report/trend/0/date
+          why: the trend days are the sample merge dates, counted from each proxy's own today
+        - pointer: /report/trend/1/date
+          why: the trend days are the sample merge dates, counted from each proxy's own today
+        - pointer: /report/trend/2/date
+          why: the trend days are the sample merge dates, counted from each proxy's own today
+  # Reading the sample must leave the live report empty.
+  - request:
+      method: GET
+      path: /roi-calculator/report?mode=live
+      headers: *viewer
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
