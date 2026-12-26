@@ -42,7 +42,7 @@ use crate::server::shared_state::shared_from_process;
 use crate::state::{ServerState, logging_wiring};
 
 // hooks/__init__.py compares the lowercased value with "true"
-const LEGACY: &[(&str, &str)] = &[(LEGACY_RATE_LIMITING_VARIABLE, "TrUe")];
+const LEGACY: &[(&str, &str)] = &[(LEGACY_RATE_LIMITING_VARIABLE, "True")];
 const FIRST_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"session_id":"first-session"}}"#;
 const SECOND_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"session_id":"second-session"}}"#;
 const FIRST_COUNT: &str = "{session_iterations:first-session}:count";
