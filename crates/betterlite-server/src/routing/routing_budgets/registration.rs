@@ -1,5 +1,5 @@
 use std::fmt::{self, Debug, Formatter};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 
 use betterlite_router::budget_windows::budget::DeploymentLimits;
 use betterlite_router::budget_windows::service::BudgetWindows;
@@ -16,11 +16,8 @@ use super::{Installed, Providers, Runtime, Slot, fill, period_inputs};
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
-// The router may outlive the server. Only a registration needs to acquire its state.
-type ServerLookup = Box<dyn Fn() -> Option<Arc<ServerState>> + Send + Sync>;
-
 pub(super) struct Owner {
-    server: ServerLookup,
+    state: Weak<ServerState>,
     tasks: TaskTracker,
     clock: Clock,
     runtime: Handle,
@@ -81,9 +78,8 @@ impl Slot {
     }
 
     pub(super) fn attach(&self, state: &Arc<ServerState>, tasks: &TaskTracker, clock: Clock) {
-        let server = Arc::downgrade(state);
         self.owner.store(Some(Arc::new(Owner {
-            server: Box::new(move || server.upgrade()),
+            state: Arc::downgrade(state),
             tasks: tasks.clone(),
             clock,
             runtime: Handle::current(),
@@ -126,7 +122,7 @@ impl Slot {
         let Some(owner) = self.owner.load_full() else {
             return;
         };
-        let Some(state) = (owner.server)() else {
+        let Some(state) = owner.state.upgrade() else {
             return;
         };
         let limits = read_limits(&state, spec);
