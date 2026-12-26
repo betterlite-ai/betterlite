@@ -163,14 +163,10 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
         ("priority", Json::Number(Number::from(5_i64))),
         ("user", text("caller")),
     ]);
+    let scope = AttemptScope::default();
     harness
         .calls
-        .async_call(
-            "text",
-            AsyncCall::TextCompletion("queued"),
-            given,
-            &AttemptScope::default(),
-        )
+        .async_call("text", AsyncCall::TextCompletion("queued"), given, &scope)
         .await
         .expect("the queued call answers");
     assert_eq!(*lock(&harness.scheduler.priorities), vec![5_i64]);
@@ -195,10 +191,7 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
             fail: 0,
         }
     );
-    assert_eq!(
-        *lock(&harness.fallbacks.updated),
-        vec![String::from("text")]
-    );
+    assert_eq!(*lock(&harness.fallbacks.updated), ["text"]);
 }
 
 #[tokio::test]

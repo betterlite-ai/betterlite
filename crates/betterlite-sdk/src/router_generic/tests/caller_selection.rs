@@ -28,10 +28,10 @@ async fn caller_reaches_the_first_attempt_the_fallback_hop_and_the_hop_checks() 
         })
         .await
         .expect("the first attempt answers");
-    let run = lock(&test_harness.fakes.fallbacks.runs)[0].clone();
+    let run = lock(&test_harness.fakes.fallbacks.runs)[0].run.clone();
     let run_team = run.caller.as_deref().and_then(team_id).map(str::to_owned);
     assert_eq!(run_team, Some(String::from("team-a")));
-    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.attempts)[0]);
+    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.runs)[0].attempt);
     let mut hop = run.request;
     hop.insert(String::from("model"), text("video-backup"));
     attempt.call(hop).await.expect("the fallback hop answers");
@@ -55,5 +55,10 @@ async fn caller_stays_off_a_call_that_was_given_none() {
         .await
         .expect("the first attempt answers");
     assert_eq!(picked_teams(&test_harness), vec![None]);
-    assert!(lock(&test_harness.fakes.fallbacks.runs)[0].caller.is_none());
+    assert!(
+        lock(&test_harness.fakes.fallbacks.runs)[0]
+            .run
+            .caller
+            .is_none()
+    );
 }

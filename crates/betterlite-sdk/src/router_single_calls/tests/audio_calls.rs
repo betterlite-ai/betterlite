@@ -33,10 +33,7 @@ async fn audio_transcription_selection_gets_the_fake_prompt_message() {
     assert_eq!(selections[0].messages, Json::List(vec![message("prompt")]));
     assert!(!selections[0].sync);
     drop(selections);
-    assert_eq!(
-        *lock(&harness.fallbacks.updated),
-        vec![String::from("whisper")]
-    );
+    assert_eq!(*lock(&harness.fallbacks.updated), ["whisper"]);
     let runs = lock(&harness.fallbacks.runs);
     assert_eq!(
         runs[0].request.get("original_function"),

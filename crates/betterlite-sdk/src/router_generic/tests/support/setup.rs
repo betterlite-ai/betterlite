@@ -114,7 +114,6 @@ fn fake_fallbacks() -> Arc<FakeGenericFallbacks> {
     Arc::new(FakeGenericFallbacks {
         updates: Mutex::new(VecDeque::new()),
         runs: Mutex::new(Vec::new()),
-        attempts: Mutex::new(Vec::new()),
         run_error: Mutex::new(None),
     })
 }

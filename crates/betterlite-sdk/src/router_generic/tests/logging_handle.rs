@@ -22,8 +22,8 @@ async fn walk_three_attempts(test_harness: &Harness, logging: Option<LoggingHand
         })
         .await
         .expect("the first attempt answers");
-    let run = lock(&test_harness.fakes.fallbacks.runs)[0].clone();
-    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.attempts)[0]);
+    let run = lock(&test_harness.fakes.fallbacks.runs)[0].run.clone();
+    let attempt = Arc::clone(&lock(&test_harness.fakes.fallbacks.runs)[0].attempt);
     attempt
         .call(run.request.clone())
         .await
