@@ -44,3 +44,110 @@ fn profile_precedence(#[case] model: &str, #[case] endpoint: &str) {
         endpoint.starts_with("openai/")
     );
 }
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::image_variations::Settings;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::resolution::CatalogTables;
+use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
+use secrecy::SecretString;
+use uuid::Uuid;
+
+use super::native::{Topaz, cancel};
+use crate::api::image_variations::call::{ImageVariationCall, VariationAnswer, VariationOptions};
+use crate::api::image_variations::credentials::VariationPolicies;
+use crate::api::image_variations::entry::image_variation;
+use crate::api::image_variations::service::ImageVariations;
+use crate::api::runway::video_create::credentials::VideoCredentials;
+
+fn client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+#[tokio::test]
+async fn cancel_runway_task() {
+    let server = serve(reply("200 OK", &[], r#"{"id":"job"}"#), Duration::ZERO).unwrap();
+    let vars = BTreeMap::from([("RUNWAYML_API_SECRET".to_owned(), "key".to_owned())]);
+    let video = cancel(
+        &client(),
+        "job",
+        Some(&format!("http://{}", server.address)),
+        &VideoCredentials::from_environment(&vars),
+        "2024-11-06",
+    )
+    .await
+    .unwrap();
+    assert_eq!(video.status, "cancelled");
+    assert_eq!(video.id, "job");
+    let request = server.finish().unwrap();
+    assert_eq!(request.line, "DELETE /tasks/job/cancel HTTP/1.1");
+    assert!(request.head.contains("authorization: Bearer key"));
+    assert!(request.head.contains("x-runway-version: 2024-11-06"));
+    assert!(request.body.is_empty());
+}
+
+fn variation(base: String) -> ImageVariationCall {
+    ImageVariationCall {
+        image: ImageFile {
+            filename: None,
+            content: b"original".to_vec(),
+            content_type: None,
+        },
+        model: Some("topaz/dall-e-3".to_owned()),
+        options: VariationOptions::default(),
+        api_key: Some(SecretString::from("topaz-key")),
+        api_base: Some(base),
+        custom_llm_provider: Some("topaz".to_owned()),
+        timeout: Some(10.0),
+        async_call: false,
+        metadata: ImageParams::new(),
+    }
+}
+
+#[tokio::test]
+async fn topaz_variation() {
+    let server = serve(reply("200 OK", &[], "hello"), Duration::ZERO).unwrap();
+    let client = client();
+    let tables = CatalogTables::new(Arc::new(ModelCatalog::default()));
+    let service = ImageVariations {
+        settings: &Settings::default(),
+        resolution: &tables.context(),
+        transport: &client,
+        topaz: &Topaz {
+            client: &client,
+            created: 42,
+        },
+        policies: VariationPolicies::default(),
+        identify: Uuid::new_v4,
+        clock: || 42,
+    };
+    let call = variation(format!("http://{}", server.address));
+    let VariationAnswer::Response(response) = image_variation(&service, &call).await.unwrap()
+    else {
+        panic!("expected image")
+    };
+    assert_eq!(response.created, 42);
+    assert_eq!(
+        response.data.unwrap().first().unwrap().b64_json.as_deref(),
+        Some("aGVsbG8=")
+    );
+    let request = server.finish().unwrap();
+    assert_eq!(request.line, "POST /image/v1/enhance HTTP/1.1");
+    assert!(request.head.contains("x-api-key: topaz-key"));
+    assert!(request.head.contains("accept: image/jpeg"));
+    assert!(request.body.contains("original"));
+    assert!(
+        request
+            .body
+            .contains(r#"name="image"; filename="image.png""#)
+    );
+}

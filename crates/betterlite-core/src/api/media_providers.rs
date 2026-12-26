@@ -4,6 +4,7 @@ use crate::api::fal::images::params::GENERIC_OPENAI_PARAMS;
 use crate::api::fal::images::settings::FalImageSettings;
 use crate::api::fal::{bria, gpt_image, ideogram, imagen, nano_banana, recraft, stable_diffusion};
 
+pub mod native;
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
