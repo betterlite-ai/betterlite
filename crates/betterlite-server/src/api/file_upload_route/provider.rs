@@ -16,6 +16,7 @@ use betterlite_openai::files::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -97,8 +98,11 @@ impl FileWriteProviders for Providers {
         })
     }
 
-    async fn delete(&self, _target: DeleteTarget<'_, Self>) -> Result<FileDeleted, Failure> {
-        Err(internal("upload does not delete files"))
+    fn delete(
+        &self,
+        _target: DeleteTarget<'_, Self>,
+    ) -> impl Future<Output = Result<FileDeleted, Failure>> + Send {
+        ready(Err(internal("upload does not delete files")))
     }
 }
 impl Providers {

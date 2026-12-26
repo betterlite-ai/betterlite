@@ -48,7 +48,7 @@ pub(super) async fn decode(parts: &Parts, body: Body) -> Result<FormParts, Box<R
     let limits = ApiLimits::default();
     let raw = to_bytes(body, limits.max_json_bytes)
         .await
-        .map_err(|_error| too_large())?;
+        .map_err(|_error| Box::new(too_large()))?;
     let headers = &parts.headers;
     let header = headers
         .get(CONTENT_TYPE)
@@ -56,7 +56,7 @@ pub(super) async fn decode(parts: &Parts, body: Body) -> Result<FormParts, Box<R
     match decode_request_form(&raw, header, &limits) {
         Ok(form) => Ok(form),
         Err(RequestFormError::ContentType) => Ok(FormParts::default()),
-        Err(RequestFormError::BodyTooLarge) => Err(too_large()),
+        Err(RequestFormError::BodyTooLarge) => Err(Box::new(too_large())),
         Err(error) => {
             let detail = error.to_string();
             Err(Box::new(
@@ -65,7 +65,7 @@ pub(super) async fn decode(parts: &Parts, body: Body) -> Result<FormParts, Box<R
         }
     }
 }
-fn too_large() -> Box<Response> {
+fn too_large() -> Response {
     let error = BTreeMap::from([
         ("message", "request form body is too large"),
         ("param", "file"),
@@ -73,7 +73,7 @@ fn too_large() -> Box<Response> {
         ("code", "request_too_large"),
     ]);
     let body = Json(BTreeMap::from([("error", error)]));
-    Box::new((StatusCode::PAYLOAD_TOO_LARGE, body).into_response())
+    (StatusCode::PAYLOAD_TOO_LARGE, body).into_response()
 }
 fn issue(name: &str, kind: &str, message: &str) -> ValidationIssue {
     let loc = ["body", name]
@@ -110,19 +110,20 @@ impl<'form> TryFrom<&'form FormParts> for Form<'form> {
                 "Input should be a valid boolean, unable to interpret input",
             ));
         }
-        match (purpose_field, file_field, flag) {
-            (Some(purpose), Some(file), Ok(ScimBool(passthrough))) => Ok(Self {
+        if let (Some(purpose), Some(file), Ok(ScimBool(passthrough))) =
+            (purpose_field, file_field, flag)
+        {
+            Ok(Self {
                 parts,
                 purpose,
                 file,
                 passthrough,
-            }),
-            _ => {
-                let invalid = StatusCode::UNPROCESSABLE_ENTITY;
-                Err(Box::new(
-                    (invalid, Json(DetailBody { detail })).into_response(),
-                ))
-            }
+            })
+        } else {
+            let invalid = StatusCode::UNPROCESSABLE_ENTITY;
+            Err(Box::new(
+                (invalid, Json(DetailBody { detail })).into_response(),
+            ))
         }
     }
 }
