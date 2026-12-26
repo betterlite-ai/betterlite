@@ -49,14 +49,19 @@ pub(crate) fn model_routes(_deployments: &[ModelDeployment]) -> Router {
         .route("/v1/models/{model_id}", get(retrieve_model))
 }
 
+enum Scope {
+    Caller,
+    Expand,
+}
+
 struct Options {
     model_id: Option<String>,
     team_id: Option<String>,
-    expand: bool,
+    scope: Scope,
     flags: ListingFlags,
     include_metadata: bool,
     fallback_type: Option<String>,
-    healthy_only: Option<bool>,
+    healthy_only: bool,
 }
 
 pub(crate) struct Grants<'request> {
@@ -82,14 +87,18 @@ async fn list_models(
             healthy_only,
         ],
     ) = read_query(raw.as_deref(), LIST_FLAGS)?;
-    if let Some(scope) = values.get("scope").filter(|scope| *scope != "expand") {
-        let detail = format!("scope must be expand, got {scope}");
-        return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
-    }
+    let scope = match values.get("scope").map(String::as_str) {
+        None => Scope::Caller,
+        Some("expand") => Scope::Expand,
+        Some(invalid) => {
+            let detail = format!("scope must be expand, got {invalid}");
+            return Err(ModelError::Detail(StatusCode::BAD_REQUEST, detail));
+        }
+    };
     let query = Options {
         model_id: None,
         team_id: values.remove("team_id"),
-        expand: values.contains_key("scope"),
+        scope,
         flags: ListingFlags {
             infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
             return_wildcard_routes,
@@ -97,7 +106,7 @@ async fn list_models(
         },
         include_metadata,
         fallback_type: values.remove("fallback_type"),
-        healthy_only: values.contains_key("healthy_only").then_some(healthy_only),
+        healthy_only,
     };
     answer(&state, &query, request.into_parts().0).await
 }
@@ -112,7 +121,7 @@ async fn retrieve_model(
     let query = Options {
         model_id: Some(model_id),
         team_id: values.remove("team_id"),
-        expand: false,
+        scope: Scope::Caller,
         flags: ListingFlags {
             infer_model_from_keys: state.config.sections.model_info_v1.infer_model_from_keys,
             return_wildcard_routes: false,
@@ -120,7 +129,7 @@ async fn retrieve_model(
         },
         include_metadata: false,
         fallback_type: None,
-        healthy_only: values.contains_key("healthy_only").then_some(healthy_only),
+        healthy_only,
     };
     answer(&state, &query, request.into_parts().0).await
 }
@@ -187,7 +196,7 @@ async fn prepare(
     };
     let names = grants.names().await?;
     let Ok(unhealthy) = hidden_unhealthy_model_names(
-        query.healthy_only,
+        Some(query.healthy_only),
         state.config.sections.model_visibility,
         sources.live.map(|_| sources),
     )

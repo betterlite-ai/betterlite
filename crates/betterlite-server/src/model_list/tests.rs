@@ -438,6 +438,31 @@ async fn full_listing_not_found(#[case] name: &str, #[case] fields: &str, #[case
 }
 
 #[tokio::test]
+async fn full_listing_unknown_provider() {
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }.load(LIVE).unwrap();
+    let state = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    // Admission also sees the explicit provider, but retrieval has only the upstream model name.
+    let mut entry = stored("custom", "unmapped-upstream", r#"{"id":"custom-id"}"#);
+    entry.litellm_params.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("openai".to_owned()),
+    );
+    parts.entries.push(entry);
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let (status, body) = answer(state, request("/v1/models/custom", "{}")).await;
+    assert_eq!(status, 400);
+    assert!(body.starts_with(r#"{"detail":"LLM Provider NOT provided."#));
+    assert!(body.contains("unmapped-upstream"));
+}
+
+#[tokio::test]
 async fn full_listing_no_router() {
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader { lookup }.load(LIVE).unwrap();
@@ -532,6 +557,15 @@ async fn full_listing_health() {
     assert_eq!(ids(body.as_bytes()), ["mixed", "gpt-4o"]);
     let retrieve = request("/models/stored?healthy_only=true", "{}");
     assert_eq!(answer(Arc::clone(&state), retrieve).await.0, 404);
+    let default_list = answer(Arc::clone(&state), request("/models", "{}")).await;
+    let unfiltered = request("/models?healthy_only=false", "{}");
+    assert_eq!(answer(Arc::clone(&state), unfiltered).await, default_list);
+    assert_eq!(
+        ids(default_list.1.as_bytes()),
+        ["mixed", "stored", "gpt-4o"]
+    );
+    let explicit = request("/models/stored?healthy_only=false", "{}");
+    assert_eq!(answer(Arc::clone(&state), explicit).await.0, 200);
     assert_eq!(answer(state, request("/models/stored", "{}")).await.0, 200);
 }
 

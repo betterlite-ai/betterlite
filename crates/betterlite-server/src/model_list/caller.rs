@@ -27,8 +27,8 @@ use crate::state::ServerState;
 use crate::state::end_user_identity::wall_clock;
 use crate::state::shared::routed_stores;
 
-use super::Options;
 use super::live::Live;
+use super::{Options, Scope};
 
 #[derive(Deserialize)]
 struct Fields {
@@ -78,7 +78,7 @@ impl Caller {
         } else {
             None
         };
-        let expanded = query.expand
+        let expanded = matches!(query.scope, Scope::Expand)
             && (user_api_key_has_admin_view(&auth)
                 || admin_privileges(state, fields.user_id.as_deref()).await);
         let global = &state.config.sections.pre_call.model_alias_map;
