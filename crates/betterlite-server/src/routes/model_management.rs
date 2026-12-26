@@ -1,7 +1,7 @@
 mod access;
 mod error;
-mod ports;
-mod state;
+pub(super) mod ports;
+pub(super) mod state;
 mod tests;
 
 use std::collections::BTreeMap;

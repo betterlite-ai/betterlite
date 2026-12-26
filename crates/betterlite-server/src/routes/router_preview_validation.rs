@@ -33,7 +33,7 @@ use betterlite_server_inference::{
 use betterlite_server_management::{
     member_router_writes::dependencies::{MemberCatalog, MemberRouterServices},
     model_write_fields::{
-        error::Detail,
+        error::{Detail, Rejection},
         teams::{TeamRows, WriterTeamRows},
     },
 };
@@ -99,22 +99,22 @@ async fn handle(
     match run(preview, &key, &uri, body).await {
         Ok(response) => response,
         Err(PreviewError::Body(issue)) => issue.typed(&[]).into_response(),
-        Err(error) => {
-            let refusal = error.rejection();
-            match refusal.detail {
-                Detail::Message(detail) => {
-                    (refusal.status, Json(DetailBody { detail })).into_response()
-                }
-                Detail::Error(message) => (
-                    refusal.status,
-                    Json(DetailBody {
-                        detail: BTreeMap::from([("error", message)]),
-                    }),
-                )
-                    .into_response(),
-                Detail::Proxy(exception) => denial_response(&exception),
-            }
-        }
+        Err(error) => refusal_response(error.rejection()),
+    }
+}
+
+// the HTTPException detail the dry-run routes raise: a plain text, an error map or a ProxyException
+pub(crate) fn refusal_response(refusal: Rejection) -> Response {
+    match refusal.detail {
+        Detail::Message(detail) => (refusal.status, Json(DetailBody { detail })).into_response(),
+        Detail::Error(message) => (
+            refusal.status,
+            Json(DetailBody {
+                detail: BTreeMap::from([("error", message)]),
+            }),
+        )
+            .into_response(),
+        Detail::Proxy(exception) => denial_response(&exception),
     }
 }
 
@@ -199,17 +199,19 @@ async fn validation(
     if verdict.valid
         && let Access::Member(team) = access
     {
-        check(state, key, &team, &config).await?;
+        Box::pin(member_actor(state, key, &team, &config, None)).await?;
     }
     Ok(Json(verdict).into_response())
 }
 
-async fn check(
+// _authorize_member_dry_run_config: the team-scoped actor once the config's dependencies pass
+pub(crate) async fn member_actor(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
     team: &LiteLLMTeamTable,
     config: &JsonObject,
-) -> Result<(), PreviewError> {
+    default_model: Option<&str>,
+) -> Result<UserAPIKeyAuth, PreviewError> {
     let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
     let ports = build(state).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &ports.central.collaborators;
@@ -239,7 +241,13 @@ async fn check(
         dependencies: &dependencies,
         now: now(),
     };
-    Box::pin(authorize_member(config, None, key, team, &services)).await?;
-    Ok(())
+    Box::pin(authorize_member(
+        config,
+        default_model,
+        key,
+        team,
+        &services,
+    ))
+    .await
 }
 mod tests;

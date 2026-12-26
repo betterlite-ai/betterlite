@@ -1,0 +1,35 @@
+name: ui-model-forms-routing-test-saved-and-unsaved
+# the auto-router form's routing tester: {prompt, complexity_router_config, router_name} for a router being drafted, then saved_model_id for one already saved
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: strong, litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}}
+    - model_name: support-router
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config: {tiers: {SIMPLE: [fast], COMPLEX: [strong]}}
+        complexity_router_default_model: fast
+      model_info: {id: support-router-id}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config: {tiers: {SIMPLE: [strong], COMPLEX: [fast]}}
+        default_model: strong
+        router_name: draft-router
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config: {tiers: {SIMPLE: [strong]}}
+        saved_model_id: support-router-id
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

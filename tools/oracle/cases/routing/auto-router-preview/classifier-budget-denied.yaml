@@ -1,0 +1,41 @@
+name: auto-router-preview-classifier-budget-denied
+# a test that would call its classifier is held to the calling key's budget before any call is made
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - {model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+    - {model_name: judge, litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}}
+env: {ORACLE_CASE_GROUP: auto-router-preview-classifier-budget-denied}
+database:
+  seed:
+    users: [{user_id: router-admin, user_email: router-admin@example.org, user_role: proxy_admin}]
+    keys: [{token: sk-router-admin, user_id: router-admin, role: proxy_admin}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /key/update
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key: sk-router-admin, max_budget: 0}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /settings_updated_at, why: independent database clocks},
+      {pointer: /object_permission_id, why: independently generated row id},
+      {pointer: /object_permission/object_permission_id, why: independently generated row id}]}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-router-admin, content-type: application/json}
+      body:
+        prompt: hello
+        complexity_router_config:
+          tiers: {SIMPLE: [fast]}
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own budget message}

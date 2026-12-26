@@ -1,0 +1,36 @@
+kind: probe
+name: auto-router-preview-prompt-versus-messages
+# prompt routes as one user turn, messages pass through untranslated, and the carriers exclude each other
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"prompt\":\"fix the index\",\"complexity_router_config\":{\"tiers\":{\"SIMPLE\":[\"fast\"]}}}"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"ok do it\"}]}],\"complexity_router_config\":{}}"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"prompt\":\"hi\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"complexity_router_config\":{}}"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"prompt\":\"   \",\"complexity_router_config\":{}}"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"messages\":[{\"role\":\"\",\"content\":\"hi\"}],\"complexity_router_config\":{}}"
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      auto_router_preview:
+        body: "{\"messages\":[{\"role\":\"user\",\"content\":7}],\"complexity_router_config\":{}}"
+compare:
+  ignore: []

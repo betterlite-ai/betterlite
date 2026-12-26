@@ -1,7 +1,7 @@
 mod adapters;
 mod key;
 mod preparer;
-mod router_view;
+pub(crate) mod router_view;
 mod tests;
 
 use std::sync::Arc;
