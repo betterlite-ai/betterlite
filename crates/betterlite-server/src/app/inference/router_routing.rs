@@ -1,11 +1,12 @@
 pub mod failure;
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
@@ -126,10 +127,12 @@ impl MessagesRouting for RouterRouting {
         })
     }
 
+    // the generic router call carries only the JSON request, so the route's state does not reach its provider call
     async fn route_call(
         &self,
         data: JsonMap,
         specific_deployment: bool,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         let mut request: RequestMap = converted(data).map_err(|class| class_failure(&class))?;
         if specific_deployment {

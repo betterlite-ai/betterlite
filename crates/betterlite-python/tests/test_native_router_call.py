@@ -220,7 +220,7 @@ def router_for(chat: RouterServer, messages: MessagesServer) -> _native.NativeRo
         ),
     ]
     settings: dict[str, JsonValue] = {"model_list": deployments, "num_retries": 0}
-    return _native.NativeRouter(json.dumps(settings))
+    return _native.NativeRouter(json.dumps(settings), _native.NativeToolCalls())
 
 
 class LiveRouter(NamedTuple):
@@ -309,7 +309,7 @@ def expect_messages_stream(
 @pytest.mark.parametrize(("settings", "field"), INVALID_SETTINGS)
 def test_blocking_invalid_settings(settings: str, field: str) -> None:
     with pytest.raises(_native.NativeError) as raised:
-        _native.NativeRouter(settings)
+        _native.NativeRouter(settings, _native.NativeToolCalls())
     payload = ERROR.validate_json(str(raised.value))
     assert payload["type"] == "ValueError"
     assert field in payload["message"]
@@ -317,7 +317,7 @@ def test_blocking_invalid_settings(settings: str, field: str) -> None:
 
 def test_bad_settings_json() -> None:
     with pytest.raises(_native.NativeError) as raised:
-        _native.NativeRouter('{"model_list": [')
+        _native.NativeRouter('{"model_list": [', _native.NativeToolCalls())
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
@@ -585,9 +585,8 @@ async def generic_error_payload(router: _native.NativeRouter, request: str) -> E
 
 def test_async_calls_unknown_type() -> None:
     request: dict[str, JsonValue] = {"call_type": "video_generation", "args": {}}
-    payload = asyncio.run(
-        generic_error_payload(_native.NativeRouter("{}"), json.dumps(request))
-    )
+    router = _native.NativeRouter("{}", _native.NativeToolCalls())
+    payload = asyncio.run(generic_error_payload(router, json.dumps(request)))
     assert payload["type"] == "ValueError"
     assert "video_generation" in payload["message"]
 
@@ -597,8 +596,7 @@ def test_async_calls_bad_model() -> None:
         "call_type": "anthropic_messages",
         "args": {"model": False},
     }
-    payload = asyncio.run(
-        generic_error_payload(_native.NativeRouter("{}"), json.dumps(request))
-    )
+    router = _native.NativeRouter("{}", _native.NativeToolCalls())
+    payload = asyncio.run(generic_error_payload(router, json.dumps(request)))
     assert payload["type"] == "Exception"
     assert payload["message"] == "the model argument is not a string"

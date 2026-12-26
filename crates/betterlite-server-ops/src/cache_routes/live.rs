@@ -5,6 +5,7 @@ use betterlite_cache::configuration::cache::{Backend, Cache};
 use betterlite_cache::envelope::facade::Clock;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_cache::types::ping::HealthCheckCacheParams;
+use betterlite_redact::secret::Redactor;
 use betterlite_redis::redis_cache_admin::RedisCacheAdmin;
 use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
@@ -26,6 +27,7 @@ pub struct LiveCache {
 pub struct SlotCache<F> {
     pub get: F,
     pub clock: Clock,
+    pub redactor: Arc<Redactor>,
 }
 
 impl<F> LiveResponseCache for SlotCache<F>
@@ -38,6 +40,7 @@ where
             cache: live.cache,
             redis: live.redis,
             clock: Arc::clone(&self.clock),
+            redactor: Arc::clone(&self.redactor),
         });
         Some(cache)
     }
@@ -48,6 +51,7 @@ pub struct CacheHandle {
     pub cache: Arc<Cache>,
     pub redis: RedisOverrides,
     pub clock: Clock,
+    pub redactor: Arc<Redactor>,
 }
 
 #[async_trait]
@@ -73,7 +77,12 @@ impl CacheAdmin for CacheHandle {
     }
 
     async fn add_test_key(&self) -> Result<(), CacheAdminError> {
-        super::test_write::add_test_key(Arc::clone(&self.cache), Arc::clone(&self.clock)).await
+        super::test_write::add_test_key(
+            Arc::clone(&self.cache),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.redactor),
+        )
+        .await
     }
 
     async fn delete_cache_keys(&self, keys: &[String]) -> Result<(), CacheAdminError> {
