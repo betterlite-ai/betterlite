@@ -13,7 +13,7 @@ fn valid_error_headers_survive() {
             ("retry-after".to_owned(), "5".to_owned()),
         ]),
     };
-    let OperationError::Provider { response } = rejected(error) else {
+    let OperationError::Provider { response } = rejected(&error) else {
         panic!("expected upstream error")
     };
     assert_eq!(response.status, 429);

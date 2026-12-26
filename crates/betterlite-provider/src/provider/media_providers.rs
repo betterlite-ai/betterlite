@@ -52,7 +52,7 @@ fn unavailable() -> OperationError {
     }
 }
 
-fn rejected(error: FalAIError) -> OperationError {
+fn rejected(error: &FalAIError) -> OperationError {
     let mut headers = HeaderMap::new();
     // An invalid provider field must not suppress the other response headers.
     for (name, value) in error.headers().into_iter().flatten() {
@@ -95,7 +95,7 @@ impl Adapter for MediaProviders {
         }
         if let Some(inputs) = &deployment.legacy {
             if !inputs.key_configured || deployment.api_key.is_none() {
-                deployment.api_key = inputs.settings.api_key.clone();
+                deployment.api_key.clone_from(&inputs.settings.api_key);
             }
             if !inputs.base_configured {
                 deployment.api_base.clear();
@@ -133,7 +133,7 @@ impl Adapter for MediaProviders {
         match request.kind() {
             RequestKind::Chat(chat) if !chat.request.stream => prepare(chat, deployment),
             RequestKind::Stream(_) | RequestKind::Chat(_) => {
-                Err(rejected(FalAIError::StreamingUnsupported))
+                Err(rejected(&FalAIError::StreamingUnsupported))
             }
             RequestKind::Other | RequestKind::Embedding(_) => Err(unavailable()),
         }
@@ -183,8 +183,9 @@ fn prepare(
         &chat.model,
         policy.drop_params,
     )
-    .map_err(rejected)?;
-    let request = transform_request(&chat.request.messages, &options).map_err(rejected)?;
+    .map_err(|error| rejected(&error))?;
+    let request =
+        transform_request(&chat.request.messages, &options).map_err(|error| rejected(&error))?;
     let body = serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?;
     Ok(PreparedRequest::Fal(Box::new(FalPrepared {
         chat: PreparedChat {
@@ -217,7 +218,7 @@ fn http(
         .unwrap_or_default();
     supplied.retain(|name, _value| !name.eq_ignore_ascii_case("authorization"));
     let headers = validate_environment(&settings, &supplied, deployment.api_key.as_ref())
-        .map_err(rejected)?;
+        .map_err(|error| rejected(&error))?;
     let url = complete_url(&settings, Some(&deployment.api_base), &chat.model);
     Ok(PreparedHttp {
         method: Method::POST,

@@ -31,7 +31,7 @@ pub(super) fn decode(
         initial(created),
         created,
     )
-    .map_err(rejected)?;
+    .map_err(|error| rejected(&error))?;
     let response = answer
         .response
         .with_reasoning(vec![answer.reasoning_content]);
