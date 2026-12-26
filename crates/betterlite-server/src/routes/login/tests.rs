@@ -24,7 +24,7 @@ async fn admin_shares_audit_spawner() {
     let login = LoginState::build(&server).unwrap();
     let effects = admin::effects(&login).unwrap();
     assert!(Arc::ptr_eq(&effects.audit_spawner, &parts.spawner));
-    assert!(effects.store.is_some());
+    assert!(effects.stores.is_some());
     assert!(effects.audit.is_none());
 }
 

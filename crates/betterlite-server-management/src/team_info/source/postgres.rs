@@ -5,17 +5,14 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::table_ops::{
     ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
@@ -35,27 +32,18 @@ const USERS_SQL: &str = "SELECT row_to_json(u)::text FROM \"LiteLLM_UserTable\" 
 const BUDGET_SQL: &str =
     "SELECT row_to_json(b)::text FROM \"LiteLLM_BudgetTable\" b WHERE b.\"budget_id\" = $1";
 
-// team_info's reads: the team row, B8397's keys, B803's memberships, a budget row, users and groups.
+// team_info's reads through prisma_client.db: the team row, B8397's keys, B803's memberships, a budget row, users and groups
 pub struct PostgresTeamInfoStore<'store> {
-    pub store: &'store PostgresStore,
-    pub availability: &'store Availability,
+    pub stores: &'store RoutedStores,
 }
 
 impl PostgresTeamInfoStore<'_> {
-    const fn client(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            writer: self.store,
-            reader: self.store,
-            availability: self.availability,
-        }
-    }
-
     async fn optional_json(
         &self,
         sql: &str,
         value: &str,
     ) -> Result<Option<String>, TeamInfoStoreError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let row = session.query_opt(sql, &[&value]).await.map_err(backend)?;
         let Some(found) = row else {
             return Ok(None);
@@ -78,12 +66,9 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
         team_id: &str,
         limit: Option<i64>,
     ) -> Result<Vec<LiteLLMVerificationToken>, TeamInfoStoreError> {
-        let client = StoreTableClient {
-            store: self.store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
             ports: TablePorts {
                 clock: &SystemWriteClock,
                 jitter: &NoJitter,
@@ -100,7 +85,7 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
         &self,
         team_id: &str,
     ) -> Result<Vec<LiteLLMTeamMembership>, TeamInfoStoreError> {
-        Ok(all_team_memberships(self.store, &[team_id.to_owned()], None).await?)
+        Ok(all_team_memberships(self.stores.read_target(), &[team_id.to_owned()], None).await?)
     }
 
     async fn budget(
@@ -114,7 +99,7 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
     }
 
     async fn users(&self, user_ids: &[String]) -> Result<Vec<UserRow>, TeamInfoStoreError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let ids = user_ids.to_vec();
         let rows = session.query(USERS_SQL, &[&ids]).await.map_err(backend)?;
         let mut users = Vec::with_capacity(rows.len());
@@ -129,7 +114,7 @@ impl TeamInfoStore for PostgresTeamInfoStore<'_> {
         &self,
         ids: &[String],
     ) -> Result<BTreeMap<String, AccessGroupTable>, TeamInfoStoreError> {
-        Ok(access_group_resources(Some(self.client()), ids).await?)
+        Ok(access_group_resources(Some(self.stores.client()), ids).await?)
     }
 }
 

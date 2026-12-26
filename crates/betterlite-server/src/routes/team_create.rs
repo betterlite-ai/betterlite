@@ -174,7 +174,9 @@ async fn create(run: &Run<'_>) -> Result<LiteLLMTeamTable, TeamCreateError> {
     let engine = run.engine;
     let parts = wiring::parts(engine)?;
     let now = Utc::now();
-    let budget_store = PostgresBudgetStore::new(Arc::clone(&parts.stores.writer));
+    let budget_store = PostgresBudgetStore {
+        stores: parts.stores.clone(),
+    };
     let selection = TeamBudgetSelection {
         client: parts.stores.client(),
         clock: wiring::reset_clock(engine, now),
@@ -205,6 +207,7 @@ async fn finish(
     );
     let backend = PostgresTeamCreate {
         store: parts.stores.writer.as_ref(),
+        reader: parts.stores.reader.as_ref(),
         cache: run.engine.invalidation.as_deref(),
         member_settings: &run.engine.member_settings,
         member_params: users.params.as_ref(),

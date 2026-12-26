@@ -2,12 +2,13 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
     LakeraCategoryThresholds, LakeraEventHook, LegacyLakeraModeration,
-    LegacyLakeraModerationParams, ModerationCheck, SUPPORTED_EVENT_HOOKS,
+    LegacyLakeraModerationParams, SUPPORTED_EVENT_HOOKS,
 };
 
 #[path = "tests/lakera_moderation.rs"]

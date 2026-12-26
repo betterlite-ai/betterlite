@@ -12,6 +12,7 @@ use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_core::api::claude_plugin_policy::DB_NOT_CONNECTED;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::schema_policy_resources::ADD_CLAUDE_CODE_PLUGIN_TABLE;
@@ -544,9 +545,11 @@ async fn database(statements: Vec<String>) -> (PostgresFixture, Pool, PostgresPl
         .max_size(1)
         .build()
         .expect("the postgres pool");
-    let store = PostgresPluginTable::new(Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    }));
+    let store = PostgresPluginTable {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+    };
     (fixture, pool, store)
 }
 

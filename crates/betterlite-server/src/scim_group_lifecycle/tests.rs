@@ -222,7 +222,7 @@ impl Groups {
         let store = Arc::new(PostgresStore { pool: Some(pool) });
         let shared_state = shared_for(
             &config,
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             env,
             Some(RoutedStores::writer_only(Arc::clone(&store))),

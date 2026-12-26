@@ -22,7 +22,7 @@ impl Engine {
             tasks: &self.server.auth_key_lookup.tasks,
         };
         let provisioner = Provisioner {
-            store: stores.writer.as_ref(),
+            stores,
             scim: &settings.scim_role_settings.roles,
             effects: &effects,
             org_adder: &effects,

@@ -34,6 +34,7 @@ use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::tests::shared_for;
 use crate::state::audit_sink;
+use crate::state::shared::shared_stores;
 use crate::state::{ServerState, auth_key_lookup};
 use betterlite_auth::auth_user_lookup::cache::UserCache as _;
 use betterlite_config::scim_role_settings::ScimUserRole;
@@ -140,7 +141,7 @@ fn server(address: &str, pool: &Pool, admin: Option<&str>, extra: &str) -> Arc<S
     });
     let mut parts = shared_for(
         &config,
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         env,
         Some(RoutedStores::writer_only(store)),
@@ -463,9 +464,8 @@ async fn profile_fault_keeps_roster(#[case] method: &str, #[case] path: &str) {
 async fn key_fault_after_replacement() {
     let db = Database::open(None, "").await;
     let composed = auth_key_lookup::Slot::composed(&db.state.auth_key_lookup).unwrap();
-    let lookups = ScimLookups {
-        store: db.state.shared.db.as_deref().unwrap(),
-    };
+    let stores = shared_stores(&db.state.shared).unwrap();
+    let lookups = ScimLookups { stores: &stores };
     let original = lookups.check_user_exists("original").await.unwrap();
     let cache = &composed.cache;
     cache.write("original", &original, 600.0).await.unwrap();

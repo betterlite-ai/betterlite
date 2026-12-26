@@ -49,6 +49,7 @@ use crate::management_effects::wrapper::{
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use self::path::{CallbackPath, callback_path};
@@ -68,10 +69,8 @@ struct TeamLoggingState {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let writer = cli_writer_store(state);
-    let store: Option<Arc<dyn TeamLoggingStore>> = writer.as_ref().map(|connection| {
-        let cloned = PostgresStore::clone(connection);
-        let built: Arc<dyn TeamLoggingStore> = Arc::new(PostgresTeamLoggingStore { store: cloned });
-        built
+    let store = routed_stores(state).map(|stores| -> Arc<dyn TeamLoggingStore> {
+        Arc::new(PostgresTeamLoggingStore { stores })
     });
     route_table(TeamLoggingState {
         store,

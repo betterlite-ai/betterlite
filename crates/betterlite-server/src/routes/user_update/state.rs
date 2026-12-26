@@ -15,8 +15,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::password_policy::Settings as PolicySettings;
 use betterlite_config::types::ProxyTrust;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::callback_config::FeatureFlags;
@@ -34,9 +33,9 @@ use betterlite_server_management::user_update::store::{PostgresUserUpdates, Writ
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const PASSWORD_HASH_WORKERS: usize = 4;
@@ -44,7 +43,7 @@ const PASSWORD_HASH_WORKERS: usize = 4;
 // The collaborators one /user/update request reads, resolved once when the router is built.
 pub(super) struct UserUpdateRouteState {
     pub(super) server: Arc<ServerState>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) cache: RouteCache,
     pub(super) invalidation: Option<Arc<AuthInvalidation>>,
     pub(super) spend_layers: Option<Arc<DualCache<LocalMemoryOps>>>,
@@ -76,7 +75,7 @@ impl ManagementCacheEviction for RouteCache {
 #[cfg_attr(test, mutants::skip)]
 impl UserUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
-        let store = cli_writer_store(state);
+        let stores = routed_stores(state);
         let (cache, spend_layers, invalidation) = local_cache(state);
         let policy = state.config.sections.password_policy.clone();
         let breach: Arc<dyn BreachScreening> = Arc::new(breach_checker(
@@ -85,14 +84,14 @@ impl UserUpdateRouteState {
         ));
         Self {
             server: Arc::clone(state),
-            sessions: store.as_ref().map(|writer| {
+            sessions: stores.as_ref().map(|routed| {
                 Arc::new(PostgresUiSessions {
-                    store: Arc::clone(writer),
+                    store: Arc::clone(&routed.writer),
                 })
             }),
             cipher: state.config.general_settings.cipher.clone(),
             counters: Arc::clone(&state.virtual_key_auth.counters),
-            store,
+            stores,
             cache,
             invalidation,
             spend_layers,
@@ -116,7 +115,7 @@ pub(super) fn update_effects(
 ) -> PostgresUserUpdates {
     let parts = &state.server.audit_sink.parts;
     PostgresUserUpdates {
-        store: state.store.clone(),
+        stores: state.stores.clone(),
         policy: state.policy.clone(),
         hashing: Arc::clone(&state.hashing),
         breach: Arc::clone(&state.breach),
@@ -126,11 +125,10 @@ pub(super) fn update_effects(
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
         },
-        availability: Availability::default(),
         sessions: state.sessions.clone(),
         caller_auth: auth.clone(),
         changed_by: None,
-        audit: state.store.as_ref().map(|_writer| Arc::clone(&parts.sink)),
+        audit: state.stores.as_ref().map(|_routed| Arc::clone(&parts.sink)),
         audit_spawner: Arc::clone(&parts.spawner),
         caller,
         proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),

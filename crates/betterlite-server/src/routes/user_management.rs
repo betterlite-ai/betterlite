@@ -196,7 +196,7 @@ impl Effects<'_> {
         let defaults = self.engine.server.creation_defaults.users();
         let zones = TimeZoneDatabase::from_env();
         let now = Utc::now();
-        let store = self.stores.writer.as_ref();
+        let store = self.stores.read_target();
         let enrollment = RequestEnrollment {
             inner: &self.engine.teams,
             proxy: Mutex::new(None),

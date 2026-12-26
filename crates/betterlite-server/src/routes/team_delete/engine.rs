@@ -6,7 +6,7 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::no_op_metric::NoOpMetric;
@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio_util::task::TaskTracker;
 const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
 pub(crate) struct Engine {
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub access: Option<TeamAccess>,
     pub jwt: Option<Arc<DatabaseJwtMappings>>,
     pub invalidation: Option<Arc<AuthInvalidation>>,
@@ -36,11 +36,10 @@ pub(crate) struct Engine {
 #[must_use]
 pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     let stores = routed_stores(state);
-    let store = stores.as_ref().map(|routed| Arc::clone(&routed.writer));
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let jwt = stores.map(|routed| {
+    let jwt = stores.as_ref().map(|routed| {
         Arc::new(DatabaseJwtMappings {
-            stores: routed,
+            stores: routed.clone(),
             default_deadline_seconds: deadline,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,
@@ -53,9 +52,9 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
         .auth_key_validation
         .user_lookup(state, None)
         .map(TeamAccess::from);
-    let audit = store.as_ref().map(|_writer| team_audit(state));
+    let audit = stores.as_ref().map(|_routed| team_audit(state));
     Engine {
-        store,
+        stores,
         access,
         jwt,
         invalidation: Slot::composed(&state.auth_key_lookup)

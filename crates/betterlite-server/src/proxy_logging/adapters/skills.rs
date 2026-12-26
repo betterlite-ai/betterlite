@@ -8,8 +8,8 @@ use self::advisor::build_ports;
 use self::lookup::SkillsLookup;
 use self::messages::MessagesDispatchAdapter;
 use self::sandbox::{HostInitializer, SdkSessions};
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use betterlite_core::api::skills::hook::settings::{HookKwargs, HookSettings};
 use betterlite_core::api::skills::wiring::sandbox::{SkillsSandboxAdapter, sandbox_executor};
 use betterlite_core::skills::sandbox::session::{SdkFailure, SessionError};
@@ -37,7 +37,7 @@ fn sandbox_sessions(
 #[must_use]
 pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook> {
     let settings = HookSettings::from(HookKwargs::default());
-    let lookup = SkillsLookup::new(cli_writer_store(state));
+    let lookup = SkillsLookup::new(routed_stores(state));
     let initializer: HostInitializer = Arc::new(|| {
         PythonHost::start(&HostConfig::default()).map_err(|error| SessionError::Start {
             source: SdkFailure::from(error.to_string()),

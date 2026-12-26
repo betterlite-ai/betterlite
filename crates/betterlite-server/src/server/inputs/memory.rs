@@ -21,7 +21,7 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::source::CatalogProvenance;
+use betterlite_models::source::{CatalogProvenance, CatalogStore};
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redact::error::RedactionError;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
@@ -117,10 +117,10 @@ struct ClientServices {
 }
 
 impl StartupOutputs {
-    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    // what start makes, built without a database, Redis or config, over the store of the executor it serves
     #[expect(clippy::too_many_lines, reason = "one line per StartupOutputs field")]
-    pub fn in_memory() -> Result<Self, InMemoryError> {
-        memory_values().map(|values| Self {
+    pub fn in_memory(model_cost: &Arc<CatalogStore>) -> Result<Self, InMemoryError> {
+        memory_values(model_cost).map(|values| Self {
             db: None,
             routed_db: None,
             redis: values.redis,
@@ -164,7 +164,7 @@ impl StartupOutputs {
     }
 }
 
-fn memory_values() -> Result<MemoryValues, InMemoryError> {
+fn memory_values(model_cost: &Arc<CatalogStore>) -> Result<MemoryValues, InMemoryError> {
     let auth_cache =
         production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
     let spend_counter_cache = counter_cache(wall_clock())?;
@@ -182,7 +182,7 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
             usage: None,
             buffer: None,
         },
-        services: client_services(&auth_cache)?,
+        services: client_services(&auth_cache, model_cost)?,
         config_sync: SharedConfigSync::offline(counter_cache(wall_clock())?),
         auth_cache,
         spend_counter_cache,
@@ -199,7 +199,10 @@ fn memory_values() -> Result<MemoryValues, InMemoryError> {
     })
 }
 
-fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMemoryError> {
+fn client_services(
+    auth_cache: &MemoryAuthCache,
+    model_cost: &Arc<CatalogStore>,
+) -> Result<ClientServices, InMemoryError> {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
     let client = ProxiedClient::outbound(&Arc::new(policy))?;
     let proxy_logging = Arc::new(memory_logging(auth_cache, client.clone())?);
@@ -208,7 +211,7 @@ fn client_services(auth_cache: &MemoryAuthCache) -> Result<ClientServices, InMem
     let (tool_calls, guards) =
         memory_guardrails(client.clone(), &proxy_logging, &secrets, &jwt_signer)?;
     Ok(ClientServices {
-        model_sync: SharedModelSync::offline(&client)?,
+        model_sync: SharedModelSync::offline(&client, model_cost)?,
         mcp_registry: memory_mcp(&client)?,
         policies: Arc::new(PolicyRuntime::new(Arc::clone(&guards.runtime), None)),
         live_secrets: LiveSecrets {

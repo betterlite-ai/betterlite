@@ -20,7 +20,7 @@ use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -72,7 +72,7 @@ pub enum SharedStateError {
 }
 
 struct SharedValues {
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
     stream_assembler: Arc<dyn StreamAssembler>,
@@ -110,7 +110,7 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     let budget = build(ProductionBudget {
         db: startup.db.clone(),
         auth_cache: Arc::clone(&startup.auth_cache),
-        catalog: Arc::clone(&values.catalog),
+        catalog: Arc::clone(&values.model_cost.load().catalog),
         tasks: values.tasks.clone(),
         reservations_enabled: values.reservations_enabled,
         spend_counter_cache: Arc::clone(&startup.spend_counter_cache),
@@ -168,7 +168,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         .unwrap_or_default();
     add_proxy_callbacks(logging, Arc::<SemanticFilterSlot>::clone(&semantic_filter));
     Shared {
-        bundled_catalog: values.catalog,
+        model_cost: values.model_cost,
         http: values.client.clone(),
         client: values.client,
         aws_credentials: derived.aws_credentials,
@@ -244,7 +244,7 @@ pub(crate) async fn shared_from_startup(
 ) -> Result<Arc<Shared>, SharedStateError> {
     let environment = startup.live_secrets.environment.lock().await.clone();
     let values = SharedValues {
-        catalog: Arc::clone(&executor.bundled_catalog),
+        model_cost: Arc::clone(&executor.model_cost),
         client: executor.client.clone(),
         environment,
         stream_assembler: Arc::new(LoggedStreamAssembler {
@@ -268,14 +268,14 @@ pub fn shared_from_process(
     executor: &ChatExecutor,
     python_hooks: Arc<PythonHooks>,
 ) -> Result<Arc<Shared>, SharedStateError> {
-    let mut startup = StartupOutputs::in_memory()
+    let mut startup = StartupOutputs::in_memory(&executor.model_cost)
         .map_err(|source| SharedStateError::InMemory(Box::new(source)))?;
     startup.python_hooks = python_hooks;
     let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&startup.in_flight);
     let drain = config.sections.health_readiness.graceful_shutdown_timeout;
     startup.shutdown = Arc::new(ShutdownState::new(counter, drain));
     let values = SharedValues {
-        catalog: Arc::clone(&executor.bundled_catalog),
+        model_cost: Arc::clone(&executor.model_cost),
         client: executor.client.clone(),
         environment: process_environment(),
         stream_assembler: Arc::new(LoggedStreamAssembler {

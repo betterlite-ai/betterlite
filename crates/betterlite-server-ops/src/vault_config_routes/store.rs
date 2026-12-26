@@ -17,7 +17,7 @@ pub trait VaultStore: ConfigOverrideStore {
 #[async_trait]
 impl VaultStore for DatabaseConfigOverrideStore {
     async fn read(&self) -> Result<Option<JsonValue>, TableError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let row = session.query_opt("SELECT config_value::text FROM \"LiteLLM_ConfigOverrides\" WHERE config_type = 'hashicorp_vault'", &[]).await.map_err(|source| TableError::Database(backend(source)))?;
         let Some(found) = row else {
             return Ok(None);
@@ -32,7 +32,7 @@ impl VaultStore for DatabaseConfigOverrideStore {
         })
     }
     async fn delete(&self) -> Result<bool, TableError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         let count = session
             .execute(
                 "DELETE FROM \"LiteLLM_ConfigOverrides\" WHERE config_type = 'hashicorp_vault'",
