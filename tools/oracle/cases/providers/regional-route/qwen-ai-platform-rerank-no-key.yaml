@@ -1,8 +1,6 @@
 name: route-qwen-ai-platform-rerank-no-key
 config: |
-  general_settings:
-    master_key: oracle-master
-    disable_budget_reservation: true
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
   router_settings: {num_retries: 0}
   model_list:
     - model_name: trees
@@ -14,12 +12,7 @@ request:
   method: POST
   path: /v1/rerank
   headers: {authorization: Bearer oracle-master, content-type: application/json}
-  body:
-    model: trees
-    query: tree
-    documents: [grass, birch]
-    top_n: 1
-    return_documents: true
+  body: {model: trees, query: tree, documents: [grass, birch], top_n: 1, return_documents: true}
 upstream: []
 compare:
   headers: [content-type]
