@@ -122,10 +122,8 @@ pub(crate) fn upstream_matches(
     case: &WebSocketCase,
     record: &ProviderObservation,
 ) -> Result<(), String> {
-    let query = record
-        .request_uri
-        .split_once('?')
-        .map_or("", |(_, query)| query);
+    let uri = &record.request_uri;
+    let query = uri.split_once('?').map_or("", |(_, query)| query);
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),
         (
@@ -211,21 +209,26 @@ impl Initiator {
 pub fn direction_matches(expected: &[Frame], observed: &[Frame]) -> Result<(), String> {
     for direction in [Direction::ClientToProvider, Direction::ProviderToClient] {
         let peer = |frame: &&Frame| frame.direction == direction;
-        let mut actual = observed.iter().filter(peer);
-        for (index, left) in expected.iter().filter(peer).enumerate() {
-            let mismatch = || changed_peer_path(direction, index, left);
-            let right = actual.next().ok_or_else(mismatch)?;
-            if left.action != right.action {
-                return Err(format!("/{}/frames/{index}/action", peer_name(direction)));
-            }
-            if left.binary_data != right.binary_data || !same_text(left, right) {
-                return Err(mismatch());
-            }
+        compare_frames(expected.iter().filter(peer), observed.iter().filter(peer))?;
+    }
+    Ok(())
+}
+
+fn compare_frames<'msg, I: Iterator<Item = &'msg Frame>>(wanted: I, seen: I) -> Result<(), String> {
+    let mut actual = seen.enumerate();
+    for (index, left) in wanted.enumerate() {
+        let mismatch = || changed_peer_path(index, left);
+        let (_, right) = actual.next().ok_or_else(mismatch)?;
+        if left.action != right.action {
+            let peer = peer_name(left.direction);
+            return Err(format!("/{peer}/frames/{index}/action"));
         }
-        if let Some(extra) = actual.next() {
-            let index = expected.iter().filter(peer).count();
-            return Err(changed_peer_path(direction, index, extra));
+        if left.binary_data != right.binary_data || !same_text(left, right) {
+            return Err(mismatch());
         }
+    }
+    if let Some((index, extra)) = actual.next() {
+        return Err(changed_peer_path(index, extra));
     }
     Ok(())
 }
@@ -256,9 +259,9 @@ fn event_matches(expected: &Json, observed: &Json) -> bool {
     }
 }
 
-fn changed_peer_path(direction: Direction, index: usize, frame: &Frame) -> String {
+fn changed_peer_path(index: usize, frame: &Frame) -> String {
     let payload = frame.text.as_ref().map_or("binary", |_| "text");
-    format!("/{}/frames/{index}/{payload}", peer_name(direction))
+    format!("/{}/frames/{index}/{payload}", peer_name(frame.direction))
 }
 
 const fn peer_name(direction: Direction) -> &'static str {
