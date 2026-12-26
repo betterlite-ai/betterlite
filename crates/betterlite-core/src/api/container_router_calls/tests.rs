@@ -69,23 +69,18 @@ fn decoder(provider: Option<&str>, model_id: Option<&str>) -> FakeDecoder {
 #[case::delete(ContainerRouteType::Delete, "adelete_container")]
 fn types_name_round_trips(#[case] route: ContainerRouteType, #[case] name: &str) {
     assert_eq!(route.name(), name);
-    let named = ContainerRouteType::ALL
-        .into_iter()
-        .find(|listed| listed.name() == name);
-    assert_eq!(named, Some(route));
+    assert_eq!(ContainerRouteType::from_name(name), Some(route));
+    assert!(ContainerRouteType::ALL.contains(&route));
 }
 
 #[rstest]
 #[case::sync_name("create_container")]
 #[case::empty("")]
+#[case::padded(" alist_containers ")]
 #[case::other_route("avideo_list")]
 #[case::upper_case("ACREATE_CONTAINER")]
 fn types_unknown_name_is_none(#[case] name: &str) {
-    assert!(
-        ContainerRouteType::ALL
-            .iter()
-            .all(|route| route.name() != name)
-    );
+    assert_eq!(ContainerRouteType::from_name(name), None);
 }
 
 #[test]

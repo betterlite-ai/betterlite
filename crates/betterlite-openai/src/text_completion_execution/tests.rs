@@ -11,8 +11,9 @@ use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::StreamExt as _;
 use http::HeaderMap;
@@ -22,18 +23,19 @@ use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OnceCell, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::with_default;
 
 use super::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use super::failure::{CompletionFailure, wrapped_failure};
+use super::failure::{CompletionFailure, exception_text, wrapped_failure};
 use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts};
 use super::log::TracingCompletionLog;
 use super::transport_request;
-use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, answered, status_failure};
+use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, status_failure};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
+use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest};
 use crate::text_completion_transport::error::{ErrorSource, ErrorStatus, TextCompletionError};
 use crate::text_completion_transport::logging::{
@@ -334,10 +336,10 @@ fn a_streamed_status_error_answers_the_provider_type_and_param() {
 // getattr(e, field, "None") keeps a null field null, hands a missing one the literal "None" and passes text through
 #[test]
 fn a_missing_exception_field_answers_the_literal_none() {
-    let answered_text = answered(WireField::Text(String::from("prompt")));
+    let answered_text = exception_text(WireField::Text(String::from("prompt")));
     assert_eq!(answered_text.as_deref(), Some("prompt"));
-    assert_eq!(answered(WireField::Null), None);
-    assert_eq!(answered(WireField::MISSING).as_deref(), Some("None"));
+    assert_eq!(exception_text(WireField::Null), None);
+    assert_eq!(exception_text(WireField::MISSING).as_deref(), Some("None"));
 }
 
 fn unsupported_provider_scenario() {
@@ -746,11 +748,7 @@ async fn read_streamed_completion(
 fn executor() -> CompletionExecutor {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
-    CompletionExecutor {
-        client,
-        bundled_catalog: BundledCatalog::default().get(),
-        catalog: OnceCell::new(),
-    }
+    CompletionExecutor::new(client, Arc::new(CatalogStore::bundled()))
 }
 
 // The answer shape a transport or an executor was built for.
@@ -909,4 +907,25 @@ async fn a_streamed_provider_refusal_answers_its_body_through_the_executor() {
     assert_eq!(refused.status, 400);
     assert_eq!(refused.error_type.as_deref(), Some("invalid_request_error"));
     assert_eq!(refused.param.as_deref(), Some("prompt"));
+}
+
+fn text_map(model: &str) -> Arc<CatalogSnapshot> {
+    let json = format!(r#"{{"{model}": {{"litellm_provider": "text-completion-openai"}}}}"#);
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Reject).expect("the map");
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
+}
+
+#[test]
+fn completion_executor_follows_a_swapped_cost_map() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
+    let store = Arc::new(CatalogStore::from(text_map("first-text-model")));
+    let executor = CompletionExecutor::new(client, Arc::clone(&store));
+    let first = unsupported("first-text-model");
+    let second = unsupported("second-text-model");
+    assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
+    assert_eq!(executor.endpoint(&second), CompletionEndpoint::Chat);
+    store.store(text_map("second-text-model"));
+    assert_eq!(executor.endpoint(&second), CompletionEndpoint::Text);
+    assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
 }
