@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
@@ -10,6 +12,12 @@ pub enum VideoRouterError {
     NotFound(#[from] ProxyModelNotFoundError),
     #[error("{message}")]
     Mapped { class: ErrorClass, message: String },
+    #[error("{message}")]
+    MappedWithHeaders {
+        class: ErrorClass,
+        message: String,
+        headers: BTreeMap<String, String>,
+    },
 }
 
 impl VideoRouterError {
@@ -21,6 +29,14 @@ impl VideoRouterError {
             model,
             true,
         ))
+    }
+
+    #[must_use]
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        match self {
+            Self::NotFound(_) | Self::Mapped { .. } => BTreeMap::new(),
+            Self::MappedWithHeaders { headers, .. } => headers.clone(),
+        }
     }
 }
 

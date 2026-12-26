@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::ErrorContext;
@@ -39,6 +42,13 @@ pub enum VideoContentCallError {
     // the error exception_type produced, kept so the async wrapper cannot map it a second time
     #[error("{message}")]
     Mapped { class: ErrorClass, message: String },
+    // the same mapped failure with the provider's response headers kept for the gateway's failure reply
+    #[error("{message}")]
+    MappedWithHeaders {
+        class: ErrorClass,
+        message: String,
+        headers: BTreeMap<String, String>,
+    },
 }
 
 // LiteLLM's exception_type(model="", custom_llm_provider=..., original_exception=...); a mapped error is returned as it is
@@ -57,6 +67,15 @@ pub fn failure(
             class: dispatch(&DispatchInput::Mapped(class), redactor),
             message: mapped,
         },
+        VideoContentCallError::MappedWithHeaders {
+            class,
+            message: mapped,
+            headers,
+        } => VideoContentCallError::MappedWithHeaders {
+            class: dispatch(&DispatchInput::Mapped(class), redactor),
+            message: mapped,
+            headers,
+        },
         VideoContentCallError::FieldType { field, expected } => VideoContentCallError::Mapped {
             class: field_class(field, expected, provider),
             message,
@@ -65,26 +84,117 @@ pub fn failure(
         VideoContentCallError::Unsupported { .. }
         | VideoContentCallError::Selection(_)
         | VideoContentCallError::UnknownProvider { .. } => VideoContentCallError::Mapped {
-            class: ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
-                message.clone(),
-                Some(MODEL.to_owned()),
-                provider,
-            ))),
+            class: provider_bad_request(&message, provider),
             message,
         },
         VideoContentCallError::Logging(_) | VideoContentCallError::Suspended => {
-            VideoContentCallError::Mapped {
-                class: dispatch(
-                    &DispatchInput::Raw(Box::new(rejected_exception(&message, provider))),
-                    redactor,
-                ),
-                message,
-            }
+            rejected_mapped(message, provider, redactor)
+        }
+    }
+}
+
+fn rejected_mapped(message: String, provider: &str, redactor: &Redactor) -> VideoContentCallError {
+    let exception = Box::new(rejected_exception(&message, provider));
+    let class = dispatch(&DispatchInput::Raw(exception), redactor);
+    VideoContentCallError::Mapped { class, message }
+}
+
+fn provider_bad_request(message: &str, provider: &str) -> ErrorClass {
+    ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
+        message.to_owned(),
+        Some(MODEL.to_owned()),
+        provider,
+    )))
+}
+
+pub struct TransportParts {
+    class: ErrorClass,
+    message: String,
+    headers: BTreeMap<String, String>,
+}
+
+impl TransportParts {
+    #[must_use]
+    pub fn into_mapped_with_headers(self) -> VideoContentCallError {
+        VideoContentCallError::MappedWithHeaders {
+            class: self.class,
+            message: self.message,
+            headers: self.headers,
+        }
+    }
+}
+
+fn response_headers(pairs: Option<&[(String, String)]>) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    if let Some(values) = pairs {
+        for (name, value) in values {
+            add_header(&mut headers, name, value);
+        }
+    }
+    headers
+}
+
+fn add_header(headers: &mut BTreeMap<String, String>, name: &str, value: &str) {
+    let key = name.to_ascii_lowercase();
+    match headers.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(value.to_owned());
+        }
+        Entry::Occupied(mut slot) => {
+            let current = slot.get_mut();
+            current.push_str(", ");
+            current.push_str(value);
         }
     }
 }
 
 // what the B3333 handler's failure carries into exception_type: the provider's own status, or the local text
+#[must_use]
+pub fn transport_parts<Config>(
+    error: &VideoTransportError<Config::Error>,
+    provider: &str,
+    config: &Config,
+    redactor: &Redactor,
+) -> TransportParts
+where
+    Config: VideoHttpConfig,
+{
+    let message = error.to_string();
+    let (text, status_code, synthesized, headers) = match error {
+        VideoTransportError::Provider(carried) => (
+            carried.message.clone(),
+            Some(carried.status_code),
+            carried.status_code_is_synthesized,
+            response_headers(carried.headers.as_deref()),
+        ),
+        VideoTransportError::Config(source) => {
+            let facts = config.error_facts(source);
+            let mut headers = BTreeMap::new();
+            for (name, value) in &facts.headers {
+                add_header(&mut headers, name, value);
+            }
+            (facts.message, facts.status_code, false, headers)
+        }
+        VideoTransportError::Client(_) | VideoTransportError::Logging(_) => {
+            (message.clone(), None, false, BTreeMap::new())
+        }
+        VideoTransportError::Field(field) => {
+            return TransportParts {
+                class: field_class(field.field, field.expected, provider),
+                message,
+                headers: BTreeMap::new(),
+            };
+        }
+    };
+    let mut raw = raw_exception(text, provider, status_code);
+    raw.status_code_is_synthesized = synthesized;
+    TransportParts {
+        class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
+        message,
+        headers,
+    }
+}
+
 #[must_use]
 pub fn transport_failure<Config>(
     error: &VideoTransportError<Config::Error>,
@@ -95,32 +205,10 @@ pub fn transport_failure<Config>(
 where
     Config: VideoHttpConfig,
 {
-    let message = error.to_string();
-    let (text, status_code, synthesized) = match error {
-        VideoTransportError::Provider(carried) => (
-            carried.message.clone(),
-            Some(carried.status_code),
-            carried.status_code_is_synthesized,
-        ),
-        VideoTransportError::Config(source) => {
-            let facts = config.error_facts(source);
-            (facts.message, facts.status_code, false)
-        }
-        VideoTransportError::Client(_) | VideoTransportError::Logging(_) => {
-            (message.clone(), None, false)
-        }
-        VideoTransportError::Field(field) => {
-            return VideoContentCallError::Mapped {
-                class: field_class(field.field, field.expected, provider),
-                message,
-            };
-        }
-    };
-    let mut raw = raw_exception(text, provider, status_code);
-    raw.status_code_is_synthesized = synthesized;
+    let parts = transport_parts(error, provider, config, redactor);
     VideoContentCallError::Mapped {
-        class: dispatch(&DispatchInput::Raw(Box::new(raw)), redactor),
-        message,
+        class: parts.class,
+        message: parts.message,
     }
 }
 

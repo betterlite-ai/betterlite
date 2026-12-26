@@ -841,11 +841,12 @@ mod media_providers {
             .as_ref()
             .map_or(origin.address, |server| server.address);
         let call = task(provider, &format!("http://{address}"));
-        let Err(VideoRouterError::Mapped { class, .. }) =
+        let Err(VideoRouterError::MappedWithHeaders { class, headers, .. }) =
             job("cinema").await.direct.content(call.fields).await
         else {
             panic!("expected a mapped content error")
         };
+        assert_eq!(headers.get("x-request-id").unwrap(), "failed-get");
         assert_eq!(class.metadata().status_code, code);
         if code == 404 {
             assert!(matches!(class, ErrorClass::NotFound(_)));

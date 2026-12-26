@@ -42,6 +42,7 @@ use serde::de::DeserializeOwned;
 
 use super::creation::{Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
+use super::provider_headers::ProviderHeadersHandler;
 use super::status::status;
 use super::videos::{generation, list};
 
@@ -188,12 +189,12 @@ impl Calls {
         &self,
         input: Content,
     ) -> (
-        VideoContentCaller<Creators, ContentTransportHandler>,
+        VideoContentCaller<Creators, ProviderHeadersHandler>,
         VideoContentRequest,
     ) {
         let caller = VideoContentCaller {
             providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &input.kwargs),
-            handler: ContentTransportHandler,
+            handler: ProviderHeadersHandler,
             redactor: self.caller.redactor.clone(),
             request_timeout: self.caller.request_timeout,
         };
@@ -236,6 +237,15 @@ impl Direct for Calls {
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })
             }
+            Err(VideoContentCallError::MappedWithHeaders {
+                class,
+                message,
+                headers,
+            }) => Err(VideoRouterError::MappedWithHeaders {
+                class,
+                message,
+                headers,
+            }),
             Err(error) => Err(rejected(error.to_string())),
         }
     }

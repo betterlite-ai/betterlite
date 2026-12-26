@@ -1,6 +1,7 @@
 mod creation;
 mod deployments;
 mod openai;
+mod provider_headers;
 mod queue;
 mod sdk;
 mod status;

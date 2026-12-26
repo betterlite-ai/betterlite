@@ -76,6 +76,33 @@ steps:
       headers: [content-type]
       body: whole
       upstream_headers: [authorization, content-type]
+  - name: short-content-result-error
+    request:
+      method: GET
+      path: /videos/${capture.short}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 404
+        headers: {content-type: application/json, x-request-id: fal-result, x-ratelimit-remaining-requests: "7"}
+        body: {detail: missing}
+    compare:
+      headers: [content-type, llm_provider-x-request-id, x-ratelimit-remaining-requests]
+      upstream_headers: [authorization, content-type]
+  - name: short-content-artifact-error
+    request:
+      method: GET
+      path: /videos/${capture.short}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {video: {url: "{{upstream}}/artifacts/denied.mp4"}}
+      - status: 403
+        headers: {content-type: text/plain, x-request-id: fal-artifact, x-ratelimit-remaining-requests: "9"}
+        body: denied
+    compare:
+      headers: [content-type, llm_provider-x-request-id, x-ratelimit-remaining-requests]
+      upstream_headers: [authorization, content-type]
   - name: versioned-create
     request:
       method: POST

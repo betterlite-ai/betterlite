@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -18,6 +19,20 @@ use crate::operation::video_content::{Direct, VideoContentRequest, VideoContentR
 pub(super) enum Target {
     Direct(Arc<dyn Direct>, VideoCallArgs),
     Router(Arc<dyn VideoRouterCalls>, String, VideoCallArgs),
+}
+
+pub struct VideoContentRejection {
+    error: DispatchError,
+    headers: BTreeMap<String, String>,
+}
+
+impl VideoContentRejection {
+    #[must_use]
+    pub fn into_parts(self) -> (DispatchError, BTreeMap<String, String>) {
+        let error = self.error;
+        let headers = self.headers;
+        (error, headers)
+    }
 }
 
 pub(super) fn plan(
@@ -86,7 +101,8 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
             WireField::MISSING,
             WireField::MISSING,
         ),
-        VideoRouterError::Mapped { class, .. } => {
+        VideoRouterError::Mapped { class, .. }
+        | VideoRouterError::MappedWithHeaders { class, .. } => {
             let metadata = class.metadata();
             (metadata.status_code, metadata.error_type, metadata.param)
         }
@@ -106,24 +122,56 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     }
 }
 
-pub async fn execute<Metadata, Client>(
+fn empty_rejection(error: DispatchError) -> Box<VideoContentRejection> {
+    Box::new(VideoContentRejection {
+        error,
+        headers: BTreeMap::new(),
+    })
+}
+
+fn rejection(error: VideoRouterError) -> Box<VideoContentRejection> {
+    let headers = error.headers();
+    let converted = rejected(error);
+    Box::new(VideoContentRejection {
+        error: converted,
+        headers,
+    })
+}
+
+pub async fn execute_with_headers<Metadata, Client>(
     request: VideoContentRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoContentResult, DispatchError>
+) -> Result<VideoContentResult, Box<VideoContentRejection>>
 where
     Metadata: Sync,
     Client: Sync,
 {
     let kind = VideoCallKind::Content;
-    match plan(request, kind)? {
-        Target::Direct(calls, args) => calls.content(args.fields).await.map_err(rejected),
-        Target::Router(calls, model, args) => {
-            match calls.avideo_content(&model, args).await.map_err(rejected)? {
-                VideoReply::Bytes(bytes) => Ok(bytes),
-                VideoReply::Json(_) => Err(invalid_reply(kind)),
-            }
-        }
+    let target = plan(request, kind).map_err(empty_rejection)?;
+    match target {
+        Target::Direct(calls, args) => calls.content(args.fields).await.map_err(rejection),
+        Target::Router(calls, model, args) => match calls.avideo_content(&model, args).await {
+            Ok(VideoReply::Bytes(bytes)) => Ok(bytes),
+            Ok(VideoReply::Json(_)) => Err(empty_rejection(invalid_reply(kind))),
+            Err(error) => Err(rejection(error)),
+        },
     }
+}
+
+pub async fn execute<Metadata, Client>(
+    request: VideoContentRequest,
+    context: &CallContext<'_, Metadata, Client>,
+) -> Result<VideoContentResult, DispatchError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
+    execute_with_headers(request, context)
+        .await
+        .map_err(|refused| {
+            let rejected = *refused;
+            rejected.into_parts().0
+        })
 }
 
 // route_request takes the credential shortcut on key presence, even for an explicit null.

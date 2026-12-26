@@ -1,0 +1,286 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::dispatch::video_content;
+use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
+use betterlite_core::operation::video_generation::Job;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_openai::videos::VideoOptions;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+use crate::proxy_router::router::ProxyRouter;
+use crate::routes::tests::{router, state_for};
+
+fn content_app(yaml: &str) -> Router {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let state = state_for(&config);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    router(state, Router::new(), Router::new())
+}
+
+fn content_request(provider: &str, model: &str) -> Request<Body> {
+    let id = encode_video_id_with_provider("video_1", provider, Some(model));
+    Request::builder()
+        .method(Method::GET)
+        .uri(format!("/videos/{id}/content"))
+        .header("authorization", "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn header<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers str> {
+    headers.get(name).map(|value| value.to_str().unwrap())
+}
+
+fn fal_yaml(address: SocketAddr) -> String {
+    format!(
+        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{address}', timeout: 120}}\n    model_info: {{id: media-0}}\n"
+    )
+}
+
+fn runway_yaml(address: SocketAddr) -> String {
+    format!(
+        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: gen4_turbo\n    litellm_params: {{model: runwayml/gen4_turbo, api_key: provider, api_base: 'http://{address}', timeout: 120}}\n    model_info: {{id: media-0}}\n"
+    )
+}
+
+#[tokio::test]
+async fn fal_result_failure_keeps_provider_headers() {
+    let queue = serve(
+        reply(
+            "404 Not Found",
+            &[
+                ("content-type", "application/json"),
+                ("x-request-id", "fal-result"),
+                ("x-ratelimit-remaining-requests", "7"),
+                ("x-info", "a"),
+                ("x-info", "b"),
+                ("set-cookie", "secret=1"),
+                ("access-control-allow-origin", "*"),
+            ],
+            r#"{"detail":"missing"}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = content_app(&fal_yaml(queue.address));
+    let response = app
+        .oneshot(content_request("fal_ai", "fal-ai/demo"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, "llm_provider-x-request-id"),
+        Some("fal-result")
+    );
+    assert_eq!(
+        header(&headers, "x-ratelimit-remaining-requests"),
+        Some("7")
+    );
+    assert_eq!(header(&headers, "llm_provider-x-info"), Some("a, b"));
+    assert!(headers.contains_key("x-litellm-call-id"));
+    assert!(!headers.contains_key("x-request-id"));
+    assert!(!headers.contains_key("set-cookie"));
+    assert!(!headers.contains_key("llm_provider-set-cookie"));
+    assert!(!headers.contains_key("llm_provider-access-control-allow-origin"));
+    assert_eq!(
+        queue.finish().unwrap().line,
+        "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn fal_artifact_failure_keeps_provider_headers() {
+    let artifact = serve(
+        reply(
+            "403 Forbidden",
+            &[
+                ("content-type", "text/plain"),
+                ("x-request-id", "fal-artifact"),
+                ("x-ratelimit-remaining-requests", "9"),
+                ("x-info", "first"),
+                ("x-info", "second"),
+            ],
+            "denied",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/movie", artifact.address);
+    let queue = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            &format!(r#"{{"video":{{"url":"{url}"}}}}"#),
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = content_app(&fal_yaml(queue.address));
+    let response = app
+        .oneshot(content_request("fal_ai", "fal-ai/demo"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, "llm_provider-x-request-id"),
+        Some("fal-artifact")
+    );
+    assert_eq!(
+        header(&headers, "x-ratelimit-remaining-requests"),
+        Some("9")
+    );
+    assert_eq!(
+        header(&headers, "llm_provider-x-info"),
+        Some("first, second")
+    );
+    assert!(headers.contains_key("x-litellm-call-id"));
+    assert!(!headers.contains_key("x-request-id"));
+    assert_eq!(
+        queue.finish().unwrap().line,
+        "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
+    );
+    assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
+}
+
+#[tokio::test]
+async fn runway_artifact_failure_keeps_provider_headers() {
+    let artifact = serve(
+        reply(
+            "403 Forbidden",
+            &[
+                ("content-type", "text/plain"),
+                ("x-request-id", "runway-artifact"),
+                ("x-ratelimit-remaining-requests", "4"),
+            ],
+            "denied",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/movie", artifact.address);
+    let queue = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            &format!(r#"{{"id":"job","status":"SUCCEEDED","output":["{url}"]}}"#),
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let app = content_app(&runway_yaml(queue.address));
+    let response = app
+        .oneshot(content_request("runwayml", "gen4_turbo"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, "llm_provider-x-request-id"),
+        Some("runway-artifact")
+    );
+    assert_eq!(
+        header(&headers, "x-ratelimit-remaining-requests"),
+        Some("4")
+    );
+    assert!(headers.contains_key("x-litellm-call-id"));
+    assert!(!headers.contains_key("x-request-id"));
+    assert_eq!(queue.finish().unwrap().line, "GET /tasks/video_1 HTTP/1.1");
+    assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
+}
+
+struct FailingDirect {
+    headers: BTreeMap<String, String>,
+}
+
+#[async_trait]
+impl Direct for FailingDirect {
+    async fn content(&self, _fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
+        Err(VideoRouterError::MappedWithHeaders {
+            class: ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
+                "gone".to_owned(),
+                None,
+                "fal_ai",
+            ))),
+            message: "gone".to_owned(),
+            headers: self.headers.clone(),
+        })
+    }
+
+    async fn remix(&self, _fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        Err(VideoRouterError::not_found(VideoCallKind::Remix, "unused"))
+    }
+
+    async fn call(&self, _job: Job, _args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
+        Err(VideoRouterError::not_found(
+            VideoCallKind::Generation,
+            "unused",
+        ))
+    }
+}
+
+#[tokio::test]
+async fn direct_content_rejection_keeps_headers() {
+    let mut fields = VideoOptions::new();
+    fields.insert("video_id".to_owned(), JsonValue::from("video_1"));
+    fields.insert("custom_llm_provider".to_owned(), JsonValue::from("fal_ai"));
+    let request = VideoContentRequest {
+        fields,
+        uploads: Vec::new(),
+        team_id: None,
+        admin_without_team: false,
+        user_model: Some("user".to_owned()),
+        view: None,
+        router: None,
+        direct: Arc::new(FailingDirect {
+            headers: BTreeMap::from([("x-request-id".to_owned(), "direct-id".to_owned())]),
+        }),
+    };
+    let context = CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::nil,
+        deadline: None,
+        privacy: false,
+    });
+    let Err(rejection) = video_content::execute_with_headers(request, &context).await else {
+        panic!("expected a direct content rejection")
+    };
+    let rejected = *rejection;
+    let (error, headers) = rejected.into_parts();
+    assert_eq!(headers.get("x-request-id").unwrap(), "direct-id");
+    assert!(
+        matches!(error, DispatchError::Rejected { status: 404, message, .. } if message == "gone")
+    );
+}

@@ -71,6 +71,21 @@ steps:
       headers: [content-type]
       body: whole
       upstream_headers: [authorization, content-type, x-runway-version]
+  - name: short-content-artifact-error
+    request:
+      method: GET
+      path: /videos/${capture.short}/content
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, id: job, output: ["{{upstream}}/artifacts/denied.mp4"]}
+      - status: 403
+        headers: {content-type: text/plain, x-request-id: runway-artifact, x-ratelimit-remaining-requests: "4"}
+        body: denied
+    compare:
+      headers: [content-type, llm_provider-x-request-id, x-ratelimit-remaining-requests]
+      upstream_headers: [authorization, content-type, x-runway-version]
   - name: versioned-create
     request:
       method: POST
