@@ -2,9 +2,9 @@ use async_trait::async_trait;
 use betterlite_config::sections::batch_provider_read::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_create::http::BatchTransport;
-use betterlite_core::api::batch_provider_read::BatchProviderRead;
 use betterlite_core::api::batch_provider_read::error::BatchProviderReadError;
 use betterlite_core::api::batch_provider_read::http::DispatchFailure;
+use betterlite_core::api::batch_provider_read::{BatchProviderRead, BatchProviderReadInput};
 use betterlite_core::api::batch_read_routes::input::read_input;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
@@ -58,13 +58,20 @@ impl ProviderRead {
     ) -> Result<BatchObject, ReadError> {
         let input =
             read_input(data, provider).map_err(|error| ReadError::Input(Box::new(error)))?;
+        self.retrieve(&input).await
+    }
+
+    pub(super) async fn retrieve(
+        &self,
+        input: &BatchProviderReadInput,
+    ) -> Result<BatchObject, ReadError> {
         let service = BatchProviderRead {
             dispatch: self.transport.clone(),
             limits: self.limits,
             settings: self.settings.clone(),
             secrets: self.secrets.clone(),
         };
-        let read = Box::pin(service.run(&input)).await;
+        let read = Box::pin(service.run(input)).await;
         Ok(read
             .map_err(|error| ReadError::Provider(Box::new(error)))?
             .batch)
