@@ -342,7 +342,8 @@ def fallback_answer(model: str, base: str, key: str, fallback: JsonValue) -> dic
     arguments = primary_args(model, base, key)
     arguments["fallbacks"] = [fallback]
     session = _native.NativeSession('{"environment": {}}')
-    result = session.completion(json.dumps({"arguments": arguments}))
+    wire: dict[str, JsonValue] = {"arguments": arguments}
+    result = session.completion(json.dumps(wire))
     return ANSWER.validate_json(TEXT.validate_python(result))
 
 
@@ -373,8 +374,8 @@ async def retry_with_defaults(primary: str, backup: str) -> dict[str, JsonValue]
         "model_fallbacks": [{"api_base": backup, "api_key": GOOD_KEY}],
     }
     session = _native.NativeSession('{"environment": {}}')
-    wire = json.dumps({"arguments": arguments, "settings": settings})
-    result = await session.acompletion(wire)
+    wire: dict[str, JsonValue] = {"arguments": arguments, "settings": settings}
+    result = await session.acompletion(json.dumps(wire))
     return ANSWER.validate_json(TEXT.validate_python(result))
 
 

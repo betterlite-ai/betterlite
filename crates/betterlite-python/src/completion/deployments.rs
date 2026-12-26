@@ -152,8 +152,8 @@ pub(super) fn prepare_fallbacks(wire: &mut CallWire) {
     if inherited.shift_remove("id").is_none() {
         return;
     }
-    // The SDK overlays each dictionary on the original arguments. Override just the
-    // inherited model_info so the primary keeps its id and each fallback resolves its own.
+
+    // Override model_info so the SDK cannot route a fallback using the primary's id.
     for entry in entries {
         if let Json::Text(model) = entry {
             let name = Json::Text(mem::take(model));
