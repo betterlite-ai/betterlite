@@ -48,6 +48,7 @@ fn subscription_runtime(root: &Path) -> SubscriptionRuntime {
     SubscriptionRuntime::new(
         &config(&root.join("chatgpt"), &root.join("copilot")),
         &client(),
+        Arc::default(),
     )
 }
 
@@ -129,6 +130,7 @@ fn a_token_directory_that_cannot_be_created_fails_the_call_not_new() {
     let runtime = SubscriptionRuntime::new(
         &config(&blocker.join("chatgpt"), &blocker.join("copilot")),
         &client(),
+        Arc::default(),
     );
 
     assert!(matches!(
@@ -215,7 +217,7 @@ fn runtime_loads_the_xai_account() {
     let config = ConfigLoader { lookup }
         .load("litellm_settings:\n  api_key: generic-key\n  xai_key: module-key\n")
         .expect("a config with xAI keys");
-    let runtime = SubscriptionRuntime::new(&config, &client());
+    let runtime = SubscriptionRuntime::new(&config, &client(), Arc::default());
     let identity = &runtime.xai_account.identity;
     let generic = identity
         .generic_api_key

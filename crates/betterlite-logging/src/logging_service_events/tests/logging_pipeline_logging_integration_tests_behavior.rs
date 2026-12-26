@@ -576,7 +576,7 @@ fn success_inputs() -> SuccessInputs {
             redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
             normalizer: Arc::new(Normalizer::new().unwrap()),
             truncator: Base64Truncator::new(4_096).unwrap(),
-            privacy: Settings::default(),
+            privacy: Arc::new(Settings::default()),
         },
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
