@@ -1,5 +1,5 @@
 use super::{AuthToolsetCache, Scope, read, registry::union};
-use betterlite_auth::admitted_user::UserReads as _;
+use betterlite_auth::admitted_user::{ReadFault, UserReads as _};
 use betterlite_auth::auth_cache::{WriteOptions, WriteTtl, keys::USER_NO_MCP_PERMISSION};
 use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
 use betterlite_auth::auth_org_lookup::error::OrgLookupError;
@@ -120,7 +120,7 @@ impl ObjectPermissionReads for Scope<'_> {
     }
     async fn user_object_permission_link(&self, id: &str, fresh: bool) -> Result<Link, UnionError> {
         let lookup = self.data.sources.users.user_by_id(id, fresh);
-        let user = read(lookup.await.map_err(|_| "MCP user lookup failed"))?;
+        let user = lookup.await.map_err(link_error)?;
         Ok(user.and_then(|row| row.object_permission_id))
     }
     async fn agent_object_permission_link(&self, agent_id: &str) -> Result<Link, UnionError> {
@@ -144,3 +144,10 @@ impl ObjectPermissionReads for Scope<'_> {
 }
 
 type Link = Option<String>;
+
+pub(super) fn link_error(fault: ReadFault) -> UnionError {
+    UnionError::Failed(match fault {
+        ReadFault::DatabaseUnavailable { message } | ReadFault::Other(message) => message,
+        ReadFault::Refused => "MCP user lookup refused".to_owned(),
+    })
+}

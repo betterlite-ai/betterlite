@@ -29,7 +29,7 @@ use super::LiveAccessibleSources;
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{ReplicaPair, state_over};
 use crate::state::ServerState;
-use betterlite_auth::admitted_user::{TeamLimits as _, UserReads};
+use betterlite_auth::admitted_user::{ReadFault, TeamLimits as _, UserReads};
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::managed_admission::managed_token;
 use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
@@ -188,11 +188,13 @@ async fn links() {
             .await
             .is_err()
     );
-    assert!(
+    assert_eq!(
         scope
             .user_object_permission_link("missing", true)
             .await
-            .is_err()
+            .unwrap_err()
+            .to_string(),
+        "MCP user lookup refused"
     );
     assert!(sources.users.user_teams("missing", true).await.is_err());
     assert!(scope.org_object_permission_link("missing").await.is_err());
@@ -200,6 +202,14 @@ async fn links() {
         scope.agent_object_permission_link("bot").await.unwrap(),
         None
     );
+}
+
+#[rstest]
+#[case::unavailable(ReadFault::DatabaseUnavailable { message: "offline".to_owned() }, "offline")]
+#[case::other(ReadFault::Other("bad row".to_owned()), "bad row")]
+#[case::refused(ReadFault::Refused, "MCP user lookup refused")]
+fn link_errors(#[case] fault: ReadFault, #[case] expected: &str) {
+    assert_eq!(super::permissions::link_error(fault).to_string(), expected);
 }
 
 const SEED: &str = r#"

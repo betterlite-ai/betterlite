@@ -9,8 +9,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_mcp::mcp::live_admission::AdmissionRequest;
 use betterlite_server_mcp::mcp::request_admission::{AuthFailure, KeyAuthenticator as _};
-use http::{HeaderMap, Method};
-use secrecy::ExposeSecret as _;
+use http::{HeaderMap, HeaderValue, Method, header};
+use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::Arc;
 
 struct Deny;
@@ -56,16 +56,195 @@ async fn key_auth() {
     );
 }
 
-#[test]
-fn unexpected_errors_cannot_trigger_fallback() {
-    let failure = Failure::Other {
-        message: "unexpected".to_owned(),
-        param: None,
+use crate::auth::auth_identity::StageFailure;
+use crate::virtual_key_auth::Denied;
+use axum::body::Body;
+use axum::response::Response;
+use betterlite_auth::auth_errors::conversion::other_message_exception;
+use betterlite_auth::auth_key_validation::ValidationFailure;
+use betterlite_models::model_registration::JsonObject;
+use http::StatusCode;
+
+#[tokio::test]
+async fn key_auth_rendered_denial() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
+    let mcp = McpState::shared(&state);
+    let request = AdmissionRequest {
+        route: "/v1/models".to_owned(),
+        method: Method::POST,
+        headers: HeaderMap::from_iter([(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )]),
+        body: Bytes::from_static(b"{"),
+        client_ip: None,
+    };
+    let error = mcp
+        .identity
+        .gateway
+        .authenticate("Bearer sk-master", &request)
+        .await
+        .unwrap_err();
+    let AuthFailure::Http {
+        status,
+        detail,
+        headers,
+    } = error
+    else {
+        panic!("a rendered body rejection must remain an HTTP denial");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail.pointer("/error/code").and_then(JsonValue::as_str),
+        Some("400")
+    );
+    assert!(headers.contains(&("content-type".to_owned(), "application/json".to_owned())));
+}
+
+#[tokio::test]
+async fn unexpected_errors_cannot_trigger_fallback() {
+    let denied = Denied {
+        response: Box::new(Response::new(Body::empty())),
+        failure: Some(Box::new(StageFailure::Unhandled)),
     };
     assert!(matches!(
-        super::classify(&failure),
+        super::rejection(denied).await,
         AuthFailure::Unclassified(_)
     ));
+}
+
+#[rstest]
+#[case::route(
+    StatusCode::FORBIDDEN,
+    r#"{"error":{"code":"403","type":"auth_error","message":"route denied"}}"#
+)]
+#[case::plain(StatusCode::UNAUTHORIZED, "missing key")]
+#[tokio::test]
+async fn rendered_denial(#[case] status: StatusCode, #[case] body: &str) {
+    let response = Response::builder()
+        .status(status)
+        .header("www-authenticate", "Bearer")
+        .header("www-authenticate", "Basic")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let denied = Denied {
+        response: Box::new(response),
+        failure: None,
+    };
+    let detail = serde_json::from_str(body).unwrap_or_else(|_| JsonValue::String(body.to_owned()));
+    assert_eq!(
+        super::rejection(denied).await,
+        AuthFailure::Http {
+            status: status.as_u16(),
+            detail,
+            headers: vec![
+                ("www-authenticate".to_owned(), "Bearer".to_owned()),
+                ("www-authenticate".to_owned(), "Basic".to_owned()),
+            ],
+        }
+    );
+}
+
+#[rstest]
+#[case::existing_proxy(Failure::Proxy {
+    exception: other_message_exception("bad key"), invalid_virtual_key: false,
+}, "401", "Authentication Error, bad key")]
+#[case::budget(Failure::BudgetExceeded {
+    message: "over limit".to_owned(), status_code: None, llm_provider: String::new(),
+}, "429", "over limit")]
+#[case::other(Failure::Other { message: "invalid".to_owned(), param: None },
+    "401", "Authentication Error, invalid")]
+#[case::outage(
+    Failure::Database(database_error(ErrorType::Connect)),
+    "503",
+    TRANSIENT_MESSAGE
+)]
+#[case::data(
+    Failure::Database(database_error(ErrorType::Data)),
+    "401",
+    "Authentication Error, lookup failed"
+)]
+#[tokio::test]
+async fn proxy_denials(#[case] source: Failure, #[case] code: &str, #[case] message: &str) {
+    let failure = StageFailure::ResolvedKey(Box::new(ValidationFailure {
+        source: Box::new(source),
+        identity: None,
+        request_data: JsonObject::new(),
+    }));
+    let denied = Denied {
+        response: Box::new(Response::new(Body::empty())),
+        failure: Some(Box::new(failure)),
+    };
+    assert_eq!(
+        super::rejection(denied).await,
+        AuthFailure::Proxy {
+            code: Some(code.to_owned()),
+            message: message.to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn unreadable_denial() {
+    let response = Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .body(Body::from(vec![0xff_u8]))
+        .unwrap();
+    let denied = Denied {
+        response: Box::new(response),
+        failure: None,
+    };
+    assert_eq!(
+        super::rejection(denied).await,
+        AuthFailure::Http {
+            status: 401,
+            detail: JsonValue::Null,
+            headers: Vec::new()
+        }
+    );
+}
+
+#[tokio::test]
+async fn model_denial() {
+    let failure = StageFailure::ResolvedKey(Box::new(ValidationFailure {
+        source: Box::new(Failure::ModelAccessDenied {
+            detail: "model denied".to_owned(),
+            internal_message: "private".to_owned(),
+            status_code: 403,
+        }),
+        identity: None,
+        request_data: JsonObject::new(),
+    }));
+    let denied = Denied {
+        response: Box::new(Response::new(Body::empty())),
+        failure: Some(Box::new(failure)),
+    };
+    assert_eq!(
+        super::rejection(denied).await,
+        AuthFailure::Http {
+            status: 403,
+            detail: JsonValue::String("model denied".to_owned()),
+            headers: Vec::new(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn admission_exception() {
+    let exception = other_message_exception("blocked");
+    let denied = Denied {
+        response: Box::new(Response::new(Body::empty())),
+        failure: Some(Box::new(StageFailure::AuthAdmission(Box::new(exception)))),
+    };
+    assert_eq!(
+        super::rejection(denied).await,
+        AuthFailure::Proxy {
+            code: Some("401".to_owned()),
+            message: "Authentication Error, blocked".to_owned(),
+        }
+    );
 }
 
 use axum::body::Bytes;
@@ -148,14 +327,17 @@ async fn admission() {
 )]
 #[case::invalid_row(ErrorType::Data, ReadFault::Refused)]
 fn permission_errors(#[case] error_type: ErrorType, #[case] expected: ReadFault) {
-    let fault = DbError {
+    let error = PermissionError::Lookup(DbLookupError::Database(database_error(error_type)));
+    assert_eq!(super::read_fault(&error), expected);
+}
+
+fn database_error(error_type: ErrorType) -> DbError {
+    DbError {
         error_type,
         message: "lookup failed".to_owned(),
         code: None,
         meta_code: None,
         traceback_modules: Vec::new(),
         cause: None,
-    };
-    let error = PermissionError::Lookup(DbLookupError::Database(fault));
-    assert_eq!(super::read_fault(&error), expected);
+    }
 }

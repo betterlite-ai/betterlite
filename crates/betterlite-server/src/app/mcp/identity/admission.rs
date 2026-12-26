@@ -4,10 +4,10 @@ use super::{Callers, Gateway};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::failures::stage_failure_response;
-use crate::virtual_key_auth::authorize;
+use crate::virtual_key_auth::{Denied, authorize};
 use async_trait::async_trait;
+use axum::body::to_bytes;
 use betterlite_auth::admitted_user::{AdmittedUserReload, ReadFault, UserReads};
-use betterlite_auth::auth_errors::conversion::AuthFailure as Failure;
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
 use betterlite_auth::auth_invalidation::clock::SystemClock;
 use betterlite_auth::auth_key_lookup::{error::KeyLookupError, permission::KeyPermissionLookup};
@@ -21,14 +21,16 @@ use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::database_availability::{
     chain::Chain,
     message::{TRANSIENT_MESSAGE, database_unavailable_message},
 };
 use betterlite_db::{
-    budget_permission_rows::LiteLLMObjectPermissionTable as Permission,
+    budget_permission_rows::LiteLLMObjectPermissionTable as Grant,
     identity_rows::user::LiteLLMUserTable as User,
 };
+use betterlite_http::proxy::outbound::text_headers;
 use betterlite_server_mcp::mcp::live_admission::{
     AdmissionRequest, LiveAdmission, LiveAdmissionSettings, gate_rejection::GateRejection,
     live_store::LiveAdmittedKeyStore,
@@ -46,11 +48,7 @@ pub struct Users {
 }
 #[async_trait]
 impl KeyPermissionLookup for Users {
-    async fn permission(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<Permission>, PermissionError> {
+    async fn permission(&self, id: &str, fresh: bool) -> Result<Option<Grant>, PermissionError> {
         let stores = self.teams.database.as_ref().map(|db| PermissionStores {
             normal: db.permission_reader.as_ref(),
             writer: db.permission_writer.as_ref(),
@@ -84,12 +82,10 @@ impl UserReads for Users {
             }
         })
     }
-    async fn object_permission(
-        &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<Permission>, ReadFault> {
-        self.permission(id, fresh).await.map_err(|e| read_fault(&e))
+    async fn object_permission(&self, id: &str, fresh: bool) -> Result<Option<Grant>, ReadFault> {
+        self.permission(id, fresh)
+            .await
+            .map_err(|error| read_fault(&error))
     }
 }
 
@@ -116,47 +112,45 @@ impl UiSessionTeams for Users {
         self.lookup.user_teams(id, fresh).await
     }
 }
-fn classify(failure: &Failure) -> AuthFailure {
-    match failure {
-        Failure::Http {
-            detail,
-            status_code,
-            ..
-        }
-        | Failure::ModelAccessDenied {
-            detail,
-            status_code,
-            ..
-        } => AuthFailure::Http {
-            status: *status_code,
-            detail: JsonValue::String(detail.clone()),
-            headers: Vec::new(),
-        },
-        Failure::Proxy { exception, .. } => AuthFailure::Proxy {
-            code: Some(exception.code.clone()),
-            message: exception.message.clone(),
-        },
-        Failure::Database(_) | Failure::BudgetExceeded { .. } | Failure::Other { .. } => {
-            AuthFailure::Unclassified(failure.to_string())
-        }
-    }
-}
-fn rejection(failure: Option<&StageFailure>) -> AuthFailure {
-    if let Some(StageFailure::ResolvedKey(key)) = failure {
-        return classify(&key.source);
-    }
+async fn rejection(denied: Denied) -> AuthFailure {
+    let failure = denied.failure.as_deref();
     let exception = if let Some(StageFailure::AuthAdmission(error)) = failure {
         Some(error.as_ref().clone())
     } else {
         failure.and_then(raised_exception)
     };
-    exception.map_or_else(
-        || AuthFailure::Unclassified("MCP authentication failed".to_owned()),
-        |error| AuthFailure::Proxy {
+    if let Some(error) = exception {
+        if let Some(StageFailure::ResolvedKey(key)) = failure
+            && let Some(status) = key.source.marker_facts().status_code
+        {
+            return AuthFailure::Http {
+                status,
+                detail: JsonValue::String(error.message),
+                headers: Vec::new(),
+            };
+        }
+        return AuthFailure::Proxy {
             code: Some(error.code),
             message: error.message,
-        },
-    )
+        };
+    }
+    if matches!(failure, Some(StageFailure::Unhandled)) {
+        return AuthFailure::Unclassified("MCP authentication failed".to_owned());
+    }
+    let (parts, body) = denied.response.into_parts();
+    let bytes = to_bytes(body, ApiLimits::default().max_json_bytes).await;
+    let text = bytes
+        .as_deref()
+        .ok()
+        .and_then(|data| str::from_utf8(data).ok());
+    let detail = text.map_or(JsonValue::Null, |value| {
+        serde_json::from_str(value).unwrap_or_else(|_| JsonValue::String(value.to_owned()))
+    });
+    AuthFailure::Http {
+        status: parts.status.as_u16(),
+        detail,
+        headers: text_headers(&parts.headers),
+    }
 }
 impl KeyAuthenticator for Gateway {
     async fn authenticate(
@@ -164,8 +158,9 @@ impl KeyAuthenticator for Gateway {
         api_key: &str,
         request: &AdmissionRequest,
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
-        let state = self.server().ok_or_else(|| rejection(None))?;
-        let mut keyed = policy::http_request(&state, request).ok_or_else(|| rejection(None))?;
+        let unavailable = || AuthFailure::Unclassified("MCP authentication unavailable".to_owned());
+        let state = self.server().ok_or_else(unavailable)?;
+        let mut keyed = policy::http_request(&state, request).ok_or_else(unavailable)?;
         let headers = keyed.headers_mut();
         for name in SECURITY_KEY_HEADERS {
             headers.remove(name);
@@ -179,14 +174,15 @@ impl KeyAuthenticator for Gateway {
         }
         headers.insert(header::AUTHORIZATION, key);
         let master = state.config.general_settings.master_key.clone();
-        let checked = Box::pin(authorize(state, master, keyed, stage_failure_response))
-            .await
-            .map_err(|denied| rejection(denied.failure.as_deref()))?;
-        checked
-            .extensions()
-            .get::<UserAPIKeyAuth>()
-            .cloned()
-            .ok_or_else(|| rejection(None))
+        let check = authorize(state, master, keyed, stage_failure_response);
+        match Box::pin(check).await {
+            Ok(checked) => checked
+                .extensions()
+                .get::<UserAPIKeyAuth>()
+                .cloned()
+                .ok_or_else(unavailable),
+            Err(denied) => Err(rejection(denied).await),
+        }
     }
 }
 impl Callers {
@@ -195,12 +191,12 @@ impl Callers {
         req: McpRequest<'_>,
     ) -> Result<Admitted, RequestAdmissionError<KeyLookupError, GateRejection>> {
         let gateway = &self.writes.checks;
-        let state = gateway.server().ok_or_else(|| rejection(None))?;
+        let unavailable = || AuthFailure::Unclassified("MCP admission unavailable".to_owned());
+        let state = gateway.server().ok_or_else(unavailable)?;
         // The live gates supply the reloaded key to run_checks. Only the request facts are available before admission.
         let seed =
             constructed_identity(None, None, None).map_err(RequestAdmissionError::Anonymous)?;
-        let policy =
-            policy::Policy::new(&state, &req.admission, &seed).ok_or_else(|| rejection(None))?;
+        let policy = policy::Policy::new(&state, &req.admission, &seed).ok_or_else(unavailable)?;
         let subjects = &self.bridge.subjects.store;
         let live = LiveAdmission {
             store: LiveAdmittedKeyStore {
