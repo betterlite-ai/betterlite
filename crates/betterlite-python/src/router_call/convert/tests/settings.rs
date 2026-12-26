@@ -769,19 +769,30 @@ fn settings_cooldown_options_reject_wrong_types_by_name() {
     );
 }
 
-#[test]
-fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs() {
-    use betterlite_router_ports::router_caches::RouterCaches;
+struct AttemptClock;
+
+impl WrapperClock for AttemptClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z").unwrap()
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+fn callback_assembly() -> (Assembled, RouterCaches) {
     use betterlite_router_ports::router_caches::scheduler::request_scheduler;
     use pyo3_async_runtimes::tokio::get_runtime;
 
-    use crate::completion::ports::SystemClock;
     use crate::responses::tool_calls::NativeToolCalls;
     use crate::router_call::assembly::{AssemblyInput, assemble};
-    use crate::router_call::native::with_callbacks;
 
     let parsed = parse_settings(
-        r#"{"model_list":[{"model_name":"g","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"first"}}]}"#,
+        r#"{"model_list":[
+            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o","tpm":100},"model_info":{"id":"first"}},
+            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o-mini","tpm":100},"model_info":{"id":"second"}}
+        ]}"#,
     );
     let caches = RouterCaches::new(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
@@ -791,18 +802,84 @@ fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs() {
         caches: caches.clone(),
         tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
         scheduler,
-        clock: Arc::new(SystemClock::new()),
+        clock: Arc::new(AttemptClock),
         runtime: get_runtime().handle().clone(),
     })
     .unwrap();
+    (assembled, caches)
+}
+
+fn native_attempt(address: SocketAddr, id: &str) -> JsonObject {
+    let mut params = object(
+        r#"{
+        "model":"openai/gpt-4o", "api_key":"sk-test", "max_retries":0,
+        "messages":[{"role":"user","content":"hello"}],
+        "metadata":{"model_group":"g","deployment":"original"}
+    }"#,
+    );
+    let stamp = JsonObject::from([("id".to_owned(), Json::Text(id.to_owned()))]);
+    params.insert("model_info".to_owned(), Json::Object(stamp));
+    params.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{address}/v1")),
+    );
+    params
+}
+
+fn native_provider() -> Serving<Vec<Request>> {
+    let headers = [("content-type", "application/json")];
+    let limit = reply(
+        "429 Too Many Requests",
+        &headers,
+        r#"{"error":{"message":"rate limit reached","type":"invalid_request_error"}}"#,
+    );
+    let served = reply(
+        "200 OK",
+        &headers,
+        r#"{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4o",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#,
+    );
+    serve_each(vec![limit.clone(), served.clone(), served, limit]).unwrap()
+}
+
+#[tokio::test]
+async fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs() {
+    let (assembled, caches) = callback_assembly();
     let original = &assembled.completion.parts;
     let observed = with_callbacks(&assembled, &caches);
     let parts = &observed.parts;
     assert!(Arc::ptr_eq(&original.routing, &parts.routing));
     assert!(Arc::ptr_eq(&original.fallbacks, &parts.fallbacks));
-    assert!(!Arc::ptr_eq(&original.async_target, &parts.async_target));
-    assert!(!Arc::ptr_eq(&original.sync_target, &parts.sync_target));
-    assert!(!Arc::ptr_eq(&parts.async_target, &parts.sync_target));
     assert_eq!(parts.async_target.name(), original.async_target.name());
     assert_eq!(parts.sync_target.name(), original.sync_target.name());
+    let server = native_provider();
+    let first = native_attempt(server.address, "first");
+    let second = native_attempt(server.address, "second");
+    let reads = CooldownReads {
+        service: caches.cooldowns,
+    };
+    let counters = &caches.counters;
+    let now = AttemptClock.now().to_utc();
+    let failed = usage_keys("first", "original", now);
+    let served = usage_keys("second", "original", now);
+    let provider = &parts.async_target;
+    let error = provider.call(first.clone(), None).await.unwrap_err();
+    assert!(matches!(error.class, ErrorClass::RateLimit(_)));
+    assert_eq!(reads.cooldown_list(&assembled.router), ["first"]);
+    assert_eq!(counters.failures_for_minute("first"), 1);
+    assert_eq!(counters.read(&failed.rpm), Some(1));
+    provider.call(second.clone(), None).await.unwrap();
+    assert_eq!(counters.successes_for_minute("second"), 1);
+    assert_eq!(counters.read(&served.rpm), Some(1));
+    assert_eq!(counters.read(&served.tpm), Some(3));
+    parts.sync_target.call(first, None).await.unwrap();
+    assert_eq!(counters.successes_for_minute("first"), 1);
+    assert_eq!(counters.read(&failed.rpm), Some(1));
+    assert_eq!(counters.read(&failed.tpm), None);
+    parts.sync_target.call(second, None).await.unwrap_err();
+    assert_eq!(counters.failures_for_minute("second"), 1);
+    assert_eq!(counters.read(&served.rpm), Some(1));
+    assert_eq!(reads.cooling(&["second".to_owned()]).await, ["second"]);
+    assert_eq!(server.finish().unwrap().len(), 4);
 }
