@@ -1,5 +1,6 @@
 pub mod deployments;
 pub mod details;
+pub mod dispatch;
 pub mod factory;
 pub mod facts;
 pub mod json;
@@ -8,7 +9,7 @@ pub mod route_call_types;
 pub mod runtime;
 pub mod token_counter;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -62,11 +63,14 @@ pub fn failure_hook(inputs: FailureHookInputs<'_>) -> Result<Arc<FailureHook>, F
         .installed_alerts()
         .ok_or(FailurePortsError::NoAlerts)?;
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&state.config, &client, &state.shared.bundled_catalog).map_err(
-        |source| FailurePortsError::Counter {
-            source: Box::new(source),
-        },
-    )?;
+    let counter = runtime_counter(
+        &state.config,
+        &client,
+        &state.shared.model_cost.load().catalog,
+    )
+    .map_err(|source| FailurePortsError::Counter {
+        source: Box::new(source),
+    })?;
     let routes =
         RouteCatalog::parse(CATALOG).map_err(|source| FailurePortsError::Catalog { source })?;
     let runtime = Arc::new(failure_runtime(state)?);

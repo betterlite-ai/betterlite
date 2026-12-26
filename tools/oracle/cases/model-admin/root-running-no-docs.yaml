@@ -1,0 +1,18 @@
+# NO_DOCS leaves "/" free, so home answers the master key.
+name: model-admin-root-running-no-docs
+config: |
+  model_list: []
+env:
+  NO_DOCS: "true"
+request:
+  method: GET
+  path: /
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

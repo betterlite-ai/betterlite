@@ -443,7 +443,7 @@ async fn delete_eviction_failure_keeps_the_deletion() {
 #[tokio::test]
 async fn postgres_patch_rows() {
     let database = TestDatabase::start().await;
-    let store = PostgresCustomerUpdateStore::new(database.store());
+    let store = PostgresCustomerUpdateStore::new(database.stores());
     patch_keeps_explicit_false_and_drops_zero(&database, &store).await;
     patch_keeps_an_omitted_blocked(&database, &store).await;
     patch_creates_the_negative_budget(&database, &store).await;
@@ -616,7 +616,7 @@ async fn delete_keeps_the_linked_rows(
 #[tokio::test]
 async fn postgres_patch_failures() {
     let database = TestDatabase::start().await;
-    let store = PostgresCustomerUpdateStore::new(database.store());
+    let store = PostgresCustomerUpdateStore::new(database.stores());
     permission_failure_keeps_the_permission_row(&database, &store).await;
     customer_failure_keeps_the_created_budget(&database, &store).await;
     grant_projection_failure_follows_the_write(&database, &store).await;

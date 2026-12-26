@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod tls;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as ProviderRequest;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
@@ -24,13 +27,10 @@ use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use secrecy::ExposeSecret;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
@@ -40,43 +40,10 @@ use tower::ServiceExt as _;
 use crate::server::application;
 use crate::server::shared_state::shared_from_process;
 
-use super::{ChatSetupError, chat_executor};
+use self::tls::{serve_tls, server_identity};
+use super::{ChatSetupError, chat_executor, chat_executor_over};
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-
-fn server_identity() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-    let certificate = params.self_signed(&key).unwrap();
-    (
-        certificate.der().clone(),
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-    )
-}
-
-async fn serve_tls(listener: &TcpListener, acceptor: &TlsAcceptor) {
-    let (socket, _) = listener.accept().await.unwrap();
-    let Ok(mut stream) = acceptor.accept(socket).await else {
-        return;
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let head = String::from_utf8(received).unwrap();
-    let length: usize = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length: "))
-        .map_or(0, |value| value.parse().unwrap());
-    let mut sent = vec![0_u8; length];
-    stream.read_exact(&mut sent).await.unwrap();
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{ANSWER}",
-        ANSWER.len()
-    );
-    stream.write_all(reply.as_bytes()).await.unwrap();
-    stream.shutdown().await.unwrap();
-}
 
 #[rstest]
 #[case::a_deployment_ssl_verify_reaches_its_client("      ssl_verify: false\n", "ok")]
@@ -443,65 +410,31 @@ fn module_key_beats_env_key(
     );
 }
 
+// B10006's seam gives the deployments without their own key or base LiteLLM's global chains at request time, so none of them stops startup, and a deployment with its own key and base starts as before
 #[rstest]
 #[case::aleph_alpha_prefix_without_api_key(
-    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n",
-    "aleph_alpha",
-    "api_key"
+    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n"
 )]
 #[case::aleph_alpha_provider_without_api_base(
-    "      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n",
-    "aleph_alpha",
-    "api_base"
+    "      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n"
 )]
 #[case::litellm_proxy_prefix_without_api_base(
-    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n",
-    "litellm_proxy",
-    "api_base"
+    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n"
 )]
 #[case::litellm_proxy_provider_without_api_key(
-    "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n",
-    "litellm_proxy",
-    "api_key"
+    "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n"
 )]
-#[case::custom_prefix_without_api_base(
-    "      model: custom/my-model\n      api_key: k\n",
-    "custom",
-    "api_base"
-)]
-fn unbuilt_chain_stops_startup(#[case] params: &str, #[case] provider: &str, #[case] field: &str) {
-    let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    match chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)) {
-        Err(ChatSetupError::UnbuiltChain {
-            model_name,
-            provider: named,
-            field: missing,
-        }) => {
-            assert_eq!(model_name, "chain-model");
-            assert_eq!(named, provider);
-            assert_eq!(missing, field);
-        }
-        Ok(_) => panic!("the deployment started without its own chain"),
-        Err(other) => panic!("unexpected setup error: {other}"),
-    }
-}
-
-#[rstest]
-#[case::aleph_alpha(
+#[case::custom_prefix_without_api_base("      model: custom/my-model\n      api_key: k\n")]
+#[case::aleph_alpha_with_its_own_chain(
     "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n"
 )]
-#[case::litellm_proxy(
+#[case::litellm_proxy_with_its_own_chain(
     "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n      api_base: https://proxy.example\n"
 )]
-#[case::custom(
+#[case::custom_with_its_own_chain(
     "      model: custom/my-model\n      api_key: k\n      api_base: https://custom.example/generate\n"
 )]
-fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
+fn a_legacy_deployment_without_its_own_credentials_starts(#[case] params: &str) {
     let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -509,7 +442,7 @@ fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the deployment sets its own key and base");
+        .expect("the deployment starts");
     assert_eq!(chat.deployments.len(), 1_usize);
 }
 
@@ -944,4 +877,30 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
     to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
     assert_eq!(sent.reasoning_effort.as_deref(), Some("low"));
+}
+
+// the deployments resolve over the store the executor keeps, so an empty store leaves a bare model unplaced
+#[test]
+fn chat_executor_holds_the_store_it_is_given() {
+    let yaml = "model_list:\n  - model_name: g\n    litellm_params:\n      model: gpt-4o\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let store = Arc::new(CatalogStore::bundled());
+    let seeded = StdRng::seed_from_u64(1);
+    let chat = chat_executor_over(&config, &BTreeMap::new(), seeded, Arc::clone(&store)).unwrap();
+    assert!(Arc::ptr_eq(&chat.model_cost, &store));
+    let swapped = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&swapped));
+    assert!(Arc::ptr_eq(&chat.model_cost.load(), &swapped));
+    let fresh = StdRng::seed_from_u64(1);
+    let unplaced = chat_executor_over(&config, &BTreeMap::new(), fresh, Arc::default());
+    assert!(matches!(
+        unplaced,
+        Err(ChatSetupError::Deployment {
+            source: DeploymentError::Resolution { .. }
+        })
+    ));
 }

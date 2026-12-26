@@ -707,10 +707,14 @@ fn an_empty_environment_snapshot_falls_through() {
         None,
         None,
     );
-    let mut settings = defaults();
-    settings.environment.cohere_api_base = Some(String::new());
-    run_one(&identity, &ops, &settings, &[], rerank_call("cohere"))
-        .expect("the empty environment base falls through");
+    run_one(
+        &identity,
+        &ops,
+        &defaults(),
+        &[("COHERE_API_BASE", "")],
+        rerank_call("cohere"),
+    )
+    .expect("the empty environment base falls through");
     assert_eq!(
         last(&ops).api_base.as_deref(),
         Some("https://api.cohere.com")

@@ -1,6 +1,6 @@
 pub mod ports;
 pub mod requests;
-mod tests;
+pub(crate) mod tests;
 
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
@@ -118,6 +118,8 @@ pub enum RequestFailure {
         route_type: &'static str,
         got: &'static str,
     },
+    #[error("{route_type} expected a JSON object, got bytes")]
+    NotJson { route_type: &'static str },
 }
 
 // Every failure a container file request answers with; the first three are raised before the guarded section

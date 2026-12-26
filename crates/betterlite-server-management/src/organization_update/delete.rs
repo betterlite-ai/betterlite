@@ -1,7 +1,7 @@
 use betterlite_auth::auth_identity::records::Principal;
 // ast-grep-ignore: no-long-names
 use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens as jwt_cache_keys;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_base::caller_identity::PROXY_ADMIN_ROLE;
 use betterlite_server_base::json_body::decode_body;
 use serde::Deserialize;
@@ -23,10 +23,11 @@ pub async fn delete_organizations(
     body: &[u8],
 ) -> Result<Vec<OrganizationTableWithMembers>, LegacyError> {
     let request: DeleteOrganizationRequest = decode_body(body)?;
-    let store = state
+    let stores = state
         .database
-        .as_deref()
+        .as_ref()
         .ok_or(LegacyError::DatabaseNotConnected)?;
+    let store = stores.writer.as_ref();
     let caller = state.access.caller(principal)?;
     if caller.user_role.as_deref() != Some(PROXY_ADMIN_ROLE) {
         return Err(LegacyError::DeleteNotAdmin);
@@ -38,7 +39,7 @@ pub async fn delete_organizations(
             .tables
             .delete_memberships(store, organization_id)
             .await?;
-        delete_organization_keys(state, store, organization_id).await?;
+        delete_organization_keys(state, stores, organization_id).await?;
         let Some(row) = state
             .tables
             .delete_organization(store, organization_id)
@@ -56,12 +57,12 @@ pub async fn delete_organizations(
 // _delete_organization_keys: the JWT mapping keys are read before the token rows disappear
 async fn delete_organization_keys(
     state: &OrganizationUpdateState,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     organization_id: &str,
 ) -> Result<(), LegacyError> {
     let hashed_tokens = state
         .tables
-        .read_token_hashes(store, organization_id)
+        .read_token_hashes(stores, organization_id)
         .await?;
     let mapping_keys = match &state.jwt {
         Some(source) => jwt_cache_keys(&hashed_tokens, source.as_ref())
@@ -69,7 +70,7 @@ async fn delete_organization_keys(
             .map_err(|error| LegacyError::Internal(Box::new(error)))?,
         None => Vec::new(),
     };
-    state.tables.delete_tokens(store, organization_id).await?;
+    state.tables.delete_tokens(stores, organization_id).await?;
     state.key_cache.delete_key_objects(&hashed_tokens).await;
     state.key_cache.evict_mapping_keys(&mapping_keys).await;
     Ok(())

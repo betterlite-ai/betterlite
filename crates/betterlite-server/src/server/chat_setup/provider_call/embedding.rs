@@ -17,6 +17,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::{CallError, Runtimes};
+use crate::server::chat_setup::legacy_providers::handler;
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -28,6 +29,9 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
         | OperationError::UnsupportedOperation { provider, .. } => {
             EmbeddingError::UnsupportedProvider { model: provider }
         }
+        OperationError::UnknownProvider { provider } => {
+            EmbeddingError::UnknownProvider { provider }
+        }
         OperationError::Timeout => EmbeddingError::Http {
             source: HttpError::Timeout,
         },
@@ -35,7 +39,6 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
             source: HttpError::TooLarge { limit },
         },
         kept @ (OperationError::Http { .. }
-        | OperationError::UnknownProvider { .. }
         | OperationError::InvalidHeader { .. }
         | OperationError::TransformRetry(_)
         | OperationError::Parameters { .. }
@@ -65,6 +68,8 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            legacy: None,
+            system_messages_first: false,
         },
     )
     .await
@@ -76,15 +81,14 @@ pub(crate) async fn provider_embedding_with(
     request: &EmbeddingRequest,
     runtimes: Runtimes<'_>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    let provider =
-        Provider::from_deployment(deployment, runtimes.azure).map_err(embedding_error)?;
-    let mut inputs = Deployment::from_chat(deployment);
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::embed(runtimes.legacy, missing, deployment, request).await,
+    };
+    let mut inputs = runtimes.inputs(deployment);
     if matches!(&provider, Provider::Gemini(_)) {
         studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
     }
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

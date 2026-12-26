@@ -86,7 +86,7 @@ pub(super) fn calls(
     environment: &BTreeMap<String, String>,
 ) -> ChatCalls {
     let mut shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

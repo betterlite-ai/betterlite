@@ -7,6 +7,9 @@ use std::sync::Arc;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::{batch_provider_list, xai_identity};
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::batch_provider_cancel::http::{
+    DispatchFailure, ProviderFailure, dispatch_failure, sdk_timeout,
+};
 use betterlite_core::api::batch_provider_list::{BatchProviderList, BatchProviderListInput};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
@@ -15,6 +18,8 @@ use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError, TimeoutPhases};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -22,10 +27,10 @@ use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 
 use super::convert::{CallMode, ModuleSettings, cancel_payload, parse, section_settings};
-use super::error::{DispatchFailure, ListingError, payload_for};
+use super::error::{ListingError, payload_for};
 use super::register;
 use super::session::ListingCore;
-use super::transport::{ListTransport, ProviderFailure, dispatch_failure, sdk_timeout};
+use super::transport::ListTransport;
 
 const EMPTY_ENVIRONMENT: &str = r#"{"environment":{}}"#;
 const SECRET_ENVIRONMENT: &str = r#"{"environment":{},"settings":{"api_key":"sk-module","openai_key":"sk-openai","azure_key":"sk-azure"}}"#;
@@ -267,10 +272,14 @@ fn session_async_methods_answer_with_a_coroutine(#[case] method: &str, #[case] p
 fn transport_refuses_an_unwired_list_provider(#[case] provider: &str) {
     let service = BatchProviderList {
         settings: ResourceSdkSettings::from(default_settings()),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
     };
     let text = format!(r#"{{"provider":"{provider}"}}"#);
     let input: BatchProviderListInput = parse(&text).unwrap();
-    let result = service.run(&input).unwrap();
+    let result = get_runtime().block_on(service.run(&input)).unwrap();
     let outcome = get_runtime().block_on(transport().list(&result.call, result.is_async));
     match outcome {
         Err(DispatchFailure::Unsupported { provider: name }) => {

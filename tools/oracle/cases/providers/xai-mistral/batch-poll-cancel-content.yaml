@@ -1,0 +1,40 @@
+kind: http_scenario
+name: batch-poll-cancel-content
+# a native xAI batch created at the provider alias, polled at its id, cancelled at its id's /cancel and its output read through the file content route, in order
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  environment_variables:
+    XAI_API_BASE: "{{upstream}}"
+    XAI_API_KEY: oracle-grok
+env: {}
+steps:
+  - name: grok-batch-create
+    request:
+      method: POST
+      path: /xai/v1/batches
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"input_file_id": "file-in", "endpoint": "/v1/chat/completions", "completion_window": "24h"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"batch_id": "batch_x", "name": "batch", "create_time": "2026-01-01T00:00:00Z", "state": {"num_requests": 2, "num_pending": 2, "num_success": 0, "num_error": 0, "num_cancelled": 0}, "input_file_id": "file-in"}}]
+    compare: {"headers": ["content-type"], "headers_present": ["x-litellm-call-id"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+  - name: grok-batch-poll
+    request:
+      method: GET
+      path: /xai/v1/batches/batch_x
+      headers: {"authorization": "Bearer oracle-master"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"batch_id": "batch_x", "name": "batch", "create_time": "2026-01-01T00:00:00Z", "state": {"num_requests": 2, "num_pending": 1, "num_success": 1, "num_error": 0, "num_cancelled": 0}, "input_file_id": "file-in"}}]
+    compare: {"headers": ["content-type"], "headers_present": ["x-litellm-call-id"], "upstream_headers": ["authorization"], "ignore": []}
+  - name: grok-batch-cancel
+    request:
+      method: POST
+      path: /xai/v1/batches/batch_x/cancel
+      headers: {"authorization": "Bearer oracle-master"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"batch_id": "batch_x", "name": "batch", "create_time": "2026-01-01T00:00:00Z", "cancel_time": "2026-01-01T00:05:00Z", "state": {"num_requests": 2, "num_pending": 0, "num_success": 1, "num_error": 0, "num_cancelled": 1}, "input_file_id": "file-in"}}]
+    compare: {"headers": ["content-type", "x-litellm-model-id", "x-litellm-model-api-base"], "headers_present": ["x-litellm-call-id"], "upstream_headers": ["authorization"], "ignore": []}
+  - name: grok-batch-output-content
+    request:
+      method: GET
+      path: /xai/v1/files/batch_x/content
+      headers: {"authorization": "Bearer oracle-master"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"results": [{"batch_request_id": "r1", "batch_result": {"response": {"chat_get_completion": {"id": "c1"}}}}], "pagination_token": null}}]
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": ["authorization"], "ignore": []}

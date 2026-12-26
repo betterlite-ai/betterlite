@@ -1,0 +1,134 @@
+kind: http_scenario
+name: edit-provider-aliases
+config: |-
+  model_list:
+    - model_name: recraft-edit
+      litellm_params:
+        model: recraft/recraftv3
+        api_base: "{{upstream}}"
+    - model_name: fal-edit
+      litellm_params:
+        model: fal_ai/openai/gpt-image-2.5/flare
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  RECRAFT_API_KEY: sk-recraft-env
+steps:
+  # no deployment key, so the Recraft edit reads RECRAFT_API_KEY and posts the first upload with the default strength to imageToImage
+  - name: recraft-v1-images-edits
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: recraft-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+          - {name: "n", text: "1"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{url: "https://images.example/recraft-edit-1.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  - name: recraft-images-edits-alias
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: recraft-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{b64_json: aGVsbG8=}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  - name: recraft-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/recraft-edit/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: recraft-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {data: [{url: "https://images.example/recraft-edit-2.png"}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # Fal takes JSON with the upload inline as a data URL under Key auth, and its reply keeps each image's width, height and content type
+  - name: fal-v1-images-edits
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: fal-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+          - {name: "n", text: "1"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://fal.media/edit-1.png", width: 1024, height: 768, content_type: image/png}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # an upstream error keeps its status through both proxies
+  - name: fal-upstream-error
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: fal-edit}
+          - {name: prompt, text: repaint the door}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {detail: slow down}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

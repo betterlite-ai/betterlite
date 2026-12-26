@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::Member;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -31,7 +33,7 @@ struct Environment {
 pub(super) struct Harness {
     fixture: PostgresFixture,
     pub(super) pool: Pool,
-    store: PostgresStore,
+    stores: RoutedStores,
 }
 
 impl Harness {
@@ -47,13 +49,13 @@ impl Harness {
             .max_size(4)
             .build()
             .unwrap();
-        let store = PostgresStore {
+        let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        };
+        }));
         Self {
             fixture,
             pool,
-            store,
+            stores,
         }
     }
 
@@ -63,7 +65,9 @@ impl Harness {
     }
 
     const fn identity(&self) -> PostgresMemberIdentity<'_> {
-        PostgresMemberIdentity { store: &self.store }
+        PostgresMemberIdentity {
+            stores: &self.stores,
+        }
     }
 
     async fn seed_user(&self, user_id: &str, user_email: Option<&str>) {

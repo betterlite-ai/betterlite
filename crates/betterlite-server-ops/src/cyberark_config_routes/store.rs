@@ -16,7 +16,7 @@ pub trait CyberArkStore: ConfigOverrideStore {
 #[async_trait]
 impl CyberArkStore for DatabaseConfigOverrideStore {
     async fn fetch(&self) -> Result<Option<JsonValue>, TableError> {
-        let session = self.store.session().await?;
+        let session = self.stores.read_target().session().await?;
         let row = session
             .query_opt(
                 "SELECT config_value::text FROM \"LiteLLM_ConfigOverrides\" WHERE config_type = $1",
@@ -37,7 +37,7 @@ impl CyberArkStore for DatabaseConfigOverrideStore {
         })
     }
     async fn remove(&self) -> Result<bool, TableError> {
-        let session = self.store.session().await?;
+        let session = self.stores.writer.session().await?;
         session
             .execute(
                 "DELETE FROM \"LiteLLM_ConfigOverrides\" WHERE config_type = $1",
