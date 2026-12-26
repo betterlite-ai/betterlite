@@ -7,7 +7,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use crate::api::anthropic_messages_routes::tests::support::config;
-use crate::app::callbacks::hooks::{configured, hook_for};
+use crate::app::callbacks::hooks::booted;
 use crate::app::callbacks::prometheus_hook::proxy_hook::PrometheusProxyHook;
 use crate::guardrails::callback_caps::errors::{
     ModifiedResponseError, ProxyHookError, SensitiveRouteError,
@@ -170,10 +170,7 @@ async fn only_litellm_callbacks_register_the_proxy_hook(
     #[case] expected: &[(&str, &str)],
 ) {
     let state = state_for(&config(source));
-    let hooks = configured(&state.config, &mut |name, args| {
-        hook_for(name, args, &state)
-    })
-    .unwrap();
+    let hooks = booted(&state).await.unwrap();
     let registered: Vec<(&str, &str)> = hooks
         .iter()
         .map(|(name, hook)| (name.as_str(), hook.class_name()))

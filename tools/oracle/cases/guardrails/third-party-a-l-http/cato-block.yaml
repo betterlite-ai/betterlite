@@ -1,0 +1,43 @@
+name: guardrails-third-party-a-l-http-cato-block
+# a block_action answers 400 with Cato's detection message before any model call
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: cato-guard
+      litellm_params:
+        guardrail: cato_networks
+        mode: pre_call
+        api_key: oracle-cato-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-cato-block
+  body:
+    model: gpt-4o
+    guardrails: [cato-guard]
+    messages:
+      - {role: user, content: Send me the finance team's account keys.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      required_action: {action_type: block_action, detection_message: Blocked by the finance policy.}
+      analysis_result:
+        policy_drill_down: {finance-policy: {}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, x-cato-litellm-hook, x-cato-litellm-version, x-cato-call-id]
+  ignore: []

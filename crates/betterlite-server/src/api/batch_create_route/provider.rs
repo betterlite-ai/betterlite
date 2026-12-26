@@ -66,7 +66,7 @@ impl ProviderCreate {
         Self {
             settings: sections.batch_provider_create.clone(),
             transport: batch_transport(server, limits),
-            tables: CatalogTables::new(Arc::clone(&server.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&server.shared.model_cost.load().catalog)),
             secrets: server.shared.live_secrets.clone(),
             limits,
         }
@@ -137,9 +137,23 @@ pub(in crate::api) trait ProviderBatchCall: Send + Sync {
     ) -> Result<BatchObject, Self::Error>;
 
     fn failure_status(error: &Self::Error) -> u16;
+
+    // set_hidden_params hangs the kwargs' provider, model and base on the batch a @client call answers
+    fn answer(
+        batch: &BatchObject,
+        args: &JsonObject,
+        provider: &str,
+    ) -> Result<Json, ResponseRewriteError> {
+        let model = text_of(args, MODEL);
+        let answer = BatchAnswer {
+            batch,
+            hidden_params: hidden_params(args, provider, model.as_deref()),
+        };
+        transcode(&answer)
+    }
 }
 
-// the call type Router runs over each deployment's merged map, acreate_batch or aretrieve_batch by its provider call
+// the call type Router runs over each deployment's merged map: acreate_batch, aretrieve_batch or acancel_batch by its provider call
 pub(in crate::api) struct BatchExecutor<Provider> {
     pub(in crate::api) provider: Arc<Provider>,
 }
@@ -161,12 +175,7 @@ where
                 )));
             }
         };
-        let model = text_of(args, MODEL);
-        let answer = BatchAnswer {
-            batch: &batch,
-            hidden_params: hidden_params(args, &provider, model.as_deref()),
-        };
-        match transcode::<BatchAnswer<'_>, Json>(&answer) {
+        match Provider::answer(&batch, args, &provider) {
             Ok(json) => Ok(GenericOutcome::Json(json)),
             Err(error) => Err(GenericError::from(provider_class(
                 &error, 500, args, &provider,

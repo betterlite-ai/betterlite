@@ -9,11 +9,9 @@ use betterlite_auth::auth_model_patterns::user_model::can_user_call_model;
 use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::user_roles::UserRole;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 
 use crate::key_patch_fields::soft_budget::{MAX_BUDGET, SOFT_BUDGET, validate_budget};
@@ -32,7 +30,7 @@ use crate::organization_create::records::{
 use crate::organization_create::store::OrganizationStore;
 
 pub struct OrganizationCreateState {
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
     pub router_configured: bool,
     pub view: Arc<dyn ModelAccessView>,
     pub max_recurse_depth: i64,
@@ -44,20 +42,15 @@ pub async fn create_organization(
     request: NewOrganizationRequest,
 ) -> Result<NewOrganizationResponse, OrganizationCreateError> {
     let caller = OrgCaller::from_principal(principal).map_err(OrganizationCreateError::Caller)?;
-    let Some(store) = state.database.as_deref() else {
+    let Some(stores) = state.database.as_ref() else {
         return Err(OrganizationCreateError::DatabaseNotConnected);
     };
     check_guards(state, &caller, &request)?;
-    let user_object = read_user_object(store, &caller).await;
+    let user_object = read_user_object(stores, &caller).await;
     let mut fields = request
         .fields()
         .map_err(OrganizationCreateError::Encoding)?;
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
+    let prisma = stores.client();
     let organization_store = OrganizationStore { client: prisma };
     let actor = caller
         .user_id

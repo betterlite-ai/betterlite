@@ -43,7 +43,7 @@ fn server_name(tool: &GuardrailValue) -> Option<&str> {
 }
 
 impl McpSecurity {
-    pub fn pre_call_hook(
+    pub async fn pre_call_hook(
         &self,
         data: &BTreeMap<String, GuardrailValue>,
         suppressed: &BTreeSet<String>,
@@ -61,7 +61,7 @@ impl McpSecurity {
         if requested.is_empty() {
             return Ok(());
         }
-        let registered = self.registry.server_ids();
+        let registered = self.registry.server_ids().await;
         requested.retain(|name| !registered.contains(*name));
         if requested.is_empty() {
             return Ok(());

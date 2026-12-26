@@ -122,7 +122,7 @@ impl Database {
         .unwrap();
         let executor = chat_executor(&config, &env, StdRng::seed_from_u64(64)).unwrap();
         let mut deps = shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             env,
         )
