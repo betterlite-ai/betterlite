@@ -6,6 +6,6 @@ deviations:
   - what: A known callback name whose logger betterlite has not built (for example langsmith) passes the config load and stops startup with "no callback adapter is installed for 'langsmith'"; LiteLLM starts and logs to it.
     why: A logger that silently drops every event would look like working logging; the stub modules are filled one by one by the logger tasks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4558-L4565
-  - what: The presidio proxy hook name of initialize_callbacks_on_proxy passes the config load in litellm_settings.callbacks and stops startup with "no callback adapter is installed for 'presidio'", from that list or from a default_on legacy guardrail, and a default_on legacy guardrail naming azure_content_safety stops startup with the missing azure_content_safety_params error even when they are set, since betterlite reads them only when litellm_settings.callbacks lists the name; LiteLLM starts and runs both hooks. The enterprise names still fail the config load with ConfigError::Unsupported.
-    why: The presidio builder and the legacy-item read of the Azure params land in B10415, and a hook that silently does nothing would look like a working guardrail; enterprise code is not ported.
+  - what: The enterprise proxy hook names of initialize_callbacks_on_proxy fail the config load with ConfigError::Unsupported; LiteLLM imports them from litellm_enterprise and runs them.
+    why: Enterprise code is not ported.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L134-L417

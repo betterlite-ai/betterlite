@@ -20,13 +20,13 @@ use crate::embedding_rerank_providers::error::FamilyError;
 use crate::embedding_rerank_providers::request::{http_headers, url};
 use crate::embedding_rerank_providers::{Call, Decode, EmbeddingRerankPrepared};
 
-mod config;
+pub(crate) mod config;
 pub mod environment_key;
 mod tests;
 mod voyage;
 
 // a rerank answer is small next to an embedding batch, and these are the limits the host leaves use
-const LIMITS: WireDecodeLimits = WireDecodeLimits {
+pub(crate) const LIMITS: WireDecodeLimits = WireDecodeLimits {
     max_json_bytes: 0x0080_0000,
     max_event_bytes: 0x0080_0000,
     max_items: 200_000,

@@ -1,0 +1,79 @@
+# A priority group carries model_priorities, one integer per model and no routing_strategy_args, and the read lists it with the map; equal numbers share traffic. A map that misses one of the group's models is refused with 422 by request body validation before anything is stored, so the read after it still shows the saved map. A group outside priority is read back without a model_priorities key.
+name: ui-routing-settings-routing-group-priority-map
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: tiered, models: [route-fast, route-smart], routing_strategy: priority, routing_strategy_args: null, model_priorities: {route-fast: 1, route-smart: 2}}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &settings /router/settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /current_values/routing_groups/0/model_priorities/route-smart
+          reference: 2
+          rust: 2
+          why: a priority group keeps its map in the read, and lower numbers are tried first
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L135
+  # equal priorities
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: tiered, models: [route-fast, route-smart], routing_strategy: priority, routing_strategy_args: null, model_priorities: {route-fast: 1, route-smart: 1}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # a map without route-smart
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: tiered, models: [route-fast, route-smart], routing_strategy: priority, routing_strategy_args: null, model_priorities: {route-fast: 1}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail/0/msg, why: betterlite writes its own message}]
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # the tab turns the group into simple-shuffle and drops the map
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: tiered, models: [route-fast, route-smart], routing_strategy: simple-shuffle, routing_strategy_args: null}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same

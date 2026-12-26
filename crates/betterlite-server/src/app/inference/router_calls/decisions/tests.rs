@@ -88,6 +88,8 @@ fn request(call_type: &str, text: &str) -> GenericRequest {
     GenericRequest {
         call_type: String::from(call_type),
         args: serde_json::from_str(text).unwrap(),
+        logging: None,
+        caller: None,
     }
 }
 

@@ -1,59 +1,60 @@
 use std::sync::Arc;
 
+use betterlite_models::decisions::Json;
+
 use super::attempt::generic_attempt;
 use super::ports::{GenericAttempt, MessagesAttempt};
 use super::{
-    GenericError, GenericOutcome, MESSAGES_ATTEMPT, PLAIN_ATTEMPT, RequestMap, RouterGeneric,
-    RouterGenericParts,
+    GenericError, GenericOutcome, MESSAGES_ATTEMPT, MID_STREAM_CONTROLS_KEY, PLAIN_ATTEMPT,
+    RequestMap, RouterGenericParts,
 };
 use crate::router_call_contract::GenericCallExecutor;
+use crate::router_completion::ORIGINAL_FUNCTION;
 use crate::router_completion::ports::CallCompaction;
+use crate::router_completion::types::AttemptScope;
 use async_trait::async_trait;
 
-// attempt_function or the plain helper, as LiteLLM binds original_function for every hop.
+// attempt_function or the plain helper, as LiteLLM binds original_function for every hop; the messages attempt carries its mid-stream controls too.
 pub(super) fn attempt_for(
-    router: &RouterGeneric,
-    call_type: &str,
-    executor: Arc<dyn GenericCallExecutor>,
+    plain: PlainAttempt,
     attempt: Option<Arc<dyn MessagesAttempt>>,
-    compaction: Arc<dyn CallCompaction>,
-) -> (&'static str, Arc<dyn GenericAttempt>) {
-    let plain: Arc<dyn GenericAttempt> = Arc::new(PlainAttempt {
-        parts: router.parts.clone(),
-        executor,
-        call_type: call_type.to_owned(),
-        compaction,
-    });
-    if let Some(attempt_function) = attempt {
-        let wrapped: Arc<dyn GenericAttempt> = Arc::new(WrappedAttempt {
-            plain,
-            attempt: attempt_function,
-        });
-        (MESSAGES_ATTEMPT, wrapped)
-    } else {
-        (PLAIN_ATTEMPT, plain)
-    }
+    request: &mut RequestMap,
+) -> Arc<dyn GenericAttempt> {
+    let Some(attempt_function) = attempt else {
+        request.insert(
+            String::from(ORIGINAL_FUNCTION),
+            Json::Text(String::from(PLAIN_ATTEMPT)),
+        );
+        return Arc::new(plain);
+    };
+    request.insert(
+        String::from(ORIGINAL_FUNCTION),
+        Json::Text(String::from(MESSAGES_ATTEMPT)),
+    );
+    let controls = plain.parts.controls.controls(request);
+    request.insert(
+        String::from(MID_STREAM_CONTROLS_KEY),
+        Json::Object(controls),
+    );
+    Arc::new(WrappedAttempt {
+        plain: Arc::new(plain),
+        attempt: attempt_function,
+    })
 }
 
 // _ageneric_api_call_with_fallbacks_helper: one attempt's deployment pick and provider call, through the call's compaction handle.
-struct PlainAttempt {
-    parts: RouterGenericParts,
-    executor: Arc<dyn GenericCallExecutor>,
-    call_type: String,
-    compaction: Arc<dyn CallCompaction>,
+pub(super) struct PlainAttempt {
+    pub(super) parts: RouterGenericParts,
+    pub(super) executor: Arc<dyn GenericCallExecutor>,
+    pub(super) call_type: String,
+    pub(super) compaction: Arc<dyn CallCompaction>,
+    pub(super) scope: AttemptScope,
 }
 
 #[async_trait]
 impl GenericAttempt for PlainAttempt {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        generic_attempt(
-            &self.parts,
-            &self.call_type,
-            &self.executor,
-            self.compaction.as_ref(),
-            request,
-        )
-        .await
+        generic_attempt(self, request).await
     }
 }
 

@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, chat calls, router calls, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -58,10 +58,12 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
+use betterlite_server_management::cli_login_flow::cache::Stores;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_team_assignment::types::ModelEviction;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::sso::settings::Generation;
+use betterlite_server_management::sso_login_entry::state::SharedEntropy;
 use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
@@ -79,6 +81,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 use tokio::sync::watch;
 
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::inference::router_calls::RouterCalls;
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
@@ -91,6 +94,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::strategy_registration::LiveStrategies;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
@@ -138,6 +142,8 @@ pub struct SharedSso {
     pub environment: Arc<SharedRuntimeEnvironment>,
     pub keyed: Router,
     pub public: Router,
+    pub stores: Stores,
+    pub entropy: SharedEntropy,
 }
 
 // the --model quick start's values, which LiteLLM keeps in proxy_server's user_model and user_* globals
@@ -217,12 +223,19 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the process's one ChatCalls and RouterCalls, built from the finished state on first use
+    pub chat_calls: ChatCallsSlot,
+    pub router_calls: OnceLock<RouterCalls>,
     // the router's strategy registries, which server start fills and the deployment sync shares
     pub strategies: StrategiesSlot,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub sso: OnceLock<SharedSso>,
 }
+
+// ChatCalls stays crate-private, so its cell sits behind this pub field
+#[derive(Default)]
+pub struct ChatCallsSlot(pub(crate) OnceLock<Arc<ChatCalls>>);
 
 // the strategy registration slot, empty until server start registers the loaded config
 pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;

@@ -180,22 +180,29 @@ pub(crate) struct HookTarget<'call> {
     pub(crate) logging: Option<Arc<dyn FailureLogging>>,
 }
 
+// The exception post_call_failure_hook is handed: an HTTPException keeps its status and detail text, anything else that is no ProxyException goes by its text
+impl From<&LlmApiFailure> for ProxyHookError {
+    fn from(failure: &LlmApiFailure) -> Self {
+        match failure {
+            LlmApiFailure::Proxy(exception) => Self::Proxy(exception.clone()),
+            LlmApiFailure::Http { status, detail, .. } => Self::Http {
+                status: *status,
+                detail: exception_detail_parts(detail).0,
+            },
+            LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
+                Self::Other(failure.to_string())
+            }
+        }
+    }
+}
+
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
 pub(crate) async fn replaced(
     failure: LlmApiFailure,
     target: HookTarget<'_>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
-    let raised = match &failure {
-        LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
-        LlmApiFailure::Http { status, detail, .. } => ProxyHookError::Http {
-            status: *status,
-            detail: exception_detail_parts(detail).0,
-        },
-        LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
-            ProxyHookError::Other(failure.to_string())
-        }
-    };
+    let raised = ProxyHookError::from(&failure);
     let hook = HookCall {
         request_data: target.data,
         error: &raised,
