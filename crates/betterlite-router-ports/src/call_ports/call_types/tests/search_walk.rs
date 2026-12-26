@@ -1,8 +1,10 @@
 #![cfg(test)]
 
-use super::super::search::ToolCall;
+use super::super::search::{SearchAdapter, ToolCall};
 use super::super::search_walk::SearchSource;
-use super::{Fake, RetryTool, assert_search_attempt, category_failure, search_adapter};
+use super::{
+    Fake, RetryTool, assert_search_attempt, category_failure, search_adapter, startup_chains,
+};
 use crate::completion_ports::tests::applied::install_applied;
 use betterlite_error::error::ErrorClass;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
@@ -28,6 +30,28 @@ async fn search_uses_live_chains(#[case] field: &str, #[case] failure: Option<Er
     let adapter = search_adapter();
     let router = adapter.walk.source.current().unwrap();
     install_applied(&router, &[(field, r#"[{"web":["docs"]}]"#)]);
+    assert_search_chain(&adapter, failure).await;
+}
+
+#[rstest]
+#[case::ordinary(r#"[{"web":["docs"]}]"#, r#"[{"web":["wrong"]}]"#, None)]
+#[case::window(
+    r#"[{"web":["wrong"]}]"#,
+    r#"[{"web":["docs"]}]"#,
+    Some(category_failure("context_window_fallbacks"))
+)]
+#[tokio::test]
+async fn search_uses_startup_chains(
+    #[case] ordinary: &str,
+    #[case] window: &str,
+    #[case] failure: Option<ErrorClass>,
+) {
+    let mut adapter = search_adapter();
+    adapter.settings = startup_chains(ordinary, window);
+    assert_search_chain(&adapter, failure).await;
+}
+
+async fn assert_search_chain(adapter: &SearchAdapter, failure: Option<ErrorClass>) {
     let request = GenericRequest {
         call_type: String::from("asearch"),
         logging: None,

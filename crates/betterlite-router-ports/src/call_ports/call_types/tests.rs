@@ -496,6 +496,11 @@ struct Feed(Option<Vec<u8>>);
 impl GenericStream for Feed {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let frame = self.0.take();
+        if frame.as_deref() == Some(b"window".as_slice()) {
+            return Err(GenericError::from(category_failure(
+                "context_window_fallbacks",
+            )));
+        }
         if frame.as_deref() == Some(b"interrupted".as_slice()) {
             let failure =
                 mid_stream_failure(server_error(), String::from("partial"), false, "chat", None);
@@ -746,6 +751,20 @@ impl GenericCallExecutor for RetryTool {
         attempts.push(request);
         result
     }
+}
+
+fn startup_chains(ordinary: &str, window: &str) -> Arc<RouterSettings> {
+    let fallbacks = serde_json::from_str(ordinary).unwrap();
+    let context_window_fallbacks = serde_json::from_str(window).unwrap();
+    Arc::new(RouterSettings {
+        cache_responses: false,
+        default_priority: None,
+        default_litellm_params: RequestMap::new(),
+        fallbacks,
+        context_window_fallbacks,
+        content_policy_fallbacks: Json::Null,
+        expose_router_debug_in_errors: false,
+    })
 }
 
 fn search_adapter() -> SearchAdapter {
