@@ -228,7 +228,7 @@ fn deployment_overrides_and_defaults_are_independent(#[case] slug: &str, #[case]
         fallback.endpoint.as_str(),
         format!("{base}/chat/completions")
     );
-    assert_eq!(fallback.api_key.unwrap().expose_secret(), "secret");
+    assert_eq!(fallback.api_key.as_ref().unwrap().expose_secret(), "secret");
     let mut custom = listed(&format!("{slug}/a"));
     custom.api_key = None;
     let explicit = target::resolve(&custom, slug).unwrap();

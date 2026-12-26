@@ -52,33 +52,43 @@ pub(super) async fn resolve_live(
     Ok(Resolved { api_base, api_key })
 }
 
-pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
-    let mut resolved = target.clone();
-    let missing = |base: &str| target.api_base.is_empty().then(|| base.to_owned());
-    let api_base = match slug {
-        "xai" => missing(xai_chat::DEFAULT_API_BASE),
-        "codestral" => missing(CODESTRAL_BASE),
-        _ => {
-            let runtime = target.self_hosted.as_deref();
-            let empty = BTreeMap::new();
-            let environment = runtime.map_or(&empty, |state| &state.environment);
-            let settings = mistral_credentials::Raw::default()
-                .convert(environment)
-                .map_err(|error| failed(error.to_string()))?;
-            let (base, key) = settings.resolve(
-                runtime.and_then(|state| state.settings.api_base.as_deref()),
-                runtime.and_then(|state| state.settings.api_key.as_ref()),
-            );
-            resolved.api_key = resolved.api_key.or_else(|| key.cloned());
-            missing(base)
-        }
-    };
-    if let Some(base) = api_base {
-        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-        resolved.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
-        resolved.api_base = base;
+pub(super) fn resolve<'call>(
+    target: &'call Deployment,
+    slug: &str,
+) -> Result<Cow<'call, Deployment>, OperationError> {
+    let mut resolved = Cow::Borrowed(target);
+    match slug {
+        "xai" | "codestral" if !target.api_base.is_empty() => return Ok(resolved),
+        "xai" => resolved.to_mut().api_base = xai_chat::DEFAULT_API_BASE.to_owned(),
+        "codestral" => resolved.to_mut().api_base = CODESTRAL_BASE.to_owned(),
+        _ => apply_mistral(resolved.to_mut())?,
+    }
+    if target.api_base.is_empty() {
+        let base = resolved.api_base.trim_end_matches('/');
+        let url = Url::parse(&format!("{base}/chat/completions"));
+        resolved.to_mut().endpoint = url.map_err(|error| failed(error.to_string()))?;
     }
     Ok(resolved)
+}
+
+fn apply_mistral(target: &mut Deployment) -> Result<(), OperationError> {
+    let runtime = target.self_hosted.as_deref();
+    let empty = BTreeMap::new();
+    let environment = runtime.map_or(&empty, |state| &state.environment);
+    let settings = mistral_credentials::Raw::default()
+        .convert(environment)
+        .map_err(|error| failed(error.to_string()))?;
+    let (base, key) = settings.resolve(
+        runtime.and_then(|state| state.settings.api_base.as_deref()),
+        runtime.and_then(|state| state.settings.api_key.as_ref()),
+    );
+    if target.api_base.is_empty() {
+        base.clone_into(&mut target.api_base);
+    }
+    if target.api_key.is_none() {
+        target.api_key = key.cloned();
+    }
+    Ok(())
 }
 
 use super::contract::{XaiMistralAuth, XaiMistralHttp, XaiMistralPrepared};
