@@ -22,6 +22,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::server::ServerError;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
+use crate::server::listener::ListenerOptions;
 use crate::server::tests::run_with_listener;
 
 // SIGTERM is process wide and each server installs its own handler, so one server runs per test
@@ -172,6 +173,7 @@ async fn start(source: &str) -> Running {
         chat,
         host: "127.0.0.1".to_owned(),
         port: address.port(),
+        listener: ListenerOptions::default(),
         startup,
     };
     served.spawn(run_with_listener(inputs, listener));
