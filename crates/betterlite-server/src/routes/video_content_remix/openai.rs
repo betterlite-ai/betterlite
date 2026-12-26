@@ -51,9 +51,9 @@ pub(super) struct OpenAi {
 #[derive(Clone, Debug, Error)]
 pub(super) enum AuthorizationError {
     #[error("{0}")]
-    Fal(Arc<FalVideoError>),
+    Fal(#[source] Arc<FalVideoError>),
     #[error("{0}")]
-    Runway(Arc<RunwayVideoError>),
+    Runway(#[source] Arc<RunwayVideoError>),
 }
 
 #[derive(Debug, Error)]
