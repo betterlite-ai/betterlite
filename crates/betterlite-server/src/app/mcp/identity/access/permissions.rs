@@ -26,7 +26,8 @@ impl ToolsetCache for AuthToolsetCache {
         let seconds = Duration::from_secs(ttl_secs).as_secs_f64();
         let options = WriteOptions {
             ttl: Some(WriteTtl { seconds }),
-            ..WriteOptions::default()
+            local_only: false,
+            refresh_ttl: false,
         };
         read(self.cache.async_set(Some(key), &value, options).await)
     }
@@ -40,8 +41,7 @@ impl ObjectPermissionReads for &View<'_> {
         self.data.sources.access.stores.is_some()
     }
     fn management_ttl(&self) -> f64 {
-        let cache = &self.data.sources.access.cache;
-        cache.cache.management_object_ttl()
+        self.data.sources.access.cache.cache.management_object_ttl()
     }
     async fn cached_link(&self, key: &str) -> Result<CachedLink, Self::Error> {
         let cache = &self.data.sources.access.cache.cache;
@@ -58,7 +58,8 @@ impl ObjectPermissionReads for &View<'_> {
         let cache = &self.data.sources.access.cache.cache;
         let options = WriteOptions {
             ttl: Some(WriteTtl { seconds: ttl }),
-            ..WriteOptions::default()
+            local_only: false,
+            refresh_ttl: false,
         };
         read(cache.async_set(Some(key), &value, options).await)
     }
@@ -85,8 +86,7 @@ impl ObjectPermissionReads for &View<'_> {
             source,
             team_id_upsert: false,
         };
-        let teams = &self.data.sources.users.teams;
-        let row = read(get_team_object(teams, request).await)?;
+        let row = read(get_team_object(&self.data.sources.users.teams, request).await)?;
         Ok(row.team.fields.object_permission)
     }
     async fn org_object_permission_link(

@@ -72,7 +72,9 @@ impl UserReads for Users {
         let request = UserLookupRequest {
             user_id: Some(user_id),
             check_db_only: Some(fresh),
-            ..UserLookupRequest::default()
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
         };
         self.lookup.get_user_object(request).await.map_err(|error| {
             if matches!(error, LookupError::Unavailable(_)) {
@@ -94,7 +96,6 @@ impl UserReads for Users {
             .map_err(|error| read_fault(&error))
     }
 }
-
 fn read_fault(error: &PermissionError) -> ReadFault {
     let Some(fault) = error.database_fault() else {
         return ReadFault::Refused;
@@ -108,7 +109,6 @@ fn read_fault(error: &PermissionError) -> ReadFault {
         ReadFault::Refused
     }
 }
-
 #[async_trait]
 impl UiSessionTeams for Users {
     fn has_database(&self) -> bool {
