@@ -811,6 +811,27 @@ async fn rerank_watsonx_env_base() {
 }
 
 #[tokio::test]
+async fn rerank_watsonx_provider_error() {
+    let refused = reply(
+        "400 Bad Request",
+        &JSON_HEADERS,
+        r#"{"errors":[{"code":"invalid_input_argument","message":"the inputs are not valid"}],"trace":"rerank-trace-fixed","status_code":400}"#,
+    );
+    let upstream = serve(refused, Duration::ZERO).unwrap();
+    let state = watsonx_server(upstream.address, None);
+    let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"],"project_id":"project-fixture"}"#;
+    let (status, bytes) = reranked(rerank::routes(&state), body).await;
+    assert_eq!(status, 400, "{bytes:?}");
+    let sent = upstream.finish().unwrap();
+    // arerank leaves return_documents unset, so the provider gets no return_options.
+    let expected = r#"{"query":"q","inputs":[{"text":"a"},{"text":"b"}],"model_id":"cross-encoder/ms-marco-minilm-l-12-v2","project_id":"project-fixture"}"#;
+    assert_eq!(
+        serde_json::from_str::<Json>(&sent.body).unwrap(),
+        serde_json::from_str::<Json>(expected).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn vector_rejects_user_config() {
     let upstream = serve(reply("200 OK", &JSON_HEADERS, SEARCHED), Duration::ZERO).unwrap();
     let base = format!("http://{}", upstream.address);
