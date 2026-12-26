@@ -19,11 +19,9 @@ use tokio::time::{sleep, timeout};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use super::{inputs, run_with_listener};
 use crate::server::ServerError;
 use crate::server::chat_setup::chat_executor;
-use crate::server::inputs::{ServerInputs, StartupOutputs};
-use crate::server::listener::ListenerOptions;
-use crate::server::tests::run_with_listener;
 
 // SIGTERM is process wide and each server installs its own handler, so one server runs per test
 static SERIAL: AsyncMutex<()> = AsyncMutex::const_new(());
@@ -157,26 +155,15 @@ async fn start(source: &str) -> Running {
     let mut environment = BTreeMap::new();
     environment.insert("LITELLM_LOG".to_owned(), "INFO".to_owned());
     environment.insert("JSON_LOGS".to_owned(), "true".to_owned());
-    let mut config = ConfigLoader {
+    let config = ConfigLoader {
         lookup: environment.clone(),
     }
     .load(source)
     .unwrap();
-    // no database backs this server, so a reservation would have nothing to settle against
-    let handoff = &mut config.sections.budget_admission_handoff;
-    handoff.disable_budget_reservation = true;
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(7)).unwrap();
     let mut served = JoinSet::new();
-    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
-    let inputs = ServerInputs {
-        config,
-        chat,
-        host: "127.0.0.1".to_owned(),
-        port: address.port(),
-        listener: ListenerOptions::default(),
-        startup,
-    };
-    served.spawn(run_with_listener(inputs, listener));
+    let configured = inputs(config, chat, address.port());
+    served.spawn(run_with_listener(configured, listener));
     Running {
         address,
         served,
