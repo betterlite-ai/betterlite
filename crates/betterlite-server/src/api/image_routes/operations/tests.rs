@@ -770,6 +770,7 @@ mod media_providers {
         );
         let request = body(&sent.body);
         assert_field(&request, &["prompt"], r#""a lighthouse""#);
+        assert_field(&request, &["image_size"], r#""square_hd""#);
         assert_field(&request, &["num_images"], "1");
         assert_field(
             &answer.body,

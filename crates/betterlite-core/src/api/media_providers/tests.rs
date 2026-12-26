@@ -2,7 +2,7 @@
 
 use rstest::rstest;
 
-use super::Profile;
+use super::{Mapping, Profile};
 use crate::api::fal::images::settings::FalImageSettings;
 
 #[rstest]
@@ -39,10 +39,12 @@ fn profile_precedence(#[case] model: &str, #[case] endpoint: &str) {
         profile.url(&settings, Some("https://mock/"), model),
         settings.complete_url(Some("https://mock"), endpoint)
     );
-    assert_eq!(
-        profile.supported().contains(&"quality"),
-        endpoint.starts_with("openai/")
-    );
+    let supported: &[&str] = if endpoint.starts_with("openai/") {
+        &["n", "output_format", "quality", "response_format", "size"]
+    } else {
+        &["n", "response_format", "size"]
+    };
+    assert_eq!(profile.supported(), supported);
 }
 
 use std::collections::BTreeMap;
@@ -78,9 +80,11 @@ fn profile_mapping(#[case] model: &str, #[case] field: &str, #[case] expected: &
         .map_openai_params(
             &given,
             ImageParams::new(),
-            model,
-            false,
-            &ModelCatalog::default(),
+            Mapping {
+                model,
+                drop_params: false,
+                catalog: &ModelCatalog::default(),
+            },
         )
         .unwrap();
     assert_eq!(mapped.get(field), Some(&Json::Text(expected.to_owned())));

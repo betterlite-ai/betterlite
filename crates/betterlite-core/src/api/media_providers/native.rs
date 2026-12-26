@@ -78,7 +78,10 @@ pub struct Topaz<'client> {
     pub created: i64,
 }
 
-fn failure<E: Display>(error: E) -> TopazVariationError {
+fn failure<E>(error: E) -> TopazVariationError
+where
+    E: Display,
+{
     TopazVariationError {
         status_code: None,
         message: error.to_string(),

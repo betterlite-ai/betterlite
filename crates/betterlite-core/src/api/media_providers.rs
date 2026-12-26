@@ -26,6 +26,13 @@ pub enum Profile {
     Generic,
 }
 
+#[derive(Clone, Copy)]
+pub struct Mapping<'model> {
+    pub model: &'model str,
+    pub drop_params: bool,
+    pub catalog: &'model ModelCatalog,
+}
+
 impl Profile {
     #[must_use]
     pub fn select(model: &str) -> Self {
@@ -94,9 +101,11 @@ impl Profile {
         self,
         input: &ImageParams,
         out: ImageParams,
-        model: &str,
-        drop_params: bool,
-        catalog: &ModelCatalog,
+        Mapping {
+            model,
+            drop_params,
+            catalog,
+        }: Mapping<'_>,
     ) -> Result<ImageParams, MappingError> {
         Ok(match self {
             Self::Gpt => {

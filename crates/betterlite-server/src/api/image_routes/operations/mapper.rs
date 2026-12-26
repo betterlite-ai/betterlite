@@ -8,7 +8,7 @@ use betterlite_context::media_config_selection::image_generation::ImageGeneratio
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
-use betterlite_core::api::media_providers::Profile;
+use betterlite_core::api::media_providers::{Mapping, Profile};
 use betterlite_core::api::runway::images::{
     SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
 };
@@ -161,7 +161,15 @@ impl OptionalParamsMapper for RouteMapper<'_> {
                 runway::map_openai_params(given, mapped, model, drop_params)
             }),
             Self::Fal(profile, store) => merged(non_default_params, optional, |given, mapped| {
-                profile.map_openai_params(given, mapped, model, drop_params, &store.load().catalog)
+                profile.map_openai_params(
+                    given,
+                    mapped,
+                    Mapping {
+                        model,
+                        drop_params,
+                        catalog: &store.load().catalog,
+                    },
+                )
             }),
             Self::Media(media) => {
                 media.map_openai_params(non_default_params, optional, model, drop_params)
