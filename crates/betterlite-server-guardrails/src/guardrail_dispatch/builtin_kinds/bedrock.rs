@@ -41,7 +41,6 @@ use betterlite_guardrails::guardrail_registry::classes::{
     ClassBuildError, builtin_error::BuiltinBuildError,
 };
 use futures_util::future::BoxFuture;
-use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -250,13 +249,7 @@ pub(in crate::guardrail_dispatch) fn build(
         usage_cache: Arc::clone(&ports.usage_cache),
         routes: Arc::clone(&ports.routes),
         clock: Arc::clone(&ports.clock),
-        runtime_endpoint: ports.environment.lookup("AWS_BEDROCK_RUNTIME_ENDPOINT"),
-        region_name: ports.environment.lookup("AWS_REGION_NAME"),
-        region: ports.environment.lookup("AWS_REGION"),
-        bearer_token: ports
-            .environment
-            .lookup("AWS_BEARER_TOKEN_BEDROCK")
-            .map(SecretString::from),
+        secrets: ports.secrets.clone(),
         now: SystemTime::now,
     };
     Ok(LiveGuardrail::Vendor(Box::new(BedrockVendor { runtime })))

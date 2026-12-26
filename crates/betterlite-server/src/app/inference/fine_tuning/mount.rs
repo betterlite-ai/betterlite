@@ -48,7 +48,7 @@ fn ports(state: &Arc<ServerState>) -> Ports {
     }
 }
 
-// Both routes omit the managed files checker because LiteLLM provides it only in the enterprise edition.
+// The six job endpoints and both cancel aliases share the key layers. All omit LiteLLM's enterprise-only managed files checker.
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let sections = &state.config.sections;
     let shared = ports(state);
