@@ -145,17 +145,16 @@ where
 }
 
 // the branches past storage: the named model's credentials, then managed targets, the legacy balancer, or files_settings
-async fn provider_upload<Catalog, Grants, Providers, Repo, Balancer>(
-    deps: &RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
-    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
-) -> Routed<Catalog, Grants, Providers, Balancer>
-where
+async fn provider_upload<
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
     Providers: FileWriteProviders,
-    Repo: FileContentRepository,
+    Repo,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
-{
+>(
+    deps: &RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
+    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
+) -> Routed<Catalog, Grants, Providers, Balancer> {
     if let Some(model) = request.model {
         let call = ModelUpload {
             upload: request.upload,
