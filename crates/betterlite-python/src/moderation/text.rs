@@ -87,7 +87,7 @@ async fn answer_for(
         .iter()
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
-    if answered || session.executor.endpoint(deployment).await == CompletionEndpoint::Chat {
+    if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
         return chat_messages(arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));

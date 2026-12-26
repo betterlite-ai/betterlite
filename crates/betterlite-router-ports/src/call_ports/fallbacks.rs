@@ -2,6 +2,7 @@ use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_f
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
@@ -81,6 +82,37 @@ fn finish_run(
         }
     }
 }
+impl GenericFallbacksAdapter {
+    // a known failure, as a mid-stream fallback carries it, skips the hop's retries and enters its successors
+    pub async fn walk(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn GenericAttempt>,
+        failure: Option<ErrorClass>,
+    ) -> Result<GenericOutcome, GenericError> {
+        let _router = self.source.current()?;
+        let retry_skip = retry_skip_id(&run.request);
+        let slot = Arc::new(Mutex::new(None));
+        let bridge = Arc::new(BridgeAttempt {
+            attempt,
+            slot: Arc::clone(&slot),
+        });
+        let adapter = FallbacksAdapter {
+            source: Arc::clone(&self.source),
+            config: Arc::clone(&self.config),
+        };
+        let walked = match failure {
+            None => adapter.run(run, bridge).await,
+            Some(class) => adapter.run_after_failure(run, bridge, class).await,
+        };
+        let answer = match walked {
+            Ok(answer) => answer,
+            Err(error) => return Err(generic_from_router(error, retry_skip)),
+        };
+        let stashed = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        finish_run(answer, stashed, retry_skip)
+    }
+}
 #[async_trait]
 impl GenericFallbacks for GenericFallbacksAdapter {
     fn update(
@@ -98,23 +130,7 @@ impl GenericFallbacks for GenericFallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
     ) -> Result<GenericOutcome, GenericError> {
-        let _router = self.source.current()?;
-        let retry_skip = retry_skip_id(&run.request);
-        let slot = Arc::new(Mutex::new(None));
-        let bridge = BridgeAttempt {
-            attempt,
-            slot: Arc::clone(&slot),
-        };
-        let adapter = FallbacksAdapter {
-            source: Arc::clone(&self.source),
-            config: Arc::clone(&self.config),
-        };
-        let answer = match adapter.run(run, Arc::new(bridge)).await {
-            Ok(answer) => answer,
-            Err(error) => return Err(generic_from_router(error, retry_skip)),
-        };
-        let stashed = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        finish_run(answer, stashed, retry_skip)
+        self.walk(run, attempt, None).await
     }
 }
 pub struct BlockingFallbacksAdapter {

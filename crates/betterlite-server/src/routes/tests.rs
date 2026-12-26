@@ -16,6 +16,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -40,6 +42,13 @@ pub(crate) fn empty_config() -> Config {
     }
     .load("")
     .unwrap()
+}
+
+// the snapshot a swap test stores, over a cost map given as JSON text
+#[must_use]
+pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Warn).unwrap();
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
 }
 
 #[must_use]

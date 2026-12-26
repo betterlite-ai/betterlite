@@ -137,7 +137,7 @@ fn subscriptions_for(chatgpt_base: &str) -> Subscriptions {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("a proxied client");
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     Subscriptions {
         root,
         environment,

@@ -11,8 +11,8 @@ use betterlite_core::relay::cursor::{CursorPassthroughInput, CursorPassthroughLo
 use betterlite_core::relay::typesafe::{TypesafePassthroughInput, TypesafePassthroughLogger};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_lookup::PriceLookup;
+use betterlite_models::source::CatalogStore;
 
 use super::super::branch::ProviderBranch;
 use super::super::deepgram::DeepgramListenLogger;
@@ -53,7 +53,7 @@ pub(crate) struct ProductionLeaves {
     typesafe: TypesafePassthroughLogger,
     vertex_ai_live: Arc<VertexAiLiveLogger>,
     payload_builder: Arc<dyn StandardPayloadBuilder>,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     azure_lookup: Arc<dyn PriceLookup + Send + Sync>,
     deepgram: Arc<dyn DeepgramListenLogger>,
     fal: Arc<dyn PriceLookup + Send + Sync>,
@@ -71,7 +71,7 @@ impl ProductionLeaves {
             ComprehendMedicalLogger::new(Arc::clone(&services.payload_builder));
         let typesafe = TypesafePassthroughLogger::new(
             Arc::clone(&services.payload_builder),
-            Arc::clone(&services.catalog),
+            Arc::clone(&services.model_cost),
         );
         Arc::new(Self {
             gemini: services.gemini,
@@ -85,7 +85,7 @@ impl ProductionLeaves {
             typesafe,
             vertex_ai_live: services.vertex_ai_live,
             payload_builder: services.payload_builder,
-            catalog: services.catalog,
+            model_cost: services.model_cost,
             azure_lookup: services.azure_lookup,
             deepgram: services.deepgram,
             fal: services.fal_lookup,
@@ -185,11 +185,12 @@ impl Leaves for ProductionLeaves {
         ))
     }
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult {
+        let snapshot = self.model_cost.load();
         let request = DeepgramListenRequest {
             upstream_url: arguments.upstream_url,
             messages: arguments.messages,
             kwargs: arguments.kwargs,
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
         };
         self.deepgram
             .listen_outcome(arguments.logging_obj, &request)

@@ -87,7 +87,7 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         aws: inputs.aws.clone(),
         vertex: VertexCredentials { clock, executor },
         usage_cache: inputs.logging.internal_usage_cache(),
-        catalog: Arc::clone(&chat.model_cost.load().catalog),
+        model_cost: Arc::clone(&chat.model_cost),
         routes: Arc::new(RouteCatalog::parse(CATALOG)?),
         legacy_guardrails: sections.legacy_guardrails.clone(),
         add_function_to_prompt: inputs.worker_prompt

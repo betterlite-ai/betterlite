@@ -75,8 +75,7 @@ pub mod virtual_key_routes;
 use crate::api::responses_routes::polling;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::routing::routing_state::RoutingState;
-use crate::routing::{io_token_limits, routing_budgets};
+use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
@@ -190,7 +189,7 @@ impl ServerState {
             redactor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
-            routing: RoutingState::new(config),
+            routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
             routing_budgets: Arc::new(routing_budgets::Slot::new()),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
                 .inspect_err(|error| {
@@ -264,7 +263,11 @@ impl ServerState {
             sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
-            subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
+            subscription_runtime: Arc::new(SubscriptionRuntime::new(
+                config,
+                &shared.client,
+                Arc::clone(&shared.model_cost),
+            )),
             team_budget_admission: team_budget_admission::Slot::new(config, &shared),
             trusted_network: trusted_network::Slot::new(config, &shared),
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
