@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::error_handlers::request::{LocationPart, ValidationIssue};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -26,12 +28,28 @@ const ROW: &str = r#"{"custom_id":"r1","method":"POST","url":"/v1/chat/completio
 const RECORD: &str = r#"{"id":"file_a","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
 #[rstest]
-#[case::text("'1'")]
-#[case::flag("true")]
-#[case::fractional("1.5")]
+#[case::text("'1'", "on", "false")]
+#[case::flag("true", "yes", "off")]
+#[case::fractional("1.5", "1", "0")]
 #[tokio::test]
-async fn upload_form_and_configuration_edges(#[case] value: &str) {
-    passthrough_edges().await;
+async fn upload_form_and_configuration_edges(
+    #[case] value: &str,
+    #[case] enabled: &str,
+    #[case] disabled: &str,
+) {
+    let (app, hooks) = gateway("");
+    let (_, body) = Upload::note("assistants")
+        .part("passthrough", None, enabled)
+        .send(app, 400)
+        .await;
+    assert_eq!(body.pointer("/error/param").unwrap(), "passthrough");
+    assert_eq!(hooks.calls().pre_calls, 0);
+    let (ready, _, remote) = provider("200 OK", RECORD, "");
+    Upload::note("assistants")
+        .part("passthrough", None, disabled)
+        .send(ready, 200)
+        .await;
+    assert!(captured(remote).await.contains("hello"));
     let source =
         format!("general_settings: {{master_key: sk-test, max_batch_file_size_mb: {value}}}");
     let result = ConfigLoader {
@@ -72,34 +90,25 @@ impl Default for Upload<'_> {
     }
 }
 
-impl<'call> Upload<'call> {
-    fn field(mut self, name: &str, text: &str) -> Self {
+impl Upload<'_> {
+    fn part<Data: AsRef<[u8]>>(mut self, name: &str, filename: Option<&str>, data: Data) -> Self {
         self.parts.push(MultipartPart {
             name: name.to_owned(),
-            file_name: None,
-            content_type: None,
-            data: text.as_bytes().to_vec(),
-        });
-        self
-    }
-    fn file(mut self, field: &str, name: &str, bytes: &[u8]) -> Self {
-        self.parts.push(MultipartPart {
-            name: field.to_owned(),
-            file_name: Some(name.to_owned()),
-            content_type: Some("text/plain".to_owned()),
-            data: bytes.to_vec(),
+            file_name: filename.map(str::to_owned),
+            content_type: filename.map(|_file| "text/plain".to_owned()),
+            data: data.as_ref().to_vec(),
         });
         self
     }
     fn note(purpose: &str) -> Self {
         Self::default()
-            .field("purpose", purpose)
-            .file("file", "note.txt", b"hello")
+            .part("purpose", None, purpose)
+            .part("file", Some("note.txt"), b"hello")
     }
     fn batch(bytes: &[u8]) -> Self {
         Self::default()
-            .field("purpose", "batch")
-            .file("file", "input.jsonl", bytes)
+            .part("purpose", None, "batch")
+            .part("file", Some("input.jsonl"), bytes)
     }
     async fn send(self, app: Router, status: u16) -> (HeaderMap, JsonValue) {
         let mut builder = Request::post(self.path)
@@ -192,8 +201,8 @@ async fn file_upload_route(#[case] purpose: &str) {
     let expected = RECORD.replace("assistants", purpose);
     let (app, hooks, remote) = provider("200 OK", &expected, "");
     let (headers, body) = Upload::note(purpose)
-        .field("litellm_metadata", r#"{"tag":"ignored"}"#)
-        .field("litellm_metadata[tag]", "kept")
+        .part("litellm_metadata", None, r#"{"tag":"ignored"}"#)
+        .part("litellm_metadata[tag]", None, "kept")
         .send(app, 200)
         .await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(&expected).unwrap());
@@ -223,7 +232,7 @@ async fn route_aliases(#[case] path: &str, #[case] hint: Option<&str>, #[case] f
     call.path = path;
     call.hint = hint;
     if let Some(name) = form {
-        call = call.field("custom_llm_provider", name);
+        call = call.part("custom_llm_provider", None, name);
     }
     let (_, body) = call.send(app, 200).await;
     assert_eq!(body.get("id").unwrap(), "file_a");
@@ -234,7 +243,7 @@ async fn route_aliases(#[case] path: &str, #[case] hint: Option<&str>, #[case] f
 async fn managed_multi_model_upload() {
     let (app, hooks) = gateway("");
     let (_, body) = Upload::note("assistants")
-        .field("target_model_names", "model_a,model_b")
+        .part("target_model_names", None, "model_a,model_b")
         .send(app, 500)
         .await;
     assert_internal(&body, "Managed files hook not found");
@@ -274,8 +283,8 @@ async fn invalid_purpose_400() {
         "Invalid purpose: unknown. Must be one of: ('assistants', 'assistants_output', 'batch', 'batch_output', 'fine-tune', 'fine-tune-results', 'vision', 'user_data', 'evals', 'messages')"
     );
     let traversal = Upload::default()
-        .field("purpose", "unknown")
-        .file("file", "../note.txt", b"hello")
+        .part("purpose", None, "unknown")
+        .part("file", Some("../note.txt"), b"hello")
         .reject("", 400, Some("file"))
         .await;
     assert!(traversal.contains("directory traversal"));
@@ -288,8 +297,8 @@ async fn invalid_purpose_400() {
     );
     assert!(
         Upload::note("unknown")
-            .field("target_model_names", "model_a")
-            .field("model", "model_a")
+            .part("target_model_names", None, "model_a")
+            .part("model", None, "model_a")
             .reject(managed, 400, None)
             .await
             .starts_with("model is not allowed")
@@ -307,14 +316,14 @@ async fn batch_validation_before_forward() {
     assert!(captured(remote).await.contains(ROW));
     let large = vec![b'a'; 1_048_577];
     let message = Upload::default()
-        .field("purpose", "assistants")
-        .file("file", "note.txt", &large)
+        .part("purpose", None, "assistants")
+        .part("file", Some("note.txt"), large)
         .reject("  max_file_size_mb: 1", 413, Some("file"))
         .await;
     assert!(message.contains("read stopped at 1.0 MB"));
     let blocked = Upload::default()
-        .field("purpose", "assistants")
-        .file("file", "report.EXE", b"x")
+        .part("purpose", None, "assistants")
+        .part("file", Some("report.EXE"), b"x")
         .reject("  blocked_file_extensions: [.exe]", 400, Some("file"))
         .await;
     assert!(blocked.contains("is blocked"));
@@ -350,10 +359,10 @@ async fn expiry_anchor_invalid(
 ) {
     let mut call = Upload::note("assistants");
     if let Some(text) = anchor {
-        call = call.field("expires_after[anchor]", text);
+        call = call.part("expires_after[anchor]", None, text);
     }
     if let Some(text) = seconds {
-        call = call.field("expires_after[seconds]", text);
+        call = call.part("expires_after[seconds]", None, text);
     }
     let message = call.reject("", 400, None).await;
     assert_eq!(
@@ -368,9 +377,9 @@ async fn expiry_anchor_invalid(
 
 #[tokio::test]
 async fn expiry_seconds_invalid() {
-    let call = Upload::note("assistants").field("expires_after[anchor]", "created_at");
+    let call = Upload::note("assistants").part("expires_after[anchor]", None, "created_at");
     let message = call
-        .field("expires_after[seconds]", "abc")
+        .part("expires_after[seconds]", None, "abc")
         .reject("", 400, None)
         .await;
     assert_eq!(
@@ -378,8 +387,8 @@ async fn expiry_seconds_invalid() {
         r#"{'error': "expires_after[seconds] must be a valid integer, got 'abc': invalid literal for int() with base 10: 'abc'"}"#
     );
     let file = Upload::note("assistants")
-        .field("expires_after[anchor]", "created_at")
-        .file("expires_after[seconds]", "value.txt", b"60")
+        .part("expires_after[anchor]", None, "created_at")
+        .part("expires_after[seconds]", Some("value.txt"), b"60")
         .reject("", 400, None)
         .await;
     assert_eq!(
@@ -398,8 +407,8 @@ async fn expiry_seconds_invalid() {
 async fn client_expiry(#[case] text: &str, #[case] expected: &str) {
     let (app, _, remote) = provider("200 OK", RECORD, "");
     Upload::note("assistants")
-        .field("expires_after[anchor]", "created_at")
-        .field("expires_after[seconds]", text)
+        .part("expires_after[anchor]", None, "created_at")
+        .part("expires_after[seconds]", None, text)
         .send(app, 200)
         .await;
     let wire = captured(remote).await;
@@ -431,21 +440,26 @@ async fn auth_invalid() {
 }
 
 #[rstest]
-#[case::purpose(Upload::default().file("file","note.txt",b"x"),vec!["purpose"])]
-#[case::file(Upload::default().field("purpose","assistants"),vec!["file"])]
-#[case::both(Upload::default(),vec!["purpose","file"])]
+#[case::purpose(Upload::default().part("file", Some("note.txt"), b"x"), &["purpose"])]
+#[case::file(Upload::default().part("purpose", None, "assistants"), &["file"])]
+#[case::both(Upload::default(), &["purpose", "file"])]
+#[case::unrelated(Upload::default().part("purpose", None, "assistants").part("other", Some("other.txt"), b"x"), &["file"])]
 #[tokio::test]
-async fn required_upload_fields(#[case] call: Upload<'static>, #[case] expected: Vec<&str>) {
+async fn required_upload_fields(#[case] call: Upload<'static>, #[case] expected: &[&str]) {
     let (_, body) = call.send(gateway("").0, 422).await;
-    let issues = body.get("detail").unwrap().as_array().unwrap();
-    assert_eq!(issues.len(), expected.len());
-    for (issue, name) in issues.iter().zip(expected) {
-        assert_eq!(issue.get("type").unwrap(), "missing");
-        assert_eq!(issue.get("msg").unwrap(), "Field required");
-        assert_eq!(issue.pointer("/loc/0").unwrap(), "body");
-        assert_eq!(issue.pointer("/loc/1").unwrap(), name);
-        assert!(issue.get("input").is_none() && issue.get("ctx").is_none());
-    }
+    let detail: Vec<_> = expected
+        .iter()
+        .map(|name| ValidationIssue {
+            error_type: "missing".to_owned(),
+            loc: vec![
+                LocationPart::Field("body".to_owned()),
+                LocationPart::Field((*name).to_owned()),
+            ],
+            msg: "Field required".to_owned(),
+        })
+        .collect();
+    let expected_body = serde_json::to_value(DetailBody { detail }).unwrap();
+    assert_eq!(body, expected_body);
 }
 
 use super::{AzureSettings, BatchPort, Call, Failure, Form, IntakeCaller, Object, create, form};
@@ -461,8 +475,8 @@ use futures_util::future::BoxFuture;
 
 fn typed_upload() -> Request<Body> {
     let parts = Upload::note("assistants")
-        .field("expires_after[anchor]", "created_at")
-        .field("expires_after[seconds]", "60")
+        .part("expires_after[anchor]", None, "created_at")
+        .part("expires_after[seconds]", None, "60")
         .parts;
     let encoded = encode("example", &parts).unwrap();
     Request::post("/v1/files")
@@ -615,8 +629,11 @@ async fn create_file_empty_500() {
     assert_eq!(hooks.calls().successes, 0);
 }
 
+#[rstest]
+#[case::sdk("assistants")]
+#[case::extra_body("vision")]
 #[tokio::test]
-async fn storage_upload_route() {
+async fn storage_upload_route(#[case] purpose: &str) {
     let responses =
         ["200 OK", "201 Created", "202 Accepted", "200 OK"].map(|status| reply(status, &[], ""));
     let storage = serve_each(Vec::from(responses)).unwrap();
@@ -630,13 +647,13 @@ async fn storage_upload_route() {
     settings.dfs_endpoint = settings.blob_endpoint.clone();
     let (app, hooks, remote) = provider("200 OK", RECORD, "");
     let configured = app.layer(Extension(settings));
-    let (_, stored) = Upload::note("assistants")
-        .field("target_storage", "azure_storage")
+    let (_, stored) = Upload::note(purpose)
+        .part("target_storage", None, "azure_storage")
         .send(configured.clone(), 200)
         .await;
     assert_eq!(stored.get("bytes").unwrap(), 5);
     assert_eq!(stored.get("filename").unwrap(), "note.txt");
-    assert_eq!(stored.get("purpose").unwrap(), "assistants");
+    assert_eq!(stored.get("purpose").unwrap(), purpose);
     assert_eq!(stored.get("status").unwrap(), "uploaded");
     assert!(
         stored
@@ -648,7 +665,7 @@ async fn storage_upload_route() {
     );
     verify_storage(storage).await;
     let (_, provided) = Upload::note("assistants")
-        .field("target_storage", "default")
+        .part("target_storage", None, "default")
         .send(configured, 200)
         .await;
     assert_eq!(provided.get("id").unwrap(), "file_a");
@@ -763,17 +780,11 @@ async fn post_hook_failure_keeps_remote_file() {
     assert!(captured(remote).await.contains("hello"));
 }
 
-async fn passthrough_edges() {
+#[tokio::test]
+async fn invalid_passthrough() {
     let (app, hooks) = gateway("");
-    for text in ["on", "yes", "1"] {
-        let (_, body) = Upload::note("assistants")
-            .field("passthrough", text)
-            .send(app.clone(), 400)
-            .await;
-        assert_eq!(body.pointer("/error/param").unwrap(), "passthrough");
-    }
     let (_, invalid) = Upload::note("assistants")
-        .field("passthrough", "invalid")
+        .part("passthrough", None, "invalid")
         .send(app, 422)
         .await;
     assert_eq!(invalid.pointer("/detail/0/type").unwrap(), "bool_parsing");
@@ -783,22 +794,14 @@ async fn passthrough_edges() {
         "Input should be a valid boolean, unable to interpret input"
     );
     assert_eq!(hooks.calls().pre_calls, 0);
-    for text in ["false", "off", "0"] {
-        let (ready, _, remote) = provider("200 OK", RECORD, "");
-        Upload::note("assistants")
-            .field("passthrough", text)
-            .send(ready, 200)
-            .await;
-        assert!(captured(remote).await.contains("hello"));
-    }
 }
 
 #[tokio::test]
 async fn file_size_boundaries() {
     let (app, _, remote) = provider("200 OK", RECORD, "  max_file_size_mb: 1");
     Upload::default()
-        .field("purpose", "assistants")
-        .file("file", "full.txt", &vec![b'a'; 1_048_576])
+        .part("purpose", None, "assistants")
+        .part("file", Some("full.txt"), vec![b'a'; 1_048_576])
         .send(app, 200)
         .await;
     assert!(captured(remote).await.contains(&"a".repeat(1_048_576)));
@@ -818,8 +821,8 @@ async fn file_size_boundaries() {
 #[tokio::test]
 async fn file_anchor_rejected() {
     let message = Upload::note("assistants")
-        .file("expires_after[anchor]", "value.txt", b"created_at")
-        .field("expires_after[seconds]", "60")
+        .part("expires_after[anchor]", Some("value.txt"), b"created_at")
+        .part("expires_after[seconds]", None, "60")
         .reject("", 400, None)
         .await;
     assert_eq!(
@@ -847,8 +850,8 @@ async fn load_balanced_upload() {
 async fn vertex_shape_validation() {
     let config = "model_list:\n  - model_name: vertex\n    litellm_params: {model: vertex_ai/gemini-1.5-pro}\n    model_info: {id: vertex_a}";
     let message = Upload::batch(ROW.as_bytes())
-        .field("model", "vertex")
-        .field("passthrough", "true")
+        .part("model", None, "vertex")
+        .part("passthrough", None, "true")
         .reject(config, 400, Some("request"))
         .await;
     assert!(message.contains("native Vertex batch rows"));

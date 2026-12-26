@@ -147,12 +147,12 @@ async fn metadata_and_status(#[case] replace: bool) {
     let guard: Arc<dyn BatchPort> = Arc::new(Redact);
     let bytes = ROW.replace("[]", r#"[{"role":"user","content":"sensitive"}]"#);
     let mut upload =
-        Upload::batch(bytes.as_bytes()).field("litellm_metadata", r#"{"tag":"ignored"}"#);
+        Upload::batch(bytes.as_bytes()).part("litellm_metadata", None, r#"{"tag":"ignored"}"#);
     if replace {
-        upload = upload.field("litellm_metadata[tag]", "kept");
+        upload = upload.part("litellm_metadata[tag]", None, "kept");
     }
     let (_, response) = upload.send(app.layer(Extension(guard)), 200).await;
-    let id = check_hooks(&capture, &response);
+    let id = check_hooks(&capture, &response, bytes.len());
     assert!(captured(remote).await.contains("redacted"));
     tokio::task::yield_now().await;
     assert_eq!(capture.status.get(), Some(&(id, RequestStatus::Success)));
@@ -255,8 +255,11 @@ async fn deployment_selection() {
     assert!(catalog.model_list("absent", None).unwrap().is_empty());
 }
 
+#[rstest]
+#[case::missing("404 Not Found", true)]
+#[case::available("200 OK", false)]
 #[tokio::test]
-async fn files_probe() {
+async fn files_probe(#[case] status: &str, #[case] missing: bool) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -264,24 +267,22 @@ async fn files_probe() {
     .unwrap();
     let state = state_for(&config);
     let providers = Providers(state.shared.client.clone());
-    for (status, missing) in [("404 Not Found", true), ("200 OK", false)] {
-        let remote = serve(reply(status, &[], ""), Duration::ZERO).unwrap();
-        let base = format!("http://{}/v1/", remote.address);
-        assert_eq!(
-            providers.lacks_files_api(&base, Some("sk-probe")).await,
-            missing
-        );
-        let mut tasks = JoinSet::new();
-        tasks.spawn_blocking(move || remote.finish());
-        let request = tasks.join_next().await.unwrap().unwrap().unwrap();
-        assert!(request.line.starts_with("GET /v1/files "));
-        assert!(
-            request
-                .head
-                .to_lowercase()
-                .contains("authorization: bearer sk-probe")
-        );
-    }
+    let remote = serve(reply(status, &[], ""), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1/", remote.address);
+    assert_eq!(
+        providers.lacks_files_api(&base, Some("sk-probe")).await,
+        missing
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || remote.finish());
+    let request = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(request.line.starts_with("GET /v1/files "));
+    assert!(
+        request
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer sk-probe")
+    );
 }
 
 use crate::management_effects::wrapper::default_management_auth;
@@ -340,13 +341,13 @@ async fn azure_upload() {
     assert!(sent.line.contains("api-version=2025-01-01-preview"));
     assert!(sent.body.contains("hello"));
 }
-fn check_hooks(capture: &Capture, response: &JsonValue) -> String {
+fn check_hooks(capture: &Capture, response: &JsonValue, size: usize) -> String {
     let replace = capture.replace;
     let before = capture.before.get().unwrap();
     assert_eq!(before.get("purpose").unwrap(), "batch");
     let file = before.get("file").unwrap();
     assert_eq!(file.get("filename").unwrap(), "input.jsonl");
-    assert_eq!(file.get("size").unwrap(), &JsonValue::from(bytes.len()));
+    assert_eq!(file.get("size").unwrap(), &JsonValue::from(size));
     assert_eq!(file.get("content_type").unwrap(), "text/plain");
     let tag = before
         .get("litellm_metadata")
