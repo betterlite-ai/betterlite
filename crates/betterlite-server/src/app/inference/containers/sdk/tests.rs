@@ -12,6 +12,7 @@ use betterlite_core::api::container_file_endpoints::call::{
 use betterlite_core::api::container_file_endpoints::handler::ContainerConfigLookup as _;
 use betterlite_core::api::container_router_calls::types::{ContainerRouteType, ContainerSdkError};
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
@@ -188,7 +189,25 @@ async fn explicit_file_logging(
         let page = upstream.direct_list(&call, &logging).await.unwrap();
         assert_eq!(page["object"], "list");
     }
-    let record = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
+    check_file_log(
+        &logging.into_inner().unwrap_or_else(PoisonError::into_inner),
+        expected,
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(
+        sent.line
+            .starts_with(&format!("{method} /v1/containers/cntr_1/files"))
+    );
+    if route == ContainerRouteType::ListFiles {
+        assert!(sent.line.contains("limit=7"));
+    } else {
+        assert!(sent.body.contains("example"));
+    }
+}
+
+fn check_file_log(record: &LoggingState, expected: &str) {
     assert_eq!(record.call_type, expected);
     assert_eq!(
         record.litellm_params.get("litellm_call_id"),
@@ -197,12 +216,5 @@ async fn explicit_file_logging(
     assert_eq!(
         record.optional_params.get("container_id"),
         Some(&Json::Text("cntr_1".to_owned()))
-    );
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || server.finish());
-    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert!(
-        sent.line
-            .starts_with(&format!("{method} /v1/containers/cntr_1/files"))
     );
 }

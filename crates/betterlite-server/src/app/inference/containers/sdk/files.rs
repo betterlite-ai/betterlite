@@ -127,6 +127,42 @@ impl Upstream {
             .map_err(|failure| ContainerSdkError::Class(failure.class))?;
         encode(uploaded)
     }
+
+    fn upload_config(
+        &self,
+        kind: ContainerProviderConfig,
+    ) -> Result<&dyn BaseContainerConfig, ContainerFileHttpError> {
+        let provider = match kind {
+            ContainerProviderConfig::OpenAi => ProviderId::Openai,
+            ContainerProviderConfig::Azure => ProviderId::Azure,
+        };
+
+        self.configs
+            .container_config(provider)
+            .ok_or(ContainerFileHttpError::ParamType {
+                field: "custom_llm_provider",
+                expected: "a configured container provider",
+            })
+    }
+
+    fn upload_handler(
+        &self,
+        seconds: f64,
+    ) -> Result<GenericContainerHandler<Pool, NoPreCall>, ContainerFileHttpError> {
+        let deadline = Duration::try_from_secs_f64(seconds).map_err(|_error| {
+            ContainerFileHttpError::ParamType {
+                field: "timeout",
+                expected: "seconds",
+            }
+        })?;
+        Ok(GenericContainerHandler {
+            clients: Pool {
+                client: self.client.clone(),
+                deadline,
+            },
+            logging: NoPreCall,
+        })
+    }
 }
 
 impl AsyncUploadExecutor for Upstream {
@@ -165,44 +201,6 @@ impl AsyncUploadExecutor for Upstream {
             });
         };
         Ok(file)
-    }
-}
-
-impl Upstream {
-    fn upload_config(
-        &self,
-        kind: ContainerProviderConfig,
-    ) -> Result<&dyn BaseContainerConfig, ContainerFileHttpError> {
-        let provider = match kind {
-            ContainerProviderConfig::OpenAi => ProviderId::Openai,
-            ContainerProviderConfig::Azure => ProviderId::Azure,
-        };
-
-        self.configs
-            .container_config(provider)
-            .ok_or(ContainerFileHttpError::ParamType {
-                field: "custom_llm_provider",
-                expected: "a configured container provider",
-            })
-    }
-
-    fn upload_handler(
-        &self,
-        seconds: f64,
-    ) -> Result<GenericContainerHandler<Pool, NoPreCall>, ContainerFileHttpError> {
-        let deadline = Duration::try_from_secs_f64(seconds).map_err(|_error| {
-            ContainerFileHttpError::ParamType {
-                field: "timeout",
-                expected: "seconds",
-            }
-        })?;
-        Ok(GenericContainerHandler {
-            clients: Pool {
-                client: self.client.clone(),
-                deadline,
-            },
-            logging: NoPreCall,
-        })
     }
 }
 
