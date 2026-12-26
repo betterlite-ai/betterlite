@@ -8,10 +8,13 @@ use betterlite_provider::api::rerank_contracts::OptionalRerankParams;
 use betterlite_provider::api::rerank_operations::choice::map_with;
 use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, Entra, HostedConfig};
 use betterlite_provider::model_hub_dispatch::credentials::Globals;
-use betterlite_provider::model_hub_dispatch::rerank::huggingface_rerank_config;
+use betterlite_provider::model_hub_dispatch::rerank::{
+    HuggingFaceRerankConfig, huggingface_rerank_config,
+};
 use secrecy::ExposeSecret as _;
 
 use super::ProxyOperations;
+use crate::state::ServerState;
 
 mod sources;
 mod tests;
@@ -26,15 +29,12 @@ pub(super) fn map_hub(
     map_with(&config, params, model, provider)
 }
 
-pub(super) async fn send_hub(
-    operations: &ProxyOperations<'_>,
-    mut request: SendRequest<'_>,
-    logging: &mut LoggingState,
-) -> Result<RerankResponse, Box<RawException>> {
-    let server = operations.context.server;
+pub(super) async fn hub_config(
+    server: &ServerState,
+    request: &mut SendRequest<'_>,
+) -> Result<HuggingFaceRerankConfig, Box<RawException>> {
     let secrets = &server.shared.live_secrets;
-    let sections = &server.config.sections;
-    let globals = Globals::from_settings(&sections.model_hub_credentials.inner);
+    let globals = Globals::from_settings(&server.config.sections.model_hub_credentials.inner);
     let fail = |message: &str| Box::new(value_failure(message, request.model, request.provider));
     request.api_key = request
         .api_key
@@ -57,14 +57,13 @@ pub(super) async fn send_hub(
             .map_err(|error| fail(&error.to_string()))?
             .map(|base| base.expose_secret().to_owned()),
     };
-    let config = huggingface_rerank_config(
+    huggingface_rerank_config(
         key.as_ref(),
         base.as_deref(),
         &Globals::default(),
         &BTreeMap::new(),
     )
-    .map_err(|error| fail(&error.to_string()))?;
-    operations.send_selected(&config, request, logging).await
+    .map_err(|error| fail(&error.to_string()))
 }
 
 pub(super) async fn send_azure(

@@ -19,6 +19,7 @@ use betterlite_provider::api::rerank_operations::choice::proxy::{FamilyChoice, f
 use betterlite_provider::api::rerank_operations::choice::{
     FamilyChoice as SharedChoice, map_with, optional_params, refusal, watsonx,
 };
+use betterlite_provider::api::rerank_operations::hosted_configs::HostedConfig::Fireworks;
 use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, HostedConfig};
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
@@ -143,16 +144,16 @@ impl<'call> ProxyOperations<'call> {
 
     async fn send_family(
         &self,
-        request: SendRequest<'_>,
+        mut request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
         match family_choice(request.config, request.provider) {
             FamilyChoice::Dashscope(brand) => dashscope::send(self, brand, request, logging).await,
             FamilyChoice::AzureAi => hosted_family::send_azure(self, request, logging).await,
-            FamilyChoice::HuggingFace => hosted_family::send_hub(self, request, logging).await,
-            FamilyChoice::FireworksAi => {
-                self.send_selected(&HostedConfig::Fireworks, request, logging)
-                    .await
+            FamilyChoice::FireworksAi => self.send_selected(&Fireworks, request, logging).await,
+            FamilyChoice::HuggingFace => {
+                let config = hosted_family::hub_config(self.context.server, &mut request).await?;
+                self.send_selected(&config, request, logging).await
             }
             FamilyChoice::Shared(SharedChoice::Family(kind)) => {
                 let secrets = &self.context.server.shared.live_secrets;
@@ -218,9 +219,7 @@ impl RerankOperations for ProxyOperations<'_> {
                 map_with(&azure, params, model, provider)
             }
             FamilyChoice::HuggingFace => hosted_family::map_hub(params, model, provider),
-            FamilyChoice::FireworksAi => {
-                map_with(&HostedConfig::Fireworks, params, model, provider)
-            }
+            FamilyChoice::FireworksAi => map_with(&Fireworks, params, model, provider),
             FamilyChoice::Shared(SharedChoice::Family(kind)) => {
                 map_with(&self.family(kind, None), params, model, provider)
             }
