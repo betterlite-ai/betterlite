@@ -17,6 +17,8 @@ scope:
   - crates/betterlite-python/src/router_call.rs
   - crates/betterlite-python/src/router_call/endpoints.rs
   - crates/betterlite-python/src/router_call/endpoints/**
+  - crates/betterlite-python/src/router_call/assembly.rs
+  - crates/betterlite-python/src/router_call/assembly/ports/generic.rs
   - crates/betterlite-python/python/betterlite/_native_router_call.pyi
   - crates/betterlite-python/python/betterlite/_router/endpoints.py
   - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
