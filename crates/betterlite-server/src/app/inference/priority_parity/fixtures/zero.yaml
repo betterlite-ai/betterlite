@@ -4,6 +4,7 @@ litellm_settings:
   callbacks: [dynamic_rate_limiter]
 model_list:
   - model_name: limited-chat
+    model_info: {id: limited-deployment}
     litellm_params:
       model: openai/gpt-4o-mini
       api_base: "{{upstream}}"
