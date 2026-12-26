@@ -53,7 +53,7 @@ fn state(base: &str) -> (Arc<ServerState>, TestProxyLogging) {
     }
     .load(&yaml)
     .unwrap();
-    let (executor, mut shared) = executor_and_shared(&config);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let recorded = proxy_logging().unwrap();
     shared.proxy_logging = Arc::clone(&recorded.logging);
     let server = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
