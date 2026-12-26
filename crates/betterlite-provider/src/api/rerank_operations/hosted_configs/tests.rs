@@ -8,7 +8,7 @@ use secrecy::SecretString;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{AzureAi, FireworksAi, HostedError};
+use super::{AzureAi, HostedConfig, HostedError};
 use crate::api::rerank_contracts::{
     BaseRerankConfig as _, EnvironmentRequest, Headers, MapCohereRerankParams, Params,
     RerankLogging, RerankProviderResponse, ResponseTransform,
@@ -17,7 +17,7 @@ use crate::api::rerank_contracts::{
 #[test]
 fn supported_names() {
     assert_eq!(
-        AzureAi::default().supported_rerank_params(""),
+        HostedConfig::Azure(AzureAi::default()).supported_rerank_params(""),
         [
             "query",
             "documents",
@@ -28,7 +28,7 @@ fn supported_names() {
         ]
     );
     assert_eq!(
-        FireworksAi.supported_rerank_params(""),
+        HostedConfig::Fireworks.supported_rerank_params(""),
         ["query", "documents", "top_n", "return_documents"]
     );
 }
@@ -53,10 +53,14 @@ fn header_overrides(#[case] provider: &str) {
     let result = if provider == "azure" {
         expected.insert("accept".to_owned(), "application/json".to_owned());
         expected.insert("content-type".to_owned(), "application/json".to_owned());
-        AzureAi::default().validate_environment(request).unwrap()
+        HostedConfig::Azure(AzureAi::default())
+            .validate_environment(request)
+            .unwrap()
     } else {
         expected.insert("Content-Type".to_owned(), "application/json".to_owned());
-        FireworksAi.validate_environment(request).unwrap()
+        HostedConfig::Fireworks
+            .validate_environment(request)
+            .unwrap()
     };
     assert_eq!(result, expected);
 }
@@ -64,11 +68,11 @@ fn header_overrides(#[case] provider: &str) {
 #[test]
 fn fireworks_defaults() {
     assert_eq!(
-        FireworksAi.get_complete_url(None, "", None),
+        HostedConfig::Fireworks.get_complete_url(None, "", None),
         "https://api.fireworks.ai/inference/v1/rerank"
     );
     assert_eq!(
-        FireworksAi.get_complete_url(Some("http://local/rerank/"), "", None),
+        HostedConfig::Fireworks.get_complete_url(Some("http://local/rerank/"), "", None),
         "http://local/rerank"
     );
     let request = EnvironmentRequest {
@@ -79,7 +83,7 @@ fn fireworks_defaults() {
         litellm_params: None,
     };
     assert!(
-        FireworksAi
+        HostedConfig::Fireworks
             .validate_environment(request)
             .unwrap_err()
             .to_string()
@@ -95,7 +99,7 @@ fn fireworks_reply_defaults() {
         body: br#"{"results":[{"index":1,"relevance_score":1,"document":{"text":"selected"}}]}"#
             .to_vec(),
     };
-    let reply = FireworksAi
+    let reply = HostedConfig::Fireworks
         .transform_rerank_response(
             RerankResponse::default(),
             ResponseTransform {
@@ -139,7 +143,7 @@ fn azure_hidden_model(#[case] group: Option<&str>, #[case] model: Option<&str>) 
         headers,
         body: br#"{"id":"id","results":[]}"#.to_vec(),
     };
-    let reply = AzureAi::default()
+    let reply = HostedConfig::Azure(AzureAi::default())
         .transform_rerank_response(
             RerankResponse::default(),
             ResponseTransform {
@@ -162,7 +166,7 @@ fn azure_hidden_model(#[case] group: Option<&str>, #[case] model: Option<&str>) 
 fn azure_omitted_return_documents() {
     let fields = [String::from("title")];
     let docs = [RerankDocument::Text(String::from("example"))];
-    let mapped = AzureAi::default()
+    let mapped = HostedConfig::Azure(AzureAi::default())
         .map_cohere_rerank_params(MapCohereRerankParams {
             non_default_params: &mut Params::new(),
             model: "rerank",

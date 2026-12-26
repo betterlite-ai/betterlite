@@ -67,68 +67,105 @@ impl AzureAi {
     }
 }
 
-impl BaseRerankConfig for AzureAi {
+pub enum HostedConfig {
+    Azure(AzureAi),
+    Fireworks,
+}
+
+impl BaseRerankConfig for HostedConfig {
     type Error = HostedError;
 
     fn validate_environment(
         &self,
         request: EnvironmentRequest<'_>,
     ) -> Result<Headers, Self::Error> {
-        let params: Option<Object> =
-            serde_json::to_value(request.litellm_params).and_then(serde_json::from_value)?;
-        Ok(validate_environment(&ValidateEnvironmentRequest {
-            headers: request.headers.clone(),
-            api_key: request.api_key,
-            params: params.as_ref(),
-            environment: &BTreeMap::new(),
-            global_api_key: self.key.as_ref(),
-            refresh_enabled: false,
-            sources: &NoSources,
-        })?)
+        match self {
+            Self::Fireworks => Ok(fireworks::validate_environment(
+                request.headers,
+                request.api_key,
+                &FireworksEnv::default(),
+            )?),
+            Self::Azure(azure) => {
+                let params: Option<Object> = serde_json::to_value(request.litellm_params)
+                    .and_then(serde_json::from_value)?;
+                Ok(validate_environment(&ValidateEnvironmentRequest {
+                    headers: request.headers.clone(),
+                    api_key: request.api_key,
+                    params: params.as_ref(),
+                    environment: &BTreeMap::new(),
+                    global_api_key: azure.key.as_ref(),
+                    refresh_enabled: false,
+                    sources: &NoSources,
+                })?)
+            }
+        }
     }
 
     fn get_complete_url(
         &self,
-        _api_base: Option<&str>,
+        api_base: Option<&str>,
         _model: &str,
         _params: Option<&Params>,
     ) -> String {
-        self.url.clone()
+        match self {
+            Self::Azure(azure) => azure.url.clone(),
+            Self::Fireworks => fireworks::get_complete_url(api_base),
+        }
     }
 
     fn supported_rerank_params(&self, _model: &str) -> Vec<String> {
-        [
-            "query",
-            "documents",
-            "top_n",
-            "max_chunks_per_doc",
-            "rank_fields",
-            "return_documents",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+        let names: &[&str] = match self {
+            Self::Azure(_) => &[
+                "query",
+                "documents",
+                "top_n",
+                "max_chunks_per_doc",
+                "rank_fields",
+                "return_documents",
+            ],
+            Self::Fireworks => &fireworks::SUPPORTED_COHERE_RERANK_PARAMS,
+        };
+        names.iter().copied().map(str::to_owned).collect()
     }
 
     fn map_cohere_rerank_params(
         &self,
         request: MapCohereRerankParams<'_>,
     ) -> Result<Params, Self::Error> {
-        let mut mapped = transform_request(&FoundryRerankRequest {
-            model: request.model.to_owned(),
-            query: request.query.to_owned(),
-            documents: request.documents.to_vec(),
-            top_n: request.top_n,
-            rank_fields: request.rank_fields.map(<[String]>::to_vec),
-            return_documents: request.return_documents,
-            max_chunks_per_doc: request.max_chunks_per_doc,
-        })?;
-        // arerank passes None explicitly, whereas the standalone Foundry builder defaults it to true.
-        if request.return_documents.is_none() {
-            mapped.remove("return_documents");
+        match self {
+            Self::Fireworks => {
+                let mapped = fireworks::map_cohere_rerank_params(&fireworks::CohereRerankCall {
+                    query: request.query,
+                    documents: request.documents,
+                    top_n: request.top_n,
+                    return_documents: request.return_documents,
+                    rank_fields: request.rank_fields,
+                    max_chunks_per_doc: request.max_chunks_per_doc,
+                    max_tokens_per_doc: request.max_tokens_per_doc,
+                    instruction: request.instruction,
+                });
+                // The typed wire builder normalizes the model while the documents are still typed.
+                let body = transform_rerank_request(request.model, &mapped)?;
+                Ok(serde_json::to_value(body).and_then(serde_json::from_value)?)
+            }
+            Self::Azure(_) => {
+                let mut mapped = transform_request(&FoundryRerankRequest {
+                    model: request.model.to_owned(),
+                    query: request.query.to_owned(),
+                    documents: request.documents.to_vec(),
+                    top_n: request.top_n,
+                    rank_fields: request.rank_fields.map(<[String]>::to_vec),
+                    return_documents: request.return_documents,
+                    max_chunks_per_doc: request.max_chunks_per_doc,
+                })?;
+                // arerank passes None explicitly, whereas the standalone Foundry builder defaults it to true.
+                if request.return_documents.is_none() {
+                    mapped.remove("return_documents");
+                }
+                mapped.remove("model");
+                Ok(mapped)
+            }
         }
-        mapped.remove("model");
-        Ok(mapped)
     }
 
     fn transform_rerank_request(
@@ -139,7 +176,9 @@ impl BaseRerankConfig for AzureAi {
         _litellm_params: Option<&Params>,
     ) -> Result<Params, Self::Error> {
         let mut body = params.clone();
-        body.insert("model".to_owned(), Json::Text(model.to_owned()));
+        if let Self::Azure(_) = self {
+            body.insert("model".to_owned(), Json::Text(model.to_owned()));
+        }
         Ok(body)
     }
 
@@ -149,97 +188,31 @@ impl BaseRerankConfig for AzureAi {
         request: ResponseTransform<'_>,
     ) -> Result<RerankResponse, Self::Error> {
         let raw = request.raw_response;
-        let mut hidden = model_response.hidden_params;
-        if let Some(group) = raw.headers.get("azureml-model-group") {
-            hidden.insert(MODEL_GROUP_PARAM.to_owned(), Json::Text(group.clone()));
+        match self {
+            Self::Fireworks => Ok(transform_rerank_response(
+                raw.status_code,
+                &raw.headers,
+                &raw.body,
+                &UuidIds,
+            )?),
+            Self::Azure(_) => {
+                let mut hidden = model_response.hidden_params;
+                if let Some(group) = raw.headers.get("azureml-model-group") {
+                    hidden.insert(MODEL_GROUP_PARAM.to_owned(), Json::Text(group.clone()));
+                }
+                let limits = WireDecodeLimits {
+                    max_json_bytes: 0x0080_0000,
+                    max_event_bytes: 0x0080_0000,
+                    max_items: 200_000,
+                };
+                let reply = transform_reply(raw.status_code, &raw.body, limits, hidden)?;
+                Ok(RerankResponse {
+                    id: reply.id,
+                    results: reply.results,
+                    meta: reply.meta,
+                    hidden_params: reply.hidden_params,
+                })
+            }
         }
-        let limits = WireDecodeLimits {
-            max_json_bytes: 0x0080_0000,
-            max_event_bytes: 0x0080_0000,
-            max_items: 200_000,
-        };
-        let reply = transform_reply(raw.status_code, &raw.body, limits, hidden)?;
-        Ok(RerankResponse {
-            id: reply.id,
-            results: reply.results,
-            meta: reply.meta,
-            hidden_params: reply.hidden_params,
-        })
-    }
-}
-
-pub struct FireworksAi;
-
-impl BaseRerankConfig for FireworksAi {
-    type Error = HostedError;
-
-    fn validate_environment(
-        &self,
-        request: EnvironmentRequest<'_>,
-    ) -> Result<Headers, Self::Error> {
-        Ok(fireworks::validate_environment(
-            request.headers,
-            request.api_key,
-            &FireworksEnv::default(),
-        )?)
-    }
-
-    fn get_complete_url(
-        &self,
-        api_base: Option<&str>,
-        _model: &str,
-        _params: Option<&Params>,
-    ) -> String {
-        fireworks::get_complete_url(api_base)
-    }
-
-    fn supported_rerank_params(&self, _model: &str) -> Vec<String> {
-        fireworks::SUPPORTED_COHERE_RERANK_PARAMS
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn map_cohere_rerank_params(
-        &self,
-        request: MapCohereRerankParams<'_>,
-    ) -> Result<Params, Self::Error> {
-        let mapped = fireworks::map_cohere_rerank_params(&fireworks::CohereRerankCall {
-            query: request.query,
-            documents: request.documents,
-            top_n: request.top_n,
-            return_documents: request.return_documents,
-            rank_fields: request.rank_fields,
-            max_chunks_per_doc: request.max_chunks_per_doc,
-            max_tokens_per_doc: request.max_tokens_per_doc,
-            instruction: request.instruction,
-        });
-        // The typed wire builder normalizes the model while the documents are still typed.
-        let body = transform_rerank_request(request.model, &mapped)?;
-        Ok(serde_json::to_value(body).and_then(serde_json::from_value)?)
-    }
-
-    fn transform_rerank_request(
-        &self,
-        _model: &str,
-        params: &Params,
-        _headers: &Headers,
-        _litellm_params: Option<&Params>,
-    ) -> Result<Params, Self::Error> {
-        Ok(params.clone())
-    }
-
-    fn transform_rerank_response(
-        &self,
-        _model_response: RerankResponse,
-        request: ResponseTransform<'_>,
-    ) -> Result<RerankResponse, Self::Error> {
-        let raw = request.raw_response;
-        Ok(transform_rerank_response(
-            raw.status_code,
-            &raw.headers,
-            &raw.body,
-            &UuidIds,
-        )?)
     }
 }

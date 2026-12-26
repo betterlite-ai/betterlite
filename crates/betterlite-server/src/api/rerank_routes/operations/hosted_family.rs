@@ -6,7 +6,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::OptionalRerankParams;
 use betterlite_provider::api::rerank_operations::choice::map_with;
-use betterlite_provider::api::rerank_operations::hosted_configs::AzureAi;
+use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, HostedConfig};
 use betterlite_provider::model_hub_dispatch::credentials::Globals;
 use betterlite_provider::model_hub_dispatch::rerank::huggingface_rerank_config;
 use secrecy::ExposeSecret as _;
@@ -78,7 +78,7 @@ pub(super) async fn send_azure(
 ) -> Result<RerankResponse, Box<RawException>> {
     let server = operations.context.server;
     let globals = &server.config.sections.azure_provider_globals.globals;
-    let config = AzureAi::for_send(
+    let azure = AzureAi::for_send(
         request.api_base,
         request.api_key,
         globals.azure_key.as_ref(),
@@ -92,5 +92,7 @@ pub(super) async fn send_azure(
             request.provider,
         ))
     })?;
-    operations.send_selected(&config, request, logging).await
+    operations
+        .send_selected(&HostedConfig::Azure(azure), request, logging)
+        .await
 }
