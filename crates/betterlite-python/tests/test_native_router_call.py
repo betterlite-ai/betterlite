@@ -228,6 +228,7 @@ def request_text(
     *,
     stream: bool = False,
     max_tokens: int | None = None,
+    priority: int | None = None,
 ) -> str:
     request: dict[str, JsonValue] = {
         "model": model,
@@ -237,6 +238,8 @@ def request_text(
         request["stream"] = True
     if max_tokens is not None:
         request["max_tokens"] = max_tokens
+    if priority is not None:
+        request["priority"] = priority
     return json.dumps(request)
 
 
@@ -339,15 +342,10 @@ def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
-    request: dict[str, JsonValue] = {
-        "model": "gpt-group",
-        "messages": [{"role": "user", "content": "queued"}],
-        "priority": 0,
-    }
-    chat = asyncio.ensure_future(router.acompletion(json.dumps(request)))
-    messages = asyncio.ensure_future(
-        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32))
-    )
+    queued = request_text("gpt-group", "queued", priority=0)
+    prompt = request_text("claude-group", "Hi", max_tokens=32)
+    chat = asyncio.ensure_future(router.acompletion(queued))
+    messages = asyncio.ensure_future(router.anthropic_messages(prompt))
     # Finish both native calls before a failure can close the event loop.
     await asyncio.gather(chat, messages, return_exceptions=True)
     return TEXT.validate_python(chat.result()), TEXT.validate_python(messages.result())
