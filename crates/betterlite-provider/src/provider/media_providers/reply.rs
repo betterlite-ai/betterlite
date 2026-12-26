@@ -5,6 +5,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
+use betterlite_openai::api::image_contracts::records::ImageHeaders;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -24,9 +25,18 @@ pub(super) fn decode(
     let reply = success(raw)?;
     let now = Utc::now();
     let created = u64::try_from(now.timestamp()).map_err(|_negative| unavailable())?;
+    let mut headers = ImageHeaders::new();
+    for (name, value) in text_headers::<Vec<(String, String)>>(&reply.headers) {
+        if let Some(current) = headers.get_mut(&name) {
+            current.push_str(", ");
+            current.push_str(&value);
+        } else {
+            headers.insert(name, value);
+        }
+    }
     let answer = transform_response(
         &plan.model,
-        &text_headers(&reply.headers),
+        &headers,
         &reply.body,
         initial(created),
         created,

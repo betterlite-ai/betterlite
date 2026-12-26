@@ -342,6 +342,8 @@ fn malformed_fal_reply() {
     let prepared = prepared_vision(&provider);
     let mut headers = HeaderMap::new();
     headers.insert("x-request-id", HeaderValue::from_static("fal-bad-reply"));
+    headers.append("x-info", HeaderValue::from_static("a"));
+    headers.append("x-info", HeaderValue::from_static("b"));
     let malformed = Upstream::Buffered(UpstreamResponse {
         status: 200,
         headers,
@@ -355,6 +357,7 @@ fn malformed_fal_reply() {
         response.headers.get("x-request-id").unwrap(),
         "fal-bad-reply"
     );
+    assert_eq!(response.headers.get("x-info").unwrap(), "a, b");
 }
 
 #[rstest]
