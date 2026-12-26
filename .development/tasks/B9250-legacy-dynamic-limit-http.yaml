@@ -101,6 +101,8 @@ scope:
     - crates/betterlite-server/src/app/inference/priority_parity.rs
     - crates/betterlite-server/src/app/inference/priority_parity/**
     - tools/oracle/cases/http/legacy-dynamic-limits/**
+    - crates/betterlite-db/src/combined_key_read/view.rs
+    - crates/betterlite-db/src/combined_key_read/view/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L20-L45
