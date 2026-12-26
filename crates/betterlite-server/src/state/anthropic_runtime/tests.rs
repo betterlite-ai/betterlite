@@ -31,4 +31,8 @@ async fn runtime_reads_the_shared_beta_loader() {
         &runtime.beta,
         &state.shared.model_sync.beta_headers
     ));
+    assert!(Arc::ptr_eq(
+        &runtime.secrets.environment,
+        &state.shared.live_secrets.environment
+    ));
 }

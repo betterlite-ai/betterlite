@@ -18,6 +18,7 @@ use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::tests::support::{Trace, context};
 use crate::dispatch::{Dispatch, NoRules};
 use crate::operation::video_content::{Direct, VideoContentRequest};
+use crate::operation::video_generation::Job;
 use crate::operation::{CallResult, Operation};
 
 impl VideoRouteView for Trace {
@@ -57,23 +58,30 @@ impl Direct for Trace {
         self.push("sdk-remix");
         Ok(JsonValue::from("new"))
     }
+
+    async fn call(&self, job: Job, args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
+        assert_eq!(args.fields.get("custom_llm_provider").unwrap(), "openai");
+        self.push(match job {
+            Job::Generation => "sdk-generation",
+            Job::List => "sdk-list",
+            Job::Status => "sdk-status",
+        });
+        Ok(JsonValue::from(args.uploads.len()))
+    }
 }
 
 type Answer = Result<VideoReply, VideoRouterError>;
 
-fn record_route(trace: &Trace, model: &str, args: &VideoCallArgs, reply: &VideoReply) {
-    trace.push(match reply {
-        VideoReply::Bytes(_) => "router-content",
-        VideoReply::Json(_) => "router-remix",
-    });
+fn record(trace: &Trace, label: &str, model: &str, args: &VideoCallArgs) {
+    trace.push(label);
     assert_eq!(args.fields.get("video_id").unwrap(), "video_123");
     assert_eq!(args.specific_deployment, model == "sora");
     assert!(args.uploads.is_empty());
     trace.push(model);
 }
 
-fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -> Answer {
-    record_route(trace, model, args, &reply);
+fn routed(trace: &Trace, label: &str, model: &str, args: &VideoCallArgs) -> Answer {
+    record(trace, label, model, args);
     if model == "fails" {
         return Err(VideoRouterError::Mapped {
             class: ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
@@ -84,30 +92,29 @@ fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -
             message: "gone".to_owned(),
         });
     }
-    Ok(reply)
+    if label == "router-content" {
+        return Ok(VideoReply::Bytes(vec![0, 255]));
+    }
+    Ok(VideoReply::Json(JsonValue::from("new")))
 }
 
 #[async_trait]
 impl VideoRouterCalls for Trace {
     async fn avideo_content(&self, model: &str, args: VideoCallArgs) -> Answer {
-        routed(self, model, &args, VideoReply::Bytes(vec![0, 255]))
+        routed(self, "router-content", model, &args)
     }
 
     async fn avideo_remix(&self, model: &str, args: VideoCallArgs) -> Answer {
-        let video = JsonValue::from("new");
-        routed(self, model, &args, VideoReply::Json(video))
+        routed(self, "router-remix", model, &args)
     }
-    async fn avideo_generation(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(
-            VideoCallKind::Generation,
-            model,
-        ))
+    async fn avideo_generation(&self, model: &str, args: VideoCallArgs) -> Answer {
+        routed(self, "router-generation", model, &args)
     }
-    async fn avideo_list(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(VideoCallKind::List, model))
+    async fn avideo_list(&self, model: &str, args: VideoCallArgs) -> Answer {
+        routed(self, "router-list", model, &args)
     }
-    async fn avideo_status(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(VideoCallKind::Status, model))
+    async fn avideo_status(&self, model: &str, args: VideoCallArgs) -> Answer {
+        routed(self, "router-status", model, &args)
     }
     async fn avideo_create_character(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(
@@ -142,6 +149,7 @@ pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest
     let router = Arc::clone(&calls);
     VideoContentRequest {
         fields,
+        uploads: Vec::new(),
         view: Some(view),
         router: Some(router),
         direct: calls,

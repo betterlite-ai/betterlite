@@ -20,6 +20,7 @@ use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::regional_host_dispatch::credentials;
 use crate::regional_host_dispatch::error::DispatchError;
 
 pub mod decode;
@@ -181,6 +182,15 @@ impl Adapter for Regional {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         prepare::prepare(*self, request, deployment, catalog)
+    }
+
+    // MiniMax and NLP Cloud chat and the Volcengine and DashScope family embeddings read their provider variables here; with no gateway runtime nothing is read
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        credentials::stage(*self, request, deployment).await
     }
 
     fn execute(

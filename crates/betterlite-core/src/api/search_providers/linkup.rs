@@ -16,7 +16,7 @@ const DEFAULT_DEPTH: &str = "standard";
 const DEFAULT_OUTPUT_TYPE: &str = "searchResults";
 const KEY_VARIABLE: &str = "LINKUP_API_KEY";
 const BASE_VARIABLE: &str = "LINKUP_API_BASE";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[KEY_VARIABLE],
     base_var: Some(BASE_VARIABLE),
     default_base: Some(DEFAULT_API_BASE),

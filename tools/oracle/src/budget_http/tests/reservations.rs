@@ -7,6 +7,8 @@ use super::{
     compared,
 };
 
+mod unbound;
+
 const CHAT_MEMORY: &str = include_str!("../../../fixtures/budget-lifecycle/chat-memory.yaml");
 const REFUSED: &str = include_str!("../../../fixtures/budget-lifecycle/refused.yaml");
 // a positive cap far above one completion, so the reservation fits and settles to the real cost

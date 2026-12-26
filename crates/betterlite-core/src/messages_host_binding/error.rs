@@ -2,6 +2,7 @@ use thiserror::Error;
 
 use crate::api::messages_thinking::response::ResponseJsonError;
 use crate::edenai_messages::EdenAiMessagesError;
+use crate::json_messages_policy::JsonMessagesPolicyError;
 use crate::native_messages_hosts::error::HostError;
 
 // every step of a host config fails the way its own policy fails; this only carries the failure across
@@ -12,6 +13,8 @@ pub enum MessagesHostError {
     #[error(transparent)]
     Eden(#[from] EdenAiMessagesError),
     #[error(transparent)]
+    Json(#[from] JsonMessagesPolicyError),
+    #[error(transparent)]
     Reply(#[from] ResponseJsonError),
 }
 
@@ -21,6 +24,7 @@ impl MessagesHostError {
         match self {
             Self::Host(error) => error.status_code(),
             Self::Eden(error) => error.status_code(),
+            Self::Json(error) => error.status_code(),
             Self::Reply(error) => Some(error.status_code()),
         }
     }
@@ -31,6 +35,7 @@ impl MessagesHostError {
         match self {
             Self::Host(error) => error.class_name(),
             Self::Eden(error) => error.class_name(),
+            Self::Json(error) => error.class_name(),
             Self::Reply(_) => "AnthropicError",
         }
     }

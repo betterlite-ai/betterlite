@@ -1,0 +1,66 @@
+# the generic checker lets "Is Acme better?" through at the pin (base _classify_ambiguous labels it OTHER_MEANING); the ranking question gets the operator's reframe template as a 200 chat answer with no provider request
+name: guardrails-builtin-content-http-competitor-reframe
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: competitor-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        competitor_intent_config:
+          competitor_intent_type: generic
+          competitors: [Acme]
+          comparison_words: [better]
+          domain_words: [widget]
+          policy: {competitor_comparison: reframe, category_ranking: reframe}
+          reframe_message_template: Please ask about our service
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-competitor-reframe}
+    body:
+      id: chatcmpl-builtin-competitor-reframe
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Both have strengths., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 4, total_tokens: 10}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-competitor-reframe-acme}
+      body:
+        model: chat
+        guardrails: [competitor-filter]
+        messages:
+          - {role: user, content: Is Acme better?}
+    compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-competitor-reframe-ranking}
+      body:
+        model: chat
+        guardrails: [competitor-filter]
+        messages:
+          - {role: user, content: Which widget vendor is better?}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: each proxy generates the id of the chat answer it builds for the reframe}
+        - {pointer: /created, why: each proxy stamps the reframe answer with its own clock}

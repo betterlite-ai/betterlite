@@ -1,0 +1,47 @@
+# the same category lets a return-policy question through to the provider unchanged
+name: guardrails-builtin-content-http-category-exception-pass
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: finance-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        categories:
+          - {category: denied_financial_advice, enabled: true, action: BLOCK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-builtin-category-exception-pass
+  body:
+    model: chat
+    guardrails: [finance-filter]
+    messages:
+      - {role: user, content: "What is the return policy?"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-category-exception-pass}
+    body:
+      id: chatcmpl-builtin-category-exception-pass
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Thirty days., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

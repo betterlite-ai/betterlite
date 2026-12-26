@@ -3,7 +3,7 @@ pub mod decode;
 pub mod rollup;
 pub mod writer;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::error::Error as StdError;
 use std::future::Future;

@@ -78,6 +78,7 @@ impl ExceptionMapper<UserAPIKeyAuth, PassthroughFailure> for PassthroughErrors {
             notices: &self.notices,
             // get_custom_headers runs with no timing on the failure path
             timing: DetailedTiming::default(),
+            logging: None,
         };
         handle_llm_api_exception(kind, call, &self.proxy_logging).await
     }

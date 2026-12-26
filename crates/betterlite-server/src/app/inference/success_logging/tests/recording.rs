@@ -27,6 +27,7 @@ pub(crate) struct Logged {
     pub(crate) start_time: Decimal,
     pub(crate) end_time: Decimal,
     pub(crate) guardrails: Vec<String>,
+    pub(crate) litellm_metadata: IndexMap<String, Json>,
 }
 
 #[derive(Default)]
@@ -65,6 +66,7 @@ impl CallbackLogger for SeenSuccesses {
                     .flatten()
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
+                litellm_metadata: IndexMap::clone(&event.litellm_metadata),
             });
         Ok(())
     }
