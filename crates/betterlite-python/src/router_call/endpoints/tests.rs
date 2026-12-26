@@ -768,13 +768,15 @@ fn endpoint_listing_error() {
     let Some(Json::Object(fields)) = payload.body else {
         panic!("missing provider fields")
     };
-    for (name, value) in [
-        ("type", "invalid_request_error"),
-        ("code", "denied"),
-        ("param", "batch_id"),
-    ] {
-        assert_eq!(fields.get(name), Some(&Json::Text(value.to_owned())));
-    }
+    assert_eq!(
+        fields.get("type"),
+        Some(&Json::Text("invalid_request_error".to_owned()))
+    );
+    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+    assert_eq!(
+        fields.get("param"),
+        Some(&Json::Text("batch_id".to_owned()))
+    );
 }
 
 #[test]

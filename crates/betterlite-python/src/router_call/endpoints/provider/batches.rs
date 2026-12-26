@@ -112,7 +112,8 @@ fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError
         kind: value.error_type,
         param: value.param,
         code: value.code,
-        ..OpenaiErrorBody::default()
+        message: None,
+        error: None,
     });
     let input = OpenaiExceptionInput {
         model: details.model.unwrap_or_default(),

@@ -1,7 +1,7 @@
 use super::media;
 use crate::embeddings::{
     call::{self, Entry},
-    convert::EmbeddingCallWire,
+    convert::{EmbeddingCallWire, EmbeddingSettingsWire},
     session::EmbeddingSession,
 };
 use crate::images::session::ImageSession;
@@ -34,7 +34,7 @@ use super::{
     relay::Relay,
 };
 use crate::moderation::{
-    convert::TextCallWire,
+    convert::{SettingsWire, TextCallWire},
     session::TextSession,
     text::{self, TextAnswer},
 };
@@ -100,7 +100,7 @@ impl Resources {
         args.insert("headers".to_owned(), Json::Object(headers));
         let wire = EmbeddingCallWire {
             arguments: convert(&args)?,
-            ..EmbeddingCallWire::default()
+            settings: EmbeddingSettingsWire::default(),
         };
         let entry = if name == "aembedding" {
             Entry::Async
@@ -133,7 +133,7 @@ impl Resources {
         }
         let wire = TextCallWire {
             arguments: convert(&args)?,
-            ..TextCallWire::default()
+            settings: SettingsWire::default(),
         };
         let answer = text::call(&self.text, wire)
             .await

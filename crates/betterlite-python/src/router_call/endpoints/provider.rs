@@ -36,10 +36,10 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use self::Input::{Embed, Generate, Moderate};
 use self::resources::Resources;
-
-use self::Input::{Embed, Moderate};
 enum Input {
+    Generate,
     Embed,
     Moderate,
 }
@@ -183,7 +183,7 @@ impl GenericCallExecutor for Provider {
             }
             "avector_store_create" => return vector::call(&self.calls.0, target, args, true).await,
             "image_generation" | "aimage_generation" => {
-                GenericOutcome::Json(target.prepare(&self.calls)?.image(args).await?)
+                GenericOutcome::Json(target.prepare(&self.calls)?.execute(Generate, args).await?)
             }
             "embedding" | "aembedding"
                 if args.contains_key("extra_headers") || args.contains_key("headers") =>
@@ -206,61 +206,61 @@ impl GenericCallExecutor for Provider {
 }
 
 impl Attempt {
-    async fn execute(self, kind: Input, params: RequestMap) -> Result<Json, GenericError> {
+    async fn execute(self, kind: Input, args: RequestMap) -> Result<Json, GenericError> {
         let call_id = self.context.view().state.id.to_string();
-        let args = media::body(&kind, params)?;
         let state = Arc::clone(&self.calls.0);
         let failure = |error| error::dispatch(error, &self.model, &state.redactor);
-        match kind {
+        let (body, headers) = match kind {
+            Generate => {
+                let request =
+                    image_request(self.model_id, call_id, self.dispatch, self.calls, args)?;
+                let send = image_generation::execute(request, &self.context);
+                return Ok(send.await.map_err(failure)?.body);
+            }
             Embed => {
+                let fields = media::body(&kind, args)?;
                 let request = EmbeddingRequest {
                     model_id: self.model_id,
                     call_id,
-                    request: media::embedding_request(&self.calls.0, &self.model, &args)?,
+                    request: media::embedding_request(&state, &self.model, &fields)?,
                     calls: self.calls,
                 };
-                let result = embedding::execute(&self.dispatch, request, &self.context)
-                    .await
-                    .map_err(failure)?;
-                Ok(media::stamp(
-                    convert(&result.response)?,
-                    &result.upstream_headers,
-                ))
+                let send = embedding::execute(&self.dispatch, request, &self.context);
+                let result = send.await.map_err(failure)?;
+                (convert(&result.response)?, result.upstream_headers)
             }
             Moderate => {
                 let request = ModerationRequest {
                     dispatch: self.dispatch,
                     model_id: self.model_id,
                     call_id,
-                    request: convert(&args)?,
+                    request: convert(&media::body(&kind, args)?)?,
                     calls: self.calls,
                 };
-                let result = moderation::execute(request, &self.context)
-                    .await
-                    .map_err(failure)?;
-                Ok(media::stamp(
-                    convert(&result.response)?,
-                    &result.upstream_headers,
-                ))
+                let send = moderation::execute(request, &self.context);
+                let result = send.await.map_err(failure)?;
+                (convert(&result.response)?, result.upstream_headers)
             }
-        }
-    }
-
-    async fn image(self, mut args: RequestMap) -> Result<Json, GenericError> {
-        let state = Arc::clone(&self.calls.0);
-        let request = ImageGenerationRequest {
-            model_id: self.model_id,
-            call_id: self.context.view().state.id.to_string(),
-            dispatch: self.dispatch,
-            calls: self.calls,
-            prompt: convert(&args.shift_remove("prompt"))?,
-            optional_params: args,
         };
-        let result = image_generation::execute(request, &self.context)
-            .await
-            .map_err(|error| error::dispatch(error, &self.model, &state.redactor))?;
-        Ok(result.body)
+        Ok(media::stamp(body, &headers))
     }
+}
+
+fn image_request(
+    model_id: String,
+    call_id: String,
+    dispatch: Arc<Dispatch>,
+    calls: Arc<Calls>,
+    mut args: RequestMap,
+) -> Result<ImageGenerationRequest, GenericError> {
+    Ok(ImageGenerationRequest {
+        model_id,
+        call_id,
+        dispatch,
+        calls,
+        prompt: convert(&args.shift_remove("prompt"))?,
+        optional_params: args,
+    })
 }
 
 fn collect(fields: &mut RequestMap, names: &[&str]) -> RequestMap {

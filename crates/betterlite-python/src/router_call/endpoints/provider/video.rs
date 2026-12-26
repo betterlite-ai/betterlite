@@ -8,7 +8,7 @@ use betterlite_http::proxy::{
     outbound::{OutboundRequest, RequestBody},
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::video_edits::character::transform_video_get_character_request;
+use betterlite_openai::video_edits::character::transform_video_get_character_request as character_url; // ast-grep-ignore: no-long-names
 use betterlite_openai::videos::{
     config::complete_url, content::content_request, create::create_response, list::list_response,
     remix::remix_response, segment::path_url, status::status_response,
@@ -192,7 +192,7 @@ fn route(kind: Kind, base: &str, options: &Options) -> Result<(Method, String), 
                 .character_id
                 .as_deref()
                 .ok_or_else(|| status(Some(400), "missing character_id".to_owned()))?;
-            let url = transform_video_get_character_request(character, base).map_err(internal)?;
+            let url = character_url(character, base).map_err(internal)?;
             (Method::GET, url)
         }
         Kind::Edit => (Method::POST, format!("{base}/edits")),
