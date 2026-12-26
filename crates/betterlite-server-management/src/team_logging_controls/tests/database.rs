@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
@@ -71,9 +74,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn store(pool: &Pool) -> PostgresTeamLoggingStore {
     PostgresTeamLoggingStore {
-        store: PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        },
+        })),
     }
 }
 

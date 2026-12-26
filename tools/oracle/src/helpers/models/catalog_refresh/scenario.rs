@@ -10,7 +10,7 @@ use betterlite_models::reload::{
     CatalogService, FetchLimits, NoRuntimeRegistrations, ReloadOutcome,
 };
 use betterlite_models::source::{
-    CatalogClock, CatalogProvenance, CatalogSnapshot, CatalogSource, CatalogStore, SourceKind,
+    CatalogClock, CatalogProvenance, CatalogSnapshot, CatalogSource, SourceKind,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn service(input: &Input) -> Result<Arc<Service>, Box<HelperError>> {
         }),
         clock,
         registrations: Arc::new(NoRuntimeRegistrations),
-        current: CatalogStore::default(),
+        current: Arc::default(),
     }))
 }
 

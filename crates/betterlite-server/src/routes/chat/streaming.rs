@@ -14,7 +14,6 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -68,7 +67,7 @@ impl ChatCalls {
         let counter = runtime_counter(
             config,
             &Arc::new(executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &executor.model_cost.load().catalog,
         )?;
         Ok(Self {
             executor,
@@ -235,7 +234,7 @@ async fn bridged_send(
     let mut logger = TracingCompletionLog;
     let executor = CompletionExecutor {
         client: calls.executor.client.clone(),
-        bundled_catalog: Arc::clone(&calls.executor.bundled_catalog),
+        bundled_catalog: Arc::clone(&calls.executor.model_cost.load().catalog),
         catalog: OnceCell::new(),
     };
     executor

@@ -15,6 +15,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -31,7 +32,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::routing_value_store::wall_clock;
-use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::chat_executor_over;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::CACHE_MAX_SIZE_PER_ITEM_KIB;
 use crate::state::ServerState;
@@ -55,7 +56,7 @@ struct UserDocument {
     router_settings: IndexMap<String, Json>,
 }
 
-// the user's Config with the deployments chat_executor resolved from it, the startup step the proxy's come from
+// the user's Config with the deployments resolved by the same startup step as the proxy's
 struct LoadedConfig {
     config: Config,
     cache_responses: bool,
@@ -67,9 +68,10 @@ impl UserRouterSource {
     // _route_user_config_request's litellm.Router(**filtered_config)
     pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
         let environment = self.state.shared.environment.clone();
+        let model_cost = Arc::clone(&self.state.shared.model_cost);
         let mut blocking = JoinSet::new();
-        // ConfigLoader joins its own load thread and chat_executor reads certificate files
-        blocking.spawn_blocking(move || prepare(&environment, user_config));
+        // ConfigLoader joins its own load thread and chat_executor_over reads certificate files
+        blocking.spawn_blocking(move || prepare(&environment, user_config, model_cost));
         let answer = blocking
             .join_next()
             .await
@@ -119,10 +121,11 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
 fn prepare(
     environment: &BTreeMap<String, String>,
     user_config: Json,
+    model_cost: Arc<CatalogStore>,
 ) -> Result<LoadedConfig, UserRouterError> {
     let (config, cache_responses) = load(environment, user_config)?;
     let random = StdRng::try_from_rng(&mut SysRng)?;
-    let executor = chat_executor(&config, environment, random)
+    let executor = chat_executor_over(&config, environment, random, model_cost)
         .map_err(|source| UserRouterError::Executor(Box::new(source)))?;
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
         .map_err(|source| UserRouterError::Cache(Box::new(source)))?;

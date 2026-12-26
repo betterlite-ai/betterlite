@@ -68,8 +68,8 @@ async fn legacy_source() -> UserRouterSource {
     let environment = BTreeMap::new();
     let proxy = state_from(KEYLESS_PROXY_CONFIG, &environment);
     let executor = &proxy.executor;
-    let catalog = Arc::clone(&executor.bundled_catalog);
-    let mut memory = shared(catalog, executor.client.clone(), environment.clone()).unwrap();
+    let model_cost = Arc::clone(&executor.model_cost);
+    let mut memory = shared(model_cost, executor.client.clone(), environment.clone()).unwrap();
     let hooks = PythonHooks::new(None);
     let loaded = LegacyProviders::load(&proxy.config, &executor.deployments, &environment, &hooks);
     memory.legacy_providers = Arc::new(loaded.await.unwrap());

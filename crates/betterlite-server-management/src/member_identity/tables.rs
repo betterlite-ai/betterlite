@@ -1,8 +1,8 @@
 use async_trait::async_trait;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::repository::Repository;
 use betterlite_db::postgres_store::rows::KeyColumn;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::user_repository::tables::USER_TABLE;
 use deadpool_postgres::Client;
 
@@ -36,7 +36,7 @@ pub trait MemberIdentityTables: Send + Sync {
 }
 
 pub struct PostgresMemberIdentity<'store> {
-    pub store: &'store PostgresStore,
+    pub stores: &'store RoutedStores,
 }
 
 // Which of the four reads runs, so the query lives in one place and each trait method names its own.
@@ -71,7 +71,7 @@ impl PostgresMemberIdentity<'_> {
                 .await
                 .map_err(|source| MemberIdentityError::UserQuery(Box::new(source)))
             }
-            UserRead::Email(email) => PostgresMemberTables::new(self.store)
+            UserRead::Email(email) => PostgresMemberTables::new(self.stores)
                 .find_users_by_email(email)
                 .await
                 .map_err(|source| MemberIdentityError::UserRead(Box::new(source))),
@@ -86,7 +86,8 @@ impl PostgresMemberIdentity<'_> {
     }
 
     async fn session(&self) -> Result<Client, MemberIdentityError> {
-        self.store
+        self.stores
+            .writer
             .session()
             .await
             .map_err(|source| MemberIdentityError::Store(Box::new(source)))

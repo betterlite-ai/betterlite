@@ -2,6 +2,8 @@ mod args;
 mod executor;
 mod keys;
 pub mod sdk;
+pub mod stack;
+pub mod transport;
 mod upload;
 
 mod tests;

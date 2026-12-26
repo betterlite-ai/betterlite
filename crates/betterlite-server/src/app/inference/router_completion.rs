@@ -124,7 +124,7 @@ pub(crate) fn assemble_completion(
     let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
-        Arc::clone(&state.executor.bundled_catalog),
+        Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
     let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {

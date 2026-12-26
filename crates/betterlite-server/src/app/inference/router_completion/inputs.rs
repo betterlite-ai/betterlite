@@ -29,6 +29,7 @@ use betterlite_tokenizer::count::Counter;
 use super::settings::chains_json;
 use super::tool_calls::CallerToolCalls;
 use super::{RouterPortError, RouterSeam};
+use crate::proxy_router::handle::RouterHandle;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::retry_policy;
@@ -67,8 +68,7 @@ impl Inputs {
         state: &Arc<ServerState>,
         seam: &RouterSeam<'_>,
     ) -> Result<Self, RouterPortError> {
-        let router_handle = Arc::clone(&seam.router);
-        let router_source: Arc<dyn RouterSource> = router_handle;
+        let router_source: Arc<dyn RouterSource> = Arc::<RouterHandle>::clone(&seam.router);
         // the chat routes' one tokenizer, so the router, its cost step and the v3 limiter count alike
         let counter = Arc::clone(&seam.calls.counter);
         let services = Arc::new(started_services(state, seam)?);

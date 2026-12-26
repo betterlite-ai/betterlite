@@ -34,7 +34,7 @@ fn rows(config: &Config, executor: &ChatExecutor) -> RowInputs {
     RowInputs::new(
         config,
         BTreeMap::new(),
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         Arc::new(azure_runtime::build(config)),
     )
 }

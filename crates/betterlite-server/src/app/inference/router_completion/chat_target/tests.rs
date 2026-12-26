@@ -59,7 +59,7 @@ fn target(state: &ServerState) -> ChatTarget {
         rows: Arc::new(RowInputs::new(
             &state.config,
             state.shared.environment.clone(),
-            Arc::clone(&state.executor.bundled_catalog),
+            Arc::clone(&state.executor.model_cost),
             Arc::clone(&state.azure_runtime.composition),
         )),
         leg: Leg::Async,

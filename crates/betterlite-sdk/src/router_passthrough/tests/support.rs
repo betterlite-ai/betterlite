@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
@@ -633,8 +634,34 @@ impl ReasoningSteps for Unused {
     }
 }
 
+// generic_call_with_fallbacks opens one handle per call, and the passthrough rule leaves it unused
 impl Compaction for Unused {
     fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(Self)
+    }
+}
+
+#[async_trait]
+impl CallCompaction for Unused {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        panic!("the passthrough route arms no compaction")
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        panic!("the passthrough route selects no deployment")
+    }
+
+    async fn compact(
+        &self,
+        _deployment: &Deployment,
+        _request: RequestMap,
+    ) -> Result<RequestMap, RouterError> {
         panic!("the passthrough route selects no deployment")
     }
 }

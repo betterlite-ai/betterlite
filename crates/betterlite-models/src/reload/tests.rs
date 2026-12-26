@@ -410,3 +410,48 @@ fn fetched_unknown_fields_are_logged_with_their_paths() {
             .contains(&"unknown-bad.future_flag".to_owned())
     );
 }
+
+fn raw_and_catalog_names(snapshot: &CatalogSnapshot) -> (Vec<&str>, Vec<&str>) {
+    let mut raw: Vec<&str> = snapshot
+        .cost_map
+        .entries
+        .keys()
+        .map(String::as_str)
+        .collect();
+    raw.sort_unstable();
+    let catalog = snapshot
+        .catalog
+        .entries
+        .keys()
+        .map(String::as_str)
+        .collect();
+    (raw, catalog)
+}
+
+#[test]
+fn snapshot_cost_map_local_reload_carries_the_raw_map_of_its_asset() {
+    let service = local_service();
+    let client = ScriptedClient::new(Vec::new());
+    let sleeper = RecordingSleeper::default();
+    let snapshot = adopted(runtime().block_on(reload_once(&service, &client, &sleeper)));
+    let (raw, catalog) = raw_and_catalog_names(&snapshot);
+    assert_eq!(raw.len(), 60_usize);
+    assert!(raw.iter().all(|name| name.starts_with("bundled-")));
+    assert_eq!(raw, catalog);
+    assert!(Arc::ptr_eq(&service.current.load(), &snapshot));
+}
+
+#[test]
+fn snapshot_cost_map_remote_adopt_carries_the_raw_map_of_the_fetched_body() {
+    let fetched = catalog_body("fetched", 60);
+    let service = bundled_service();
+    let client = ScriptedClient::new(vec![Reply::ok(&fetched)]);
+    let sleeper = RecordingSleeper::default();
+    let snapshot = adopted(runtime().block_on(reload_once(&service, &client, &sleeper)));
+    let (raw, catalog) = raw_and_catalog_names(&snapshot);
+    assert_eq!(raw.len(), 60_usize);
+    assert!(raw.iter().all(|name| name.starts_with("fetched-")));
+    assert_eq!(raw, catalog);
+    assert_eq!(snapshot.provenance.source_revision, Some(blob(&fetched)));
+    assert!(Arc::ptr_eq(&service.current.load(), &snapshot));
+}

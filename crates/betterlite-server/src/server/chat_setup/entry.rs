@@ -8,10 +8,10 @@ use betterlite_config::sections::deployment_request_params::{self, DeploymentReq
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
 use betterlite_config::sections::provider_resolution;
 use betterlite_config::types::{Config, ModelDeployment};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
@@ -158,7 +158,7 @@ pub(crate) struct RowInputs {
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
     pub(crate) environment: BTreeMap<String, String>,
-    pub(crate) catalog: Arc<ModelCatalog>,
+    pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) azure: Arc<Composition>,
     pub(crate) bases: AnthropicBases,
     pub(crate) credentials: Credentials,
@@ -168,14 +168,14 @@ impl RowInputs {
     pub(crate) fn new(
         config: &Config,
         environment: BTreeMap<String, String>,
-        catalog: Arc<ModelCatalog>,
+        model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
             environment,
-            catalog,
+            model_cost,
             azure,
             bases: AnthropicBases::new(config),
             credentials: config.sections.anthropic_credentials.clone(),
@@ -190,9 +190,10 @@ impl RowInputs {
         let sections = EntrySections::of_row(litellm_params, &self.environment)?;
         let known_names = BTreeSet::new();
         let custom_providers = BTreeSet::new();
+        let snapshot = self.model_cost.load();
         let resolution = resolution_context(
             self.globals.clone(),
-            &self.catalog,
+            &snapshot.catalog,
             &self.environment,
             &known_names,
             &custom_providers,
