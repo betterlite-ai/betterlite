@@ -767,3 +767,41 @@ fn settings_cooldown_options_reject_wrong_types_by_name() {
             .contains("Unknown")
     );
 }
+
+#[test]
+fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs() {
+    use betterlite_router_ports::router_caches::RouterCaches;
+    use betterlite_router_ports::router_caches::scheduler::request_scheduler;
+    use pyo3_async_runtimes::tokio::get_runtime;
+
+    use crate::completion::ports::SystemClock;
+    use crate::responses::tool_calls::NativeToolCalls;
+    use crate::router_call::assembly::{AssemblyInput, assemble};
+    use crate::router_call::native::with_callbacks;
+
+    let parsed = parse_settings(
+        r#"{"model_list":[{"model_name":"g","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"first"}}]}"#,
+    );
+    let caches = RouterCaches::new(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let scheduler = request_scheduler(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let assembled = assemble(AssemblyInput {
+        config: parsed,
+        client: outbound_client(&BTreeMap::new()).unwrap(),
+        caches: caches.clone(),
+        tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
+        scheduler,
+        clock: Arc::new(SystemClock::new()),
+        runtime: get_runtime().handle().clone(),
+    })
+    .unwrap();
+    let original = &assembled.completion.parts;
+    let observed = with_callbacks(&assembled, &caches);
+    let parts = &observed.parts;
+    assert!(Arc::ptr_eq(&original.routing, &parts.routing));
+    assert!(Arc::ptr_eq(&original.fallbacks, &parts.fallbacks));
+    assert!(!Arc::ptr_eq(&original.async_target, &parts.async_target));
+    assert!(!Arc::ptr_eq(&original.sync_target, &parts.sync_target));
+    assert!(!Arc::ptr_eq(&parts.async_target, &parts.sync_target));
+    assert_eq!(parts.async_target.name(), original.async_target.name());
+    assert_eq!(parts.sync_target.name(), original.sync_target.name());
+}
