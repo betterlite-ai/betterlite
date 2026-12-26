@@ -6,6 +6,6 @@ deviations:
   - what: A known callback name whose logger betterlite has not built (for example langsmith) passes the config load and stops startup with "no callback adapter is installed for 'langsmith'"; LiteLLM starts and logs to it.
     why: A logger that silently drops every event would look like working logging; the stub modules are filled one by one by the logger tasks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4558-L4565
-  - what: The enterprise proxy hook names of initialize_callbacks_on_proxy fail the config load with ConfigError::Unsupported; LiteLLM imports them from litellm_enterprise and runs them.
+  - what: betterlite rejects enterprise proxy hook names at config load with ConfigError::Unsupported. LiteLLM loads and runs those hooks in initialize_callbacks_on_proxy.
     why: Enterprise code is not ported.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L134-L417

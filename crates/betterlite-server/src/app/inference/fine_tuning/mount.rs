@@ -48,7 +48,7 @@ fn ports(state: &Arc<ServerState>) -> Ports {
     }
 }
 
-// app.include_router(fine_tuning_router): the six job paths and both cancel aliases inside the key layers; the managed files hook is litellm_enterprise's, so no checker is installed
+// Both routes omit the managed files checker because LiteLLM provides it only in the enterprise edition.
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let sections = &state.config.sections;
     let shared = ports(state);
