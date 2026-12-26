@@ -7,8 +7,10 @@ use axum::extract::Extension;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
+use rstest::rstest;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
@@ -72,10 +74,18 @@ impl Live {
         model: &str,
         extra: &str,
     ) -> (u16, Vec<u8>) {
-        let body = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]{extra}}}"#);
+        let fields = format!(r#"{{"model":"{model}","query":"q","documents":["a","b"]{extra}}}"#);
+        let mut data: RequestData = serde_json::from_str(&fields).unwrap();
+        // The provider fixtures expect returned documents, which arerank requests only when set.
+        data.entry(String::from("return_documents"))
+            .or_insert(Json::Bool(true));
+        self.post(&serde_json::to_string(&data).unwrap()).await
+    }
+
+    async fn post(&self, body: &str) -> (u16, Vec<u8>) {
         let response = routes(&self.state, None)
             .layer(Extension(master_caller()))
-            .oneshot(request("/v1/rerank", &body, Some("request-id")))
+            .oneshot(request("/v1/rerank", body, Some("request-id")))
             .await
             .expect("the route answers");
         let status = response.status().as_u16();
@@ -117,6 +127,33 @@ pub(in crate::api::rerank_routes) fn authorization(serving: Serving) -> Option<S
         name.eq_ignore_ascii_case("authorization")
             .then(|| value.trim().to_owned())
     })
+}
+
+#[rstest]
+#[case::huggingface(
+    "huggingface/BAAI/bge-reranker-base",
+    r#"[{"index":0,"score":0.9}]"#,
+    "return_text"
+)]
+#[case::azure_ai("azure_ai/cohere-rerank-v3-english", UPSTREAM, "return_documents")]
+#[case::fireworks("fireworks_ai/qwen3-reranker-8b", VOYAGE_REPLY, "return_documents")]
+#[tokio::test]
+async fn hosted_requests_leave_document_return_unset_when_omitted(
+    #[case] model: &str,
+    #[case] reply_body: &str,
+    #[case] field: &str,
+) {
+    let serving = provider("200 OK", reply_body);
+    let body = format!(
+        r#"{{"model":"{model}","query":"q","documents":["a","b"],"api_key":"call-key","api_base":"http://{}"}}"#,
+        serving.address
+    );
+    let live = Live::new("model_list: []\n", &[], &[]);
+    let (status, bytes) = live.post(&body).await;
+    assert_eq!(status, 200, "{}", String::from_utf8(bytes).unwrap());
+    let sent = serving.finish().unwrap();
+    let data: RequestData = serde_json::from_str(&sent.body).unwrap();
+    assert!(!data.contains_key(field), "{}", sent.body);
 }
 
 #[tokio::test]
