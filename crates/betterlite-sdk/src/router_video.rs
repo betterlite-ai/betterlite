@@ -16,6 +16,7 @@ use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::GenericOutcome;
 use crate::router_call_contract::error::GenericError;
+use crate::router_completion::types::AttemptScope;
 use crate::router_generic::{CUSTOM_LLM_PROVIDER, MODEL, RouterGeneric, SPECIFIC_DEPLOYMENT};
 use crate::router_single_calls::support::router_from_generic;
 
@@ -39,7 +40,9 @@ impl GenericDispatch for RouterGeneric {
         call_type: &str,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        self.dispatch_generic_call_type(call_type, request).await
+        // no gateway route hands this call a request state yet
+        self.dispatch_generic_call_type(call_type, request, &AttemptScope::default())
+            .await
     }
 }
 
