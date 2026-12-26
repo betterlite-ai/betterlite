@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Extension, FromRequestParts as _};
@@ -228,13 +228,13 @@ async fn handler_hooks_upstream_500_reports_one_failure_after_retries() {
     assert!(test.statuses.statuses().is_empty());
 }
 
-struct RefusedPreparation;
+struct RefusedPreparation {
+    received: Arc<Mutex<Option<Vec<u8>>>>,
+}
 
 impl RoutePreparation for RefusedPreparation {
     fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
-        let attached: JsonMap = serde_json::from_slice(body).unwrap();
-        assert_eq!(attached["input"], "original");
-        assert_eq!(attached["litellm_call_id"], "trusted");
+        *self.received.lock().unwrap_or_else(PoisonError::into_inner) = Some(body.to_vec());
         Err(IntakeFailure {
             status: StatusCode::FORBIDDEN,
             error_type: "permission_error",
@@ -245,20 +245,25 @@ impl RoutePreparation for RefusedPreparation {
 }
 
 #[rstest]
-#[case::unparsed("{", r#"{"litellm_call_id":"trusted"}"#)]
+#[case::unparsed("{", r#"{"litellm_call_id":"trusted"}"#, false)]
 #[case::unprepared(
     BODY,
-    r#"{"litellm_call_id":"trusted","model":"routed","input":"original"}"#
+    r#"{"litellm_call_id":"trusted","model":"routed","input":"original"}"#,
+    true
 )]
 #[tokio::test]
 async fn handler_hooks_keep_the_last_data_on_early_failure(
     #[case] body: &str,
     #[case] expected: &str,
+    #[case] reached_preparation: bool,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
     let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
     let mut route = ModerationState::from(&state);
-    route.preparation = Arc::new(RefusedPreparation);
+    let received = Arc::new(Mutex::new(None));
+    route.preparation = Arc::new(RefusedPreparation {
+        received: Arc::clone(&received),
+    });
     let key = default_management_auth(None).unwrap();
     let (mut parts, _body) = request(PATH, body).into_parts();
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
@@ -276,6 +281,12 @@ async fn handler_hooks_keep_the_last_data_on_early_failure(
         call.data,
         serde_json::from_str::<JsonMap>(expected).unwrap()
     );
+    let attached = received
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|bytes| serde_json::from_slice::<JsonMap>(bytes).unwrap());
+    assert_eq!(attached.as_ref(), reached_preparation.then_some(&call.data));
     assert_eq!(test.hooks.calls().pre_calls, 0);
     drain_tasks(&state).await;
 }

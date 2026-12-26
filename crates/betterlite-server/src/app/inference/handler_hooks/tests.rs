@@ -128,10 +128,10 @@ async fn moderation_forwards_edits_status_and_the_original_failure_once() {
     let mut data = object(r#"{"input":"original"}"#);
     let edited = object(r#"{"input":"masked"}"#);
     test.hooks.set_pre_call(Ok(Some(edited.clone())));
-    port.pre_call(&key, &mut data).await.unwrap();
+    port.before_dispatch(&key, &mut data).await.unwrap();
     assert_eq!(data, edited);
     assert_eq!(test.hooks.calls().pre_calls, 1);
-    port.succeeded("moderation");
+    port.record_success("moderation");
     tasks.close();
     tasks.wait().await;
     assert_eq!(
@@ -144,7 +144,8 @@ async fn moderation_forwards_edits_status_and_the_original_failure_once() {
         detail: String::from("replacement"),
     }));
     let failure = ModerationFailure::plain(503, None, "unavailable");
-    port.failed(&key, &data, &CallFailure::Call(failure)).await;
+    port.report_failure(&key, &data, &CallFailure::Call(failure))
+        .await;
     assert_eq!(test.hooks.calls().failures, 1);
     assert_eq!(
         test.hooks.handed_failures()[0].error,

@@ -157,7 +157,7 @@ async fn moderations(
     match serve(&state, &caller, &mut call, &body).await {
         Ok(response) => response,
         Err(failure) => {
-            state.hooks.failed(&key, &call.data, &failure).await;
+            state.hooks.report_failure(&key, &call.data, &failure).await;
             render_failure(failure, &call_id, state.include_call_id)
         }
     }
@@ -181,7 +181,7 @@ async fn serve(
     let result = execute(state, request, deployment, call.id)
         .await
         .map_err(Failure::Call)?;
-    state.hooks.succeeded(call.id);
+    state.hooks.record_success(call.id);
     answered(state, deployment, result, call)
 }
 

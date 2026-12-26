@@ -10,15 +10,15 @@ use crate::routes::chat::call_hooks::CallFailure;
 
 #[async_trait]
 pub(crate) trait ModerationHooks: Send + Sync {
-    async fn pre_call(
+    async fn before_dispatch(
         &self,
         key: &UserAPIKeyAuth,
         data: &mut JsonMap,
     ) -> Result<(), ProxyHookError>;
 
-    fn succeeded(&self, call_id: &str);
+    fn record_success(&self, call_id: &str);
 
-    async fn failed(
+    async fn report_failure(
         &self,
         key: &UserAPIKeyAuth,
         data: &JsonMap,
@@ -28,7 +28,7 @@ pub(crate) trait ModerationHooks: Send + Sync {
 
 #[async_trait]
 impl ModerationHooks for HandlerHooks {
-    async fn pre_call(
+    async fn before_dispatch(
         &self,
         key: &UserAPIKeyAuth,
         data: &mut JsonMap,
@@ -36,11 +36,11 @@ impl ModerationHooks for HandlerHooks {
         self.pre_call(key, data, CallType::Moderation).await
     }
 
-    fn succeeded(&self, call_id: &str) {
+    fn record_success(&self, call_id: &str) {
         self.succeeded(call_id);
     }
 
-    async fn failed(
+    async fn report_failure(
         &self,
         key: &UserAPIKeyAuth,
         data: &JsonMap,

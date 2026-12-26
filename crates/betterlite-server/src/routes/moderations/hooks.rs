@@ -61,7 +61,7 @@ impl Call<'_> {
             .insert(String::from("model"), JsonValue::String(model));
         state
             .hooks
-            .pre_call(self.key, &mut self.data)
+            .before_dispatch(self.key, &mut self.data)
             .await
             .map_err(Failure::Hook)?;
         let hooked: Hooked = convert(&self.data).map_err(Failure::Hook)?;
