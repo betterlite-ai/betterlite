@@ -1,0 +1,32 @@
+# The native test injects a second-row redaction and checks the resulting summary.
+kind: http_scenario
+name: upload-batch-guardrail-summary
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-test}
+  files_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-provider
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: unmodified
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "batch"}
+          - {name: "file", filename: input.jsonl, content_type: text/plain, text: "{\"custom_id\":\"r1\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"model_a\",\"messages\":[]}}\n{\"custom_id\":\"r2\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"model_a\",\"messages\":[]}}\n"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: input.jsonl, purpose: batch}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

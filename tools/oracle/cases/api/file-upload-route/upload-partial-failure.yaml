@@ -1,0 +1,31 @@
+kind: http_scenario
+name: upload-upload-partial-failure
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-test}
+  files_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-provider
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: provider-refusal
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {error: {type: rate_limit_error, message: slow down, param: null}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
