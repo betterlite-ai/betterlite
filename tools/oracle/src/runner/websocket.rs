@@ -13,6 +13,8 @@ use futures_util::future::try_join;
 use secrecy::ExposeSecret as _;
 use std::fs;
 use std::io::{self, Write as _};
+use std::iter::once;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
@@ -37,15 +39,14 @@ pub(super) fn run_cases(
 ) -> Result<Vec<bool>, OracleError> {
     let mut outcomes = Vec::new();
     for case in cases {
-        match case.service {
-            Some(service) => outcomes.push(run_service_case(options, case, service)?),
-            None => {
-                let mut alias = case.clone();
-                for path in std::iter::once(&case.path).chain(&case.additional_paths) {
-                    alias.path.clone_from(path);
-                    outcomes.extend(run_gateway_case(options, root, &alias)?);
-                }
-            }
+        if let Some(service) = case.service {
+            outcomes.push(run_service_case(options, case, service)?);
+            continue;
+        }
+        let mut alias = case.clone();
+        for path in once(&case.path).chain(&case.additional_paths) {
+            alias.path.clone_from(path);
+            outcomes.extend(run_gateway_case(options, root, &alias)?);
         }
     }
     Ok(outcomes)
@@ -97,7 +98,7 @@ fn run_gateway_case(
     root: &Path,
     case: &WebSocketCase,
 ) -> Result<[bool; 2], OracleError> {
-    let mut paths = std::iter::once(&case.path).chain(&case.followup_path);
+    let mut paths = once(&case.path).chain(&case.followup_path);
     if paths.any(|path| !path.starts_with('/')) {
         return Err(scenario_invalid(case, "expected absolute route"));
     }
@@ -151,7 +152,7 @@ impl Providers {
         let mut script = case.clone();
         // Both frame lists have gone through B901's byte and count checks.
         if !script.input.frames.is_empty() {
-            script.frames = std::mem::take(&mut script.input.frames);
+            script.frames = mem::take(&mut script.input.frames);
         }
         let open = || start(script.clone(), bounds.limits, bounds.settings, &TokioClock);
         let first = open().await?;
@@ -241,8 +242,8 @@ async fn sessions(
 ) -> Result<bool, OracleError> {
     let mut session = case.clone();
     let mut different = false;
-    let paths = std::iter::once(&case.path).chain(&case.followup_path);
-    let listeners = std::iter::once(providers.first).chain(providers.next);
+    let paths = once(&case.path).chain(&case.followup_path);
+    let listeners = once(providers.first).chain(providers.next);
     for (path, listener) in paths.zip(listeners) {
         session.path.clone_from(path);
         let (observed, upstream) = capture(&session, listener, base, bounds).await?;
