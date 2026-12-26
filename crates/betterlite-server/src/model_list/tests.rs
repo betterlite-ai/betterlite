@@ -545,6 +545,17 @@ async fn full_listing_display_names(
 }
 
 #[tokio::test]
+async fn full_listing_missing_display_name() {
+    let mut call = request("/models", r#"{"models":["absent","stored"]}"#);
+    call.headers_mut()
+        .insert("anthropic-version", "2023-06-01".parse().unwrap());
+    let (status, body) = answer(live_state(), call).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""display_name":"absent""#));
+    assert!(body.contains(r#""display_name":"Stored model""#));
+}
+
+#[tokio::test]
 async fn full_listing_health() {
     let state = live_state();
     let verdict = HealthState {

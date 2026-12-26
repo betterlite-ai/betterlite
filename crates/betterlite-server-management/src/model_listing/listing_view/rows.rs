@@ -93,11 +93,11 @@ impl ModelList {
         lookup: Option<&CatalogLookup<'_>>,
     ) -> Result<ModelListResponse, ViewError> {
         let mut info = BTreeMap::<String, JsonObject>::new();
-        if let Some(router) = lookup {
-            for (_, key) in entries {
-                if let Some(row) = router.deployment_by_group_name(key)? {
-                    info.insert(key.clone(), row.model_info.clone());
-                }
+        for (_, key) in entries {
+            if let Some(router) = lookup
+                && let Some(row) = router.deployment_by_group_name(key)?
+            {
+                info.insert(key.clone(), row.model_info.clone());
             }
         }
         let display = configured_display_names(entries, &info);
