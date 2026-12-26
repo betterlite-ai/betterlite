@@ -13,11 +13,15 @@ mod repository;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Command;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::chatgpt_token_store::home::HomeEnvironment;
 use betterlite_config::sections::includes::load_file;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
-use compose::{Compose, Prometheus, Service, image_repository, parse_command};
+use compose::{Compose, Prometheus, Service, TracingProject, image_repository, parse_command};
 use config::ConfigInput;
 use dockerfile::{Dockerfile, Instruction};
 use inputs::{DATABASE_IMAGE, NON_ROOT_IMAGE, PUBLISHED_PACKAGE, SOURCE_IMAGE, Stack, Startup};
@@ -220,6 +224,7 @@ fn config_loads_in_stack(#[case] input: ConfigInput) {
 
 #[rstest]
 #[case::hardened_stack(Stack::Hardened)]
+#[case::tracing_stack(Stack::Tracing)]
 fn missing_key_stops_load(#[case] stack: Stack) {
     let repo = Repository::open();
     let (path, mut config_loader, _count) = ConfigInput::Stack(stack).prepare(&repo);
@@ -230,6 +235,118 @@ fn missing_key_stops_load(#[case] stack: Stack) {
         "{}: {error}",
         path.display()
     );
+}
+
+#[rstest]
+#[case::empty_default("", "unset")]
+#[case::exported("sk-test", "sk-test")]
+fn tracing_key_at_startup(#[case] key: &str, #[case] expected: &str) {
+    let repo = Repository::open();
+    let project = TracingProject::read(&repo);
+    let (script, shell) = project.services["litellm"].entrypoint.split_last().unwrap();
+    let image = Dockerfile::read(&repo.root.join(SOURCE_IMAGE));
+    assert_eq!(image.array("ENTRYPOINT"), [script.as_str()]);
+    let (proxy, _cli) = Compose::read(&repo, Stack::Tracing).proxy_command();
+    assert_eq!(proxy.environment["OPENAI_API_KEY"], "${OPENAI_API_KEY:-}");
+    // Substitute a probe for the image script to observe its environment and arguments without Docker.
+    let output = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .args(shell.iter().map(|word| word.replace("$$", "$")))
+        .args([
+            "/bin/sh",
+            "-c",
+            r#"printf '%s\n' "${OPENAI_API_KEY-unset}" "$@""#,
+            "--",
+        ])
+        .args(proxy.command.unwrap())
+        .env_clear()
+        .env("OPENAI_API_KEY", key)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{expected}\n--config\n/app/tracing-config.yaml\n--port\n4000\n")
+    );
+}
+
+#[test]
+fn tracing_uses_clickhouse() {
+    let repo = Repository::open();
+    // Use only the service environment so generated placeholders cannot hide a missing reference.
+    let (path, mut variables) = ConfigInput::Stack(Stack::Tracing).resolve(&repo);
+    let endpoint = "http://default:local-tracing@clickhouse:8123";
+    assert_eq!(variables["CLICKHOUSE_URL"], endpoint);
+    assert_eq!(variables["CLICKHOUSE_READER_URL"], endpoint);
+    assert_eq!(variables["CLICKHOUSE_DATABASE"], "litellm");
+    assert_eq!(variables["LITELLM_MASTER_KEY"], "local-tracing-master-key");
+    let host_key = "sk-tracing-fixture";
+    let interpolation = variables.insert("OPENAI_API_KEY".to_owned(), host_key.to_owned());
+    assert_eq!(interpolation.as_deref(), Some("${OPENAI_API_KEY:-}"));
+    let config_loader = ConfigLoader {
+        lookup: HomeEnvironment {
+            variables,
+            home: None,
+        },
+    };
+    let loaded = load_file(&config_loader, path).unwrap();
+    let [deployment] = loaded.model_list.as_slice() else {
+        panic!("expected one tracing deployment");
+    };
+    assert_eq!(deployment.model_name, "gpt-6.1-sol");
+    let params = &deployment.litellm_params;
+    assert_eq!(params.model.as_deref(), Some("openai/gpt-6.1-sol"));
+    assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), host_key);
+    let master_key = loaded.general_settings.master_key.as_ref().unwrap();
+    assert_eq!(master_key.expose_secret(), "local-tracing-master-key");
+    let tracing = &loaded.sections.agent_tracing;
+    assert!(tracing.enabled);
+    let writer = tracing.clickhouse_url.as_ref().unwrap();
+    let reader = tracing.clickhouse_reader_url.as_ref().unwrap();
+    assert_eq!(writer.expose_secret(), endpoint);
+    assert_eq!(reader.expose_secret(), endpoint);
+    assert_eq!(tracing.clickhouse_database, "litellm");
+}
+
+#[test]
+fn tracing_project_layout() {
+    let repo = Repository::open();
+    let project = TracingProject::read(&repo);
+    assert_eq!(project.name, "litellm-tracing");
+    assert_eq!(project.services.len(), 3);
+    let proxy = &project.services["litellm"];
+    assert_eq!(proxy.ports, ["127.0.0.1:4002:4000"]);
+    assert_eq!(project.services["db"].ports, ["127.0.0.1:15432:5432"]);
+    assert_eq!(
+        project.services["clickhouse"].ports,
+        ["127.0.0.1:18123:8123"]
+    );
+    assert_eq!(proxy.depends_on.len(), 2);
+    assert_eq!(proxy.depends_on["db"].condition, "service_healthy");
+    assert_eq!(proxy.depends_on["clickhouse"].condition, "service_healthy");
+    assert_eq!(project.volumes.len(), 2);
+    assert!(project.volumes["postgres_data"].is_none());
+    assert!(project.volumes["clickhouse_data"].is_none());
+}
+
+#[rstest]
+#[case::postgres("db", &["CMD-SHELL", "pg_isready -U litellm -d litellm"], 10)]
+#[case::clickhouse(
+    "clickhouse",
+    &[
+        "CMD", "clickhouse-client", "--user", "default",
+        "--password", "local-tracing", "--query", "SELECT 1",
+    ],
+    20
+)]
+fn tracing_storage_probes(#[case] name: &str, #[case] command: &[&str], #[case] retries: u16) {
+    let repo = Repository::open();
+    let project = TracingProject::read(&repo);
+    let check = project.services[name].healthcheck.as_ref().unwrap();
+    assert_eq!(check.test.as_slice(), command);
+    assert_eq!(check.interval, "5s");
+    assert_eq!(check.timeout, "5s");
+    assert_eq!(check.retries, retries);
 }
 
 #[test]
