@@ -28,14 +28,11 @@ async fn live_the_thread_create_sends_the_readers_key_and_follows_a_rotation() {
     }
     .load(AZURE_CONFIG)
     .expect("the azure assistant configuration loads");
-    let (executor, mut shared) = executor_and_shared(&config);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
     let hosted = Some(vec![String::from("AZURE_API_KEY")]);
     shared.live_secrets = live_with_reader(Arc::clone(&reader), hosted, Arc::default());
-    let server = Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(shared),
-    ));
+    let server_state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let server = Arc::new(server_state);
     let recorder = Arc::new(Recorder::default());
     recorder.queue(200, THREAD_BODY);
     recorder.queue(200, THREAD_BODY);
