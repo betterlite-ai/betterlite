@@ -2,9 +2,10 @@ import asyncio
 import json
 import threading
 import time
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Required, Self, TypedDict
+from typing import ClassVar, NamedTuple, Required, Self, TypedDict
 
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL
@@ -110,7 +111,7 @@ class _Handler(BaseHTTPRequestHandler):
         body = REQUEST.validate_json(raw)
         time.sleep(self.owner.delay)
         messages = body["messages"]
-        if any(message.get("content") == "fail" for message in messages):
+        if any(message["content"] == "fail" for message in messages):
             self._error()
             return
         if body.get("stream") is True:
@@ -119,7 +120,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(self._payload(messages))
 
     def _payload(self, messages: list[Message]) -> dict[str, JsonValue]:
-        message: dict[str, JsonValue] = {"role": "assistant", "content": content_of(messages)}
+        content = messages[-1]["content"] if messages else CONTENT
+        message: dict[str, JsonValue] = {"role": "assistant", "content": content}
         choice: dict[str, JsonValue] = {
             "index": 0,
             "message": message,
@@ -170,10 +172,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
-def content_of(messages: list[Message]) -> str:
-    return messages[-1]["content"] if messages else CONTENT
-
-
 class Progress:
     def __init__(self) -> None:
         self.count = 0
@@ -209,6 +207,19 @@ def router_for(chat: RouterServer, messages: MessagesServer) -> _native.NativeRo
     ]
     settings: dict[str, JsonValue] = {"model_list": deployments, "num_retries": 0}
     return _native.NativeRouter(json.dumps(settings))
+
+
+class LiveRouter(NamedTuple):
+    router: _native.NativeRouter
+    chat_url: str
+    messages_url: str
+
+
+@pytest.fixture(autouse=False)
+def live_router(monkeypatch: pytest.MonkeyPatch) -> Iterator[LiveRouter]:
+    with RouterServer() as chat, MessagesServer() as messages:
+        prepare_env(monkeypatch, chat, messages)
+        yield LiveRouter(router_for(chat, messages), chat.url, messages.url)
 
 
 def request_text(
@@ -293,7 +304,7 @@ def test_bad_settings_json() -> None:
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
-def test_blocking_declared_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_blocking_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         entry = deployment("group", "openai/gpt-4o", chat.url, GOOD_KEY)
@@ -333,16 +344,13 @@ async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
         "messages": [{"role": "user", "content": "queued"}],
         "priority": 0,
     }
-    first, second = await asyncio.gather(
-        router.acompletion(json.dumps(request)),
-        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32)),
-        return_exceptions=True,
+    chat = asyncio.ensure_future(router.acompletion(json.dumps(request)))
+    messages = asyncio.ensure_future(
+        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32))
     )
-    if isinstance(first, BaseException):
-        raise first
-    if isinstance(second, BaseException):
-        raise second
-    return TEXT.validate_python(first), TEXT.validate_python(second)
+    # Finish both native calls before a failure can close the event loop.
+    await asyncio.gather(chat, messages, return_exceptions=True)
+    return TEXT.validate_python(chat.result()), TEXT.validate_python(messages.result())
 
 
 def test_async_calls_priority(
@@ -384,43 +392,28 @@ async def chat_stream_session(
     return chunks, hidden
 
 
-def test_async_chat_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        chunks, hidden = asyncio.run(chat_stream_session(router))
-        url = chat.url
+def test_async_chat_stream(live_router: LiveRouter) -> None:
+    chunks, hidden = asyncio.run(chat_stream_session(live_router.router))
     assert contents_of(chunks) == list(STREAM_PARTS)
-    assert hidden["api_base"] == url
+    assert hidden["api_base"] == live_router.chat_url
     assert TEXT.validate_python(hidden["model_id"])
 
 
-def test_messages_stream(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        body, messages_hidden, model = asyncio.run(messages_stream_session(router))
-        messages_url = messages.url
+def test_messages_stream(live_router: LiveRouter) -> None:
+    body, hidden, model = asyncio.run(messages_stream_session(live_router.router))
     assert b"message_stop" in body
     assert model == f"anthropic/{MESSAGES_MODEL}"
-    assert messages_hidden["api_base"] == messages_url
+    assert hidden["api_base"] == live_router.messages_url
 
 
-def test_blocking_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        stream = expect_chat_stream(
-            router.completion(request_text("gpt-group", "hi", stream=True))
-        )
-        chunks = drain_blocking_chat(stream)
-        stream.close()
-        stream.close()
-        assert stream.next_chunk() is None
+def test_blocking_stream(live_router: LiveRouter) -> None:
+    stream = expect_chat_stream(
+        live_router.router.completion(request_text("gpt-group", "hi", stream=True))
+    )
+    chunks = drain_blocking_chat(stream)
+    stream.close()
+    stream.close()
+    assert stream.next_chunk() is None
     assert contents_of(chunks) == list(STREAM_PARTS)
 
 
@@ -470,21 +463,16 @@ async def batch_items(
     return BATCH.validate_json(answer)
 
 
-def test_batch_order_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        request: dict[str, JsonValue] = {
-            "model": "gpt-group",
-            "messages": [
-                [{"role": "user", "content": "one"}],
-                [{"role": "user", "content": "fail"}],
-                [{"role": "user", "content": "three"}],
-            ],
-        }
-        items = asyncio.run(batch_items(router, json.dumps(request)))
+def test_batch_order_errors(live_router: LiveRouter) -> None:
+    request: dict[str, JsonValue] = {
+        "model": "gpt-group",
+        "messages": [
+            [{"role": "user", "content": "one"}],
+            [{"role": "user", "content": "fail"}],
+            [{"role": "user", "content": "three"}],
+        ],
+    }
+    items = asyncio.run(batch_items(live_router.router, json.dumps(request)))
     assert answer_content(items[0]) == "one"
     assert items[1]["error"] is True
     assert items[1]["type"] == "BadRequestError"
@@ -499,20 +487,14 @@ async def fastest_answer(router: _native.NativeRouter) -> str:
     return TEXT.validate_python(answer)
 
 
-def test_batch_fastest(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
-        text = asyncio.run(fastest_answer(router))
+def test_batch_fastest(live_router: LiveRouter) -> None:
+    text = asyncio.run(fastest_answer(live_router.router))
     assert answer_content(ANSWER.validate_json(text)) == "hi"
 
 
-def test_bad_request_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        router = router_for(chat, messages)
+def test_bad_request_json(live_router: LiveRouter) -> None:
     with pytest.raises(_native.NativeError) as raised:
-        router.completion("{")
+        live_router.router.completion("{")
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
