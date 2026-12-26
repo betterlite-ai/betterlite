@@ -78,7 +78,7 @@ impl Session {
             .map(|(key, value)| (key.clone(), JsonValue::String(value.clone())))
             .collect();
         data.insert("query_params".to_owned(), JsonValue::Object(params));
-        if let Some(guardrails) = self.query.guardrails.take() {
+        if let Some(guardrails) = self.query.take_guardrails() {
             data.insert("guardrails".to_owned(), JsonValue::from(guardrails));
         }
         let parts = &mut self.request;

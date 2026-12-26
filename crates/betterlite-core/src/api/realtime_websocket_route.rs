@@ -22,7 +22,7 @@ type Params = IndexMap<String, String>;
 #[derive(Default)]
 pub struct Query {
     pair: Pair,
-    pub guardrails: Option<Vec<String>>,
+    guardrails: Option<String>,
 }
 
 impl Query {
@@ -33,20 +33,20 @@ impl Query {
             match name.as_ref() {
                 "model" => query.pair.0 = Some(value.into_owned()),
                 "intent" => query.pair.1 = Some(value.into_owned()),
-                "guardrails" => {
-                    query.guardrails = (!value.is_empty()).then(|| {
-                        value
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|entry| !entry.is_empty())
-                            .map(str::to_owned)
-                            .collect()
-                    });
-                }
+                "guardrails" => query.guardrails = Some(value.into_owned()),
                 _ => {}
             }
         }
         query
+    }
+
+    pub fn take_guardrails(&mut self) -> Option<Vec<String>> {
+        let raw = self.guardrails.take().filter(|value| !value.is_empty())?;
+        let names = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        Some(names.map(str::to_owned).collect())
     }
 
     pub fn model(&self) -> Result<&str, CloseFrame> {
@@ -120,17 +120,21 @@ impl Failure<'_> {
                 ("server_error", text, reason)
             }
         };
-        match realtime_error_event(&message, kind) {
-            Ok(event) => {
-                if let Err(error) = socket.send_text(&event).await {
-                    tracing::debug!(%error,kind,"Failed to send realtime error event, closing anyway");
-                }
-            }
-            Err(error) => tracing::debug!(%error,"Failed to encode realtime error event"),
-        }
+        send_error(socket, kind, &message).await;
         if let Err(error) = socket.close(1011, Some(&reason)).await {
-            tracing::debug!(%error,"Could not close realtime client");
+            tracing::debug!(%error, "Could not close realtime client");
         }
+    }
+}
+
+async fn send_error(socket: &mut dyn ClientWebSocket, kind: &str, message: &str) {
+    match realtime_error_event(message, kind) {
+        Ok(event) => {
+            if let Err(error) = socket.send_text(&event).await {
+                tracing::debug!(%error,kind,"Failed to send realtime error event, closing anyway");
+            }
+        }
+        Err(error) => tracing::debug!(%error,"Failed to encode realtime error event"),
     }
 }
 

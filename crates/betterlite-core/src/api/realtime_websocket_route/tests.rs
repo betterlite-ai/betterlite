@@ -9,8 +9,8 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
-use std::cell::Cell;
 use std::future::{pending, ready};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn realtime_query_projection_cache() {
@@ -51,11 +51,12 @@ fn realtime_query_projection_cache() {
 #[case::blank("guardrails=+,+,",Some(vec![]))]
 #[case::list("guardrails=old&guardrails=+first,+,second%20",Some(vec!["first","second"]))]
 fn guardrail_projection(#[case] raw: &str, #[case] expected: Option<Vec<&str>>) {
-    let query = Query::parse(raw);
+    let mut query = Query::parse(raw);
     assert_eq!(
-        query.guardrails,
+        query.take_guardrails(),
         expected.map(|list| list.into_iter().map(str::to_owned).collect::<Vec<_>>())
     );
+    assert_eq!(query.take_guardrails(), None);
 }
 
 #[derive(Default)]
@@ -93,7 +94,7 @@ impl ClientWebSocket for Socket {
 #[rstest]
 #[case::secret("api_key=abcdefgh failed", "REDACTED failed", "REDACTED failed")]
 #[case::empty("", "", "Internal server error")]
-#[case::unicode(&"é".repeat(64),&"é".repeat(64),&"é".repeat(61))]
+#[case::unicode(&"\u{e9}".repeat(64),&"\u{e9}".repeat(64),&"\u{e9}".repeat(61))]
 #[tokio::test]
 async fn upstream_internal_failure(
     #[case] original: &str,
@@ -131,41 +132,44 @@ async fn upstream_internal_failure(
 #[case::unlogged((false,false),(true,true))]
 #[tokio::test]
 async fn logged_resources(#[case] flags: (bool, bool), #[case] expected: (bool, bool)) {
-    let released = Cell::new(false);
-    let slot = Cell::new(false);
+    let released = AtomicBool::new(false);
+    let slot = AtomicBool::new(false);
     let cleanup = Cleanup::logged(Some(Json::Bool(flags.0)), Some(Json::Bool(flags.1)));
     cleanup
         .run(
             async {
-                released.set(true);
+                released.store(true, Ordering::SeqCst);
                 Ok::<(), ()>(())
             },
             async {
-                assert!(released.get());
-                slot.set(true);
+                assert!(released.load(Ordering::SeqCst));
+                slot.store(true, Ordering::SeqCst);
                 Ok(())
             },
         )
         .await
         .unwrap();
-    assert_eq!((released.get(), slot.get()), expected);
+    assert_eq!(
+        (released.load(Ordering::SeqCst), slot.load(Ordering::SeqCst)),
+        expected
+    );
 }
 
 #[tokio::test]
 async fn release_barriers() {
     let cleanup = Cleanup::logged(None, None);
-    let slot = Cell::new(false);
+    let slot = AtomicBool::new(false);
     let parallel = || async {
-        slot.set(true);
+        slot.store(true, Ordering::SeqCst);
         Ok::<(), &str>(())
     };
     assert!(cleanup.run(pending(), parallel()).now_or_never().is_none());
-    assert!(!slot.get());
+    assert!(!slot.load(Ordering::SeqCst));
     assert_eq!(
         cleanup.run(ready(Err("budget")), parallel()).await,
         Err("budget")
     );
-    assert!(!slot.get());
+    assert!(!slot.load(Ordering::SeqCst));
     assert!(
         cleanup
             .run(ready(Ok::<(), ()>(())), pending())
@@ -173,7 +177,7 @@ async fn release_barriers() {
             .is_none()
     );
     Cleanup::Cancelled.run(pending(), parallel()).await.unwrap();
-    assert!(slot.get());
+    assert!(slot.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
