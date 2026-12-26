@@ -236,7 +236,8 @@ fn endpoint_transport(
     assert!(!request.body.contains("extra_body"));
     if args.contains("extra_headers") {
         assert!(request.head.contains("x-sample: beta"));
-    } else if name == "aembedding" && key == "note" {
+    }
+    if name == "aembedding" && key == "note" {
         check_embedding_fields(&request.body);
     }
 }
@@ -437,30 +438,76 @@ fn endpoint_provider_failure(#[case] status: &str, #[case] kind: &str, #[case] c
 }
 
 #[rstest]
-#[case::generation("avideo_generation", "POST /v1/videos ")]
-#[case::list("video_list", "GET /v1/videos?limit=2 ")]
-#[case::status("avideo_status", "GET /v1/videos/vid-1 ")]
-#[case::remix("video_remix", "POST /v1/videos/vid-1/remix ")]
-#[case::edit("avideo_edit", "POST /v1/videos/edits ")]
-#[case::extend("video_extension", "POST /v1/videos/extensions ")]
-#[case::create_character("avideo_create_character", "POST /v1/videos/characters ")]
-#[case::character("video_get_character", "GET /v1/videos/characters/char-1 ")]
-#[case::content("avideo_content", "GET /v1/videos/vid-1/content ")]
-fn endpoint_video(#[case] name: &str, #[case] path: &str) {
-    let body = if name == "video_list" {
-        r#"{"object":"list","data":[]}"#
-    } else {
-        r#"{"id":"vid-1","object":"video","status":"queued"}"#
-    };
+#[case::generation(
+    "avideo_generation",
+    r#"{"model":"openai/sora-2","prompt":"cat"}"#,
+    r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    "POST /v1/videos "
+)]
+#[case::list(
+    "video_list",
+    r#"{"model":"openai/sora-2","limit":2}"#,
+    r#"{"object":"list","data":[]}"#,
+    "GET /v1/videos?limit=2 "
+)]
+#[case::status(
+    "avideo_status",
+    r#"{"model":"openai/sora-2","video_id":"vid-1"}"#,
+    r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    "GET /v1/videos/vid-1 "
+)]
+#[case::remix(
+    "video_remix",
+    r#"{"model":"openai/sora-2","video_id":"vid-1","prompt":"cat"}"#,
+    r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    "POST /v1/videos/vid-1/remix "
+)]
+#[case::edit(
+    "avideo_edit",
+    r#"{"model":"openai/sora-2","video_id":"vid-1","prompt":"cat"}"#,
+    r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    "POST /v1/videos/edits "
+)]
+#[case::extend(
+    "video_extension",
+    r#"{"model":"openai/sora-2","video_id":"vid-1","prompt":"cat","seconds":"4"}"#,
+    r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    "POST /v1/videos/extensions "
+)]
+#[case::create_character(
+    "avideo_create_character",
+    r#"{"model":"openai/sora-2","name":"hero","video":"clip.mp4"}"#,
+    r#"{"id":"char-1","object":"character","created_at":1,"name":"hero"}"#,
+    "POST /v1/videos/characters "
+)]
+#[case::character(
+    "video_get_character",
+    r#"{"model":"openai/sora-2","character_id":"char-1"}"#,
+    r#"{"id":"char-1","object":"character","created_at":1,"name":"hero"}"#,
+    "GET /v1/videos/characters/char-1 "
+)]
+#[case::content(
+    "avideo_content",
+    r#"{"model":"openai/sora-2","video_id":"vid-1"}"#,
+    "video-bytes",
+    "GET /v1/videos/vid-1/content "
+)]
+fn endpoint_video(
+    #[case] name: &str,
+    #[case] arguments: &str,
+    #[case] body: &str,
+    #[case] path: &str,
+) {
     let server = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
-    let mut args:RequestMap=serde_json::from_str(r#"{"model":"openai/sora-2","api_key":"sk-test","video_id":"vid-1","character_id":"char-1","prompt":"cat","limit":2}"#).unwrap();
+    let mut args: RequestMap = serde_json::from_str(arguments).unwrap();
+    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
     args.insert(
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", server.address)),
     );
     let answer = dispatch(name, args).unwrap();
     if name == "avideo_content" {
-        assert!(matches!(answer, GenericOutcome::Bytes(data) if data==body.as_bytes()));
+        assert!(matches!(answer, GenericOutcome::Bytes(data) if data == body.as_bytes()));
     } else {
         assert!(matches!(answer, GenericOutcome::Json(Json::Object(_))));
     }
@@ -551,6 +598,7 @@ fn endpoint_upload() {
     "trees"
 )]
 #[case::create("avector_store_create", r#"{"name":"docs"}"#, "", "docs")]
+#[case::create_sync("vector_store_create", r#"{"name":"docs"}"#, "", "docs")]
 fn endpoint_store(
     #[case] name: &str,
     #[case] args: &str,
@@ -845,3 +893,4 @@ fn endpoint_video_decode_error() {
     assert_eq!(payload.kind, "InternalServerError");
     assert_eq!(payload.status_code, Some(500));
 }
+include!("tests/provider_cases.rs");
