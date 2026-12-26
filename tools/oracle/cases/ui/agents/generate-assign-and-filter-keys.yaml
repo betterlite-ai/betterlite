@@ -1,0 +1,187 @@
+# The add form's last step gives the new agent a virtual key, and AgentInfo lists the keys that belong to it.
+# Create new sends POST /key/generate with agent_id, the default alias "<agent_name>-key" and models [], and never
+# a user_id; the page shows the returned key once. Select existing first reads the picker's GET /key/list page of
+# 100 and then sends POST /key/update with the picked key's hash and the new agent_id. AgentInfo's useKeys sends the
+# same list query with agent_id first, so each agent's list holds only its own key. The agent records carry each
+# key's hash, alias and masked name but never the raw secret.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L910-L940
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L2369-L2411
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/add_agent_form.tsx#L182-L198
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/agents/_components/add_agent_form.tsx#L408-L431
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/keys/useKeys.ts#L49-L80
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L140-L170
+name: ui-agents-generate-assign-and-filter-keys
+config: |
+  model_list: [{model_name: gpt-4o-mini, litellm_params: {model: openai/gpt-4o-mini}}]
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-agents-generate-assign-and-filter-keys}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ops-owner, user_email: ops@example.com}]
+    keys: [{token: sk-ops-existing, user_id: ops-owner, models: [gpt-4o-mini]}]
+steps:
+  # the A2A form's agent that gets a new key
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        agent_name: triage_agent
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: triage_agent
+          description: Sorts incoming requests
+          url: ""
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills: []
+    captures: [{name: triage-id, source: {body: {pointer: /agent_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: &id each peer generates its own agent uuid4}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: &base the card names each peer's own base URL}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /updated_at, why: *clock}
+  # create new: agent_id, the default alias and an empty model list, with no user_id
+  - request:
+      method: POST
+      path: /key/generate
+      headers: *admin
+      body: {agent_id: "{{capture:triage-id:raw}}", key_alias: triage_agent-key, models: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: &minted derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: *minted}
+        - {pointer: /token, why: *minted}
+        - {pointer: /token_id, why: *minted}
+        - {pointer: /agent_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  # the picker's page of 100, newest first: the key just made, then the seeded one to pick
+  - request: {method: GET, path: "/key/list?page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *admin, body: null}
+    captures: [{name: existing-hash, source: {body: {pointer: /keys/1/token}}, secret: true}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/token, why: *minted}
+        - {pointer: /keys/0/key_name, why: *minted}
+        - {pointer: /keys/0/agent_id, why: *id}
+        - {pointer: /keys/0/created_at, why: *clock}
+        - {pointer: /keys/0/updated_at, why: *clock}
+        - {pointer: /keys/1/created_at, why: *clock}
+        - {pointer: /keys/1/updated_at, why: *clock}
+  # a second agent made with select existing
+  - request:
+      method: POST
+      path: /v1/agents
+      headers: *admin
+      body:
+        agent_name: billing_agent
+        agent_card_params:
+          protocolVersion: "1.0"
+          name: billing_agent
+          description: Answers invoice questions
+          url: ""
+          version: "1.0.0"
+          defaultInputModes: [text]
+          defaultOutputModes: [text]
+          capabilities: {streaming: false}
+          skills: []
+    captures: [{name: billing-id, source: {body: {pointer: /agent_id}}}]
+    compare: *record
+  - request:
+      method: POST
+      path: /key/update
+      headers: *admin
+      body: {key: "{{capture:existing-hash:raw}}", agent_id: "{{capture:billing-id:raw}}"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: *id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /settings_updated_at, why: *clock}
+  # AgentInfo's key list for billing_agent holds only the reassigned key
+  - request: {method: GET, path: "/key/list?agent_id={{capture:billing-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *admin, body: null}
+    compare: &own_key
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/agent_id, why: *id}
+        - {pointer: /keys/0/created_at, why: *clock}
+        - {pointer: /keys/0/updated_at, why: *clock}
+        - {pointer: /keys/0/settings_updated_at, why: *clock}
+  # and triage_agent's list holds only the key made for it
+  - request: {method: GET, path: "/key/list?agent_id={{capture:triage-id:query}}&page=1&size=100&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /keys/0/token, why: *minted}
+        - {pointer: /keys/0/key_name, why: *minted}
+        - {pointer: /keys/0/agent_id, why: *id}
+        - {pointer: /keys/0/created_at, why: *clock}
+        - {pointer: /keys/0/updated_at, why: *clock}
+  # the agent records list each key's hash, alias and masked name
+  - request: {method: GET, path: "/v1/agents/{{capture:billing-id:query}}", headers: *admin, body: null}
+    compare: *record
+  - request: {method: GET, path: "/v1/agents/{{capture:triage-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /agent_id, why: *id}
+        - {pointer: /agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /agent_card_params/provider/url, why: *base}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /keys/0/token, why: *minted}
+        - {pointer: /keys/0/key_name, why: *minted}
+  - request: {method: GET, path: /v1/agents, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/agent_id, why: *id}
+        - {pointer: /0/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /0/agent_card_params/provider/url, why: *base}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/keys/0/token, why: *minted}
+        - {pointer: /0/keys/0/key_name, why: *minted}
+        - {pointer: /1/agent_id, why: *id}
+        - {pointer: /1/agent_card_params/supportedInterfaces/0/url, why: *base}
+        - {pointer: /1/agent_card_params/provider/url, why: *base}
+        - {pointer: /1/created_at, why: *clock}
+        - {pointer: /1/updated_at, why: *clock}

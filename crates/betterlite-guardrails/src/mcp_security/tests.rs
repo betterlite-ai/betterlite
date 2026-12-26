@@ -5,6 +5,7 @@ use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
@@ -79,8 +80,9 @@ fn invalid_name(#[case] name: Option<&str>) {
 #[derive(Default)]
 struct Registry(AtomicUsize);
 
+#[async_trait]
 impl RegisteredServers for Registry {
-    fn server_ids(&self) -> BTreeSet<String> {
+    async fn server_ids(&self) -> BTreeSet<String> {
         self.0.fetch_add(1, Ordering::Relaxed);
         BTreeSet::from(["known".to_owned()])
     }
@@ -103,15 +105,18 @@ fn fixture(action: Violation, enabled: bool) -> (McpSecurity, Arc<Registry>) {
     (guard, registry)
 }
 
-#[test]
-fn blocks_sorted_unique_unregistered_names() {
+#[tokio::test]
+async fn blocks_sorted_unique_unregistered_names() {
     let (guard, registry) = fixture(Violation::Block, true);
     assert_eq!(
         guard.get_supported_event_hooks(),
         Some(vec![GuardrailEventHooks::PreCall])
     );
     let data = serde_json::from_str(TOOLS).unwrap();
-    let error = guard.pre_call_hook(&data, &BTreeSet::new()).unwrap_err();
+    let error = guard
+        .pre_call_hook(&data, &BTreeSet::new())
+        .await
+        .unwrap_err();
     let GuardrailFailure::HttpObject { status, detail } = error else {
         panic!("expected an HTTP object");
     };
@@ -150,36 +155,39 @@ fn blocks_sorted_unique_unregistered_names() {
     {"type":"mcp","server_url":"litellm_proxy/other/d"}
 ]}"#
 )]
-fn skips_registry_without_references(#[case] body: &str) {
+#[tokio::test]
+async fn skips_registry_without_references(#[case] body: &str) {
     let (guard, registry) = fixture(Violation::Block, true);
     guard
         .pre_call_hook(&serde_json::from_str(body).unwrap(), &BTreeSet::new())
+        .await
         .unwrap();
     assert_eq!(registry.0.load(Ordering::Relaxed), 0);
 }
 
-#[test]
-fn default_off_runs_only_if_requested_and_not_suppressed() {
+#[tokio::test]
+async fn default_off_runs_only_if_requested_and_not_suppressed() {
     let (guard, registry) = fixture(Violation::Block, false);
     let mut data = serde_json::from_str::<BTreeMap<String, GuardrailValue>>(TOOLS).unwrap();
-    guard.pre_call_hook(&data, &BTreeSet::new()).unwrap();
+    guard.pre_call_hook(&data, &BTreeSet::new()).await.unwrap();
     data.insert(
         "guardrails".to_owned(),
         GuardrailValue::Array(vec![GuardrailValue::Text("gateway".to_owned())]),
     );
     guard
         .pre_call_hook(&data, &BTreeSet::from(["gateway".to_owned()]))
+        .await
         .unwrap();
     assert_eq!(registry.0.load(Ordering::Relaxed), 0);
     assert!(matches!(
-        guard.pre_call_hook(&data, &BTreeSet::new()),
+        guard.pre_call_hook(&data, &BTreeSet::new()).await,
         Err(GuardrailFailure::HttpObject { status: 400, .. })
     ));
     assert_eq!(registry.0.load(Ordering::Relaxed), 1);
 }
 
-#[test]
-fn alert_logs_only_unknown_servers() {
+#[tokio::test]
+async fn alert_logs_only_unknown_servers() {
     let (guard, registry) = fixture(Violation::Alert, true);
     let file = NamedTempFile::new().unwrap();
     let subscriber = fmt()
@@ -191,10 +199,11 @@ fn alert_logs_only_unknown_servers() {
         r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy/mcp/known"}]}"#,
     )
     .unwrap();
-    guard.pre_call_hook(&known, &BTreeSet::new()).unwrap();
+    guard.pre_call_hook(&known, &BTreeSet::new()).await.unwrap();
     assert!(fs::read_to_string(file.path()).unwrap().is_empty());
     guard
         .pre_call_hook(&serde_json::from_str(TOOLS).unwrap(), &BTreeSet::new())
+        .await
         .unwrap();
     let logs = fs::read_to_string(file.path()).unwrap();
     assert_eq!(logs.matches("WARN").count(), 1);
@@ -202,13 +211,13 @@ fn alert_logs_only_unknown_servers() {
     assert_eq!(registry.0.load(Ordering::Relaxed), 2);
 }
 
-#[test]
-fn registered_tool_passes_block_mode() {
+#[tokio::test]
+async fn registered_tool_passes_block_mode() {
     let (guard, registry) = fixture(Violation::Block, true);
     let data = serde_json::from_str(
         r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy/mcp/known"}]}"#,
     )
     .unwrap();
-    guard.pre_call_hook(&data, &BTreeSet::new()).unwrap();
+    guard.pre_call_hook(&data, &BTreeSet::new()).await.unwrap();
     assert_eq!(registry.0.load(Ordering::Relaxed), 1);
 }

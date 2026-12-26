@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::budget_email::event::WebhookEvent;
@@ -15,23 +15,23 @@ use crate::state::ServerState;
 
 pub(in crate::routes) struct InviteMailer {
     pub(in crate::routes) server: Arc<ServerState>,
-    pub(in crate::routes) store: Option<Arc<PostgresStore>>,
+    pub(in crate::routes) stores: Option<RoutedStores>,
 }
 
 #[async_trait]
 impl KeyCreatedMailer for InviteMailer {
     async fn send(&self, event: WebhookEvent) {
-        let Some(store) = self.store.as_deref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return;
         };
         let invitations = InvitationLinks {
-            store: store.clone(),
+            store: stores.writer.as_ref().clone(),
             proxy_admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
         };
         let emailer = KeyInvitationEmailer {
             alerting: Some(&[AlertDestination::Email]),
             environment: &self.server.shared.environment,
-            database: Some(store),
+            database: Some(stores),
             sender: self,
             invitation_creator: &invitations,
         };

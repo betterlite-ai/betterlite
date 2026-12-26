@@ -13,7 +13,7 @@ use crate::routes::tests::{empty_config, state_for};
 use crate::state::audit_sink;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::audit_events::enums::AuditAction;
@@ -66,12 +66,11 @@ async fn update_reaches_the_writer() {
     let endpoint = Arc::new(Endpoint {
         server: state,
         teams: Some(WriterTeamRows {
-            writer: Arc::new(PostgresStore { pool: None }),
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
         }),
         access: TeamAccess {
             org_roles: Arc::new(DenyAllOrgRoles),
         },
-        availability: Availability::default(),
     });
     let key = SecretString::from("route-test");
     let context = master_key_context(Some(&key), &key).unwrap().unwrap();

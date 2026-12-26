@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use super::support::{
     RacingStore, admin, alice, caller, execute, finish, forbidden, postgres, seeded, user,
@@ -30,7 +31,7 @@ fn pair(owner_user: Option<&str>, owner_team: Option<&str>) -> OwnerPair {
 async fn owner_read_returns_every_distinct_pair_once() {
     let seeded = seeded().await;
     let store = PostgresVisibility {
-        store: seeded.store.clone(),
+        stores: RoutedStores::writer_only(Arc::new(seeded.store.clone())),
     };
     let owners = store.owners("call-shared").await.unwrap();
     assert_eq!(owners.len(), 2);
@@ -213,7 +214,7 @@ async fn a_permission_removed_before_the_recheck_rejects_the_fetched_row() {
     let seeded = seeded().await;
     let racing = RacingStore {
         inner: PostgresVisibility {
-            store: seeded.store.clone(),
+            stores: RoutedStores::writer_only(Arc::new(seeded.store.clone())),
         },
         pool: seeded.pool.clone(),
         after_teams: r#"UPDATE "LiteLLM_TeamTable" SET team_member_permissions = '{}' WHERE team_id = 'team-a'"#,
