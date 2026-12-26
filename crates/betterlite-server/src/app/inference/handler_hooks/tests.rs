@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
@@ -17,8 +19,6 @@ use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::chat::call_hooks::CallFailure;
-use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::operation::moderation::ModerationFailure;
 
 // JSON for the tests through serde_json's parser, so no banned object path reaches the lint table
 fn object(text: &str) -> JsonMap {
@@ -179,7 +179,67 @@ async fn rerank_forwards_each_hook_once_and_drops_the_replacement() {
         test.hooks.handed_failures()[0].error,
         ProxyHookError::Http {
             status: 403,
-            detail: String::from("403: blocked")
+            detail: String::from("blocked")
         }
     );
+}
+
+#[tokio::test]
+async fn rerank_forwards_provider_status_and_message() {
+    let test = proxy_logging().unwrap();
+    let adapter = hooks(&test, &TaskTracker::new());
+    let key = default_management_auth(None).unwrap();
+    let failure = RerankFailure {
+        status_code: Some(502),
+        code: None,
+        error_type: None,
+        param: None,
+        message: String::from("provider failed"),
+        is_http_exception: false,
+    };
+    let answer = adapter
+        .post_call_failure_hook(&key, &RequestData::new(), &failure)
+        .await;
+    assert_eq!(answer, None);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Provider {
+            status: 502,
+            message: String::from("provider failed"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn rerank_forwards_a_proxy_failure_with_the_trusted_call_id() {
+    let test = proxy_logging().unwrap();
+    let adapter = hooks(&test, &TaskTracker::new());
+    let key = default_management_auth(None).unwrap();
+    let failure = RerankFailure {
+        status_code: None,
+        code: Some(String::from("409")),
+        error_type: Some(String::from("conflict")),
+        param: Some(String::from("query")),
+        message: String::from("duplicate"),
+        is_http_exception: false,
+    };
+    let data = serde_json::from_str(r#"{"litellm_call_id":"rank-409"}"#).unwrap();
+    let answer = adapter.post_call_failure_hook(&key, &data, &failure).await;
+    assert_eq!(answer, None);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::from(failure.to_proxy_exception("rank-409"))
+    );
+}
+
+#[tokio::test]
+async fn rerank_never_records_a_failed_status_as_success() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    hooks(&test, &tasks)
+        .update_request_status("failed", RequestStatus::Fail)
+        .await;
+    tasks.close();
+    tasks.wait().await;
+    assert!(test.statuses.statuses().is_empty());
 }

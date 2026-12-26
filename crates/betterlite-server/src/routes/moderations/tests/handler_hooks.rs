@@ -1,18 +1,26 @@
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use axum::extract::Extension;
+use axum::extract::{Extension, FromRequestParts as _};
 use axum::http::StatusCode;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::key_digest::hashing::hash_token;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::super::{Call, Failure, ModerationState};
 use super::{ErrorReply, PROVIDER_500, answer, request, routes};
+use crate::api::request_intake::{IntakeCaller, IntakeFailure};
+use crate::api::request_setup::RoutePreparation;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::management_effects::wrapper::default_management_auth;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, hooked_app};
 
 const PATH: &str = "/v1/moderations";
@@ -107,11 +115,13 @@ async fn handler_hooks_rejection_keeps_the_error_and_skips_dispatch() {
 }
 
 #[rstest]
-#[case::proxy(409, "conflict", true)]
-#[case::limiter(429, "throttling_error", false)]
+#[case::proxy(409, "rate_limit_type", "conflict", true)]
+#[case::proxy_429(429, "retry-after", "conflict", true)]
+#[case::limiter(429, "rate_limit_type", "throttling_error", false)]
 #[tokio::test]
 async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     #[case] status: u16,
+    #[case] header: &str,
     #[case] kind: &str,
     #[case] keeps_headers: bool,
 ) {
@@ -121,18 +131,16 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
         message: String::from("refused"),
         code: ExceptionCode::Status(i64::from(status)),
         error_type: String::from("conflict"),
-        headers: [(String::from("rate_limit_type"), String::from("requests"))]
-            .into_iter()
-            .collect(),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::from([(header.to_owned(), String::from("1"))]),
+        param: None,
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     });
-    test.hooks.set_pre_call(Err(ProxyHookError::from(raised)));
+    let original = ProxyHookError::from(raised);
+    test.hooks.set_pre_call(Err(original.clone()));
     let exchange = exchanged(app, request(PATH, BODY), upstream).await;
     assert_eq!(exchange.status.as_u16(), status);
-    assert_eq!(
-        exchange.headers.contains_key("rate_limit_type"),
-        keeps_headers
-    );
+    assert_eq!(exchange.headers.contains_key(header), keeps_headers);
     assert_eq!(exchange.headers["x-litellm-call-id"], "caller-id");
     let error = serde_json::from_str::<ErrorReply>(&exchange.body)
         .unwrap()
@@ -140,6 +148,7 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     assert_eq!(error.kind.as_deref(), Some(kind));
     assert_eq!(error.code, status.to_string());
     assert_eq!(error.param, None);
+    assert_eq!(test.hooks.handed_failures()[0].error, original);
     assert!(exchange.sent.is_empty());
     assert_eq!(test.hooks.calls().failures, 1);
     drain_tasks(&state).await;
@@ -187,4 +196,56 @@ async fn handler_hooks_upstream_500_reports_one_failure_after_retries() {
     assert_eq!(test.hooks.calls().failures, 1);
     drain_tasks(&state).await;
     assert!(test.statuses.statuses().is_empty());
+}
+
+struct RefusedPreparation;
+
+impl RoutePreparation for RefusedPreparation {
+    fn prepare(&self, _caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, IntakeFailure> {
+        let attached: JsonMap = serde_json::from_slice(body).unwrap();
+        assert_eq!(attached["input"], "original");
+        assert_eq!(attached["litellm_call_id"], "trusted");
+        Err(IntakeFailure {
+            status: StatusCode::FORBIDDEN,
+            error_type: "permission_error",
+            param: Some(String::from("model")),
+            message: String::from("preparation refused"),
+        })
+    }
+}
+
+#[rstest]
+#[case::unparsed("{", r#"{"litellm_call_id":"trusted"}"#)]
+#[case::unprepared(
+    BODY,
+    r#"{"litellm_call_id":"trusted","model":"routed","input":"original"}"#
+)]
+#[tokio::test]
+async fn handler_hooks_keep_the_last_data_on_early_failure(
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
+    let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let mut route = ModerationState::from(&state);
+    route.preparation = Arc::new(RefusedPreparation);
+    let key = default_management_auth(None).unwrap();
+    let (mut parts, _body) = request(PATH, body).into_parts();
+    let caller = IntakeCaller::from_request_parts(&mut parts, &())
+        .await
+        .unwrap();
+    let mut call = Call {
+        id: "trusted",
+        key: &key,
+        started: Instant::now(),
+        data: serde_json::from_str(r#"{"litellm_call_id":"trusted"}"#).unwrap(),
+    };
+    let result = call.prepare(&route, &caller, body.as_bytes()).await;
+    assert!(matches!(result, Err(Failure::Call(_))));
+    assert_eq!(
+        call.data,
+        serde_json::from_str::<JsonMap>(expected).unwrap()
+    );
+    assert_eq!(test.hooks.calls().pre_calls, 0);
+    drain_tasks(&state).await;
 }

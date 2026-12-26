@@ -1,4 +1,4 @@
-use crate::api::request_intake::IntakeCaller;
+use std::mem;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -9,10 +9,9 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
-use betterlite_core::api::request_destination::model::{
-    InferenceModelKind, ModelDefaults, resolve_inference_model,
-};
+use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -28,58 +27,72 @@ use betterlite_models::call_helpers::response_metadata::{
 use betterlite_models::decisions::{HiddenParams, Json as HiddenJson};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::moderation_execution::{ModerationError, send};
+use betterlite_openai::moderation_execution::send;
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use uuid::Uuid;
 
+use crate::api::request_intake::IntakeCaller;
+use crate::api::request_setup::{RoutePreparation, ServerPreparation};
 use crate::api::rerank_routes::success::object_of;
+use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::app::inference::handler_hooks::moderation::ModerationHooks;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
+use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routing::router_weights;
 use crate::state::ServerState;
 
+use self::hooks::{Call, Failure};
 use self::render::{dispatch_failure, refusal, render_failure};
 
+mod hooks;
 mod render;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let executor = &state.executor;
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        Arc::new(TracingCallLog),
-    ));
     let mut router = Router::new();
     router = router.route("/moderations", post(moderations));
     router = router.route("/v1/moderations", post(moderations));
-    router.with_state(ModerationState {
-        calls: Arc::new(ModerationCalls {
-            executor: Arc::clone(executor),
-        }),
-        dispatch,
-        moderation_model: state
-            .config
-            .sections
-            .moderation_model
-            .moderation_model
-            .clone(),
-        include_call_id: state
-            .config
-            .sections
-            .error_body_call_id
-            .include_call_id_in_error_body,
-        detailed_timing: state.config.sections.detailed_timing,
-    })
+    router.with_state(ModerationState::from(state))
+}
+
+impl From<&Arc<ServerState>> for ModerationState {
+    fn from(state: &Arc<ServerState>) -> Self {
+        let executor = &state.executor;
+        let dispatch = Arc::new(Dispatch::new(
+            executor.deployments.clone(),
+            Arc::new(NoRules),
+            Arc::new(TracingCallLog),
+        ));
+        Self {
+            calls: Arc::new(ModerationCalls {
+                executor: Arc::clone(executor),
+            }),
+            dispatch,
+            preparation: Arc::new(ServerPreparation {
+                server: Arc::clone(state),
+            }),
+            hooks: HandlerHooks::from_server(state),
+            defaults: ModelDefaults::from(&state.config.sections.moderation_model),
+            include_call_id: state
+                .config
+                .sections
+                .error_body_call_id
+                .include_call_id_in_error_body,
+            detailed_timing: state.config.sections.detailed_timing,
+        }
+    }
 }
 
 #[derive(Clone)]
 struct ModerationState {
     calls: Arc<ModerationCalls>,
     dispatch: Arc<Dispatch>,
-    moderation_model: Option<String>,
+    preparation: Arc<dyn RoutePreparation>,
+    hooks: Arc<dyn ModerationHooks>,
+    defaults: ModelDefaults,
     include_call_id: bool,
     detailed_timing: DetailedTiming,
 }
@@ -118,41 +131,58 @@ async fn moderations(
             .get("x-litellm-call-id")
             .and_then(|value| value.to_str().ok()),
     );
-    let request = match ModerationRequest::parse(&body) {
-        Ok(request) => request,
+    let source = caller
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.principal.source_key.0.as_ref());
+    let key = match default_management_auth(source) {
+        Ok(key) => key,
         Err(error) => {
-            let refused = route_error(
-                &ModerationError::Request(error),
-                &state.calls.executor.redactor,
-            );
-            return render_failure(&refused, &call_id, state.include_call_id);
+            let failure =
+                ModerationFailure::plain(500, Some("internal_server_error"), &error.to_string());
+            return render_failure(Failure::Call(failure), &call_id, state.include_call_id);
         }
     };
-    let Some(model) = resolve_model(request.model.as_deref(), state.moderation_model.as_deref())
-    else {
-        return render_failure(&refusal(None), &call_id, state.include_call_id);
+    let mut data = JsonMap::new();
+    data.insert(
+        String::from("litellm_call_id"),
+        JsonValue::String(call_id.clone()),
+    );
+    let mut call = Call {
+        id: &call_id,
+        key: &key,
+        started,
+        data,
     };
-    let scope = router_weights::scope(&caller, Some(&model)).await;
-    let Ok(deployment) = scope.pick(&state.calls.executor) else {
-        return render_failure(&refusal(Some(&model)), &call_id, state.include_call_id);
-    };
-    execute(&state, request, deployment, &call_id, started).await
+    match serve(&state, &caller, &mut call, &body).await {
+        Ok(response) => response,
+        Err(failure) => {
+            state.hooks.failed(&key, &call.data, &failure).await;
+            render_failure(failure, &call_id, state.include_call_id)
+        }
+    }
 }
 
-// resolve_inference_model's moderation arm: the configured default overrides the body, and the launch model is unset
-fn resolve_model(body_model: Option<&str>, moderation_model: Option<&str>) -> Option<String> {
-    let defaults = ModelDefaults {
-        completion_model: None,
-        image_generation_model: None,
-        moderation_model: moderation_model.map(String::from),
-    };
-    resolve_inference_model(
-        body_model,
-        &defaults,
-        None,
-        None,
-        InferenceModelKind::Moderation,
-    )
+async fn serve(
+    state: &ModerationState,
+    caller: &IntakeCaller,
+    call: &mut Call<'_>,
+    body: &[u8],
+) -> Result<Response, Failure> {
+    let request = call.prepare(state, caller, body).await?;
+    let model = request
+        .model
+        .as_deref()
+        .ok_or_else(|| Failure::Call(refusal(None)))?;
+    let scope = router_weights::scope(caller, Some(model)).await;
+    let deployment = scope
+        .pick(&state.calls.executor)
+        .map_err(|_error| Failure::Call(refusal(Some(model))))?;
+    let result = execute(state, request, deployment, call.id)
+        .await
+        .map_err(Failure::Call)?;
+    state.hooks.succeeded(call.id);
+    answered(state, deployment, result, call)
 }
 
 async fn execute(
@@ -160,8 +190,7 @@ async fn execute(
     request: ModerationRequest,
     deployment: &ChatDeployment,
     call_id: &str,
-    started: Instant,
-) -> Response {
+) -> Result<ModerationResult, ModerationFailure> {
     let held: Arc<ModerationCalls> = Arc::clone(&state.calls);
     let calls: Arc<dyn ModerationCall> = held;
     let operation = Operation::Moderation(DispatchRequest {
@@ -178,24 +207,20 @@ async fn execute(
         privacy: false,
     });
     let redactor = &state.calls.executor.redactor;
-    match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::Moderation(result)) => answered(state, deployment, result, call_id, started),
-        Ok(_) => render_failure(
-            &dispatch_failure(
-                DispatchError::NotBuilt {
-                    entry: "moderation",
-                },
-                redactor,
-            ),
-            call_id,
-            state.include_call_id,
-        ),
-        Err(error) => render_failure(
-            &dispatch_failure(error, redactor),
-            call_id,
-            state.include_call_id,
-        ),
-    }
+    let result = state
+        .dispatch
+        .execute(operation, &context)
+        .await
+        .map_err(|error| dispatch_failure(error, redactor))?;
+    let CallResult::Moderation(answer) = result else {
+        return Err(dispatch_failure(
+            DispatchError::NotBuilt {
+                entry: "moderation",
+            },
+            redactor,
+        ));
+    };
+    Ok(answer)
 }
 
 // proxy_server.py's moderation handler gives get_custom_headers the served model id, api base and the response's hidden params, but no cache key or logging object
@@ -203,18 +228,51 @@ fn answered(
     state: &ModerationState,
     deployment: &ChatDeployment,
     result: ModerationResult,
-    call_id: &str,
-    started: Instant,
-) -> Response {
+    call: &mut Call<'_>,
+) -> Result<Response, Failure> {
+    let stamped = response_metadata(deployment, call);
+    let key = KeyHeaderView::from_key(call.key).map_err(|error| {
+        Failure::Call(ModerationFailure::plain(
+            500,
+            Some("internal_server_error"),
+            &error.to_string(),
+        ))
+    })?;
+    let input = CustomHeadersInput {
+        model_region: key.allowed_model_region.clone(),
+        key,
+        call_id: Some(call.id.to_owned()),
+        model_id: Some(deployment.model_id.clone()),
+        cache_key: None,
+        api_base: Some(deployment.api_base.clone()),
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        response_cost: None,
+        hidden_params: object_of(&stamped),
+        fastest_batch: None,
+        request_data: mem::take(&mut call.data),
+        timeout: None,
+        logging: None,
+        read_timing_from_logging: true,
+        extra: Vec::new(),
+    };
+    let headers = custom_headers(&input, state.detailed_timing);
+    Ok((headers, Json(result.response)).into_response())
+}
+
+fn response_metadata(deployment: &ChatDeployment, call: &Call<'_>) -> HiddenParams {
     let mut timing = TimingMetrics::new();
-    let response_ms = started.elapsed().as_secs_f64().mul_add(1000.0_f64, 0.0_f64);
+    let response_ms = call
+        .started
+        .elapsed()
+        .as_secs_f64()
+        .mul_add(1000.0_f64, 0.0_f64);
     timing.insert(RESPONSE_MS.to_owned(), response_ms);
     let stamp = ResponseStamp {
         timing,
         // the logging object's callback_duration_ms, 0.0 because betterlite runs no callbacks
         callback_duration_ms: 0.0_f64,
         phases: None,
-        call_id: Some(call_id),
+        call_id: Some(call.id),
         api_base: Some(HiddenJson::Text(deployment.api_base.clone())),
         model_id: Some(HiddenJson::Text(deployment.model_id.clone())),
         // the handler reads no cost back and passes none to get_custom_headers
@@ -224,23 +282,5 @@ fn answered(
     };
     let mut stamped = HiddenParams::new();
     stamp_response_metadata(&mut stamped, stamp);
-    let input = CustomHeadersInput {
-        key: KeyHeaderView::default(),
-        call_id: Some(call_id.to_owned()),
-        model_id: Some(deployment.model_id.clone()),
-        cache_key: None,
-        api_base: Some(deployment.api_base.clone()),
-        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        model_region: None,
-        response_cost: None,
-        hidden_params: object_of(&stamped),
-        fastest_batch: None,
-        request_data: JsonMap::new(),
-        timeout: None,
-        logging: None,
-        read_timing_from_logging: true,
-        extra: Vec::new(),
-    };
-    let headers = custom_headers(&input, state.detailed_timing);
-    (headers, Json(result.response)).into_response()
+    stamped
 }

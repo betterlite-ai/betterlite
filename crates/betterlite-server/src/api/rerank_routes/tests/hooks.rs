@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tokio_util::task::TaskTracker;
-
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
@@ -11,10 +9,11 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
+use tokio_util::task::TaskTracker;
 
 use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure};
-
 use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::testing::proxy_logging;
 
 use super::{
@@ -110,4 +109,8 @@ async fn the_default_hooks_pass_the_failure_through() {
         .await;
     assert!(answer.is_none());
     assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Other(String::from("sentinel"))
+    );
 }
