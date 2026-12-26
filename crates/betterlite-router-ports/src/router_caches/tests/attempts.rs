@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{
     RateLimitDetails, ResponseDetails, TimeoutDetails, TimeoutStatus,
@@ -26,6 +27,7 @@ use serde_json::Number;
 
 use super::support::{CONFIG, caches, load, router};
 use crate::completion_ports::error_classes::context;
+use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
 use crate::router_caches::reads::CooldownReads;
@@ -254,6 +256,44 @@ async fn attempts_async_success_needs_a_live_deployment() {
     callbacks.call(request("gone"), None).await.unwrap();
     assert_eq!(callbacks.counters.successes_for_minute("gone"), 0);
     assert_eq!(callbacks.counters.read(&keys("gone").rpm), None);
+}
+
+#[tokio::test]
+async fn attempts_cost_map_limits_enable_usage_tracking() {
+    let mut callbacks = target(AttemptLeg::Async);
+    let config = load(&CONFIG.replace("openai/gpt-4o-mini", "gemini/gemini-2.5-flash"));
+    callbacks.source = Arc::new(router(&config));
+    callbacks.call(request(SECOND), None).await.unwrap();
+    let counters = &callbacks.counters;
+    assert_eq!(counters.successes_for_minute(SECOND), 1);
+    assert_eq!(counters.read(&keys(SECOND).tpm), Some(17));
+    assert_eq!(counters.read(&keys(SECOND).rpm), Some(1));
+}
+
+#[rstest]
+#[case::absent_record(r#"{"rpm":20}"#, Some(17), Some(1))]
+#[case::invalid_base_model(r#"{"rpm":20,"base_model":false}"#, None, None)]
+#[tokio::test]
+async fn attempts_model_info_fallback_keeps_the_minute_success(
+    #[case] info: &str,
+    #[case] tokens: Option<i64>,
+    #[case] requests: Option<i64>,
+) {
+    let mut callbacks = target(AttemptLeg::Async);
+    let config = load(&CONFIG.replace("gpt-4o-mini", "private-model"));
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let entry = parts.entries.last_mut().unwrap();
+    entry
+        .model_info
+        .extend(serde_json::from_str::<RequestMap>(info).unwrap());
+    let live = Arc::new(ProxyRouter::build(parts).unwrap());
+    live.store_live_cost(&RequestMap::new());
+    callbacks.source = Arc::new(live);
+    callbacks.call(request(SECOND), None).await.unwrap();
+    let counters = &callbacks.counters;
+    assert_eq!(counters.successes_for_minute(SECOND), 1);
+    assert_eq!(counters.read(&keys(SECOND).tpm), tokens);
+    assert_eq!(counters.read(&keys(SECOND).rpm), requests);
 }
 
 #[tokio::test]

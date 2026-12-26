@@ -9,6 +9,7 @@ use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_de
 use betterlite_router::cooldown_policy::service::{
     CooldownAttempt, CooldownPolicyService, CooldownSource,
 };
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_observations::RouterObservations;
 use betterlite_router::router_observations::failure::on_async_failure;
 use betterlite_router::router_observations::logged::{
@@ -17,6 +18,7 @@ use betterlite_router::router_observations::logged::{
 use betterlite_router::router_observations::success::{
     ObservationMetadata, SuccessEvent, on_success,
 };
+use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_sdk::call_setup::RequestMap;
@@ -27,6 +29,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use chrono::{DateTime, Utc};
 
+use crate::proxy_router::deployment_info::deployment_model_info;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
@@ -175,7 +178,7 @@ impl DeploymentCallbacks {
         now: DateTime<Utc>,
     ) {
         let request = request_facts(params);
-        let (Some(id), Some(_group)) = (request.deployment_id, request.model_group) else {
+        let (Some(id), Some(group)) = (request.deployment_id, request.model_group) else {
             return;
         };
         if self.leg == AttemptLeg::Sync {
@@ -190,7 +193,7 @@ impl DeploymentCallbacks {
         let catalog = router.catalog_snapshot();
         let lookup = router.catalog_queries(&catalog).lookup;
         let deployment = match lookup.get_deployment(id) {
-            Ok(Some(found)) => deployment_usage(found, &found.model_info),
+            Ok(Some(found)) => usage_limits(router, found, group),
             Ok(None) => return,
             Err(error) => {
                 tracing::debug!(%error, "could not read the successful deployment");
@@ -210,6 +213,18 @@ impl DeploymentCallbacks {
             counters: self.counters.as_ref(),
         };
         let _key = on_success(&observations, &event, &metadata, now);
+    }
+}
+
+fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> DeploymentUsage {
+    match deployment_model_info(router, found, group) {
+        Ok(Some(info)) => deployment_usage(found, &info),
+        Ok(None) => deployment_usage(found, &found.model_info),
+        Err(error) => {
+            // The minute success still counts when model info cannot supply the usage limits.
+            tracing::debug!(%error, "could not read the successful deployment's model info");
+            DeploymentUsage::default()
+        }
     }
 }
 
