@@ -34,6 +34,7 @@ use crate::api::audio_routes::calls::{
     TranscriptionCallInput, generic_failure,
 };
 use crate::api::audio_routes::production::ProductionCalls;
+use crate::api::audio_routes::tests::support::{BodyPreparation, NoHooks};
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
@@ -677,7 +678,8 @@ async fn speech_route_refuses_ref_audio_before_the_provider() {
         config: Arc::new(config),
         user_model: None,
         calls: shared,
-        hooks: None,
+        preparation: Arc::new(BodyPreparation),
+        hooks: Arc::new(NoHooks),
         upload_closes: Arc::new(AtomicUsize::new(0)),
     };
     let request = Request::builder()
