@@ -432,12 +432,14 @@ async fn edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls() {
         fields["content_type"],
         Json::Text(String::from("image/png"))
     );
-    let answered = serde_json::to_string(&answer.body).expect("the answer serializes");
-    assert!(
-        answered.contains(
-            r#""provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"}"#
-        ),
-        "{answered}"
+    let Json::Object(answered) = &answer.body else {
+        panic!("expected an image response object");
+    };
+    assert_eq!(
+        answered["data"],
+        body(
+            r#"[{"b64_json":null,"provider_specific_fields":{"width":1024,"height":768,"content_type":"image/png"},"revised_prompt":null,"url":"https://fal.media/1.png"}]"#
+        )
     );
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /openai/gpt-image-2.5/flare/edit HTTP/1.1");
