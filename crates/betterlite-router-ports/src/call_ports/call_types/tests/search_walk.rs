@@ -2,7 +2,8 @@
 
 use super::super::search::ToolCall;
 use super::super::search_walk::SearchSource;
-use super::{Fake, RetryTool, search_adapter};
+use super::{Fake, RetryTool, assert_search_attempt, category_failure, search_adapter};
+use crate::completion_ports::tests::applied::install_applied;
 use betterlite_error::error::ErrorClass;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::search_tool_routing::entry::{
@@ -13,7 +14,34 @@ use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_types::ports::{Executor, Search as _};
 use betterlite_sdk::router_completion::types::AttemptScope;
-use std::sync::Arc;
+use rstest::rstest;
+use std::sync::{Arc, Mutex};
+
+#[rstest]
+#[case::ordinary("fallbacks", None)]
+#[case::window(
+    "context_window_fallbacks",
+    Some(category_failure("context_window_fallbacks"))
+)]
+#[tokio::test]
+async fn search_uses_live_chains(#[case] field: &str, #[case] failure: Option<ErrorClass>) {
+    let adapter = search_adapter();
+    let router = adapter.walk.source.current().unwrap();
+    install_applied(&router, &[(field, r#"[{"web":["docs"]}]"#)]);
+    let request = GenericRequest {
+        call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
+        args: serde_json::from_str(r#"{"model":"web","num_retries":0}"#).unwrap(),
+    };
+    let tool = Arc::new(RetryTool(Mutex::new(Vec::new()), failure));
+    let executor = Arc::clone(&tool);
+    adapter.search(request, executor).await.unwrap();
+    let attempts = tool.0.lock().unwrap();
+    assert_eq!(attempts.len(), 2);
+    assert_search_attempt(&attempts[0], "primary");
+    assert_search_attempt(&attempts[1], "secondary");
+}
 
 #[test]
 fn tool_counts_follow_the_matching_list() {

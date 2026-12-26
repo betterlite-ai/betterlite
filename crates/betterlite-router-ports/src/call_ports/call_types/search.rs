@@ -19,6 +19,7 @@ use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
 use betterlite_router::router_core::headers::Response;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::search_tool_routing::attempt::{SearchAttempt, SearchCall};
 use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
@@ -32,6 +33,7 @@ use rand::{Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 
+use super::active_chains;
 use super::search_walk::SearchSource;
 
 // async_search_with_fallbacks' metadata_variable_name: a search carries the router bucket under litellm_metadata
@@ -75,8 +77,13 @@ impl Successors {
 }
 
 impl SearchAdapter {
-    fn plans(&self, args: &RequestMap) -> Result<(Settings, Successors), GenericError> {
+    fn plans(
+        &self,
+        args: &RequestMap,
+        applied: &AppliedSettings,
+    ) -> Result<(Settings, Successors), GenericError> {
         let base = &self.settings;
+        let (ordinary, window) = active_chains(applied, base);
         let chain = |key: &str, default: &Json| {
             serde_json::to_vec(args.get(key).unwrap_or(default))
                 .and_then(|wire| serde_json::from_slice::<Chain>(&wire))
@@ -87,8 +94,8 @@ impl SearchAdapter {
                 })
         };
         let plans = Successors {
-            ordinary: chain("fallbacks", &base.fallbacks)?,
-            window: chain("context_window_fallbacks", &base.context_window_fallbacks)?,
+            ordinary: chain("fallbacks", &ordinary)?,
+            window: chain("context_window_fallbacks", &window)?,
             policy: chain("content_policy_fallbacks", &base.content_policy_fallbacks)?,
         };
         let settings = Settings {
@@ -124,7 +131,7 @@ impl Search for SearchAdapter {
         let plan = walk.timeout_plan(&applied).map_err(|error| error.class)?;
         let policies = applied.retry_policies(&walk.config.policies);
         let retry = walk.retry_settings(&applied, &policies, &plan);
-        let (settings, plans) = self.plans(&request.args)?;
+        let (settings, plans) = self.plans(&request.args, &applied)?;
         let names = tables.provider_names();
         let mut run = walk.engine_run(&settings, &names, retry);
         run.caller = request.caller.as_deref();

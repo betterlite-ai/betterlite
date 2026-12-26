@@ -7,6 +7,7 @@ pub mod vector;
 use self::responses::ResponsesAdapter;
 use self::search::SearchAdapter;
 use super::batch_retrieve::ModelListAdapter;
+use super::chains::chain_json;
 use super::fallbacks::GenericFallbacksAdapter;
 use super::support::text_of;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
@@ -14,6 +15,7 @@ use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_codecs::container::decode_container_id;
 use betterlite_models::decisions::Json;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_retrieve::ModelDeploymentList as _;
 use betterlite_sdk::router_call_contract::GenericRequest;
@@ -23,8 +25,8 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::{
     Answer, Assistants, Container, EmbeddingFactory, Executor, Moderation,
 };
-use betterlite_sdk::router_completion::RouterCompletionParts;
 use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use betterlite_sdk::router_completion::{RouterCompletionParts, RouterSettings};
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use std::sync::Arc;
 
@@ -32,6 +34,16 @@ pub struct Owners {
     pub fallbacks: Arc<FallbacksConfig>,
     pub assistants: Arc<dyn Assistants>,
     pub embeddings: Arc<dyn EmbeddingFactory>,
+}
+
+// Search and mid-stream recovery choose their own chains outside the generic call's initial walk.
+fn active_chains(applied: &AppliedSettings, startup: &RouterSettings) -> (Json, Json) {
+    let ordinary = applied.fallbacks.as_deref();
+    let window = applied.context_window_fallbacks.as_deref();
+    (
+        ordinary.map_or_else(|| startup.fallbacks.clone(), chain_json),
+        window.map_or_else(|| startup.context_window_fallbacks.clone(), chain_json),
+    )
 }
 
 pub fn call_types(

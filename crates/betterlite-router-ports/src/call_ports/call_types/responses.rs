@@ -1,3 +1,4 @@
+use super::active_chains;
 use crate::call_ports::errors::{fallback_error, router_from_generic};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::support::text_of;
@@ -66,12 +67,14 @@ impl MessagesAttempt for ResponsesAdapter {
             hidden_params: stream.hidden_params(),
             provider: text_of(&request, "custom_llm_provider").map(str::to_owned),
         };
+        let (fallbacks, context_window_fallbacks) =
+            active_chains(&router.applied_settings(), &self.settings);
         let arguments = Arguments {
             model_group,
             kwargs: request,
             aliases: router.aliases.clone(),
-            fallbacks: self.settings.fallbacks.clone(),
-            context_window_fallbacks: self.settings.context_window_fallbacks.clone(),
+            fallbacks,
+            context_window_fallbacks,
             content_policy_fallbacks: self.settings.content_policy_fallbacks.clone(),
         };
         let launcher = Launcher {
