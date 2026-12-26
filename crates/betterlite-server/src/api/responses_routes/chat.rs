@@ -23,6 +23,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParame
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
+use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
@@ -186,7 +187,7 @@ impl CompletionClient for Provider {
                 if message.get("role").is_none()
                     && let Some(attrs) = message.pointer_mut("/__object__/attrs")
                 {
-                    *message = attrs.take();
+                    *message = without_nulls(attrs.take());
                 }
             }
         }
