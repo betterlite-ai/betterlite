@@ -53,6 +53,7 @@ pub enum PingSetting {
 pub struct Settings {
     // ast-grep-ignore: no-long-names
     pub sse_keepalive_ping_interval_seconds: Option<PingSetting>,
+    pub deployments: Vec<Option<PingSetting>>,
 }
 
 impl Section for Raw {
@@ -67,16 +68,23 @@ impl Section for Raw {
             .ping_interval
             .map(|value| ping_setting(value, KEY, lookup))
             .transpose()?;
-        // Validate each row without promoting a deployment's interval to the global default.
+        // An unset row still counts when the router checks whether a model's deployments agree.
+        let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            if let Some(value) = deployment.litellm_params.keepalive_seconds {
-                let path = format!("model_list.{index}.litellm_params.keepalive_seconds");
-                ping_setting(value, &path, lookup)?;
-            }
+            let interval = deployment
+                .litellm_params
+                .keepalive_seconds
+                .map(|value| {
+                    let path = format!("model_list.{index}.litellm_params.keepalive_seconds");
+                    ping_setting(value, &path, lookup)
+                })
+                .transpose()?;
+            deployments.push(interval);
         }
         Ok(Settings {
             // ast-grep-ignore: no-long-names
             sse_keepalive_ping_interval_seconds: ping_interval,
+            deployments,
         })
     }
 }

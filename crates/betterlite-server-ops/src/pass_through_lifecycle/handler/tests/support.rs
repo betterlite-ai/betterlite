@@ -118,6 +118,7 @@ pub(super) fn settings_with_ping(seconds: f64) -> HandlerSettings {
             sse_keepalive_ping_interval_seconds: Some(assistant_keepalive::PingSetting::Seconds(
                 seconds,
             )),
+            deployments: Vec::new(),
         },
         error_body_call_id: error_body_call_id::Settings::default(),
         logging_privacy: logging_privacy::Settings::default(),

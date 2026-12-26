@@ -134,6 +134,39 @@ fn deployment_intervals_stay_on_their_own_rows(#[case] value: &str, #[case] expe
 }
 
 #[test]
+fn deployment_intervals_resolve_references_in_model_list_order() {
+    let yaml = "model_list:
+  - model_name: plain
+  - model_name: stream
+    litellm_params: {keepalive_seconds: os.environ/PING}
+  - model_name: stream
+    litellm_params: {keepalive_seconds: 0}
+  - model_name: other
+    litellm_params: {keepalive_seconds: null}
+litellm_settings:
+  sse_keepalive_ping_interval_seconds: 7";
+    let loaded = settings(yaml, &[("PING", "2.5")]).unwrap();
+    assert_eq!(
+        loaded.deployments,
+        [
+            None,
+            Some(PingSetting::Text("2.5".to_owned())),
+            Some(PingSetting::Seconds(0.0_f64)),
+            None,
+        ]
+    );
+    assert_eq!(
+        loaded.sse_keepalive_ping_interval_seconds,
+        Some(PingSetting::Seconds(7.0_f64))
+    );
+    assert!(matches!(
+        settings(yaml, &[]),
+        Err(ConfigError::MissingEnvironment { variable, path })
+            if variable == "PING" && path == "model_list.1.litellm_params.keepalive_seconds"
+    ));
+}
+
+#[test]
 fn deployment_interval_does_not_claim_its_siblings() {
     let yaml = "model_list:\n  - model_name: one\n    litellm_params:\n      keepalive_seconds: 1\n      keepalive_second: 2\n";
     let error = settings(yaml, &[]).unwrap_err();
