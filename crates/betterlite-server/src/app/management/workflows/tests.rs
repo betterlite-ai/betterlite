@@ -9,16 +9,14 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
-use betterlite_server_management::python_hooks::PythonHooks;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -27,13 +25,8 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::mount;
 use crate::auth::route_match::admit;
-use crate::auth_context::testing::master_caller;
-use crate::routes::tests::{router, state_for};
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
-use crate::state::ServerState;
+use crate::routes::tests::{router, state_for, state_over};
 use crate::workflow_runs::models::{WorkflowEventRow, WorkflowMessageRow, WorkflowRunRow};
 
 const MASTER_KEY: &str = "sk-master";
@@ -47,10 +40,19 @@ const GRANT: &str = r#"["/v1/workflows/*"]"#;
 const STARTED: &str = r#"{"event_type":"step.started","step_name":"collect","data":{"pulls":3}}"#;
 const WAITING: &str = r#"{"event_type":"hook.waiting","step_name":"approve"}"#;
 const MESSAGE: &str = r#"{"role":"user","content":"start","session_id":"conversation-one"}"#;
-const DELETE_ROWS: [&str; 3] = [
-    r#"DELETE FROM "LiteLLM_WorkflowMessage" WHERE "run_id" = $1"#,
-    r#"DELETE FROM "LiteLLM_WorkflowEvent" WHERE "run_id" = $1"#,
-    r#"DELETE FROM "LiteLLM_WorkflowRun" WHERE "run_id" = $1"#,
+const DELETE_ROWS: [(&str, u64); 3] = [
+    (
+        r#"DELETE FROM "LiteLLM_WorkflowMessage" WHERE "run_id" = $1"#,
+        2,
+    ),
+    (
+        r#"DELETE FROM "LiteLLM_WorkflowEvent" WHERE "run_id" = $1"#,
+        2,
+    ),
+    (
+        r#"DELETE FROM "LiteLLM_WorkflowRun" WHERE "run_id" = $1"#,
+        1,
+    ),
 ];
 
 #[derive(Parser)]
@@ -78,6 +80,7 @@ struct ErrorReply {
 struct ErrorFields {
     #[serde(rename = "type")]
     kind: String,
+    param: String,
     code: String,
 }
 
@@ -112,28 +115,13 @@ fn config(database: Option<&SecretString>) -> Config {
     .unwrap()
 }
 
-// the shared store the mount reads; a database_url in the config only feeds key auth and /key/update
-fn state_over(config: &Config, store: Arc<PostgresStore>) -> Arc<ServerState> {
-    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut memory = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    memory.db = Some(store);
-    Arc::new(ServerState::new(
-        config,
-        Arc::new(executor),
-        Arc::new(memory),
-    ))
-}
-
 // /key/update takes the background tracker and the hook slot that server::application layers on
-fn keyed_application(state: &Arc<ServerState>) -> Router {
-    router(Arc::clone(state), Router::new(), Router::new())
+fn keyed_application(settings: &Config, store: &Arc<PostgresStore>) -> Router {
+    let state = state_over(settings, Some(RoutedStores::writer_only(Arc::clone(store))));
+    let hooks = Arc::clone(&state.shared.python_hooks);
+    router(state, Router::new(), Router::new())
         .layer(Extension(TaskTracker::new()))
-        .layer(Extension(Arc::new(PythonHooks::new(None))))
+        .layer(Extension(hooks))
 }
 
 async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
@@ -169,7 +157,7 @@ async fn send(app: &Router, method: Method, path: &str, key: Option<&str>, body:
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     Reply {
         status,
         body: String::from_utf8(bytes.to_vec()).unwrap(),
@@ -212,6 +200,7 @@ async fn mounted_methods(#[case] method: Method, #[case] path: &str, #[case] bod
     );
     let refused: ErrorReply = serde_json::from_str(&anonymous.body).unwrap();
     assert_eq!(refused.error.kind, "auth_error");
+    assert_eq!(refused.error.param, "None");
     assert_eq!(refused.error.code, "401");
     let reply = send(&app, method, path, Some(MASTER_KEY), body).await;
     assert_eq!(
@@ -270,7 +259,7 @@ async fn assert_foreign_refusal(app: &Router, run_id: &str) {
     let bob_run: WorkflowRunRow = success(&send(app, Method::POST, RUNS, Some(BOB), CREATE).await);
     let listed: RunList = success(&send(app, Method::GET, RUNS, Some(BOB), "").await);
     assert_eq!(listed.count, 1);
-    assert_eq!(listed.runs[0].run_id, bob_run.run_id);
+    assert_eq!(listed.runs, [bob_run]);
     let path = format!("{RUNS}/{run_id}");
     not_found(&send(app, Method::GET, &path, Some(BOB), "").await, run_id);
     let completed = r#"{"status":"completed"}"#;
@@ -283,7 +272,15 @@ async fn assert_foreign_refusal(app: &Router, run_id: &str) {
         &send(app, Method::POST, &events, Some(BOB), STARTED).await,
         run_id,
     );
+    not_found(
+        &send(app, Method::GET, &events, Some(BOB), "").await,
+        run_id,
+    );
     let messages = format!("{path}/messages");
+    not_found(
+        &send(app, Method::GET, &messages, Some(BOB), "").await,
+        run_id,
+    );
     not_found(
         &send(app, Method::POST, &messages, Some(BOB), MESSAGE).await,
         run_id,
@@ -294,8 +291,7 @@ async fn assert_foreign_refusal(app: &Router, run_id: &str) {
 async fn authenticated_principal() {
     let (fixture, store) = database().await;
     seed_keys(&store).await;
-    let state = state_over(&config(Some(&fixture.options.url)), Arc::clone(&store));
-    let app = keyed_application(&state);
+    let app = keyed_application(&config(Some(&fixture.options.url)), &store);
     grant_workflows(&app, ALICE).await;
     grant_workflows(&app, BOB).await;
     let alice_run: WorkflowRunRow =
@@ -308,16 +304,25 @@ async fn authenticated_principal() {
     assert_eq!(read.run_id, alice_run.run_id);
     assert_foreign_refusal(&app, &alice_run.run_id).await;
     drop(app);
-    drop(state);
     close(fixture, &store).await;
 }
 
+struct History {
+    events: [WorkflowEventRow; 2],
+    messages: [WorkflowMessageRow; 2],
+}
+
 // two events and two messages interleaved, so each table numbers its own rows from zero
-async fn append_history(app: &Router, run_id: &str) -> WorkflowEventRow {
+async fn append_history(app: &Router, run_id: &str) -> History {
     let events = format!("{RUNS}/{run_id}/events");
     let messages = format!("{RUNS}/{run_id}/messages");
     let started: WorkflowEventRow =
         success(&send(app, Method::POST, &events, Some(MASTER_KEY), STARTED).await);
+    let path = format!("{RUNS}/{run_id}");
+    let active: WorkflowRunRow =
+        success(&send(app, Method::GET, &path, Some(MASTER_KEY), "").await);
+    assert_eq!(active.status, "running");
+    assert_eq!(active.events.as_deref(), Some(slice::from_ref(&started)));
     let first: WorkflowMessageRow =
         success(&send(app, Method::POST, &messages, Some(MASTER_KEY), MESSAGE).await);
     let waiting: WorkflowEventRow =
@@ -334,71 +339,75 @@ async fn append_history(app: &Router, run_id: &str) -> WorkflowEventRow {
         [0_i32, 1_i32]
     );
     assert_eq!(first.session_id.as_deref(), Some("conversation-one"));
-    let owners = [
-        &started.run_id,
-        &first.run_id,
-        &waiting.run_id,
-        &second.run_id,
-    ];
-    assert!(owners.iter().all(|owner| owner.as_str() == run_id));
-    waiting
+    assert_ne!(started.event_id, waiting.event_id);
+    assert_ne!(first.message_id, second.message_id);
+    assert_eq!(started.run_id, run_id);
+    assert_eq!(waiting.run_id, run_id);
+    assert_eq!(first.run_id, run_id);
+    assert_eq!(second.run_id, run_id);
+    History {
+        events: [started, waiting],
+        messages: [first, second],
+    }
 }
 
-async fn assert_history(app: &Router, run_id: &str, latest: &WorkflowEventRow) {
-    let path = format!("{RUNS}/{run_id}");
+async fn assert_history(app: &Router, created: &WorkflowRunRow, history: &History) {
+    let path = format!("{RUNS}/{}", created.run_id);
     let run: WorkflowRunRow = success(&send(app, Method::GET, &path, Some(MASTER_KEY), "").await);
+    assert_eq!(run.run_id, created.run_id);
+    assert_eq!(run.session_id, created.session_id);
     assert_eq!(run.status, "paused");
+    let [_, latest] = &history.events;
     assert_eq!(run.events.as_deref(), Some(slice::from_ref(latest)));
     let events_path = format!("{path}/events");
     let events: EventList =
         success(&send(app, Method::GET, &events_path, Some(MASTER_KEY), "").await);
-    let event_numbers: Vec<i32> = events
-        .events
-        .iter()
-        .map(|row| row.sequence_number)
-        .collect();
-    assert_eq!((events.count, event_numbers), (2, vec![0_i32, 1_i32]));
+    assert_eq!(events.count, 2);
+    assert_eq!(events.events, history.events);
     let messages_path = format!("{path}/messages");
     let messages: MessageList =
         success(&send(app, Method::GET, &messages_path, Some(MASTER_KEY), "").await);
-    let roles: Vec<&str> = messages
-        .messages
-        .iter()
-        .map(|row| row.role.as_str())
-        .collect();
-    assert_eq!((messages.count, roles), (2, vec!["user", "assistant"]));
+    assert_eq!(messages.count, 2);
+    assert_eq!(messages.messages, history.messages);
 }
 
 async fn delete_run(store: &PostgresStore, run_id: &str) {
     let client = store.session().await.unwrap();
-    for statement in DELETE_ROWS {
-        client.execute(statement, &[&run_id]).await.unwrap();
+    for (statement, expected) in DELETE_ROWS {
+        let deleted = client.execute(statement, &[&run_id]).await.unwrap();
+        assert_eq!(deleted, expected);
     }
 }
 
 #[tokio::test]
 async fn shared_repositories() {
     let (fixture, store) = database().await;
-    let state = state_over(&config(None), Arc::clone(&store));
-    let app = mount(Router::new(), &state).layer(Extension(master_caller()));
+    let app = keyed_application(&config(None), &store);
     let run: WorkflowRunRow =
         success(&send(&app, Method::POST, RUNS, Some(MASTER_KEY), CREATE).await);
     assert_eq!(run.status, "pending");
-    let latest = append_history(&app, &run.run_id).await;
-    assert_history(&app, &run.run_id, &latest).await;
+    assert_ne!(run.run_id, run.session_id);
+    let history = append_history(&app, &run.run_id).await;
+    drop(app);
+    let reader = keyed_application(&config(None), &store);
+    assert_history(&reader, &run, &history).await;
     // the reads come from the fixture rows only: once they are gone, the run is gone
     delete_run(&store, &run.run_id).await;
     let path = format!("{RUNS}/{}", run.run_id);
     not_found(
-        &send(&app, Method::GET, &path, Some(MASTER_KEY), "").await,
+        &send(&reader, Method::GET, &path, Some(MASTER_KEY), "").await,
         &run.run_id,
     );
     let events = format!("{path}/events");
     not_found(
-        &send(&app, Method::GET, &events, Some(MASTER_KEY), "").await,
+        &send(&reader, Method::GET, &events, Some(MASTER_KEY), "").await,
         &run.run_id,
     );
-    drop(app);
-    drop(state);
+    let messages = format!("{path}/messages");
+    not_found(
+        &send(&reader, Method::GET, &messages, Some(MASTER_KEY), "").await,
+        &run.run_id,
+    );
+    drop(reader);
     close(fixture, &store).await;
 }
