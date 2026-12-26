@@ -42,7 +42,7 @@ impl ConfigInput {
         (path, config_loader, expected.model_list.len())
     }
 
-    fn resolve(self, repo: &Repository) -> (PathBuf, BTreeMap<String, String>) {
+    pub(super) fn resolve(self, repo: &Repository) -> (PathBuf, BTreeMap<String, String>) {
         match self {
             Self::Stack(stack) => {
                 let (service, cli) = Compose::read(repo, stack).proxy_command();

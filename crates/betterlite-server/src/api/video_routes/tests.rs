@@ -20,20 +20,19 @@ use tokio::sync::OnceCell;
 
 use super::mount;
 use crate::api::video_content_remix_routes::tests::{
-    MASTER, VIDEO, captured, error_fields, fixture, request, send, state,
+    VIDEO, captured, error_fields, fixture, request, send, state,
 };
 use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::routes::key_auth::with_key_auth;
+
+mod create_upload;
 
 // The pre-call step routes every call to the cinema deployment at the mock provider.
 const DEFAULTS: &str = "  completion_model: cinema\n";
 const LIST: &str =
     r#"{"object":"list","data":[{"id":"video_new","object":"video","status":"queued"}]}"#;
 const PROMPT: &str = r#"{"prompt":"new"}"#;
-const BOUNDARY: &str = "video-boundary";
-// batch_to_bytesio hands over a nameless buffer, so the provider sees LiteLLM's default file name
-const NAMED_PART: &str = "name=\"input_reference\"; filename=\"input_reference.png\"\r\nContent-Type: image/png\r\n\r\nframe\r\n";
 const REFUSAL: &str = r#"{"error":{"message":"provider said no"}}"#;
 
 // Every SDK call the routes made, with the data map and file parts it received.
@@ -96,12 +95,16 @@ fn recording_app(recorder: &Arc<Recorder>) -> Router {
     with_key_auth(mount(startup), &server)
 }
 
-async fn recorded(input: Request<Body>) -> (Job, VideoOptions) {
+async fn recorded_call(input: Request<Body>) -> (Job, VideoCallArgs) {
     let recorder = Arc::new(Recorder::default());
     send(recording_app(&recorder), input, StatusCode::OK).await;
     let mut calls = recorder.0.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    let (job, args) = calls.pop().unwrap();
+    calls.pop().unwrap()
+}
+
+async fn recorded(input: Request<Body>) -> (Job, VideoOptions) {
+    let (job, args) = recorded_call(input).await;
     assert!(args.uploads.is_empty());
     (job, args.fields)
 }
@@ -114,22 +117,6 @@ fn hinted(method: Method, path: &str, header: Option<&str>, body: &str) -> Reque
             .insert("custom-llm-provider", value.parse().unwrap());
     }
     input
-}
-
-fn multipart(filename: &str, content: &str) -> Request<Body> {
-    let body = format!(
-        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nnew\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"input_reference\"; filename=\"{filename}\"\r\nContent-Type: image/png\r\n\r\n{content}\r\n--{BOUNDARY}--\r\n"
-    );
-    Request::builder()
-        .method(Method::POST)
-        .uri("/v1/videos")
-        .header("authorization", MASTER)
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={BOUNDARY}"),
-        )
-        .body(Body::from(body))
-        .unwrap()
 }
 
 #[rstest]
@@ -188,31 +175,6 @@ async fn route_aliases(
 }
 
 #[rstest]
-#[case::named_file(multipart("ref.png", "frame"), Some(NAMED_PART))]
-#[case::empty_upload(multipart("", ""), None)]
-#[case::json_body(
-    request(
-        Method::POST,
-        "/videos",
-        r#"{"prompt":"new","seconds":"8","size":"720x1280"}"#
-    ),
-    Some("name=\"size\"\r\n\r\n720x1280\r\n")
-)]
-#[tokio::test]
-async fn create_upload(#[case] input: Request<Body>, #[case] part: Option<&str>) {
-    let (app, server) = fixture("200 OK", VIDEO, DEFAULTS);
-    send(app, input, StatusCode::OK).await;
-    let upstream = captured(server).await.unwrap();
-    assert_eq!(upstream.line, "POST /videos HTTP/1.1");
-    assert!(upstream.body.contains("name=\"prompt\"\r\n\r\nnew\r\n"));
-    if let Some(expected) = part {
-        assert!(upstream.body.contains(expected), "{}", upstream.body);
-    }
-    let uploaded = part == Some(NAMED_PART);
-    assert_eq!(upstream.body.contains("input_reference"), uploaded);
-}
-
-#[rstest]
 #[case::query_nested(
     "/videos?limit=2&after=video_a&order=asc&limit=3",
     None,
@@ -242,6 +204,13 @@ async fn create_upload(#[case] input: Request<Body>, #[case] part: Option<&str>)
     "{}"
 )]
 #[case::empty_body("/videos", None, r#"{"custom_llm_provider":""}"#, None, "{}")]
+#[case::empty_query(
+    "/videos?custom_llm_provider=",
+    None,
+    r#"{"custom_llm_provider":"body"}"#,
+    Some("body"),
+    r#"{"custom_llm_provider":""}"#
+)]
 #[tokio::test]
 async fn list_query_params(
     #[case] path: &str,
@@ -278,6 +247,13 @@ async fn list_query_params(
     "query"
 )]
 #[case::body_third("", None, r#"{"custom_llm_provider":"body"}"#, "embedded", "body")]
+#[case::empty_query(
+    "?custom_llm_provider=",
+    Some(""),
+    r#"{"custom_llm_provider":"body"}"#,
+    "embedded",
+    "body"
+)]
 #[case::embedded_fourth("", None, r#"{"custom_llm_provider":""}"#, "embedded", "embedded")]
 #[case::openai_last("", Some(""), "", "", "openai")]
 #[tokio::test]
@@ -316,40 +292,81 @@ async fn status_model_lookup(#[case] model_id: Option<&str>, #[case] model: Opti
 
 // A missing reply means the gateway answers before any provider request.
 #[rstest]
-#[case::status_failure(Method::GET, "/videos/video_123", "", Some("404 Not Found"), 404)]
-#[case::create_failure(Method::POST, "/v1/videos", PROMPT, Some("400 Bad Request"), 400)]
-#[case::list_failure(Method::GET, "/videos", "", Some("404 Not Found"), 404)]
-#[case::unknown_status_provider(
-    Method::GET,
-    "/videos/video_123?custom_llm_provider=unknown",
-    "",
-    None,
-    400
+#[case::status_failure(
+    request(Method::GET, "/videos/video_123", ""),
+    Some(("404 Not Found", DEFAULTS)),
+    404,
+    None
 )]
-#[case::unknown_list_provider(Method::GET, "/videos?custom_llm_provider=unknown", "", None, 400)]
-#[case::malformed_body(Method::POST, "/videos", "{", None, 400)]
+// The pinned proxy attempts to validate the 404 error as a VideoObject.
+#[case::status_not_found(
+    request(
+        Method::GET,
+        &format!("/v1/videos/{}", encode_video_id_with_provider("video_123", "openai", Some("fixed"))),
+        ""
+    ),
+    Some(("404 Not Found", "")),
+    404,
+    None
+)]
+#[case::create_failure(
+    request(Method::POST, "/v1/videos", PROMPT),
+    Some(("400 Bad Request", DEFAULTS)),
+    400,
+    None
+)]
+#[case::list_failure(
+    request(Method::GET, "/videos", ""),
+    Some(("404 Not Found", DEFAULTS)),
+    404,
+    None
+)]
+#[case::unknown_status_provider(
+    hinted(Method::GET, "/videos/video_123", Some("other"), ""),
+    None,
+    400,
+    None
+)]
+#[case::unknown_status_query(
+    request(Method::GET, "/videos/video_123?custom_llm_provider=unknown", ""),
+    None,
+    400,
+    None
+)]
+#[case::unknown_list_provider(
+    request(Method::GET, "/v1/videos?custom_llm_provider=other", ""),
+    None,
+    400,
+    None
+)]
+#[case::missing_list_provider(request(Method::GET, "/videos", ""), None, 400, None)]
+#[case::malformed_body(request(Method::POST, "/videos", "{"), None, 400, Some("request_body"))]
 #[tokio::test]
 async fn error_envelopes(
-    #[case] method: Method,
-    #[case] path: &str,
-    #[case] body: &str,
-    #[case] reply: Option<&str>,
+    #[case] input: Request<Body>,
+    #[case] reply: Option<(&str, &str)>,
     #[case] status: u16,
+    #[case] param: Option<&str>,
 ) {
-    let defaults = if reply.is_some() { DEFAULTS } else { "" };
-    let (app, server) = fixture(reply.unwrap_or("200 OK"), REFUSAL, defaults);
+    let (upstream, defaults) = reply.unwrap_or(("200 OK", ""));
+    let (app, server) = fixture(upstream, REFUSAL, defaults);
     let expected = StatusCode::from_u16(status).unwrap();
-    let (headers, bytes) = send(app, request(method, path, body), expected).await;
+    let (headers, bytes) = send(app, input, expected).await;
+    error_fields(&bytes, "invalid_request_error", param, expected.as_str());
     let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(document.pointer("/error/code").unwrap(), expected.as_str());
     assert!(document.pointer("/error/message").is_some());
-    // The body is read before the processor starts, so a malformed one has no call id yet.
-    if body == "{" {
-        error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
-    } else {
+    // The body is read before the processor assigns a call id.
+    if param != Some("request_body") {
         assert!(headers.contains_key("x-litellm-call-id"));
     }
-    assert_eq!(captured(server).await.is_ok(), reply.is_some());
+    if reply.is_some() {
+        captured(server).await.unwrap();
+    } else {
+        assert!(matches!(
+            captured(server).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
 }
 
 #[rstest]
