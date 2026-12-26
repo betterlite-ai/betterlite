@@ -59,6 +59,7 @@ scope:
   - "tools/oracle/src/websocket_oracle.rs"
   - "tools/oracle/src/runner/websocket.rs"
   - crates/betterlite-server/Cargo.toml
+  - crates/betterlite-server/src/server/connections.rs
   - crates/betterlite-server/src/api/realtime_websocket_route.rs
   - crates/betterlite-server/src/api/realtime_websocket_route/**
   - crates/betterlite-server/src/routes/realtime_websocket.rs
