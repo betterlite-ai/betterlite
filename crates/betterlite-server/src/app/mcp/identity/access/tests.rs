@@ -202,6 +202,7 @@ const SEED: &str = r#"
 INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id,mcp_servers)
 VALUES ('team-policy', ARRAY['docs']),('agent-policy', ARRAY['docs']),('end-policy', ARRAY['docs']);
 INSERT INTO "LiteLLM_UserTable" (user_id,user_email,teams) VALUES ('alice','alice@example.com',ARRAY['writing']);
+INSERT INTO "LiteLLM_UserTable" (user_id,object_permission_id) VALUES ('editor','team-policy');
 INSERT INTO "LiteLLM_TeamTable" (team_id,members,members_with_roles,metadata,object_permission_id)
 VALUES ('writing',ARRAY['alice'],'[{"user_id":"alice","role":"user"}]','{"mcp_rpm_limit":{"docs":7}}','team-policy');
 INSERT INTO "LiteLLM_EndUserTable" (user_id,object_permission_id) VALUES ('client','end-policy');
@@ -261,6 +262,11 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
         .await
         .unwrap();
     assert_eq!(user, None);
+    let editor = scope
+        .user_object_permission_link("editor", false)
+        .await
+        .unwrap();
+    assert_eq!(editor.as_deref(), Some("team-policy"));
     let agent = scope.agent_object_permission_link("bot").await.unwrap();
     assert_eq!(agent.as_deref(), Some("agent-policy"));
     let client = scope.end_user_entitlement("client").await.unwrap().unwrap();
