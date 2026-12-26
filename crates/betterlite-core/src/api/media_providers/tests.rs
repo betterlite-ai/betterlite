@@ -136,9 +136,7 @@ fn variation(base: String) -> ImageVariationCall {
     }
 }
 
-#[tokio::test]
-async fn topaz_variation() {
-    let server = serve(reply("200 OK", &[], "hello"), Duration::ZERO).unwrap();
+async fn run_variation(call: &ImageVariationCall) -> Result<VariationAnswer, ImageVariationError> {
     let client = client();
     let tables = CatalogTables::new(Arc::new(ModelCatalog::default()));
     let service = ImageVariations {
@@ -153,9 +151,14 @@ async fn topaz_variation() {
         identify: Uuid::new_v4,
         clock: || 42,
     };
+    image_variation(&service, call).await
+}
+
+#[tokio::test]
+async fn topaz_variation() {
+    let server = serve(reply("200 OK", &[], "hello"), Duration::ZERO).unwrap();
     let call = variation(format!("http://{}", server.address));
-    let VariationAnswer::Response(response) = image_variation(&service, &call).await.unwrap()
-    else {
+    let VariationAnswer::Response(response) = run_variation(&call).await.unwrap() else {
         panic!("expected image")
     };
     assert_eq!(response.created, 42);
@@ -173,10 +176,13 @@ async fn topaz_variation() {
             .body
             .contains(r#"name="image"; filename="image.png""#)
     );
+}
+
+#[tokio::test]
+async fn topaz_errors() {
     let denied = serve(reply("400 Bad Request", &[], "bad image"), Duration::ZERO).unwrap();
     let mut invalid = variation(format!("http://{}", denied.address));
-    let Err(ImageVariationError::Topaz(rejected)) = image_variation(&service, &invalid).await
-    else {
+    let Err(ImageVariationError::Topaz(rejected)) = run_variation(&invalid).await else {
         panic!("expected an upstream Topaz error")
     };
     assert_eq!(rejected.status_code, Some(400));
@@ -184,7 +190,7 @@ async fn topaz_variation() {
     assert!(denied.finish().unwrap().body.contains("original"));
 
     invalid.api_key = Some(SecretString::from("invalid\nkey"));
-    let Err(ImageVariationError::Topaz(local)) = image_variation(&service, &invalid).await else {
+    let Err(ImageVariationError::Topaz(local)) = run_variation(&invalid).await else {
         panic!("expected a request construction error")
     };
     assert_eq!(local.status_code, None);

@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 
 use super::super::error::{VideoGenerationCallError, VideoGenerationFailure, failure};
 use super::super::logging::{LoggedGeneration, log_call};
-use super::super::options::{provider_request_params, requested_optional_params};
+use super::super::options::{RequestedOptions, provider_request_params, requested_optional_params};
 use super::super::providers::VideoGenerationProviders;
 use super::super::{DEFAULT_MODEL, LITELLM_CALL_ID, VideoGenerationRequest};
 use super::VideoGenerationCaller;
@@ -45,25 +45,8 @@ where
     let tag = video_tag(&model, &provider, &caller.redactor)?;
     let (config, source) =
         config_source(&caller.providers, &tag, &model, &provider, &caller.redactor)?;
-    let options = requested_optional_params(request)
+    let options = checked_options(request, &tag)
         .map_err(|error| failure(error, Some(&model), Some(&provider), &caller.redactor))?;
-    // These JSON APIs accept a reference URL. The infallible mapper cannot report an upload.
-    if matches!(tag, VideoConfigTag::RunwayMl | VideoConfigTag::FalAi)
-        && matches!(
-            options.video.input_reference,
-            Some(SuppliedMedia::Bytes(_) | SuppliedMedia::File(_) | SuppliedMedia::List(_))
-        )
-    {
-        return Err(failure(
-            VideoGenerationCallError::FieldType {
-                field: "input_reference",
-                expected: "an image URL",
-            },
-            Some(&model),
-            Some(&provider),
-            &caller.redactor,
-        ));
-    }
     let params = provider_request_params(config, &model, caller.drop_params, &options);
     log_call(
         logging,
@@ -96,6 +79,26 @@ where
         extra_body: request.extra_body.clone(),
         timeout,
     })
+}
+
+// Validate the reference before the infallible JSON mapper can discard an upload.
+fn checked_options(
+    request: &mut VideoGenerationRequest,
+    tag: &VideoConfigTag,
+) -> Result<RequestedOptions, VideoGenerationCallError> {
+    let options = requested_optional_params(request)?;
+    if matches!(tag, VideoConfigTag::RunwayMl | VideoConfigTag::FalAi)
+        && matches!(
+            options.video.input_reference,
+            Some(SuppliedMedia::Bytes(_) | SuppliedMedia::File(_) | SuppliedMedia::List(_))
+        )
+    {
+        return Err(VideoGenerationCallError::FieldType {
+            field: "input_reference",
+            expected: "an image URL",
+        });
+    }
+    Ok(options)
 }
 
 // get_llm_provider(model=model, custom_llm_provider=..., api_base=None, api_key=None)

@@ -1,5 +1,5 @@
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::image_cost::usage::ImageUsageDetails;
 use betterlite_models::image_cost::{ImageBilling, ImageUsageView};
 use betterlite_openai::api::rerank_contracts::records::RerankResponseMeta;
@@ -42,19 +42,17 @@ pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, Ans
     };
     Ok(ImageBilling {
         image_count: i64::try_from(images.len())?,
-        provider_specific_fields: images
-            .iter()
-            .map(|item| {
-                object_value(item)
-                    .and_then(|image| image.get("provider_specific_fields"))
-                    .and_then(object_value)
-                    .cloned()
-            })
-            .collect(),
+        provider_specific_fields: images.iter().map(image_fields).collect(),
         size: field_as(fields, "size")?,
         quality: field_as(fields, "quality")?,
         usage,
     })
+}
+
+fn image_fields(item: &Json) -> Option<Extra> {
+    let image = object_value(item)?;
+    let fields = image.get("provider_specific_fields")?;
+    object_value(fields).cloned()
 }
 
 // CompletionArgs borrows a view which itself borrows the decoded transcription usage.
