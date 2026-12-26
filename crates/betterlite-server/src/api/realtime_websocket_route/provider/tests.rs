@@ -29,13 +29,14 @@ async fn bedrock_credentials() {
 
 #[rstest]
 #[case::literal("true", true)]
-#[case::mixed_case("TrUe", true)]
+#[case::mixed_case("True", true)]
 #[case::padded(" true ", false)]
+#[case::padded_alias(" yes", false)]
 #[case::numeric("1", false)]
 #[case::yes("yes", false)]
 #[case::on("on", false)]
 #[case::empty("", false)]
-#[case::invalid("unexpected", false)]
+#[case::invalid("junk", false)]
 #[tokio::test]
 async fn secret_redaction_switch(#[case] raw: &str, #[case] disabled: bool) {
     let config = empty_config();

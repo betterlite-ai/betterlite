@@ -20,7 +20,7 @@ use betterlite_core::api::realtime_session_logging::{
     PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts,
 };
 use betterlite_core::api::realtime_websocket_dialer::WebSocketDialer;
-use betterlite_env::EnvError;
+use betterlite_env::{EnvError, flag};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::aws_duplex::AwsDuplexClient;
 use betterlite_http::aws_sources::SourceError;
@@ -109,9 +109,9 @@ impl Provider {
             environment: environment.clone(),
             refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
         };
-        let disable_redaction = environment
-            .get(DISABLE)
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        let disable_redaction = environment.get(DISABLE).is_some_and(|raw| {
+            raw.len() == "true".len() && raw.trim() == raw && flag(DISABLE, raw) == Ok(Some(true))
+        });
         Ok(Self {
             dispatch,
             settings: settings(server)?,

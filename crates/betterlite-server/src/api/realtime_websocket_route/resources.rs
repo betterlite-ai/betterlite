@@ -86,8 +86,7 @@ async fn release(
         let Some(handle) = reservation else {
             return Ok(());
         };
-        // No success callback owns this terminal path. The unbound releaser runs
-        // B3003's release_or_invalidate on the shared handle and finalizes it.
+        // No callback owns this release, so let B3003 finalize the unbound reservation.
         lock(&handle.0).callback_bound = false;
         server.shared.budget.releaser().release(handle).await
     };
