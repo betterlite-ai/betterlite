@@ -90,7 +90,8 @@ pub(super) fn exception_from_hook(error: &ProxyHookError) -> ProxyException {
         ProxyHookError::Http { status, detail } => exception_with(*status, detail.clone()),
         ProxyHookError::GuardrailRaised {
             message, status, ..
-        } => exception_with(*status, message.clone()),
+        }
+        | ProxyHookError::Provider { status, message } => exception_with(*status, message.clone()),
         ProxyHookError::RejectedRequest { message, .. } => exception_with(400, message.clone()),
         ProxyHookError::SensitiveDataRoute(route) => exception_with(500, route.to_string()),
         ProxyHookError::ModifyResponse(modified) => exception_with(500, modified.message.clone()),

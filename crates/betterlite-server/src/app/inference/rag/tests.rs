@@ -115,15 +115,18 @@ fn chat_model(base: &str) -> String {
     )
 }
 
+// the SDK target reads the environment's OpenAI base until B9946 hands it the picked deployment's api_base
+fn openai_base(base: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(String::from("OPENAI_BASE_URL"), format!("{base}/v1"))])
+}
+
 // the inference area behind the same key layers router() puts around it, with the config's router installed
-fn gateway(settings: &str) -> Router {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&format!(
-        "general_settings:\n  master_key: sk-master\n{settings}"
-    ))
-    .unwrap();
+fn gateway(settings: &str, lookup: BTreeMap<String, String>) -> Router {
+    let config = ConfigLoader { lookup }
+        .load(&format!(
+            "general_settings:\n  master_key: sk-master\n{settings}"
+        ))
+        .unwrap();
     let server = state_for(&config);
     // boot's config_vector_stores fills the registry slot the routes read, and state_for leaves it empty
     let mut stores = VectorStoreRegistry::default();
@@ -180,7 +183,7 @@ fn seen(upstream: &Upstream) -> Vec<(String, Option<String>, String)> {
 #[case::query_v1("/v1/rag/query", r#"{"messages":[{"role":"user","content":"hi"}]}"#)]
 #[tokio::test]
 async fn four_paths_need_a_key(#[case] path: &str, #[case] body: &str) {
-    let app = gateway("");
+    let app = gateway("", BTreeMap::new());
     let refused = send(&app, path, None, body).await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     let reached = send(&app, path, Some(MASTER), body).await;
@@ -190,7 +193,7 @@ async fn four_paths_need_a_key(#[case] path: &str, #[case] body: &str) {
 #[tokio::test]
 async fn ingest_uses_registry_store_credentials() {
     let (base, provider, _serving) = upstream(vec![(JSON, ATTACHED)]).await;
-    let app = gateway(&registry(&base));
+    let app = gateway(&registry(&base), BTreeMap::new());
     let response = send(&app, "/v1/rag/ingest", Some(MASTER), REGISTRY_INGEST).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text(response).await.contains(r#""status":"completed""#));
@@ -207,7 +210,7 @@ async fn ingest_resolves_config_credential() {
     let settings = format!(
         "credential_list:\n  - credential_name: rag-openai\n    credential_info: {{}}\n    credential_values:\n      api_base: {base}/v1\n      api_key: rag-cred-key\n"
     );
-    let app = gateway(&settings);
+    let app = gateway(&settings, BTreeMap::new());
     let response = send(&app, "/rag/ingest", Some(MASTER), CREDENTIAL_INGEST).await;
     assert_eq!(response.status(), StatusCode::OK);
     let requests = seen(&provider);
@@ -218,7 +221,10 @@ async fn ingest_resolves_config_credential() {
 #[tokio::test]
 async fn query_uses_shared_router() {
     let (base, provider, _serving) = upstream(vec![(JSON, FOUND), (JSON, ANSWERED)]).await;
-    let app = gateway(&format!("{}{}", registry(&base), chat_model(&base)));
+    let app = gateway(
+        &format!("{}{}", registry(&base), chat_model(&base)),
+        openai_base(&base),
+    );
     let response = send(&app, "/v1/rag/query", Some(MASTER), QUESTION).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(text(response).await.contains("a gateway"));
@@ -234,7 +240,10 @@ async fn query_uses_shared_router() {
 #[tokio::test]
 async fn query_streams_with_production_generator() {
     let (base, _provider, _serving) = upstream(vec![(JSON, FOUND), (EVENTS, CHUNKS)]).await;
-    let app = gateway(&format!("{}{}", registry(&base), chat_model(&base)));
+    let app = gateway(
+        &format!("{}{}", registry(&base), chat_model(&base)),
+        openai_base(&base),
+    );
     let response = send(&app, "/rag/query", Some(MASTER), STREAMED).await;
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response.headers().get(header::CONTENT_TYPE).unwrap();
@@ -247,7 +256,7 @@ async fn query_streams_with_production_generator() {
 #[tokio::test]
 async fn no_database_skips_the_save() {
     let (base, provider, _serving) = upstream(vec![(JSON, ATTACHED)]).await;
-    let app = gateway(&registry(&base));
+    let app = gateway(&registry(&base), BTreeMap::new());
     let response = send(&app, "/rag/ingest", Some(MASTER), REGISTRY_INGEST).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(seen(&provider).len(), 1);

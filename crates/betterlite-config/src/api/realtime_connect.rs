@@ -13,7 +13,7 @@ pub const CREDENTIAL_TIMEOUT_VARIABLE: &str = "REALTIME_CREDENTIAL_RESOLUTION_TI
 pub const AZURE_PROTOCOL_VARIABLE: &str = "LITELLM_AZURE_REALTIME_PROTOCOL";
 pub const DEFAULT_TIMEOUT_SECONDS: f64 = 20.0;
 
-// The globals and environment-backed fallbacks _arealtime reads before it hands a branch its credentials.
+// The globals and environment-backed fallbacks _arealtime reads before it hands a branch its credentials; the Azure and OpenAI names are read per call.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RealtimeConnectionSettings {
@@ -23,9 +23,6 @@ pub struct RealtimeConnectionSettings {
     pub xai_key: Option<SecretString>,
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_key: Option<SecretString>,
-    pub openai_api_key: Option<SecretString>,
     pub xai_api_base: Option<String>,
     pub xai_api_key: Option<SecretString>,
     pub vertexai_credentials: Option<Json>,
@@ -45,9 +42,6 @@ impl Default for RealtimeConnectionSettings {
             xai_key: None,
             vertex_project: None,
             vertex_location: None,
-            azure_api_base: None,
-            azure_api_key: None,
-            openai_api_key: None,
             xai_api_base: None,
             xai_api_key: None,
             vertexai_credentials: None,
@@ -94,12 +88,6 @@ fn settings_from_sections(
         xai_key: xai.xai_key.clone(),
         vertex_project: resource.vertex_project.clone(),
         vertex_location: resource.vertex_location.clone(),
-        azure_api_base: resource
-            .azure_api_base
-            .clone()
-            .filter(|value| !value.is_empty()),
-        azure_api_key: non_empty_secret(resource.azure_api_key.as_ref()),
-        openai_api_key: non_empty_secret(resource.openai_api_key.as_ref()),
         xai_api_base: xai.api_base.clone(),
         xai_api_key: xai.environment_key.clone(),
         vertexai_credentials: resource
@@ -129,10 +117,4 @@ where
         return Ok(DEFAULT_TIMEOUT_SECONDS);
     };
     Ok(number::<f64>(CREDENTIAL_TIMEOUT_VARIABLE, &text)?.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
-}
-
-fn non_empty_secret(secret: Option<&SecretString>) -> Option<SecretString> {
-    secret
-        .filter(|value| !value.expose_secret().is_empty())
-        .cloned()
 }

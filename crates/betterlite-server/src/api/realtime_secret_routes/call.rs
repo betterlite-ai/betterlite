@@ -82,6 +82,7 @@ pub(crate) async fn send(
     let calls = RealtimeHttpCalls {
         dispatch: &dispatch,
         settings: &state.http,
+        secrets: &state.server.shared.live_secrets,
         resolution,
     };
     let common = CallCommon {
@@ -234,6 +235,7 @@ fn call_raised(error: RealtimeHttpCallsError<DispatchFailure>) -> Raised {
         },
         RealtimeHttpCallsError::Record(source) => Raised::internal(&source),
         RealtimeHttpCallsError::Logging(source) => Raised::internal(&source),
+        RealtimeHttpCallsError::Secret(source) => Raised::internal(&source),
         RealtimeHttpCallsError::Timeout { seconds } => Raised::Other {
             message: format!("the timeout of {seconds} seconds is not a duration"),
             status: None,

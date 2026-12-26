@@ -45,7 +45,7 @@ pub struct AgentServices {
 impl AgentServices {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let settings = ResolverSettings::new(config);
+        let settings = ResolverSettings::new(config, shared);
         let teams = Arc::new(team_lookup(config, shared, &settings));
         let routed = shared.db.clone().map(RoutedStores::writer_only);
         let users = user_lookup(

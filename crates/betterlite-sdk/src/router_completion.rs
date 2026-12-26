@@ -6,6 +6,7 @@ mod answer_metadata;
 mod batch;
 mod completion;
 mod mirror;
+mod prompt_calls;
 mod stream_fallback;
 pub(crate) mod support;
 

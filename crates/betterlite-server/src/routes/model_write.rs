@@ -32,7 +32,7 @@ use crate::caller_identity::audit_identity;
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::error_body::unauthenticated;
 use crate::state::central_auth_checks::build::stores::invalidation_writer;
-use crate::state::{ServerState, audit_sink, auth_key_lookup, shared::routed_stores};
+use crate::state::{ServerState, auth_key_lookup, shared::routed_stores};
 
 mod runtime;
 mod tests;
@@ -117,7 +117,7 @@ async fn handle(
     let pod = Pod {
         server: &endpoint.server,
         identity,
-        audit: audit_sink::Slot::parts(&endpoint.server),
+        audit: Arc::clone(&endpoint.server.audit_sink.parts),
     };
     Box::pin(endpoint.execute(command, &context, &caller, &pod)).await
 }
