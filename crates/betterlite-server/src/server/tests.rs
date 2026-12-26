@@ -516,7 +516,7 @@ async fn recycling_returns_success_without_a_signal() {
         client.read_to_string(&mut raw).await.unwrap();
         assert!(raw.starts_with("HTTP/1.1 200 OK"), "{raw}");
     };
-    timeout(Duration::from_secs(30), probe()).await.unwrap();
+    timeout(STARTUP_CEILING, probe()).await.unwrap();
     assert!(!shutdown.is_shutting_down());
     timeout(Duration::from_secs(5), probe()).await.unwrap();
     timeout(Duration::from_secs(30), server.join_next())
