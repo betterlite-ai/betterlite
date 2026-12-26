@@ -96,6 +96,7 @@ description: >-
   while these tests pin asynchronous ordering that an immediate sequential request cannot guarantee.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/chat/call_hooks.rs"
     - crates/betterlite-server/src/app/inference/priority_parity.rs
     - crates/betterlite-server/src/app/inference/priority_parity/**
     - tools/oracle/cases/http/legacy-dynamic-limits/**

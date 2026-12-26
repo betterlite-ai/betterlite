@@ -4,21 +4,25 @@ config: |
   general_settings:
     master_key: oracle-master
     disable_auto_add_proxy_admin_to_teams: true
-  litellm_settings:
-    # priority_reservation stays null, so no priority pool can refuse a call here
-    callbacks: [dynamic_rate_limiter_v3]
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 100
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    litellm_settings:
+      # priority_reservation stays null, so no priority pool can refuse a call here
+      callbacks: [dynamic_rate_limiter_v3]
+    model_list:
+      - model_name: limited-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 100
+    router_settings: {num_retries: 0}
 env: {}
 database:
   seed:
-    users: [{user_id: limits-owner}]
+    users: [{user_id: team-owner}, {user_id: limits-owner}]
 upstream:
   - status: 200
     headers: {content-type: application/json}
@@ -67,7 +71,12 @@ steps:
       method: POST
       path: /team/new
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: priority-team, metadata: {priority: high}}
+      body:
+        team_id: priority-team
+        team_alias: priority-team
+        models: [limited-chat]
+        members_with_roles: [{user_id: team-owner, role: user}]
+        metadata: {priority: high}
     compare:
       headers: [content-type]
       headers_present: []
@@ -85,7 +94,11 @@ steps:
       method: POST
       path: /key/generate
       headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body: {team_id: priority-team, metadata: {priority: low}}
+      body:
+        team_id: priority-team
+        user_id: team-owner
+        models: [limited-chat]
+        metadata: {priority: low}
     captures:
       - {name: team-key, source: {body: {pointer: /key}}, secret: true}
     compare:

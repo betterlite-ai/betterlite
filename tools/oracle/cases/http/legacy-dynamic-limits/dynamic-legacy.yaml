@@ -3,38 +3,42 @@ name: legacy-dynamic-limits-dynamic-legacy
 config: |
   general_settings:
     master_key: oracle-master
-  litellm_settings:
-    callbacks: [dynamic_rate_limiter]
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 10
-        tpm: 1000
-    - model_name: zero-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 0
-        tpm: 0
-    - model_name: zero-token-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 10
-        tpm: 0
-    - model_name: zero-request-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        rpm: 0
-        tpm: 1000
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    litellm_settings:
+      callbacks: [dynamic_rate_limiter]
+    model_list:
+      - model_name: limited-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 10
+          tpm: 1000
+      - model_name: zero-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 0
+          tpm: 0
+      - model_name: zero-token-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 10
+          tpm: 0
+      - model_name: zero-request-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          rpm: 0
+          tpm: 1000
+    router_settings: {num_retries: 0}
 env: {}
 database:
   seed:
