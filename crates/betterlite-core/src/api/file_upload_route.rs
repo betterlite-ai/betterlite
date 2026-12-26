@@ -43,13 +43,6 @@ impl<'form> Purpose<'form> {
             }
         }
     }
-    pub(crate) fn from_upload(
-        purpose: CreatePurpose,
-        fields: Option<&'form IndexMap<String, String>>,
-    ) -> Result<Self, Box<ProxyException>> {
-        let name = fields.and_then(|body| body.get("purpose"));
-        Self::try_from(name.map_or_else(|| purpose.wire_name(), String::as_str))
-    }
 }
 
 pub mod batch;

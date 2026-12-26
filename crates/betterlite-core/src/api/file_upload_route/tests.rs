@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_openai::files::records::{CreatePurpose, FileCreate, FileUpload, FilesPurpose};
+use betterlite_openai::files::records::{FileCreate, FileUpload, FilesPurpose};
 use betterlite_openai::files::{ClientArgs, get_openai_client, select_client};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -23,9 +23,8 @@ use super::Purpose;
 fn storage_and_multipart_agree(#[case] name: &str, #[case] expected: FilesPurpose) {
     let checked = Purpose::try_from(name).unwrap();
     let (purpose, extra_body) = checked.sdk_fields();
-    let routed = Purpose::from_upload(purpose, extra_body.as_ref()).unwrap();
-    assert_eq!(routed.kind, expected);
-    assert_eq!(routed.name, name);
+    assert_eq!(checked.kind, expected);
+    assert_eq!(checked.name, name);
     let data = FileCreate {
         file: FileUpload {
             filename: Some("note.txt".to_owned()),
@@ -67,11 +66,6 @@ fn rejects_unknown_purpose() {
     assert_eq!(
         error.message,
         "Invalid purpose: unknown. Must be one of: ('assistants', 'assistants_output', 'batch', 'batch_output', 'fine-tune', 'fine-tune-results', 'vision', 'user_data', 'evals', 'messages')"
-    );
-    let fields = IndexMap::from([("purpose".to_owned(), "unknown".to_owned())]);
-    assert_eq!(
-        Purpose::from_upload(CreatePurpose::Assistants, Some(&fields)).unwrap_err(),
-        error
     );
 }
 
@@ -151,7 +145,12 @@ async fn closes_owned_spools() {
         r#"{"metadata":{"tags":["trusted"]},"litellm_metadata":{"ignored":true}}"#,
     )
     .unwrap();
-    let mut file=FileUpload{filename:Some("batch.jsonl".to_owned()),content_type:None,data:br#"{"custom_id":"r2","method":"POST","url":"/v1/chat/completions","body":{"model":"model_a","messages":[]}}"#.to_vec()};
+    let row = br#"{"custom_id":"r2","method":"POST","url":"/v1/chat/completions","body":{"model":"model_a","messages":[]}}"#;
+    let mut file = FileUpload {
+        filename: Some("batch.jsonl".to_owned()),
+        content_type: None,
+        data: row.to_vec(),
+    };
     let owned = context.scan(&mut file, &mut slots).await.unwrap();
     let spools = owned.spools.clone();
     assert_eq!(spools.len(), 2);

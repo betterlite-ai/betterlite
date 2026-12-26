@@ -110,8 +110,12 @@ where
         return Err(RouteError::Policy(UploadPolicyError::from(refusal)));
     }
     let upload = &request.upload;
-    let purpose = Purpose::from_upload(upload.purpose, upload.extra_body.as_ref())
-        .map_err(UploadPolicyError::Proxy)?;
+    let name = upload
+        .extra_body
+        .as_ref()
+        .and_then(|body| body.get("purpose"))
+        .map_or_else(|| upload.purpose.wire_name(), String::as_str);
+    let purpose = Purpose::try_from(name).map_err(UploadPolicyError::Proxy)?;
     let selection = ExecutedSelection {
         purpose: purpose.name,
         model: request.model,
