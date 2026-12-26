@@ -354,3 +354,49 @@ async fn toolsets() {
     assert_eq!(cache.get(key).await.unwrap(), None);
     pair.close().await;
 }
+
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
+
+#[tokio::test]
+async fn permission_expiries() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    let cache = &sources.access.cache;
+    let grants = CacheValue::Permissions(BTreeMap::new());
+    cache
+        .set("toolset_perms:long", grants.clone(), 3600)
+        .await
+        .unwrap();
+    cache.set("toolset_perms:short", grants, 60).await.unwrap();
+    scope.store_link("long", "policy", 3600.0).await.unwrap();
+    scope.store_link("short", "policy", 60.0).await.unwrap();
+    let memory = state.shared.auth_cache.in_memory_cache_for("long");
+    let entries = memory.ttl_entries().unwrap();
+    let expiry = |name: &str| entries.iter().find(|(key, _)| key == name).unwrap().1;
+    assert!(expiry("toolset_perms:long") > expiry("toolset_perms:short"));
+    assert!(expiry("long") > expiry("short"));
+}
+
+#[tokio::test]
+async fn fresh_user_read_skips_cache() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let users = &mcp.identity.callers.as_ref().unwrap().users;
+    let row = serde_json::from_str(r#"{"user_id":"cached"}"#).unwrap();
+    users
+        .lookup
+        .cache
+        .write("cached", &row, 60.0)
+        .await
+        .unwrap();
+    let cached = users.user_by_id("cached", false).await.unwrap().unwrap();
+    assert_eq!(cached.user_id, "cached");
+    assert_eq!(
+        users.user_by_id("cached", true).await.unwrap_err(),
+        ReadFault::Refused
+    );
+}
