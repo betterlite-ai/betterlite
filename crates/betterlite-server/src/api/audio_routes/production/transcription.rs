@@ -26,6 +26,8 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
@@ -48,23 +50,30 @@ pub(super) async fn transcription(
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
-    let providers = SpeechProviderSettings::load(&routing.environment);
-    let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
-        providers: &providers,
-        mappers: &mappers,
+        providers: &SpeechProviderSettings::load(&routing.environment),
+        mappers: &SpeechProviderMappers::default(),
         environment: &routing.environment,
         model: &deployment.litellm_model,
     };
-    let request = request(&call, deployment)?;
-    let files = NoFiles;
+    let mut request = request(&call, deployment)?;
+    let drop_params =
+        normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
+    if let Some(flag) = drop_params {
+        request
+            .params
+            .insert(String::from("drop_params"), JsonValue::Bool(flag));
+    }
+    if let Some(value) = text_field(call.data, "temperature") {
+        request.temperature = Some(value.parse().map_err(|_error| invalid_temperature())?);
+    }
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &state.config.sections.transcription_call,
         resolution: routing.context(&snapshot.catalog),
         bundled: snapshot.catalog.as_ref(),
-        files: &files,
+        files: &NoFiles,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
         logging: None,
@@ -79,6 +88,16 @@ pub(super) async fn transcription(
         .await
         .map_err(|source| failure(&source))?;
     served(answer, deployment)
+}
+
+fn invalid_temperature() -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        String::from("temperature must be an integer"),
+        Some(String::from("invalid_request_error")),
+        Some(String::from("temperature")),
+        Some(400),
+        None,
+    ))
 }
 
 pub(super) fn served(

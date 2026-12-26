@@ -8,6 +8,8 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};
+use betterlite_openai::transcription::client::TranscriptionConnection;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
@@ -22,14 +24,19 @@ use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
 use secrecy::ExposeSecret;
 
+use super::super::openai::run_transcription;
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode};
+use crate::api::audio_routes::calls::AudioFailure;
 
 pub(super) async fn openai(
     server: &ServerTranscription<'_>,
     operation: OpenAiTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
+    if server.model.starts_with("groq/") {
+        return sdk_transcription(server, operation).await;
+    }
     if !server.model.starts_with("hosted_vllm/") {
         return Err(DispatchFailure::Unsupported);
     }
@@ -37,6 +44,56 @@ pub(super) async fn openai(
         api_key: server.providers.hosted_vllm_api_key.clone(),
     };
     post(server, &config, &operation.input, "hosted_vllm").await
+}
+
+async fn sdk_transcription(
+    server: &ServerTranscription<'_>,
+    operation: OpenAiTranscription<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let input = operation.input;
+    let request = TranscriptionRequest {
+        model: input.model,
+        family: operation.family,
+        optional_params: input.optional_params_map(),
+        atranscription: input.atranscription,
+    };
+    let exchange = TranscriptionCall {
+        input: input.input.to_owned(),
+        file: input.file,
+        connection: TranscriptionConnection {
+            api_key: input.api_key.cloned(),
+            environment_api_key: None,
+            api_base: input.api_base.map(str::to_owned),
+            timeout: input.timeout,
+            max_retries: input.max_retries,
+            shared_session: input.shared_session.cloned(),
+        },
+        boundary: input.boundary,
+    };
+    let reply = run_transcription(&server.state.executor, &exchange, &request)
+        .await
+        .map_err(sdk_failure)?;
+    Ok(TranscriptionAnswer::Reply(Box::new(
+        TranscriptionProviderReply {
+            response: reply.response,
+            provider_headers: reply.provider_headers,
+        },
+    )))
+}
+
+fn sdk_failure(error: AudioFailure) -> DispatchFailure {
+    match error {
+        AudioFailure::Proxy(exception) | AudioFailure::Other(exception) => {
+            DispatchFailure::Provider {
+                status: exception.code.parse().ok(),
+                message: exception.message,
+            }
+        }
+        AudioFailure::Http(http) => DispatchFailure::Provider {
+            status: Some(http.status),
+            message: http.detail,
+        },
+    }
 }
 
 pub(super) async fn native(
