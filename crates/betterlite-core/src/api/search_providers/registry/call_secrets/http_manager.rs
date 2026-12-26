@@ -12,8 +12,7 @@ struct HttpReader(Arc<dyn StoredKeyWriter>);
 
 impl SyncSecretReader for HttpReader {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        // LiveSecrets calls this on Tokio's blocking pool. The blocking HTTP exchange
-        // refuses even that pool, so drive the same manager's async request there.
+        // The blocking HTTP exchange rejects even Tokio's blocking pool, where LiveSecrets runs this read.
         let read = self
             .0
             .async_read_secret(secret_name, SecretOptions::default());
@@ -27,9 +26,7 @@ impl SyncSecretReader for HttpReader {
     }
 }
 
-// Boot installs the same Vault or Conjur manager as both reader and writer.
-// Adapt only this call's client so LiveSecrets still applies the hosted keys,
-// access mode and environment fallback, and the next call sees any reload.
+// Adapt only this call's reader so the next search sees any manager reload.
 pub(super) fn for_call(secrets: &LiveSecrets) -> LiveSecrets {
     let current = secrets
         .lookup
