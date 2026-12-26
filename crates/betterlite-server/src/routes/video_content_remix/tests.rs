@@ -914,7 +914,9 @@ mod media_providers {
     async fn artifact_timeout_status() {
         use std::collections::BTreeMap;
 
+        use axum::body::Body;
         use axum::http::StatusCode;
+        use axum::http::{Method, Request};
         use betterlite_config::loader::ConfigLoader;
         use betterlite_config::sections::deployment_construction::RouterConstruction;
         use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
@@ -926,12 +928,18 @@ mod media_providers {
 
         let artifact = serve_each(vec![
             reply("504 Gateway Timeout", &[], "Request timed out"),
+            reply(
+                "504 Gateway Timeout",
+                &[("content-type", "text/plain; charset=utf-16le")],
+                "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+            ),
             reply("504 Gateway Timeout", &[], "upstream failure"),
         ])
         .unwrap();
         let url = format!("http://{}/movie", artifact.address);
         let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
         let queue = serve_each(vec![
+            reply("200 OK", &[], &body),
             reply("200 OK", &[], &body),
             reply("200 OK", &[], &body),
         ])
@@ -966,10 +974,12 @@ mod media_providers {
         };
         let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
         let response = app.oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-        assert_eq!(artifact.finish().unwrap().len(), 2);
-        assert_eq!(queue.finish().unwrap().len(), 2);
+        assert_eq!(artifact.finish().unwrap().len(), 3);
+        assert_eq!(queue.finish().unwrap().len(), 3);
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::header::HeaderMap;
@@ -41,10 +42,14 @@ where
         .await
         .map_err(VideoResultsError::ArtifactTransport)?;
     if !(200..=299).contains(&response.status) {
+        let text = match body_text(&response.headers, &response.body) {
+            Ok(text) => text,
+            Err(DecodeError::MissingUtf32Bom) => decode_replacing_invalid(&response.body),
+        };
         return Err(VideoResultsError::ArtifactStatus {
             status: response.status,
             headers: joined_headers(&response.headers),
-            text: decode_replacing_invalid(&response.body),
+            text,
         });
     }
     Ok(response.body)
