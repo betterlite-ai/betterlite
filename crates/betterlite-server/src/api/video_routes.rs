@@ -35,6 +35,14 @@ pub(crate) const VIDEO: &str = "/videos/{video_id}";
 pub(crate) const V1_VIDEO: &str = "/v1/videos/{video_id}";
 const INPUT_REFERENCE: &str = "input_reference";
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum MultipartError {
+    #[error(transparent)]
+    Body(#[from] RequestBodyError),
+    #[error("unexpected upload {0}")]
+    Upload(String),
+}
+
 pub(crate) fn mount(routes: Arc<Startup>) -> Router {
     // FastAPI registered POST /videos before GET /videos, so a wrong method there names POST
     let collection = get(list)
@@ -65,7 +73,10 @@ async fn create(VideoServices(routes): VideoServices, request: Request) -> Respo
     let (fields, uploads) = if let Some(mime) = multipart_type {
         match multipart(mime, &bytes) {
             Ok(input) => input,
-            Err(error) => return body_failure(&error),
+            Err(MultipartError::Body(error)) => return body_failure(&error),
+            Err(error @ MultipartError::Upload(_)) => {
+                return detail_response(422, &error.to_string());
+            }
         }
     } else {
         match decode(&routes.server, &parts, &bytes) {
@@ -78,7 +89,7 @@ async fn create(VideoServices(routes): VideoServices, request: Request) -> Respo
 }
 
 // Decode the form once so the pre-call step and dispatch see the same input_reference.
-fn multipart(mime: &str, bytes: &[u8]) -> Result<(JsonObject, Vec<VideoUpload>), RequestBodyError> {
+fn multipart(mime: &str, bytes: &[u8]) -> Result<(JsonObject, Vec<VideoUpload>), MultipartError> {
     let form = decode_request_form(bytes, mime.as_bytes(), &ApiLimits::default())
         .map_err(|_error| RequestBodyError::UndecodedForm)?;
     let mut fields = BTreeMap::new();
@@ -89,7 +100,7 @@ fn multipart(mime: &str, bytes: &[u8]) -> Result<(JsonObject, Vec<VideoUpload>),
                 fields.insert(part.name, text);
             }
             PartValue::Upload(file) if part.name == INPUT_REFERENCE => reference = Some(file),
-            PartValue::Upload(_) => {}
+            PartValue::Upload(_) => return Err(MultipartError::Upload(part.name)),
         }
     }
     let mut uploads = Vec::new();

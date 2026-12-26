@@ -5,13 +5,14 @@ use axum::http::{Method, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::operation::video_generation::Job;
+use betterlite_http_fixture::error::FixtureError;
 use rstest::rstest;
 
 use super::{DEFAULTS, hinted, recorded, recorded_call};
 use crate::api::video_content_remix_routes::tests::{
     MASTER, VIDEO, captured, fixture, request, send,
 };
-use crate::api::video_routes::multipart as decode_multipart;
+use crate::api::video_routes::{MultipartError, multipart as decode_multipart};
 
 const BOUNDARY: &str = "video-boundary";
 // OpenAI chooses a default filename for buffered uploads, even when the route kept the original name.
@@ -141,8 +142,7 @@ async fn file_replaces_text(#[case] name: &str, #[case] bytes: &str) {
 async fn selects_last_reference_file() {
     let input = multipart(&format!(
         "; filename=\"first.png\"\r\n\r\nold\r\n--{BOUNDARY}\r\n\
-        Content-Disposition: form-data; name=\"input_reference\"; filename=\"last.png\"\r\n\r\n\r\n--{BOUNDARY}\r\n\
-        Content-Disposition: form-data; name=\"preview\"; filename=\"other.png\"\r\n\r\npreview"
+        Content-Disposition: form-data; name=\"input_reference\"; filename=\"last.png\"\r\n\r\n"
     ));
     let (job, args) = recorded_call(input).await;
     assert_eq!(job, Job::Generation);
@@ -151,6 +151,21 @@ async fn selects_last_reference_file() {
     let upload = args.uploads.first().unwrap();
     assert_eq!(upload.filename, "last.png");
     assert!(upload.bytes.is_empty());
+}
+
+#[tokio::test]
+async fn rejects_unexpected_upload() {
+    let input = multipart(&format!(
+        "; filename=\"ref.png\"\r\n\r\nframe\r\n--{BOUNDARY}\r\n\
+        Content-Disposition: form-data; name=\"preview\"; filename=\"other.png\"\r\n\r\nextra"
+    ));
+    let (app, server) = fixture("200 OK", VIDEO, DEFAULTS);
+    let (_, bytes) = send(app, input, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(bytes.as_ref(), br#"{"detail":"unexpected upload preview"}"#);
+    assert!(matches!(
+        captured(server).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 #[tokio::test]
@@ -168,5 +183,5 @@ async fn empty_file_input_is_absent() {
 )]
 fn malformed_form(#[case] body: &[u8], #[case] expected: RequestBodyError) {
     let result = decode_multipart("multipart/form-data; boundary=b", body);
-    assert_eq!(result.unwrap_err(), expected);
+    assert_eq!(result.unwrap_err(), MultipartError::Body(expected));
 }

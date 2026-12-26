@@ -1,0 +1,6 @@
+task: B3343
+deviations:
+  - what: Video creation returns HTTP 422 naming any uploaded file field other than input_reference.
+    why: The route can forward only the reference file. Rejecting unsupported uploads prevents silent loss of client data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L83-L87
+kept_bugs: []
