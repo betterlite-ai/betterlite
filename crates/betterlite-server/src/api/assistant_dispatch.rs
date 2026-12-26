@@ -21,6 +21,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_openai::thread_runs::stream::{RunStream, RunStreamTransport};
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use self::error::AssistantDispatchError;
 use self::outcome::AssistantOutcome;
@@ -34,6 +35,8 @@ pub struct AssistantDispatcher<'deps, 'resolution, T, S> {
     // assistant_settings: Router(assistants_config=..)
     pub settings: &'deps Settings,
     pub resources: &'deps resource_sdk_settings::Settings,
+    // the get_secret reader the Azure assistant arms read their names through on every call
+    pub secrets: &'deps LiveSecrets,
     pub azure: &'deps azure_endpoints::Settings,
     pub environment: &'deps BTreeMap<String, String>,
     pub sources: S,

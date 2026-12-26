@@ -2,6 +2,8 @@
 
 #[path = "tests/client_secret.rs"]
 mod client_secret;
+#[path = "tests/live_reads.rs"]
+mod live_reads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
@@ -27,10 +29,13 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
 use betterlite_openai::realtime::http_config::RealtimeHttpSettings as OpenAiSettings;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::RealtimeHttpCalls;
 use super::call::{CallCommon, ClientSecretCall, RealtimeCallsCall, TranscriptionSessionCall};
@@ -596,6 +601,7 @@ type RunResult = Result<UpstreamResponse, RealtimeHttpCallsError<FakeFailure>>;
 
 struct Harness {
     settings: RealtimeHttpCallSettings,
+    secrets: LiveSecrets,
     environment: BTreeMap<String, String>,
     catalog: Arc<ModelCatalog>,
     known: BTreeSet<String>,
@@ -611,10 +617,15 @@ impl Harness {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         let settings = load_settings(source, values.clone()).expect("the settings load");
+        let secrets = LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(values.clone())),
+        };
         let mut bundled = BundledCatalog::default();
         let catalog = bundled.get();
         Self {
             settings,
+            secrets,
             environment: values,
             catalog,
             known: BTreeSet::new(),
@@ -640,6 +651,7 @@ impl Harness {
         RealtimeHttpCalls {
             dispatch: &self.recorder,
             settings: &self.settings,
+            secrets: &self.secrets,
             resolution: self.resolution(),
         }
     }
@@ -788,6 +800,7 @@ enum Seen {
 struct SeenSession {
     endpoint: SessionEndpoint,
     provider: ProviderTag,
+    url: String,
     api_base: String,
     api_key: String,
     request_data: IndexMap<String, Json>,
@@ -831,6 +844,9 @@ fn record(request: RealtimeHttpRequest<'_>) -> Seen {
         RealtimeHttpRequest::Session(session) => Seen::Session(SeenSession {
             endpoint: session.endpoint,
             provider: tag(session.provider),
+            url: session.provider.map_or_else(String::new, |config| {
+                config.get_complete_url(Some(session.api_base), session.model, session.api_version)
+            }),
             api_base: session.api_base.to_owned(),
             api_key: session.api_key.to_owned(),
             request_data: session.request_data.clone(),

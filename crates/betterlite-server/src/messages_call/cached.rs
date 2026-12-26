@@ -13,7 +13,7 @@ use super::outcome::{MessagesDispatch, MessagesOutcome};
 use super::stream_cache::{replayed, written};
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::response_cache::step::AttemptInput;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{CacheStepSlot, Found, cache_step};
 use crate::state::ServerState;
 
@@ -52,7 +52,7 @@ pub(super) async fn cached_dispatch(
     let attempt = step.and_then(|opened| {
         opened.begin(AttemptInput {
             call_type: CachingSupportedCallType::AnthropicMessages,
-            deployment,
+            target: CallTarget::Routed(deployment),
             data: &data,
             logging: None,
         })

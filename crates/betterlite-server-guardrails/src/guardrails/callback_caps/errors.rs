@@ -49,6 +49,9 @@ pub enum ProxyHookError {
     ModifyResponse(Box<ModifiedResponseError>),
     #[error("{message}")]
     RejectedRequest { message: String, model: String },
+    // a litellm exception from the provider call with its status_code, such as RateLimitError; LiteLLM never counts it as proxy-only
+    #[error("{message}")]
+    Provider { status: u16, message: String },
     #[error("{0}")]
     Other(String),
 }
@@ -85,6 +88,7 @@ pub fn is_client_error(error: &ProxyHookError) -> bool {
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => false,
     }
 }
@@ -109,6 +113,7 @@ pub const fn changes_request_flow(error: &ProxyHookError) -> bool {
         | ProxyHookError::Proxy(_)
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => false,
     }
 }

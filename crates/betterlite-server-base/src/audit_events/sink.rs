@@ -5,7 +5,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use chrono::{DateTime, FixedOffset, Utc};
 
-use super::callbacks::AuditCallbackDispatcher;
+use super::callbacks::AuditCallbackDelivery;
 use super::enums::{AuditAction, AuditTable};
 use super::identity::{CallerIdentity, get_audit_log_changed_by};
 use super::payload::build_audit_log_payload;
@@ -42,7 +42,7 @@ impl AuditClock for SystemAuditClock {
 
 pub struct AuditEventSink {
     pub settings: Arc<dyn AuditSettings>,
-    pub callbacks: Arc<AuditCallbackDispatcher>,
+    pub callbacks: Arc<dyn AuditCallbackDelivery>,
     pub repository: Arc<dyn AuditLogRepository>,
     pub clock: Arc<dyn AuditClock>,
     pub new_id: Arc<dyn Fn() -> String + Send + Sync>,
@@ -96,11 +96,7 @@ impl AuditEventSink {
         }
         tracing::debug!("creating audit log for {record:?}");
         let payload = build_audit_log_payload(&record);
-        self.callbacks.dispatch(
-            self.settings.audit_log_callbacks(),
-            self.settings.s3_audit_callback_params(),
-            &payload,
-        );
+        self.callbacks.deliver(self.settings.as_ref(), &payload);
         if !self.repository.available() {
             tracing::error!("prisma_client is None, cannot write audit log to DB");
             return;

@@ -92,6 +92,7 @@ pub enum InMemoryError {
 struct MemoryValues {
     redis: SharedRedis,
     services: ClientServices,
+    config_sync: SharedConfigSync,
     auth_cache: MemoryAuthCache,
     spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
     router: Arc<RouterHandle>,
@@ -124,12 +125,10 @@ impl StartupOutputs {
             routed_db: None,
             redis: values.redis,
             model_sync: values.services.model_sync,
-            config_sync: SharedConfigSync::offline(),
+            config_sync: values.config_sync,
             cli: SharedCli::default(),
             auth_cache: values.auth_cache,
-            response_cache: values.cache.slot,
-            cache_reinit: values.cache.reinit,
-            cache_settings: values.cache.settings,
+            cache: values.cache,
             cache_writes: values.cache_writes,
             legacy_providers: Arc::default(),
             plugins: Arc::default(),
@@ -159,6 +158,7 @@ impl StartupOutputs {
             shutdown: values.shutdown,
             live_secrets: values.services.live_secrets,
             tool_calls: values.services.tool_calls,
+            audit: Arc::default(),
             spend_logs_row_count: Arc::new(|| 0_i64),
         })
     }
@@ -183,6 +183,7 @@ fn memory_values(model_cost: &Arc<CatalogStore>) -> Result<MemoryValues, InMemor
             buffer: None,
         },
         services: client_services(&auth_cache, model_cost)?,
+        config_sync: SharedConfigSync::offline(counter_cache(wall_clock())?),
         auth_cache,
         spend_counter_cache,
         router,

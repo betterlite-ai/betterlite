@@ -142,3 +142,21 @@ async fn an_observer_attached_after_build_sees_the_next_cooldown_once() {
     assert_eq!(observer.recorded()[0], harness.events.recorded()[0]);
     assert_eq!(observer.recorded()[0].model_id, "a");
 }
+
+#[tokio::test]
+async fn an_observer_attached_twice_sees_a_cooldown_once() {
+    let failure = rate_limit(429);
+    let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), policy(0_u32));
+    let observer = Arc::new(RecordingObserver::default());
+    let attached: Arc<dyn CooldownObserver> = Arc::<RecordingObserver>::clone(&observer);
+    harness
+        .service
+        .attach_observer(Arc::<dyn CooldownObserver>::clone(&attached));
+    harness.service.attach_observer(attached);
+    let cooled = harness
+        .cooling(CooldownSource::Callback(&attempt("a", &failure)))
+        .await
+        .unwrap();
+    assert!(cooled);
+    assert_eq!(observer.recorded().len(), 1);
+}

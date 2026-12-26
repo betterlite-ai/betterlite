@@ -13,6 +13,7 @@ pub(crate) fn calls_failure(error: &RealtimeHttpCallsError<RealtimeHttpError>) -
         RealtimeHttpCallsError::Resolution(_)
         | RealtimeHttpCallsError::Record(_)
         | RealtimeHttpCallsError::Logging(_)
+        | RealtimeHttpCallsError::Secret(_)
         | RealtimeHttpCallsError::Timeout { .. } => RealtimeFailure::internal(error.to_string()),
     }
 }

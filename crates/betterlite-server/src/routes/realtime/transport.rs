@@ -40,6 +40,7 @@ use betterlite_provider::api::realtime_http_transport::calls::calls_post;
 use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
 use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
 use betterlite_provider::api::realtime_http_transport::session::session_post;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use bytes::Bytes;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -67,6 +68,7 @@ pub(super) struct Transport {
     custom_providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
     settings: RealtimeHttpCallSettings,
+    secrets: LiveSecrets,
 }
 
 impl Transport {
@@ -87,6 +89,7 @@ impl Transport {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             settings: RealtimeHttpCallSettings::from_config(config, request_timeout_seconds),
+            secrets: state.shared.live_secrets.clone(),
         }
     }
 
@@ -223,6 +226,7 @@ impl RealtimeCallsDispatch for Transport {
         let calls = RealtimeHttpCalls {
             dispatch: self,
             settings: &self.settings,
+            secrets: &self.secrets,
             resolution: self.resolution(),
         };
         match calls.arealtime_calls(call, &mut logging).await {

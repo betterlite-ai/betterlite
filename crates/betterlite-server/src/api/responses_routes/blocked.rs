@@ -135,6 +135,7 @@ pub(super) fn hook_answer(error: ProxyHookError, stream: bool) -> Response {
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::RejectedRequest { .. }
         | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => {
             exception_response(&hook_exception(other, RaisedAt::Handler))
         }
