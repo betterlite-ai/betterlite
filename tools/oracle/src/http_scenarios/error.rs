@@ -112,10 +112,23 @@ pub enum ScenarioError {
     Json(#[source] serde_json::Error),
     #[error("scenario I/O failed: {0}")]
     Io(#[source] io::Error),
+    #[error("scenario TLS origin failed: {0}")]
+    TlsOrigin(#[source] OriginCertificateError),
+    #[error("scenario TLS origin CA file path is not UTF-8")]
+    CaPath,
     #[error("scenario operation failed and cleanup failed: {operation}; {cleanup}")]
     OperationCleanup {
         #[source]
         operation: Box<Self>,
         cleanup: Box<Self>,
     },
+}
+
+// the self-signed origin certificate the scenario TLS front and the insights fixture serve
+#[derive(Debug, Error)]
+pub enum OriginCertificateError {
+    #[error("the fixture certificate could not be made")]
+    Certificate(#[source] rcgen::Error),
+    #[error("the fixture TLS configuration was refused")]
+    Tls(#[source] rustls::Error),
 }
