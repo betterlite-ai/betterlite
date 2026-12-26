@@ -178,7 +178,7 @@ async fn edit_route_bedrock_edit_reaches_the_invoke_path() {
     assert!(reads(&reader).is_empty());
 }
 
-// a tag the route has no provider for answers B999's missing-config error before any send
+// Gemini bypasses the SDK provider source in production because Studio handles it first.
 #[tokio::test]
 async fn edit_route_gemini_edit_answers_the_missing_config_error() {
     let config = loaded(
@@ -187,8 +187,25 @@ async fn edit_route_gemini_edit_answers_the_missing_config_error() {
         Some("sk-gemini"),
     );
     let (route, _reader) = recorded(&config, &[]);
-    let Err(failure) = edited(&route, &one_image()).await else {
-        panic!("gemini edits are not on this route");
+    let deployment = pick_deployment(&route.executor, "image-model").expect("the deployment");
+    let image = [ImageEditFile {
+        content: b"abc".to_vec(),
+        name: None,
+    }];
+    let files = ImageEditFiles {
+        image: Some(&image),
+        mask: None,
+    };
+    let result = super::edit(
+        &route,
+        deployment,
+        Some("repaint the door"),
+        files,
+        &one_image(),
+    )
+    .await;
+    let Err(failure) = result else {
+        panic!("the SDK provider source does not serve Gemini edits");
     };
     assert!(
         failure
