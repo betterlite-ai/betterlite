@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream_items::{
@@ -23,6 +24,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParame
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
+use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
@@ -177,6 +179,16 @@ impl CompletionClient for Provider {
         }
         // the Responses pre-call writes the proxy's call id into the body; LiteLLM's own kwargs stay out of it
         fields.retain(|name, _value| !is_litellm_owned_kwarg(name));
+
+        // Replayed assistant messages keep their role and repaired tool calls in the instance attributes.
+        let messages = fields.get_mut("messages").and_then(JsonValue::as_array_mut);
+        for message in messages.into_iter().flatten() {
+            if message.get("role").is_none()
+                && let Some(attrs) = message.pointer_mut("/__object__/attrs")
+            {
+                *message = without_nulls(attrs.take());
+            }
+        }
         let request: ChatRequest = serde_json::to_vec(&fields)
             .and_then(|bytes| serde_json::from_slice(&bytes))
             .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;

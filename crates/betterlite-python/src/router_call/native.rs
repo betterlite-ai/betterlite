@@ -6,11 +6,14 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
+use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
+use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_generic::messages_stream::MessagesStream;
 use pyo3::prelude::*;
@@ -21,7 +24,7 @@ use crate::completion::ports::{SystemClock, TokioSleeper};
 use crate::completion::setup::outbound_client;
 use crate::responses::tool_calls::NativeToolCalls;
 
-use super::assembly::{AssemblyInput, assemble};
+use super::assembly::{Assembled, AssemblyInput, assemble};
 use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
@@ -64,7 +67,7 @@ impl NativeRouter {
         let assembled = assemble(AssemblyInput {
             config: parsed,
             client: client.clone(),
-            caches,
+            caches: caches.clone(),
             tool_calls: views,
             scheduler,
             clock: Arc::clone(&clock),
@@ -72,8 +75,8 @@ impl NativeRouter {
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         Ok(Self {
+            completion: Arc::new(with_callbacks(&assembled, &caches)),
             _router: assembled.router,
-            completion: assembled.completion,
             generic: assembled.generic,
             _client: client,
             _clock: clock,
@@ -215,5 +218,47 @@ fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>
             VALUE_ERROR,
             String::from(UNSUPPORTED_PASSTHROUGH),
         ))),
+    }
+}
+
+// Assembly already shares its parts with the generic router. Only SDK completions own these callbacks.
+pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> RouterCompletion {
+    let base = &assembled.completion;
+    let parts = &base.parts;
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&assembled.router));
+    let wrap = |inner: &Arc<dyn CallTarget>, leg| {
+        Arc::new(DeploymentCallbacks {
+            inner: Arc::clone(inner),
+            source: Arc::clone(&source),
+            cooldowns: Arc::clone(&caches.cooldowns),
+            counters: Arc::clone(&caches.counters),
+            clock: Arc::clone(&parts.clock),
+            leg,
+        })
+    };
+    let observed = RouterCompletionParts {
+        api_base: Arc::clone(&parts.api_base),
+        routing: Arc::clone(&parts.routing),
+        stamps: Arc::clone(&parts.stamps),
+        fallbacks: Arc::clone(&parts.fallbacks),
+        helpers: Arc::clone(&parts.helpers),
+        streams: Arc::clone(&parts.streams),
+        reasoning: Arc::clone(&parts.reasoning),
+        compaction: Arc::clone(&parts.compaction),
+        scheduler: Arc::clone(&parts.scheduler),
+        metrics: Arc::clone(&parts.metrics),
+        clients: Arc::clone(&parts.clients),
+        prompts: Arc::clone(&parts.prompts),
+        silent: parts.silent.clone(),
+        clock: Arc::clone(&parts.clock),
+        metadata: Arc::clone(&parts.metadata),
+        bridge: Arc::clone(&parts.bridge),
+        async_target: wrap(&parts.async_target, AttemptLeg::Async),
+        sync_target: wrap(&parts.sync_target, AttemptLeg::Sync),
+    };
+    RouterCompletion {
+        parts: Arc::new(observed),
+        settings: Arc::clone(&base.settings),
+        counters: Arc::clone(&base.counters),
     }
 }

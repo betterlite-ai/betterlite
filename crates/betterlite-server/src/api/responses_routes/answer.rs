@@ -22,6 +22,8 @@ use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteEr
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json as LogValue;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
@@ -102,13 +104,20 @@ impl RequestLog {
     fn full_reply(
         &self,
         response: &ResponsesApiResponse,
+        hidden: &Object,
         answered_at: DateTime<FixedOffset>,
     ) -> Result<FullReply, ResponseRewriteError> {
         if let Some(chat) = self.take_bridged() {
             return Ok(chat);
         }
+        let mut logged: JsonObject = transcode(response)?;
+        // SuccessExit reads cache_hit from the logged copy only. The client body stays unchanged.
+        if let Some(JsonValue::Bool(hit)) = hidden.get("cache_hit") {
+            let verdict = JsonObject::from([("cache_hit".to_owned(), LogValue::Bool(*hit))]);
+            logged.insert("_hidden_params".to_owned(), LogValue::Object(verdict));
+        }
         Ok(FullReply {
-            result: SuccessResult::Other(transcode(response)?),
+            result: SuccessResult::Other(LogValue::Object(logged)),
             answered_at,
         })
     }
@@ -136,7 +145,7 @@ async fn hooked_reply(
         ..
     } = called;
     let reply = log
-        .full_reply(response, hooked.answered_at)
+        .full_reply(response, hidden, hooked.answered_at)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let post_call = async {
         let body = plain_body(state, response, request, hidden, &hooked.data)?;
