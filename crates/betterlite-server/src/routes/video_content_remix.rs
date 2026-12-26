@@ -117,7 +117,7 @@ fn bind(
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
         now: state.virtual_key_auth.clock.now().fixed_offset(),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
         hosted: HostedVllm {
             openai: caller.providers.clone(),
