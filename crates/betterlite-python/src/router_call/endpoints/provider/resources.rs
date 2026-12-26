@@ -1,30 +1,5 @@
-use super::media;
-use crate::embeddings::{
-    call::{self, Entry},
-    convert::{EmbeddingCallWire, EmbeddingSettingsWire},
-    session::EmbeddingSession,
-};
-use crate::images::session::ImageSession;
-use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
-use std::sync::Arc;
-use std::time::Duration;
-
-use betterlite_config::sections::{Section as _, openai_credentials};
-use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
-use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
-use betterlite_core::api::responses_create::bridge::Created;
-use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
-use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
-use betterlite_openai::credentials::LiteLlmGlobals;
-use betterlite_sdk::router_container::{
-    client::ContainerClient,
-    container_executors,
-    sdk::ContainerSdk,
-    stack::{Configs, NoCosts, SessionClock},
-    transport::AsyncTransport,
-};
-
 use super::error::provider;
+use super::media;
 use super::{
     Answer, Executor, GenericError, GenericOutcome, Json, RequestMap, SessionState,
     batches::Batches,
@@ -33,21 +8,41 @@ use super::{
     files,
     relay::Relay,
 };
+use crate::embeddings::{
+    call::{self, Entry},
+    convert::{EmbeddingCallWire, EmbeddingSettingsWire},
+    session::EmbeddingSession,
+};
+use crate::images::session::ImageSession;
 use crate::moderation::{
     convert::{SettingsWire, TextCallWire},
     session::TextSession,
     text::{self, TextAnswer},
 };
 use crate::responses::{convert::CallPayload, dispatch, error::Failure};
+use betterlite_config::sections::{Section as _, openai_credentials};
+use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
+use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
+use betterlite_core::api::responses_create::bridge::Created;
+use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
+use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
+use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
+use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
-
+use betterlite_sdk::router_container::{
+    client::ContainerClient,
+    container_executors,
+    sdk::ContainerSdk,
+    stack::{Configs, NoCosts, SessionClock},
+    transport::AsyncTransport,
+};
+use std::{sync::Arc, time::Duration};
 pub(super) struct Resources {
     text: TextSession,
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
 }
-
 impl Resources {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
         let mut embeddings = EmbeddingSession::build(settings).map_err(internal)?;
@@ -64,11 +59,10 @@ impl Resources {
         Ok(Self {
             text,
             embeddings,
-            batches,
             images,
+            batches,
         })
     }
-
     pub(super) async fn invoke(
         &self,
         name: &str,
@@ -86,7 +80,6 @@ impl Resources {
             other => Err(GenericError::UnknownCallType(other.to_owned())),
         }
     }
-
     pub(super) async fn embedding(&self, name: &str, mut args: RequestMap) -> Answer {
         let mut headers: RequestMap = convert(
             &args
@@ -123,7 +116,6 @@ impl Resources {
         ]);
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
-
     async fn text(&self, mut args: RequestMap) -> Answer {
         if let Some(Json::Text(model)) = args.get("model")
             && !model.contains('/')
@@ -158,7 +150,6 @@ impl Resources {
         }
     }
 }
-
 async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
     let request = RequestMap::from([("request".to_owned(), Json::Object(args))]);
     let text = serde_json::to_string(&request).map_err(EndpointError::from)?;
@@ -192,14 +183,13 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
         )),
     }
 }
-
 pub(super) fn containers(state: &SessionState) -> Result<Vec<(String, Executor)>, GenericError> {
     let settings = openai_credentials::Raw::default()
         .convert(&state.environment)
         .map_err(internal)?;
     let globals = LiteLlmGlobals {
-        api_key: state.globals.api_key.clone(),
         api_base: state.globals.api_base.clone(),
+        api_key: state.globals.api_key.clone(),
         openai_key: None,
         organization: state.defaults.organization.clone(),
     };
@@ -221,28 +211,10 @@ pub(super) fn containers(state: &SessionState) -> Result<Vec<(String, Executor)>
     });
     Ok(container_executors(&sdk))
 }
-
-pub(super) const ENDPOINTS: &[&str] = &[
-    "text_completion",
-    "atext_completion",
-    "embedding",
-    "aembedding",
-    "image_generation",
-    "aimage_generation",
-    "moderation",
-    "aimage_edit",
-    "aresponses",
-    "responses",
-    "aretrieve_batch",
-    "acreate_batch",
-    "acancel_batch",
-    "alist_batches",
-    "acreate_file",
-    "avector_store_create",
-    "avector_store_search",
-    "vector_store_search",
-];
-
+pub(super) const ENDPOINTS: &str = "text_completion atext_completion embedding aembedding \
+image_generation aimage_generation moderation aimage_edit aresponses responses aretrieve_batch \
+acreate_batch acancel_batch alist_batches acreate_file vector_store_create avector_store_create \
+avector_store_search vector_store_search";
 fn response_error(error: Failure, state: &SessionState) -> GenericError {
     if let Failure::Create(create) = error {
         let raw = create.sdk_failure(&state.redactor);

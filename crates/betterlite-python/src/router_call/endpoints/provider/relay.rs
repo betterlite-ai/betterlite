@@ -17,7 +17,6 @@ use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_passthrough::{PassthroughRuntime, passthrough_executors};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-
 pub(super) fn routes(
     client: &ProxiedClient,
     clock: Arc<dyn WrapperClock>,
@@ -40,12 +39,10 @@ pub(super) fn routes(
     let routes = passthrough_executors(client.clone(), env, ports, None, runtime);
     Ok(routes)
 }
-
 pub(in crate::router_call::endpoints) enum Relay {
     Http(Box<PassthroughRelay>),
     Events(Box<dyn PayloadSource>),
 }
-
 #[async_trait]
 impl GenericStream for Relay {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {

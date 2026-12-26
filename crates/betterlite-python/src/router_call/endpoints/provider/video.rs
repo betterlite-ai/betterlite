@@ -1,42 +1,33 @@
+mod wire;
+use super::fields::{http_headers, opt_text, secret_headers, text_at};
+use super::{
+    Executor, RequestMap, SessionState, convert,
+    error::{self, EndpointError, internal, status},
+};
 use async_trait::async_trait;
 use betterlite_core::api::video_router_calls::types::{
     VideoCallArgs, VideoCallKind as Kind, VideoReply, VideoUpload,
 };
+use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
 use betterlite_error::error::ErrorClass;
-use betterlite_http::proxy::{
-    multipart::MultipartPart,
-    outbound::{OutboundRequest, RequestBody},
-};
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::video_edits::character::transform_video_get_character_request as character_url; // ast-grep-ignore: no-long-names
-use betterlite_openai::videos::{
-    config::complete_url, content::content_request, create::create_response, list::list_response,
-    remix::remix_response, segment::path_url, status::status_response,
-};
+use betterlite_http::proxy::multipart::MultipartPart as HttpPart;
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
+use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
+use betterlite_openai::video_edits::response as edits;
+use betterlite_openai::videos::config::{VideoCredentials, validate_environment};
+use betterlite_openai::videos::{create, list, remix, reply, status};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_video::executor::{VideoEntries, VideoEntry, video_executors};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, header::AUTHORIZATION};
-use secrecy::ExposeSecret as _;
-use serde::Deserialize;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use super::{
-    Executor, GenericError, Json, RequestMap, SessionState, Target, collect, convert,
-    error::{self, EndpointError, internal, status},
-};
-
-struct Video {
-    state: Arc<SessionState>,
-    kind: Kind,
-}
-
+use http::HeaderMap;
+use secrecy::SecretString;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{collections::BTreeMap, io::Read as _, str::FromStr as _, sync::Arc};
+struct Video(Arc<SessionState>, Kind);
 pub(super) fn routes(state: &Arc<SessionState>) -> Vec<(String, Executor)> {
-    let entry = |kind| {
-        Arc::new(Video {
-            state: Arc::clone(state),
-            kind,
-        })
-    };
+    let entry = |kind| Arc::new(Video(Arc::clone(state), kind));
     video_executors(VideoEntries {
         generation: entry(Kind::Generation),
         list: entry(Kind::List),
@@ -49,214 +40,238 @@ pub(super) fn routes(state: &Arc<SessionState>) -> Vec<(String, Executor)> {
         extension: entry(Kind::Extension),
     })
 }
-
 #[async_trait]
 impl VideoEntry for Video {
     async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
         self.request(args).await.map_err(|error| error.class())
     }
 }
-
-#[derive(Deserialize)]
-struct Options {
-    video_id: Option<String>,
-    character_id: Option<String>,
-    variant: Option<String>,
-    extra_body: Option<RequestMap>,
-    extra_headers: Option<ExtraHeaders>,
-}
-type ExtraHeaders = BTreeMap<String, String>;
-
 impl Video {
     async fn request(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
-        let target: Target = convert(&args.fields)?;
-        let deployment = target.resolve(&self.state)?;
-        let model = deployment
-            .litellm_model
-            .strip_prefix("openai/")
-            .unwrap_or(&deployment.litellm_model);
-        let request = self.outbound(&deployment, model, args)?;
-        let response = self
-            .state
-            .client
-            .send_buffered(request)
-            .await
-            .map_err(internal)?;
-        if response.status >= 400 {
-            return Err(error::upstream(&response, model, &self.state.redactor));
-        }
-        answer(self.kind, model, response.body)
-    }
-
-    fn outbound(
-        &self,
-        deployment: &ChatDeployment,
-        model: &str,
-        args: VideoCallArgs,
-    ) -> Result<OutboundRequest, GenericError> {
         let mut fields: RequestMap = convert(&args.fields)?;
-        fields.insert("model".to_owned(), Json::Text(model.to_owned()));
-        let options: Options = convert(&fields)?;
-        let auth = deployment
-            .credential()
-            .ok_or_else(|| status(Some(401), "missing video api_key".to_owned()))?;
-        let headers = headers(auth.expose_secret(), options.extra_headers.as_ref())?;
-        let base = complete_url(Some(&deployment.api_base));
-        let (method, url) = route(self.kind, &base, &options)?;
-        let query = if self.kind == Kind::List {
-            query_args(&mut fields)?
-        } else {
-            Vec::new()
-        };
-        let body = if method == Method::GET {
-            RequestBody::Empty
-        } else {
-            self.body(&mut fields, options.extra_body, args.uploads)?
-        };
-        Ok(OutboundRequest {
-            method,
-            url: url
-                .parse()
-                .map_err(|source| EndpointError::Invalid(Box::new(source)))?,
-            query,
-            headers,
-            body,
-            deadline: deployment.timeout,
-        })
-    }
-    fn body(
-        &self,
-        fields: &mut RequestMap,
-        extra: Option<RequestMap>,
-        uploads: Vec<VideoUpload>,
-    ) -> Result<RequestBody, GenericError> {
-        let names = body_fields(self.kind);
-        let mut data = collect(fields, names);
-        data.extend(extra.unwrap_or_default());
-        if uploads.is_empty() && !matches!(self.kind, Kind::Generation | Kind::CreateCharacter) {
-            let bytes = serde_json::to_vec(&data).map_err(EndpointError::from)?;
-            return Ok(RequestBody::Json(bytes));
+        let upload = args.uploads.into_iter().next();
+        let custom = opt_text(&mut fields, "custom_llm_provider")?;
+        let mock = fields
+            .shift_remove("mock_response")
+            .filter(|value| !matches!(value, Json::Null));
+        if let Some(answer) = mock_answer(self.1, mock.as_ref())? {
+            return Ok(VideoReply::Json(convert(&answer)?));
         }
-        let mut parts = Vec::new();
-        for (name, value) in data {
-            let bytes = if let Json::Text(text) = value {
-                text.into_bytes()
-            } else {
-                serde_json::to_vec(&value).map_err(EndpointError::from)?
-            };
-            parts.push(MultipartPart {
-                name,
-                file_name: None,
-                content_type: None,
-                data: bytes,
-            });
+        let (outbound, provider, model) =
+            wire::prepare(self.1, &self.0, fields, custom.as_deref(), upload)?;
+        let sent = self.0.client.send_buffered(outbound);
+        let response = sent.await.map_err(internal)?;
+        if response.status >= 400 {
+            return Err(error::upstream(&response, &model, &self.0.redactor));
         }
-        for file in uploads {
-            parts.push(MultipartPart {
-                name: file.field,
-                file_name: Some(file.filename),
-                content_type: file.content_type,
-                data: file.bytes,
-            });
-        }
-        Ok(RequestBody::Multipart {
-            boundary: (self.state.executor.next_id)().to_string(),
-            parts,
-        })
+        answer(self.1, &provider, &model, response.body)
     }
 }
-
-fn route(kind: Kind, base: &str, options: &Options) -> Result<(Method, String), GenericError> {
-    let id = || {
-        options
-            .video_id
-            .as_deref()
-            .ok_or_else(|| status(Some(400), "missing video_id".to_owned()))
+fn mock_answer(kind: Kind, mock: Option<&Json>) -> Result<Option<Json>, GenericError> {
+    let Some(value) = mock else {
+        return Ok(None);
     };
-    let pair = match kind {
-        Kind::Generation => (Method::POST, base.to_owned()),
-        Kind::List => (Method::GET, base.to_owned()),
-        Kind::Status => (Method::GET, path_url(id()?, base, "").map_err(internal)?),
-        Kind::Content => {
-            let (url, _params) =
-                content_request(id()?, base, options.variant.as_deref()).map_err(internal)?;
-            (Method::GET, url)
+    let json = match kind {
+        Kind::Content => return Ok(None),
+        Kind::List => typed_mock::<Vec<reply::VideoObject>>(value)?,
+        Kind::CreateCharacter | Kind::GetCharacter => typed_mock::<edits::CharacterObject>(value)?,
+        Kind::Generation | Kind::Status | Kind::Remix | Kind::Edit | Kind::Extension => {
+            typed_mock::<reply::VideoObject>(value)?
         }
-        Kind::Remix => (
-            Method::POST,
-            path_url(id()?, base, "/remix").map_err(internal)?,
-        ),
-        Kind::CreateCharacter => (Method::POST, format!("{base}/characters")),
-        Kind::GetCharacter => {
-            let character = options
-                .character_id
-                .as_deref()
-                .ok_or_else(|| status(Some(400), "missing character_id".to_owned()))?;
-            let url = character_url(character, base).map_err(internal)?;
-            (Method::GET, url)
-        }
-        Kind::Edit => (Method::POST, format!("{base}/edits")),
-        Kind::Extension => (Method::POST, format!("{base}/extensions")),
     };
-    Ok(pair)
+    Ok(Some(json))
 }
-
-fn query_args(fields: &mut RequestMap) -> Result<Vec<(String, String)>, GenericError> {
-    let mut query = Vec::new();
-    for (name, value) in collect(fields, &["limit", "after", "order"]) {
-        let text = if let Json::Text(text) = value {
-            text
-        } else {
-            serde_json::to_string(&value).map_err(EndpointError::from)?
-        };
-        query.push((name, text));
-    }
-    Ok(query)
-}
-
-fn headers(auth: &str, extra: Option<&ExtraHeaders>) -> Result<HeaderMap, GenericError> {
-    let mut map = HeaderMap::new();
-    let mut value = HeaderValue::from_str(auth).map_err(internal)?;
-    value.set_sensitive(true);
-    map.insert(AUTHORIZATION, value);
-    if let Some(fields) = extra {
-        for (key, text) in fields {
-            let name = HeaderName::from_bytes(key.as_bytes()).map_err(internal)?;
-            map.insert(name, HeaderValue::from_str(text).map_err(internal)?);
+fn typed_mock<T>(value: &Json) -> Result<Json, GenericError>
+where
+    T: DeserializeOwned + Serialize,
+{
+    let decoded: Json = match value {
+        Json::Text(text) => serde_json::from_str(text).map_err(EndpointError::from)?,
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+            value.clone()
         }
-    }
-    Ok(map)
+    };
+    let item: T = convert(&decoded)?;
+    convert(&item)
 }
-
-fn answer(kind: Kind, model: &str, body: Vec<u8>) -> Result<VideoReply, GenericError> {
-    let provider = Some("openai");
-    let value = match kind {
+fn answer(
+    kind: Kind,
+    provider: &str,
+    model: &str,
+    body: Vec<u8>,
+) -> Result<VideoReply, GenericError> {
+    let json = match kind {
         Kind::Content => return Ok(VideoReply::Bytes(body)),
-        Kind::Generation => convert(&create_response(model, &body, provider).map_err(internal)?)?,
-        Kind::Status => convert(&status_response(&body, provider).map_err(internal)?)?,
-        Kind::Remix => convert(&remix_response(&body, provider).map_err(internal)?)?,
-        Kind::List => convert(&list_response(&body, provider).map_err(internal)?)?,
-        Kind::Edit | Kind::Extension | Kind::CreateCharacter | Kind::GetCharacter => {
-            serde_json::from_slice(&body).map_err(EndpointError::from)?
+        Kind::Generation => {
+            convert(&create::create_response(model, &body, Some(provider)).map_err(internal)?)?
+        }
+        Kind::List => convert(&list::list_response(&body, Some(provider)).map_err(internal)?)?,
+        Kind::Status => {
+            convert(&status::status_response(&body, Some(provider)).map_err(internal)?)?
+        }
+        Kind::Remix => convert(&remix::remix_response(&body, Some(provider)).map_err(internal)?)?,
+        Kind::CreateCharacter | Kind::GetCharacter => {
+            convert(&edits::decode_character_reply(&body).map_err(internal)?)?
+        }
+        Kind::Edit | Kind::Extension => {
+            let parsed = edits::VideoReply {
+                body: &body,
+                custom_llm_provider: Some(provider),
+                request_data: None,
+            };
+            convert(&edits::transform_video_response(&parsed).map_err(internal)?)?
         }
     };
-    Ok(VideoReply::Json(value))
+    Ok(VideoReply::Json(json))
 }
-
-fn body_fields(kind: Kind) -> &'static [&'static str] {
+fn provider_or_default(custom: Option<&str>, decoded: Option<String>) -> String {
+    custom
+        .map(str::to_owned)
+        .or(decoded)
+        .unwrap_or_else(|| String::from("openai"))
+}
+fn choose(
+    kind: Kind,
+    fields: &RequestMap,
+    custom: Option<&str>,
+) -> Result<(String, String), GenericError> {
+    let model = text_at(fields, "model")?.unwrap_or_default();
+    if kind == Kind::Generation {
+        let raw = Some(model.as_str())
+            .filter(|text| !text.is_empty())
+            .unwrap_or("sora-2");
+        let (wire, prefix) = match raw.split_once('/') {
+            Some((head, tail)) if custom.is_none() || custom == Some(head) => {
+                (tail.to_owned(), Some(head.to_owned()))
+            }
+            Some((_head, _tail)) | None => (raw.to_owned(), None),
+        };
+        return Ok((provider_or_default(custom, prefix), wire));
+    }
+    let decoded = match kind {
+        Kind::Status | Kind::Content | Kind::Remix | Kind::Edit | Kind::Extension => {
+            let video = text_at(fields, "video_id")?.unwrap_or_default();
+            decode_video_id_with_provider(&video)
+                .custom_llm_provider
+                .filter(|provider| !provider.is_empty())
+        }
+        Kind::Generation | Kind::List | Kind::CreateCharacter | Kind::GetCharacter => None,
+    };
+    let provider = provider_or_default(custom, decoded);
+    let prefix = format!("{provider}/");
+    let wire = model.strip_prefix(&prefix).unwrap_or(&model).to_owned();
+    Ok((provider, wire))
+}
+fn check_provider(kind: Kind, provider: &str, model: &str) -> Result<(), GenericError> {
+    let id = provider
+        .parse::<ProviderId>()
+        .map_err(|_| status(Some(400), unknown_message(kind, provider)))?;
+    let selected = get_provider_video_config((kind == Kind::Generation).then_some(model), id)
+        .map_err(|error| status(Some(400), error.to_string()))?;
+    if matches!(&selected, Some(VideoConfigTag::OpenAi)) {
+        return Ok(());
+    }
+    let message =
+        if selected.is_some() && matches!(kind, Kind::Generation | Kind::List | Kind::Remix) {
+            format!("no video config is installed for '{provider}'")
+        } else {
+            unsupported_message(kind, provider)
+        };
+    Err(status(Some(400), message))
+}
+fn unknown_message(kind: Kind, provider: &str) -> String {
+    if matches!(kind, Kind::Generation | Kind::Status | Kind::Content) {
+        format!("'{provider}' is not a valid LlmProviders")
+    } else {
+        format!("\"{provider}\" is not a provider betterlite knows")
+    }
+}
+fn unsupported_message(kind: Kind, provider: &str) -> String {
     match kind {
-        Kind::Generation => &[
-            "model",
-            "prompt",
-            "seconds",
-            "size",
-            "user",
-            "characters",
-            "input_reference",
-        ],
-        Kind::CreateCharacter => &["name"],
-        Kind::Edit | Kind::Extension => &["prompt", "video_id", "seconds"],
-        Kind::Remix => &["prompt"],
-        Kind::Content | Kind::Status | Kind::GetCharacter | Kind::List => &[],
+        Kind::Generation => format!("video generation is not supported for {provider}"),
+        Kind::List => format!("video list is not supported for {provider}"),
+        Kind::Status => format!("video status is not supported for {provider}"),
+        Kind::Content => format!("video support download is not supported for {provider}"),
+        Kind::Remix => format!("video remix is not supported for {provider}"),
+        Kind::CreateCharacter => format!("video create character is not supported for {provider}"),
+        Kind::GetCharacter => format!("video get character is not supported for {provider}"),
+        Kind::Edit => format!("video edit is not supported for {provider}"),
+        Kind::Extension => format!("video extension is not supported for {provider}"),
+    }
+}
+fn headers(
+    state: &SessionState,
+    explicit_key: Option<SecretString>,
+    caller: BTreeMap<String, String>,
+) -> Result<HeaderMap, GenericError> {
+    let credentials = VideoCredentials {
+        api_key: explicit_key,
+        params_api_key: None,
+        global_api_key: state.globals.api_key.clone(),
+        openai_key: None,
+        environment_api_key: state.defaults.api_keys.first().cloned(),
+    };
+    let mut configured = validate_environment(BTreeMap::new(), &credentials);
+    configured.extend(secret_headers(caller));
+    http_headers(configured)
+}
+fn json_body<T: Serialize>(value: &T) -> Result<RequestBody, GenericError> {
+    Ok(RequestBody::Json(
+        serde_json::to_vec(value).map_err(EndpointError::from)?,
+    ))
+}
+fn field_parts<S: Serialize>(fields: &S) -> Result<Vec<HttpPart>, GenericError> {
+    let map: RequestMap = convert(fields)?;
+    let mut parts = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        let data = match value {
+            Json::Text(text) => text.into_bytes(),
+            other => serde_json::to_vec(&other).map_err(EndpointError::from)?,
+        };
+        parts.push(HttpPart {
+            name,
+            file_name: None,
+            content_type: None,
+            data,
+        });
+    }
+    Ok(parts)
+}
+fn media_part(
+    part: MultipartPart<'_>,
+    upload: Option<&VideoUpload>,
+) -> Result<HttpPart, GenericError> {
+    let MultipartPart {
+        field,
+        filename,
+        content_type,
+        body,
+    } = part;
+    let chosen_name = upload
+        .map(|file| file.filename.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&filename)
+        .to_owned();
+    let chosen_type = upload
+        .and_then(|file| file.content_type.as_deref())
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or(&content_type)
+        .to_owned();
+    Ok(HttpPart {
+        name: field,
+        file_name: Some(chosen_name),
+        content_type: Some(chosen_type),
+        data: media_bytes(body)?,
+    })
+}
+fn media_bytes(body: MediaBody<'_>) -> Result<Vec<u8>, GenericError> {
+    match body {
+        MediaBody::Bytes(bytes) => Ok(bytes.to_vec()),
+        MediaBody::Text(text) => Ok(text.as_bytes().to_vec()),
+        MediaBody::Stream { mut reader, .. } => {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).map_err(internal)?;
+            Ok(bytes)
+        }
     }
 }

@@ -1,15 +1,10 @@
+use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services};
 use crate::responses::session::SessionState;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
-use rand::SeedableRng as _;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
-
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_records::BatchRecords;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::batch_calls::{
     BatchCredentialsAdapter, LlmProviderAdapter,
 };
@@ -23,18 +18,16 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants};
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
-
-use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services};
-
+use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
+use rand::SeedableRng as _;
+use std::sync::{Arc, Mutex, PoisonError};
 pub(super) struct AssistantCalls;
-
 #[async_trait]
 impl Assistants for AssistantCalls {
     async fn assistants(&self, request: GenericRequest) -> Answer {
         Err(GenericError::UnknownCallType(request.call_type))
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 impl Services {
     fn batch_ports(&self) -> BatchCallPorts {
@@ -55,7 +48,6 @@ impl Services {
             },
         }
     }
-
     fn single(&self) -> Result<RouterSingleCalls, DuplicateCallType> {
         RouterSingleCalls::new(
             self.parts.completion.clone(),
@@ -70,7 +62,6 @@ impl Services {
             self.entries.clone(),
         )
     }
-
     pub(super) fn build(
         &self,
         router: &NativeRouter,
@@ -106,7 +97,6 @@ impl Services {
         }))
     }
 }
-
 pub(super) fn direct(session: &SessionState) -> DirectEmbeddingExecutor {
     let base = &session.executor;
     let executor = ChatExecutor {

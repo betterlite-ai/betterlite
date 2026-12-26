@@ -201,7 +201,7 @@ impl NativeErrorPayload {
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
-        let body = provider_body(class);
+        let body = body_fields(class).and_then(|fields| body_object(class, fields));
         let metadata = class.metadata();
         let mut headers = BTreeMap::new();
         if let ErrorClass::RateLimit(details) = class {
@@ -236,7 +236,8 @@ impl NativeErrorPayload {
     }
 }
 
-fn provider_body(class: &ErrorClass) -> Option<Json> {
+type BodyFields<'a> = (&'a Option<String>, &'a Option<String>, &'a Option<String>);
+fn body_fields(class: &ErrorClass) -> Option<BodyFields<'_>> {
     let fields = match class {
         ErrorClass::BadRequest(details)
         | ErrorClass::ContextWindowExceeded(details)
@@ -272,22 +273,16 @@ fn provider_body(class: &ErrorClass) -> Option<Json> {
         | ErrorClass::MidStreamFallback(_)
         | ErrorClass::Unclassified(_) => return None,
     };
-    body_object(
-        class,
-        fields.0.as_deref(),
-        fields.1.as_deref(),
-        fields.2.as_deref(),
-    )
+    Some(fields)
 }
 
-fn body_object(
-    class: &ErrorClass,
-    kind: Option<&str>,
-    param: Option<&str>,
-    code: Option<&str>,
-) -> Option<Json> {
+fn body_object(class: &ErrorClass, fields: BodyFields<'_>) -> Option<Json> {
     let mut body = JsonObject::new();
-    for (name, value) in [("type", kind), ("param", param), ("code", code)] {
+    for (name, value) in [
+        ("type", fields.0.as_deref()),
+        ("param", fields.1.as_deref()),
+        ("code", fields.2.as_deref()),
+    ] {
         if let Some(text) = value {
             body.insert(name.to_owned(), Json::Text(text.to_owned()));
         }

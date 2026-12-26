@@ -1,16 +1,6 @@
 use super::{Calls, GenericError, Input, Json, SessionState, convert, error::status};
 use crate::embeddings::session::header_map;
 use crate::embeddings::{convert::EmbeddingArguments, error::CallFailure, request};
-use betterlite_http::proxy::{
-    ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
-};
-use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
-use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::files::error::StatusError;
-use betterlite_openai::image_generation::transport::ImageGenerationTransport;
-use http::HeaderMap;
-use std::sync::OnceLock;
-
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::operation::embedding::{
@@ -22,8 +12,14 @@ use betterlite_core::operation::image_generation::{
 use betterlite_core::operation::moderation::{
     ModerationCall, ModerationCallInput, ModerationFailure, ModerationResult, route_error,
 };
+use betterlite_http::proxy::{
+    ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
+};
 use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::files::error::StatusError;
 use betterlite_openai::image_generation::call::ImageGenerationCall as Image;
 use betterlite_openai::image_generation::error::ImageGenerationFailure;
 use betterlite_openai::image_generation::family::select_image_family;
@@ -33,10 +29,12 @@ use betterlite_openai::image_generation::logging::{
 use betterlite_openai::image_generation::request::{
     begin_image_generation, finish_image_generation, send_image_generation,
 };
+use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::{embedding, moderation_execution};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::FailureCause;
-
+use http::HeaderMap;
+use std::sync::{Mutex, PoisonError};
 pub(super) fn body(kind: &Input, args: RequestMap) -> Result<RequestMap, GenericError> {
     let mut fields = RequestMap::new();
     let config = "model timeout organization base_url deployment_id api_type";
@@ -62,7 +60,6 @@ pub(super) fn body(kind: &Input, args: RequestMap) -> Result<RequestMap, Generic
     }
     Ok(fields)
 }
-
 pub(super) fn embedding_request(
     state: &SessionState,
     model: &str,
@@ -73,20 +70,17 @@ pub(super) fn embedding_request(
     let built = request::build(&args, name, "openai", state.drop_params, &state.environment);
     built.map(Box::new).map_err(embedding_error)
 }
-
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
         CallFailure::Invalid(message) => status(Some(400), message),
     }
 }
-
 pub(super) fn stamp(body: Json, headers: &HeaderMap) -> Json {
     let entries = header_map(headers).into_iter().collect();
     let additional = process_response_headers(HeaderSource::Upstream(&entries));
     with_headers(body, additional)
 }
-
 fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     if let Json::Object(fields) = &mut body {
         let hidden = RequestMap::from([("additional_headers".to_owned(), Json::Object(headers))]);
@@ -94,7 +88,6 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     }
     body
 }
-
 #[async_trait]
 impl EmbeddingCall for Calls {
     async fn embed(
@@ -109,7 +102,6 @@ impl EmbeddingCall for Calls {
         })
     }
 }
-
 #[async_trait]
 impl ModerationCall for Calls {
     async fn moderate(
@@ -126,7 +118,6 @@ impl ModerationCall for Calls {
         })
     }
 }
-
 struct Silent;
 impl ImageGenerationLogger for Silent {
     fn pre_call(&mut self, _record: PreCallRecord) -> Result<(), PrePostError> {
@@ -134,7 +125,6 @@ impl ImageGenerationLogger for Silent {
     }
     fn post_call(&mut self, _record: PostCallRecord) {}
 }
-
 #[async_trait]
 impl ImageGenerationCall for Calls {
     async fn generate(
@@ -160,14 +150,15 @@ impl ImageGenerationCall for Calls {
             delegate_async: true,
             now_seconds: self.1.now().timestamp(),
         };
-        let prepared = begin_image_generation(input, &mut Silent).map_err(image_error)?;
+        let prepared =
+            begin_image_generation(input, &mut Silent).map_err(|error| image_error(&error))?;
         let transport = ImageTransport {
             client: &self.0.client,
-            rejected: OnceLock::new(),
+            rejected: Mutex::new(None),
         };
         let sent = send_image_generation(&prepared, &transport).await;
         let result = finish_image_generation(&prepared, sent, &mut Silent)
-            .map_err(|error| transport.failure(error, &self.0))?;
+            .map_err(|error| transport.failure(&error, &self.0))?;
         let body = convert(&result.reply)
             .map_err(|error| ImageRouteFailure::plain(500, None, &error.to_string()))?;
         Ok(ImageGenerationResult {
@@ -176,8 +167,7 @@ impl ImageGenerationCall for Calls {
         })
     }
 }
-
-fn image_error(error: ImageGenerationFailure) -> ImageRouteFailure {
+fn image_error(error: &ImageGenerationFailure) -> ImageRouteFailure {
     let message = error.to_string();
     let details = StatusError::from_response(error.status().unwrap_or(500), message.as_bytes());
     ImageRouteFailure {
@@ -188,7 +178,6 @@ fn image_error(error: ImageGenerationFailure) -> ImageRouteFailure {
         message,
     }
 }
-
 fn image_options(model: &str, fields: &RequestMap) -> RequestMap {
     let supported = select_image_family(model).supported_params();
     let mut options = fields.clone();
@@ -198,27 +187,25 @@ fn image_options(model: &str, fields: &RequestMap) -> RequestMap {
     });
     options
 }
-
 // Keep the provider fields before the image SDK reduces a failed reply to its message.
 struct ImageTransport<'call> {
     client: &'call ProxiedClient,
-    rejected: OnceLock<StatusError>,
+    rejected: Mutex<Option<StatusError>>,
 }
-
 impl ImageGenerationTransport for ImageTransport<'_> {
     async fn generate(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
         let response = self.client.generate(request).await?;
         if response.status >= 400 {
-            self.rejected
-                .get_or_init(|| StatusError::from_response(response.status, &response.body));
+            let mut rejected = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
+            rejected.get_or_insert(StatusError::from_response(response.status, &response.body));
         }
         Ok(response)
     }
 }
-
 impl ImageTransport<'_> {
-    fn failure(self, error: ImageGenerationFailure, state: &SessionState) -> ImageRouteFailure {
-        match self.rejected.into_inner() {
+    fn failure(self, error: &ImageGenerationFailure, state: &SessionState) -> ImageRouteFailure {
+        let mut rejected = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
+        match rejected.take() {
             Some(details) => ImageRouteFailure {
                 status: details.status,
                 error_type: details.error_type,

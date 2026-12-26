@@ -18,13 +18,11 @@ use betterlite_core::api::{
 };
 use betterlite_error::openai::{OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception};
 use betterlite_openai::api::batch_records::WireDecodeLimits;
-
 pub(super) struct Batches {
     batch: BatchCore,
     listing: ListingCore,
     transport: BatchTransport,
 }
-
 impl Batches {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
         let limits = ApiLimits::default();
@@ -45,7 +43,6 @@ impl Batches {
             transport,
         })
     }
-
     pub(super) async fn call(&self, name: &str, mut args: RequestMap) -> Answer {
         let provider: String = convert(
             &args
@@ -57,36 +54,31 @@ impl Batches {
         let json = serde_json::from_str(&result).map_err(EndpointError::from)?;
         Ok(GenericOutcome::Json(json))
     }
-
     async fn send(&self, name: &str, text: &str, provider: &str) -> Result<String, GenericError> {
         match name {
             "acreate_batch" => {
-                let input = create_payload(text)
-                    .map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+                let input = create_payload(text).map_err(EndpointError::from)?;
                 self.batch
                     .create_with(input, CallMode::Async, self.transport.clone())
                     .await
                     .map_err(|error| batch_failure(error, provider))
             }
             "aretrieve_batch" => {
-                let input = read_payload(text)
-                    .map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+                let input = read_payload(text).map_err(EndpointError::from)?;
                 self.batch
                     .retrieve_with(input, CallMode::Async, self.transport.clone())
                     .await
                     .map_err(|error| batch_failure(error, provider))
             }
             "alist_batches" => {
-                let input = list_payload(text)
-                    .map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+                let input = list_payload(text).map_err(EndpointError::from)?;
                 self.listing
                     .list_with(input, ListMode::Async)
                     .await
                     .map_err(|error| listing_failure(error, provider))
             }
             "acancel_batch" => {
-                let input = cancel_payload(text)
-                    .map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+                let input = cancel_payload(text).map_err(EndpointError::from)?;
                 self.listing
                     .cancel_with(input, ListMode::Async)
                     .await
@@ -96,14 +88,12 @@ impl Batches {
         }
     }
 }
-
 fn batch_failure(error: batch::BatchError, provider: &str) -> GenericError {
     match batch::payload_for(&error, provider, None) {
         Some(details) => status(details.status_code, details.message),
         None => internal(error),
     }
 }
-
 fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError {
     let Some(details) = listing::payload_for(&error, provider, None) else {
         return internal(error);
@@ -126,20 +116,8 @@ fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError
     };
     GenericError::from(map_openai_exception(&input))
 }
-
-const OPTIONS: &[&str] = &[
-    "api_base",
-    "api_key",
-    "api_version",
-    "organization",
-    "timeout",
-    "request_timeout",
-    "max_retries",
-    "vertex_project",
-    "vertex_location",
-    "vertex_credentials",
-];
-
+const OPTIONS: &str = "api_base api_key api_version organization timeout \
+request_timeout max_retries vertex_project vertex_location vertex_credentials";
 fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, GenericError> {
     let mut fields = RequestMap::new();
     let create = name == "acreate_batch";
@@ -152,22 +130,17 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
     let options = collect(&mut args, OPTIONS);
     if name == "alist_batches" {
         fields.extend(options);
-        fields.extend(collect(&mut args, &["limit", "after"]));
+        fields.extend(collect(&mut args, "limit after"));
+        args.shift_remove("model");
     } else {
         fields.extend(collect(
             &mut args,
-            &["batch_id", "model", "extra_headers", "extra_body"],
+            "batch_id model extra_headers extra_body",
         ));
         if create {
             fields.extend(collect(
                 &mut args,
-                &[
-                    "input_file_id",
-                    "completion_window",
-                    "endpoint",
-                    "metadata",
-                    "output_expires_after",
-                ],
+                "input_file_id completion_window endpoint metadata output_expires_after",
             ));
         }
         if name == "acancel_batch" {
@@ -177,5 +150,6 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
             fields.insert("optional_params".to_owned(), Json::Object(options));
         }
     }
+    super::fields::reject_remaining(&args)?;
     Ok(serde_json::to_string(&fields).map_err(EndpointError::from)?)
 }

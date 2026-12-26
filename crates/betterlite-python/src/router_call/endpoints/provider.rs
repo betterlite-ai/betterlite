@@ -1,22 +1,20 @@
 mod batches;
 mod error;
+mod fields;
 mod files;
 mod media;
 pub(super) mod relay;
 mod resources;
 mod vector;
 mod video;
-
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::SystemTime;
-
+use self::Input::{Embed, Generate, Moderate};
 use self::error::{EndpointError, internal};
+use self::resources::Resources;
 use crate::responses::session::SessionState;
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::dispatch::{
     Dispatch, NoRules, embedding, image_generation, log::TracingCallLog, moderation,
 };
@@ -35,9 +33,7 @@ use betterlite_sdk::router_call_contract::{
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-use self::Input::{Embed, Generate, Moderate};
-use self::resources::Resources;
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 enum Input {
     Generate,
     Embed,
@@ -59,7 +55,6 @@ struct Attempt {
     calls: Arc<Calls>,
     context: CallContext<'static>,
 }
-
 #[derive(Deserialize)]
 struct Target {
     model: Option<String>,
@@ -69,7 +64,6 @@ struct Target {
     organization: Option<String>,
     model_info: Option<RequestMap>,
 }
-
 pub(in crate::router_call) fn entries(
     client: &ProxiedClient,
     clock: Arc<dyn WrapperClock>,
@@ -97,12 +91,11 @@ pub(in crate::router_call) fn entries(
         }
     }
     entries.extend(videos);
-    for name in resources::ENDPOINTS {
-        entries.push(((*name).to_owned(), Arc::clone(&executor)));
+    for name in resources::ENDPOINTS.split_whitespace() {
+        entries.push((name.to_owned(), Arc::clone(&executor)));
     }
     Ok(Registry { entries, state })
 }
-
 pub(super) fn convert<T, S>(input: &S) -> Result<T, GenericError>
 where
     T: DeserializeOwned,
@@ -112,7 +105,6 @@ where
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(|source| GenericError::from(EndpointError::Json(source)))
 }
-
 impl Target {
     fn resolve(self, session: &SessionState) -> Result<ChatDeployment, GenericError> {
         let model = self
@@ -140,7 +132,6 @@ impl Target {
         target.organization = self.organization.or(target.organization);
         Ok(target)
     }
-
     fn prepare(self, calls: &Arc<Calls>) -> Result<Attempt, GenericError> {
         let deployment = self.resolve(&calls.0)?;
         let model_id = deployment.model_id.clone();
@@ -165,7 +156,6 @@ impl Target {
         })
     }
 }
-
 #[async_trait]
 impl GenericCallExecutor for Provider {
     async fn call(&self, request: GenericRequest) -> Answer {
@@ -181,7 +171,9 @@ impl GenericCallExecutor for Provider {
             "vector_store_search" | "avector_store_search" => {
                 return vector::call(&self.calls.0, target, args, false).await;
             }
-            "avector_store_create" => return vector::call(&self.calls.0, target, args, true).await,
+            "vector_store_create" | "avector_store_create" => {
+                return vector::call(&self.calls.0, target, args, true).await;
+            }
             "image_generation" | "aimage_generation" => {
                 GenericOutcome::Json(target.prepare(&self.calls)?.execute(Generate, args).await?)
             }
@@ -204,7 +196,6 @@ impl GenericCallExecutor for Provider {
         Ok(outcome)
     }
 }
-
 impl Attempt {
     async fn execute(self, kind: Input, args: RequestMap) -> Result<Json, GenericError> {
         let call_id = self.context.view().state.id.to_string();
@@ -245,7 +236,6 @@ impl Attempt {
         Ok(media::stamp(body, &headers))
     }
 }
-
 fn image_request(
     model_id: String,
     call_id: String,
@@ -262,17 +252,15 @@ fn image_request(
         optional_params: args,
     })
 }
-
-fn collect(fields: &mut RequestMap, names: &[&str]) -> RequestMap {
+fn collect(fields: &mut RequestMap, names: &str) -> RequestMap {
     let mut params = RequestMap::new();
-    for key in names {
-        if let Some(value) = fields.shift_remove(*key) {
-            params.insert((*key).to_owned(), value);
+    for key in names.split_whitespace() {
+        if let Some(value) = fields.shift_remove(key) {
+            params.insert(key.to_owned(), value);
         }
     }
     params
 }
-
 fn stamp_route(fields: &mut RequestMap, base: Json, id: Json) {
     let entry = fields
         .entry("_hidden_params".to_owned())

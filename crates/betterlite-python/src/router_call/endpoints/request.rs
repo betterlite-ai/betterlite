@@ -1,14 +1,12 @@
-use betterlite_models::decisions::Json;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_batch_calls::BatchCall;
-use betterlite_sdk::router_call_types::RouterCallType;
-
 use self::Call::{
     Adapter, Aembedding, Aimage, Atext, Embedding, Image, Rerank, Speech, Text, Transcribe,
 };
 use super::{Error, provider::convert};
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
-
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_batch_calls::BatchCall;
+use betterlite_sdk::router_call_types::RouterCallType;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Embedding(String, Json),
@@ -23,7 +21,6 @@ pub(super) enum Call {
     Adapter(String, String),
     Routed(Routed),
 }
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Routed {
     Chat(Vec<String>, Json),
@@ -33,13 +30,11 @@ pub(super) enum Routed {
     List(String),
     Factory(RouterCallType),
 }
-
 #[derive(Debug)]
 pub(super) struct Request {
     pub(super) call: Call,
     pub(super) args: RequestMap,
 }
-
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
         let mut values = object_text(body, REQUEST, OBJECT)?;
@@ -69,20 +64,17 @@ impl Request {
         Ok(Self { call, args: values })
     }
 }
-
 fn optional(args: &mut RequestMap, key: &'static str) -> Result<Option<String>, ConvertError> {
     let value = field::<TextValue>(args, key)?;
     args.shift_remove(key);
     Ok(value)
 }
-
 fn text(args: &mut RequestMap, field: &'static str) -> Result<String, ConvertError> {
     optional(args, field)?.ok_or(ConvertError::Field {
         field,
         expected: "a string",
     })
 }
-
 fn input(args: &mut RequestMap) -> Result<Json, ConvertError> {
     if let Some(value @ (Json::Text(_) | Json::List(_))) = args.shift_remove("input") {
         Ok(value)
@@ -93,7 +85,6 @@ fn input(args: &mut RequestMap) -> Result<Json, ConvertError> {
         })
     }
 }
-
 fn chat(args: &mut RequestMap) -> Result<Routed, ConvertError> {
     let models =
         convert(&args.shift_remove("models")).map_err(|_invalid_models| ConvertError::Field {

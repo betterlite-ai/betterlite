@@ -1,3 +1,13 @@
+use super::{
+    Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, convert,
+    error::{self, EndpointError, internal, status},
+};
+use crate::images::{
+    convert::{ImageCallWire, SettingsWire, fields::target},
+    edit::{form, parts, reply},
+    error::CallFailure,
+    session::{ImageSession, call_setup},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::files::{
@@ -14,18 +24,6 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::time::Duration;
-
-use super::{
-    Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, convert,
-    error::{self, EndpointError, internal, status},
-};
-use crate::images::{
-    convert::{ImageCallWire, SettingsWire, fields::target},
-    edit::{form, parts, reply},
-    error::CallFailure,
-    session::{ImageSession, call_setup},
-};
-
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Wire {
@@ -36,7 +34,6 @@ enum Wire {
         data_base64: String,
     },
 }
-
 impl Wire {
     fn decode(self, default: &str) -> Result<CallFile, GenericError> {
         let (name, content_type, data) = match self {
@@ -55,12 +52,10 @@ impl Wire {
         })
     }
 }
-
 #[derive(Deserialize)]
 struct Expiry {
     seconds: i64,
 }
-
 #[derive(Deserialize)]
 struct Upload {
     file: Wire,
@@ -74,7 +69,6 @@ struct Upload {
     extra_headers: Option<IndexMap<String, String>>,
     extra_body: Option<IndexMap<String, String>>,
 }
-
 fn upload_client(
     data: &Upload,
     state: &SessionState,
@@ -96,9 +90,8 @@ fn upload_client(
         max_retries: data.max_retries,
         timeout,
     };
-    let Some(ClientKind::Async(client)) = get_openai_client(config, None, true)
-        .map_err(|source| EndpointError::Invalid(Box::new(source)))?
-    else {
+    let built = get_openai_client(config, None, true).map_err(EndpointError::from)?;
+    let Some(ClientKind::Async(client)) = built else {
         return Err(status(
             Some(401),
             String::from("missing api_key for file creation"),
@@ -106,14 +99,10 @@ fn upload_client(
     };
     Ok(client)
 }
-
 pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
     let data: Upload = convert(&args)?;
-    let timeout = data
-        .timeout
-        .map(Duration::try_from_secs_f64)
-        .transpose()
-        .map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+    let parsed_timeout = data.timeout.map(Duration::try_from_secs_f64).transpose();
+    let timeout = parsed_timeout.map_err(EndpointError::from)?;
     let client = upload_client(&data, state, timeout)?;
     let api = FilesApi {
         transport: state.client.clone(),
@@ -132,7 +121,6 @@ pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
         })?;
     Ok(GenericOutcome::Json(convert(&result)?))
 }
-
 impl Upload {
     fn request(self, timeout: Option<Duration>) -> Result<FileCreate, GenericError> {
         let file = self.file.decode("file")?;
@@ -152,7 +140,6 @@ impl Upload {
         })
     }
 }
-
 fn images(args: &mut RequestMap) -> Result<Vec<(String, CallFile)>, GenericError> {
     let mut files = Vec::new();
     for key in ["image", "mask"] {
@@ -171,7 +158,6 @@ fn images(args: &mut RequestMap) -> Result<Vec<(String, CallFile)>, GenericError
     }
     Ok(files)
 }
-
 pub(super) async fn edit(
     state: &SessionState,
     session: &ImageSession,
@@ -182,8 +168,7 @@ pub(super) async fn edit(
         arguments: args,
         settings: SettingsWire::default(),
     };
-    let (model, provider) =
-        target(&call.arguments).map_err(|source| EndpointError::Invalid(Box::new(source)))?;
+    let (model, provider) = target(&call.arguments).map_err(EndpointError::from)?;
     let failure = |error: CallFailure| status(error.status_code, error.message);
     let setup =
         call_setup(session, &call.arguments, &call.settings, &model, &provider).map_err(failure)?;
@@ -195,11 +180,10 @@ pub(super) async fn edit(
     }
     let outbound = OutboundRequest {
         method: Method::POST,
-        url: complete_url(&setup.credentials.api_base)
-            .map_err(|source| EndpointError::Invalid(Box::new(source)))?,
+        url: complete_url(&setup.credentials.api_base).map_err(EndpointError::from)?,
         query: Vec::new(),
         headers: validate_environment(&setup.headers, &setup.credentials)
-            .map_err(|source| EndpointError::Invalid(Box::new(source)))?,
+            .map_err(EndpointError::from)?,
         body: RequestBody::Multipart {
             boundary: (state.executor.next_id)().to_string(),
             parts: parts(&form.data, &form.files),

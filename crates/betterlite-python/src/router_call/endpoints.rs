@@ -2,10 +2,11 @@ pub(super) mod provider;
 mod request;
 mod tests;
 mod wiring;
-
-use std::sync::Arc;
-
 use self::provider::relay::Relay;
+use self::request::{Call, Request, Routed};
+use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
+use super::error::native;
+use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
@@ -31,12 +32,7 @@ use betterlite_sdk::router_single_calls::{
 };
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
-
-use self::request::{Call, Request, Routed};
-use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
-use super::error::native;
-use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
-
+use std::sync::Arc;
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)]
@@ -46,7 +42,6 @@ enum Error {
     #[error(transparent)]
     Retrieve(#[from] Retrieve),
 }
-
 impl From<Error> for PyErr {
     #[cfg_attr(test, mutants::skip)]
     fn from(error: Error) -> Self {
@@ -68,14 +63,12 @@ impl From<Error> for PyErr {
         native(payload)
     }
 }
-
 pub(super) struct Services {
     pub(super) parts: RouterGenericParts,
     pub(super) source: Arc<dyn RouterSource>,
     pub(super) fallbacks: Arc<FallbacksConfig>,
     pub(super) entries: Vec<(String, Executor)>,
 }
-
 #[pyclass(frozen, module = "betterlite._native")]
 struct NativeRouterEndpoints(Endpoints);
 struct Endpoints {
@@ -84,7 +77,6 @@ struct Endpoints {
     batch: Arc<RouterBatchCalls>,
     factory: Arc<RouterCallTypes>,
 }
-
 #[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterEndpoints {
@@ -95,14 +87,12 @@ impl NativeRouterEndpoints {
             .build(router)
             .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))
     }
-
     fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
         py.detach(|| {
             let parsed = self.0.parse(call_type, request)?;
             get_runtime().block_on(self.0.run(parsed))
         })
     }
-
     fn acall(
         slf: Py<Self>,
         py: Python<'_>,
@@ -116,7 +106,6 @@ impl NativeRouterEndpoints {
         })
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 impl Endpoints {
     fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
@@ -127,7 +116,6 @@ impl Endpoints {
         }
         Ok(parsed)
     }
-
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
         let single = &self.single;
@@ -160,7 +148,6 @@ impl Endpoints {
             Call::Routed(other) => self.routed_answer(other, args).await,
         }
     }
-
     async fn text(
         &self,
         model: String,
@@ -200,7 +187,6 @@ impl Endpoints {
         args.insert("model".to_owned(), Json::Text(model));
         self.chat_text(args).await
     }
-
     async fn chat_text(&self, args: RequestMap) -> PyResult<Py<PyAny>> {
         let answer = self
             .completion
@@ -209,7 +195,6 @@ impl Endpoints {
             .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
         Python::attach(|py| async_answer(py, answer))
     }
-
     async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {
         let responses = matches!(
             call,
@@ -223,7 +208,6 @@ impl Endpoints {
             generic_answer(py, outcome)
         })
     }
-
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
         let batch = &self.batch;
         let mut outcome = match call {
@@ -251,14 +235,12 @@ impl Endpoints {
         Ok(outcome)
     }
 }
-
 fn chat_messages(body: &Json) -> Option<Json> {
     let Json::Object(fields) = body else {
         return None;
     };
     fields.get("router_chat_messages").cloned()
 }
-
 fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
     match answers {
         BatchAnswers::Single(items) => item_list(items),
@@ -269,7 +251,6 @@ fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
             .map(Json::List),
     }
 }
-
 fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, ConvertError> {
     let mut values = Vec::with_capacity(items.len());
     for item in items {
@@ -288,7 +269,6 @@ fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, Conv
     }
     Ok(Json::List(values))
 }
-
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<NativeRouterEndpoints>()?;
