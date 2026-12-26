@@ -14,25 +14,21 @@ use crate::auth::auth_errors::{FailureContext, raised_exception};
 use crate::auth::auth_identity::StageFailure;
 use crate::error_body::denial_response;
 
-// what a builder rejection leaves behind for its answer
+// the request a builder rejection leaves behind for its answer
 pub(super) struct Rejected {
     pub(super) parts: Parts,
     pub(super) parsed: DeferredBody,
-    pub(super) failure: StageFailure,
 }
 
 // the builder's exception handler runs inside the auth phase, and the exception that leaves it stamps the phase
 pub(super) async fn deny(
     rejected: Rejected,
+    failure: StageFailure,
     bytes: &Bytes,
     scope: &dyn AuthScope,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Denied {
-    let Rejected {
-        parts,
-        parsed,
-        failure,
-    } = rejected;
+    let Rejected { parts, parsed } = rejected;
     // a body that never parsed is re-raised inside the phase, so its exception is the one use_span records
     let raised = parsed
         .parse_failure

@@ -103,12 +103,8 @@ pub(crate) async fn authorize(
     let resolved = match builder.run().with_context(scope.context()).await {
         Ok(resolved) => resolved,
         Err(failure) => {
-            let rejected = Rejected {
-                parts,
-                parsed,
-                failure,
-            };
-            return Err(deny(rejected, &bytes, &*scope, failure_response).await);
+            let rejected = Rejected { parts, parsed };
+            return Err(deny(rejected, failure, &bytes, &*scope, failure_response).await);
         }
     };
     Box::pin(finish(Finish {

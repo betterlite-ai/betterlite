@@ -159,8 +159,8 @@ async fn finish_stages(answer: Finish<'_>) -> Result<Request<Body>, Denied> {
         scope,
     } = answer;
     let request = staged_request(&state, parts, bytes.clone(), &token, master.as_ref());
-    let stages = run_stages(request, master.as_ref(), failure_response, &token, &bytes);
-    let (mut staged, authenticated, body) = Box::pin(in_phase(&*scope, stages)).await?;
+    let pending = run_stages(request, master.as_ref(), failure_response, &token, &bytes);
+    let (mut staged, authenticated, body) = Box::pin(in_phase(&*scope, pending)).await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
         return Ok(recovered_staged(staged, applied, authenticated, rewritten));

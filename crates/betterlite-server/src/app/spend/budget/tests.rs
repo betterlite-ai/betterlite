@@ -223,7 +223,7 @@ async fn assert_account_charges(slot: &ModelBudgetSlot, validation: &ValidationS
 #[test]
 fn budget_central_cells_hold_the_shared_instances() {
     let resources = runtime_shared();
-    let slot = VirtualKeySlot::new(&empty_config(), &resources);
+    let slot = VirtualKeySlot::new(&empty_config(), &resources, None);
     let router = slot.central_ports.router.lock().unwrap().clone().unwrap();
     assert!(Arc::ptr_eq(&router, &resources.router_views));
     let budget = slot.central_ports.budget.lock().unwrap().clone().unwrap();
