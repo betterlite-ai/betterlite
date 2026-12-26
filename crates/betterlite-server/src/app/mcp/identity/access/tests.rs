@@ -167,19 +167,23 @@ async fn cached_links(#[case] value: &str, #[case] expected: CachedLink) {
     assert_eq!(scope.cached_link("mcp-link").await.unwrap(), expected);
 }
 
+#[rstest]
+#[case::clear(vec!["docs".to_owned(), "search".to_owned()], Vec::new())]
+#[case::populate(Vec::new(), vec!["docs".to_owned(), "search".to_owned()])]
 #[tokio::test]
-async fn submitted_servers_cache() {
+async fn submitted_servers_cache(#[case] initial: Vec<String>, #[case] updated: Vec<String>) {
     let state = state_for(&empty_config());
     let cache = AuthToolsetCache {
         cache: Arc::clone(&state.shared.auth_cache),
     };
     let key = "byom_submitted_servers:alice";
     assert_eq!(cache.get(key).await.unwrap(), None);
-    for ids in [vec!["docs".to_owned(), "search".to_owned()], Vec::new()] {
-        let value = CacheValue::Submitted(ids);
-        cache.set(key, value.clone(), 60).await.unwrap();
-        assert_eq!(cache.get(key).await.unwrap(), Some(value));
-    }
+    let first = CacheValue::Submitted(initial);
+    cache.set(key, first.clone(), 60).await.unwrap();
+    assert_eq!(cache.get(key).await.unwrap(), Some(first));
+    let replacement = CacheValue::Submitted(updated);
+    cache.set(key, replacement.clone(), 60).await.unwrap();
+    assert_eq!(cache.get(key).await.unwrap(), Some(replacement));
 }
 
 #[tokio::test]
