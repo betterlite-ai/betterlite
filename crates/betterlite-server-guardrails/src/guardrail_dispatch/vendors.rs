@@ -5,8 +5,8 @@ use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use super::{
-    apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, model_armor, pillar,
-    prompt_security, prompt_vendors, router_kinds, scan_vendors,
+    apply_vendors, code_kind, decisions, detect_vendors, inspect_vendors, mcp_kinds, model_armor,
+    pillar, prompt_security, prompt_vendors, router_kinds, scan_vendors,
 };
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
@@ -32,9 +32,9 @@ use tokio::task::block_in_place;
 
 type Fallback<T> = Result<Option<T>, ClassBuildError>;
 
-// Fail at startup for a registered spec without a runtime, before accepting requests.
+// Every hook kind has an arm; the detect and prompt vendor lists share one builder shape.
 macro_rules! vendor_dispatch {
-    ($($variant:ident => $wire:ident),+ $(,)?; $($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?; $($apply:ident => $apply_fn:ident),+ $(,)?) => {
+    ($($detect:ident => $module:ident),+ $(,)?; $($prompt:ident => $prompt_module:ident),+ $(,)?; $($apply:ident => $apply_fn:ident),+ $(,)?) => {
         pub(super) async fn vendor(
             &self, kind: &HookKind, base: &GuardrailBase
         ) -> Result<LiveGuardrail, ClassBuildError> {
@@ -48,6 +48,8 @@ macro_rules! vendor_dispatch {
                 HookKind::ModelArmor(args) => model_armor::build(self, args, base),
                 HookKind::PromptSecurity(args) => prompt_security::build(self, args),
                 HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base).await,
+                HookKind::McpEndUserPermission(_) => Ok(mcp_kinds::end_user_permission(self)),
+                HookKind::McpSecurity(args) => Ok(mcp_kinds::security(self, args, base)),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
                 HookKind::DecisionModel(args) => decisions::build(self, args),
                 HookKind::LitellmContentFilter(args) => {
@@ -70,7 +72,6 @@ macro_rules! vendor_dispatch {
                 $(HookKind::$detect(args) => detect_vendors::$module::build(self, args, base),)+
                 $(HookKind::$prompt(args) => prompt_vendors::$prompt_module::build(self, args, base),)+
                 $(HookKind::$apply(args) => apply_vendors::$apply_fn(self, args, base),)+
-                $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
     };
@@ -78,8 +79,6 @@ macro_rules! vendor_dispatch {
 
 impl ClassPorts {
     vendor_dispatch! {
-        McpEndUserPermission => MCP_END_USER_PERMISSION,
-        McpSecurity => MCP_SECURITY;
         IbmGuardrails => ibm,
         Lasso => lasso,
         Noma => noma,
