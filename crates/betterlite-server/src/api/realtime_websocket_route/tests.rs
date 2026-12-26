@@ -56,19 +56,15 @@ const CREATED: &str = r#"{"type":"session.created"}"#;
 const UPDATE: &str = r#"{"type":"session.update"}"#;
 const LIMIT: Duration = Duration::from_secs(12);
 
-struct CheckQuery<'call>(&'call str);
+struct CaptureRequest<'call>(&'call mut Option<server::Request>);
 
-impl server::Callback for CheckQuery<'_> {
+impl server::Callback for CaptureRequest<'_> {
     fn on_request(
         self,
         request: &server::Request,
         response: server::Response,
     ) -> Result<server::Response, server::ErrorResponse> {
-        assert_eq!(request.uri().query(), Some(self.0));
-        assert_eq!(
-            request.headers().get(header::AUTHORIZATION).unwrap(),
-            "Bearer sk-provider"
-        );
+        *self.0 = Some(request.clone());
         Ok(response)
     }
 }
@@ -152,14 +148,14 @@ impl Gateway {
         assert!(self.provider.accept().now_or_never().is_none());
         self.tasks.shutdown().await;
     }
-    async fn relay(
-        mut self,
+    async fn handshake(
+        &self,
         path: &str,
         headers: &[(&str, &str)],
         protocol: Option<&str>,
         query: &str,
-    ) {
-        let (mut client, response) = self.connect(path, headers).await.unwrap();
+    ) -> (Client, WebSocketStream<TcpStream>) {
+        let (client, response) = self.connect(path, headers).await.unwrap();
         assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
         assert_eq!(
             response
@@ -169,7 +165,26 @@ impl Gateway {
             protocol
         );
         let (stream, _peer) = self.provider.accept().await.unwrap();
-        let mut upstream = accept_hdr_async(stream, CheckQuery(query)).await.unwrap();
+        let mut captured = None;
+        let upstream = accept_hdr_async(stream, CaptureRequest(&mut captured))
+            .await
+            .unwrap();
+        let request = captured.unwrap();
+        assert_eq!(request.uri().query(), Some(query));
+        assert_eq!(
+            request.headers().get(header::AUTHORIZATION).unwrap(),
+            "Bearer sk-provider"
+        );
+        (client, upstream)
+    }
+    async fn relay(
+        mut self,
+        path: &str,
+        headers: &[(&str, &str)],
+        protocol: Option<&str>,
+        query: &str,
+    ) {
+        let (mut client, mut upstream) = self.handshake(path, headers, protocol, query).await;
         upstream.send(Message::text(CREATED)).await.unwrap();
         assert_eq!(
             client.next().await.unwrap().unwrap(),
@@ -555,7 +570,7 @@ async fn reservation_handoff(
     match cleanup {
         Cleanup::Unlogged => resources.reject(denied("missing")).await,
         Cleanup::FailureLogged | Cleanup::SuccessLogged | Cleanup::Cancelled => {
-            resources.finish(cleanup).await
+            resources.finish(cleanup).await;
         }
     }
     assert_eq!(counter(&store, name).await, remaining);

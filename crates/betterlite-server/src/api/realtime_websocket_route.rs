@@ -5,7 +5,7 @@ mod settings;
 mod socket;
 mod tests;
 
-use self::provider::Provider;
+use self::provider::{Provider, RelayError};
 use self::resources::Resources;
 use crate::admin_settings_views::denial::log_model_access_denial;
 use crate::api::file_content_route::catalog::ConfigCatalog;
@@ -30,7 +30,7 @@ use betterlite_core::api::realtime_contracts::close::CloseFrame;
 use betterlite_core::api::realtime_websocket_route::{Cleanup, Query, Templates};
 use betterlite_core::api::request_body::RequestBodyInput;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 const PATH: &str = "/v1/realtime";
 pub(crate) const PATHS: [&str; 3] = [PATH, "/realtime", "/openai/v1/realtime"];
@@ -56,7 +56,7 @@ struct Routes {
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     templates: Templates,
     bodies: RealtimeRequestBodyCache,
-    provider: Result<Provider, provider::Error>,
+    provider: Result<Provider, RelayError>,
 }
 
 pub(crate) fn mount(
@@ -151,7 +151,7 @@ fn negotiate(parts: &mut Parts, upgrade: &mut WebSocketUpgrade) {
 
 fn synthetic(mut parts: Parts, bodies: &RealtimeRequestBodyCache, model: &str) -> Parts {
     parts.method = Method::POST;
-    let original = std::mem::replace(&mut parts.uri, Uri::from_static(PATH));
+    let original = mem::replace(&mut parts.uri, Uri::from_static(PATH));
     parts.extensions.insert(OriginalUri(original));
     parts.extensions.insert(RequestBodyInput {
         method: parts.method.to_string(),

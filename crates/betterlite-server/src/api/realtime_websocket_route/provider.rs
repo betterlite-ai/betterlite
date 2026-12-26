@@ -56,7 +56,7 @@ use crate::server::logging_start::SuccessInputsError;
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
+pub(super) enum RelayError {
     #[error(transparent)]
     Environment(#[from] EnvError),
     #[error(transparent)]
@@ -88,7 +88,7 @@ pub(super) struct Provider {
 const DISABLE: &str = "LITELLM_DISABLE_REDACT_SECRETS";
 
 impl Provider {
-    pub(super) fn build(server: &ServerState) -> Result<Self, Error> {
+    pub(super) fn build(server: &ServerState) -> Result<Self, RelayError> {
         let shared = &server.shared;
         let environment = &shared.environment;
         let config = &server.config;
@@ -133,7 +133,7 @@ impl Provider {
         client: ClientHandle,
         mut state: LoggingState,
         call: &RealtimeConnectCall<'_>,
-    ) -> Result<(RealtimeLoggingObject, Result<(), RealtimeSessionError>), Error> {
+    ) -> Result<(RealtimeLoggingObject, Result<(), RealtimeSessionError>), RelayError> {
         let connection = self.connect(server, &mut state, call).await?;
         let trace_id = state.litellm_trace_id.clone();
         let worker = Arc::new(LoggingWorker::start(WorkerSettings::default())?);
@@ -203,7 +203,7 @@ impl Provider {
     }
 }
 
-fn logging(server: &ServerState) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), Error> {
+fn logging(server: &ServerState) -> Result<(Arc<LoggingLifecycle>, Arc<Redactor>), RelayError> {
     let ports = failure_runtime(server)?;
     let print = server
         .shared

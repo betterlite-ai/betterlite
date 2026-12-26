@@ -1,5 +1,5 @@
 use super::Routes;
-use super::provider::{Error, Provider};
+use super::provider::{Provider, RelayError};
 use super::resources::Resources;
 use super::socket::Client;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -26,7 +26,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use std::sync::Arc;
+use std::{ptr::addr_eq, sync::Arc};
 use tokio::sync::Mutex;
 
 pub(super) struct Session {
@@ -132,7 +132,7 @@ impl Session {
                 cleanup
             }
             Ok((cleanup, Err(error))) => {
-                self.internal(client, &Error::Session(error)).await;
+                self.internal(client, &RelayError::Session(error)).await;
                 cleanup
             }
             Err(error) => {
@@ -142,7 +142,7 @@ impl Session {
         }
     }
 
-    async fn internal(&self, client: &mut ClientSlot, error: &Error) {
+    async fn internal(&self, client: &mut ClientSlot, error: &RelayError) {
         let disabled = self
             .routes
             .provider
@@ -160,7 +160,7 @@ impl Session {
         client: ClientHandle,
         output: PreCallOutput,
         query: &IndexMap<String, String>,
-    ) -> Result<(Cleanup, Result<(), RealtimeSessionError>), Error> {
+    ) -> Result<(Cleanup, Result<(), RealtimeSessionError>), RelayError> {
         let server = &self.routes.server;
         let target = output
             .data
@@ -193,14 +193,14 @@ impl Session {
         &self,
         data: &Object,
         deployment: &ChatDeployment,
-    ) -> Result<RealtimeConnectParams, Error> {
+    ) -> Result<RealtimeConnectParams, RelayError> {
         let mut params = connection_options(data)?;
         let server = &self.routes.server;
         let entry = server
             .executor
             .deployments
             .iter()
-            .position(|row| std::ptr::addr_eq(row, deployment))
+            .position(|row| addr_eq(row, deployment))
             .and_then(|index| server.config.model_list.get(index));
         params.api_key.clone_from(&deployment.api_key);
         if let Some(row) = entry {
