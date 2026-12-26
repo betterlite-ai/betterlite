@@ -1,0 +1,45 @@
+name: container-auth
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+database:
+  seed:
+    users: [{user_id: owner}, {user_id: stranger}]
+upstream: []
+steps:
+  - request: {method: POST, path: "/v1/containers", headers: {}, body: {name: box}}
+    compare: &denied {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: The proxy uses its own authentication message.}]}
+  - request: {method: POST, path: "/containers", headers: {}, body: {name: box}}
+    compare: *denied
+  - request: {method: GET, path: "/v1/containers", headers: {}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/containers", headers: {}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/v1/containers/cntr_box", headers: {}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/containers/cntr_box", headers: {}, body: null}
+    compare: *denied
+  - request: {method: DELETE, path: "/v1/containers/cntr_box", headers: {}, body: null}
+    compare: *denied
+  - request: {method: DELETE, path: "/containers/cntr_box", headers: {}, body: null}
+    compare: *denied
+  - request: {method: POST, path: "/v1/containers", headers: {authorization: Bearer sk-wrong}, body: {name: box}}
+    compare: *denied
+  - request: {method: POST, path: "/containers", headers: {authorization: Bearer sk-wrong}, body: {name: box}}
+    compare: *denied
+  - request: {method: GET, path: "/v1/containers", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/containers", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/v1/containers/cntr_box", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
+  - request: {method: GET, path: "/containers/cntr_box", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
+  - request: {method: DELETE, path: "/v1/containers/cntr_box", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
+  - request: {method: DELETE, path: "/containers/cntr_box", headers: {authorization: Bearer sk-wrong}, body: null}
+    compare: *denied
