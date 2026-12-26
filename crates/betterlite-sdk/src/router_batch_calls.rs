@@ -130,6 +130,8 @@ impl RouterBatchCalls {
             let direct = GenericRequest {
                 call_type: call_type.to_owned(),
                 args: request,
+                logging: None,
+                caller: None,
             };
             return executor.call(direct).await;
         };

@@ -1,8 +1,8 @@
 mod convert;
-mod error;
+pub(crate) mod error;
 mod native;
 mod port;
-mod session;
+pub(crate) mod session;
 mod stream;
 
 use error::NativeMessagesError;

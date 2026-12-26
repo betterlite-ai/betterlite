@@ -1,0 +1,23 @@
+kind: http_scenario
+name: claude-gateway-oauth-expired-device-code
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: true
+env:
+  PROXY_BASE_URL: https://proxy.example/edge
+steps:
+  - name: missing-flow
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=cli-abcdefghijkl.poll&"
+    compare: {body: whole, headers: [content-type]}
+  - name: malformed-id
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=bad&"
+    compare: {body: whole, headers: [content-type]}

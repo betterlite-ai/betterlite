@@ -45,8 +45,9 @@ use serde_json::Number;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
-use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -110,6 +111,17 @@ fn installed(source: &str) -> Arc<ServerState> {
             .unwrap()
     );
     state
+}
+
+pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
+    Arc::new(
+        GoogleSdkCall::new(
+            state,
+            &state.shared.environment,
+            Arc::clone(&state.executor),
+        )
+        .unwrap(),
+    )
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
@@ -263,9 +275,10 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -332,6 +345,18 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
 
+#[tokio::test]
+async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
+    let state = installed(EMBED_CONFIG);
+    let first = router_calls(&state).unwrap();
+    let second = router_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    assert!(Arc::ptr_eq(&first.generic, &second.generic));
+    assert!(Arc::ptr_eq(&first.single, &second.single));
+    let calls = chat_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+}
+
 #[rstest]
 #[case::container("acreate_container")]
 #[case::container_files("alist_container_files")]
@@ -346,6 +371,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await;
     let Err(GenericError::UnknownCallType(name)) = answer else {
@@ -370,9 +397,10 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .collect();
     let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };
@@ -391,6 +419,8 @@ async fn passthrough_call_falls_back_on_a_500() {
         .generic_call(GenericRequest {
             call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
             args: json_request(PASSTHROUGH_ARGS),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -638,7 +668,7 @@ async fn router_error_is_an_embedding_failure() {
 #[case::pass_through("general_settings:\n  pass_through_request_timeout: 45.5\n", [Some(6000.0_f64), None, None, None, None, Some(45.5_f64)])]
 fn deployments_config_follows_router_init(#[case] extra: &str, #[case] expected: [Option<f64>; 6]) {
     let state = state_from(&format!("{DEPLOYMENT_ONLY}{extra}"));
-    let config = deployments_config(&state);
+    let config = deployments_config(&state.config);
     let read: Vec<Option<u64>> = [
         config.timeout,
         config.explicit_timeout,
@@ -746,7 +776,8 @@ async fn router_messages_read_the_proxy_call_settings() {
         upstream.address
     );
     let state = installed(&source);
-    let dispatcher = GatewayRouterMessages::new(&state).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let dispatcher = GatewayRouterMessages::new(&state, &seam).unwrap();
     let input = serde_json::from_str(
         r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
     ).unwrap();
