@@ -16,8 +16,7 @@ use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
-use futures_util::FutureExt as _;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, FutureExt as _, select};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -94,20 +93,23 @@ pub(crate) async fn dispatch_call(
         deadline: None,
         privacy: false,
     });
+    // Router._update_kwargs_before_fallbacks sets the group before success logging can run.
+    if let (Operation::Chat(_), Some(step)) = (&operation, &hooked)
+        && let Some(model) = step.data.get("model").and_then(JsonValue::as_str)
+    {
+        let metadata = JsonValue::from_iter([("model_group", model)]);
+        let edits = JsonMap::from_iter([("metadata".to_owned(), metadata)]);
+        write_back_edits(&step.logging, &JsonMap::new(), &edits);
+    }
     let call = dispatch.execute(operation, &context);
     match hooked {
-        Some(Hooked {
-            hooks,
-            data,
-            answered_at,
-            ..
-        }) => {
+        Some(step) => {
             let stamped = async {
                 let answer = call.await;
-                *answered_at = Utc::now().fixed_offset();
+                step.answered_at = Utc::now().fixed_offset();
                 answer
             };
-            hooks.during(data, call_id, stamped).await
+            step.hooks.during(&mut step.data, call_id, stamped).await
         }
         None => call.await.map_err(CallFailure::Call),
     }
@@ -162,12 +164,10 @@ impl RouteHooks {
     }
 
     pub(crate) fn attach(self, output: PreCallOutput) -> (String, Hooked) {
-        let id = output
-            .data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .unwrap_or(&output.logging.litellm_call_id)
-            .to_owned();
+        let logged = &output.logging.litellm_call_id;
+        let field = output.data.get("litellm_call_id");
+        let call_id = field.and_then(JsonValue::as_str);
+        let id = call_id.unwrap_or(logged).to_owned();
         let step = Hooked {
             hooks: self,
             data: output.data,

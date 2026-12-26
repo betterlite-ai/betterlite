@@ -211,7 +211,14 @@ async fn dynamic_legacy_uses_the_served_deployment() {
         header_text(&answer, "x-litellm-model_group"),
         Some("limited-chat")
     );
-    assert!(header_text(&answer, "x-ratelimit-remaining-model-requests").is_some());
+    assert_eq!(
+        header_text(&answer, "x-ratelimit-remaining-model-requests"),
+        Some("9")
+    );
+    assert_eq!(
+        header_text(&answer, "x-ratelimit-remaining-litellm-project-requests"),
+        Some("9")
+    );
     assert_eq!(header_text(&answer, "x-litellm-key-spend"), None);
     assert!(!answer.text.contains("_hidden_params"), "{}", answer.text);
     assert_eq!(provider_calls(&proxy), 1);
@@ -371,7 +378,9 @@ async fn team_priority_and_key_charge() {
     );
     let proxy = Box::pin(boot(config, &[], auth, answering(ANSWER))).await;
     install_model_router(&proxy.state);
-    let first = chat(&proxy, HELLO).await;
+    // The router supplies the logging group even when the caller tries to redirect usage.
+    let body = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"model_group":"other"}}"#;
+    let first = chat(&proxy, body).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
     assert_eq!(header_text(&first, PRIORITY), Some("high"));
     assert_eq!(header_text(&first, VERSION), Some("v3"));
