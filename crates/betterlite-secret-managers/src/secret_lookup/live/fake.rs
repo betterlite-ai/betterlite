@@ -8,7 +8,9 @@ use super::LiveSecrets;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::manager::ManagerState;
 use crate::secret_read_dispatch::SecretManagerClient;
-use crate::secret_read_dispatch::protocols::SyncSecretReader;
+use crate::secret_read_dispatch::protocols::{
+    AwsSecretsManagerClient, AwsSecretsManagerError, SyncSecretReader,
+};
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
@@ -30,6 +32,16 @@ impl SyncSecretReader for RecordingReader {
             .unwrap_or_else(PoisonError::into_inner)
             .get(secret_name)
             .map(|value| SecretString::from(value.as_str()))
+    }
+}
+
+impl AwsSecretsManagerClient for RecordingReader {
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _primary_secret_name: Option<&str>,
+    ) -> Result<Option<SecretString>, AwsSecretsManagerError> {
+        Ok(SyncSecretReader::sync_read_secret(self, secret_name))
     }
 }
 
