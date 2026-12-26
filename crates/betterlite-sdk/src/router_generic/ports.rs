@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 
@@ -80,7 +79,10 @@ pub trait RefusalChecks: Send + Sync {
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError>;
 }
 
 // The handler's answer with the source iterator FallbackAwareAnthropicMessagesStream reads through.

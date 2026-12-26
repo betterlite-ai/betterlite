@@ -885,8 +885,8 @@ impl RefusalChecks for Unused {
 
 #[async_trait]
 impl MessagesCall for Unused {
-    async fn call(&self, _: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
-        Err(plain_error("unexpected messages call"))
+    async fn call(&self, _: MessagesNativeCallInput) -> Result<MessagesCallAnswer, GenericError> {
+        Err(GenericError::from(plain_error("unexpected messages call")))
     }
 }
 

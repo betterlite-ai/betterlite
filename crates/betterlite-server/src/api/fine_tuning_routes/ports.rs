@@ -224,27 +224,28 @@ fn params_map(data: &JsonMap, names: &[&str]) -> JsonMap {
     params
 }
 
-// post_call_success_hook's raises: a ProxyException or HTTPException as raised, anything else a bare Exception with no status
+// Provider exceptions carry their own status even when they are not HTTPExceptions.
 #[must_use]
 pub fn hook_error(error: ProxyHookError) -> TuningError {
-    let (status, detail) = match error {
+    let (message, status) = match error {
         ProxyHookError::Proxy(exception) => return TuningError::Proxy(exception),
-        ProxyHookError::Http { status, detail } => (status, detail),
-        ProxyHookError::GuardrailRaised {
-            status, message, ..
-        } => (status, message),
+        ProxyHookError::Http { status, detail }
+        | ProxyHookError::GuardrailRaised {
+            status,
+            message: detail,
+            ..
+        } => return TuningError::Http { status, detail },
+        ProxyHookError::Provider { status, message } => (message, Some(status)),
         other @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => {
-            return TuningError::Raised {
-                class: "Exception",
-                message: other.to_string(),
-                status: None,
-            };
-        }
+        | ProxyHookError::Other(_)) => (other.to_string(), None),
     };
-    TuningError::Http { status, detail }
+    TuningError::Raised {
+        class: "Exception",
+        message,
+        status,
+    }
 }
 
 fn validation_error(error: &serde_json::Error) -> TuningError {

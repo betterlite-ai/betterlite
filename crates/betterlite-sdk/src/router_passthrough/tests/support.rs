@@ -825,7 +825,7 @@ impl MessagesCall for Unused {
     async fn call(
         &self,
         _input: MessagesNativeCallInput,
-    ) -> Result<MessagesCallAnswer, ErrorClass> {
+    ) -> Result<MessagesCallAnswer, GenericError> {
         panic!("the passthrough route is not anthropic_messages")
     }
 }

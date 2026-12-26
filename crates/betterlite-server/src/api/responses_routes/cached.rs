@@ -24,7 +24,7 @@ use crate::api::responses_read_routes::error::internal;
 use crate::app::inference::response_cache::Found;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::response_cache::step::{AttemptInput, ResponseCacheStep};
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::responses::settle;
 
@@ -89,7 +89,7 @@ async fn find_answer(lookup: Lookup<'_>, logging: &Arc<Mutex<LoggingState>>) -> 
     let begun = lookup.step.and_then(|step| {
         step.begin(AttemptInput {
             call_type: CachingSupportedCallType::Aresponses,
-            deployment: lookup.deployment,
+            target: CallTarget::Routed(lookup.deployment),
             data: lookup.data,
             logging: Some(Arc::clone(logging)),
         })

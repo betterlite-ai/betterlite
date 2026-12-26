@@ -240,7 +240,8 @@ pub(in crate::api) fn generic_status(error: &GenericError) -> Option<u16> {
     match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => Some(class.metadata().status_code),
+        | FailureCause::Hop { class, .. }
+        | FailureCause::Context { class, .. } => Some(class.metadata().status_code),
         FailureCause::Passthrough(_) | FailureCause::Argument { .. } => None,
     }
 }

@@ -5,7 +5,7 @@ use betterlite_db::user_repository::projection::user_record_to_model;
 
 use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 
-use super::lookup::{BlockFailure, UserLookup, UserLookupRequest};
+use super::lookup::{BlockFailure, UserDefaultsSource, UserLookup, UserLookupRequest};
 use super::rows::UserCreateData;
 use super::store::UserStore;
 
@@ -55,8 +55,13 @@ pub(super) async fn create_user(
             JsonData::String(user_email.to_owned()),
         );
     }
-    if let Some(defaults) = lookup.defaults.as_ref() {
-        for (key, value) in &defaults.values {
+    // litellm.default_internal_user_params is read once per create, so a stored row reaches the next one
+    let defaults = lookup
+        .defaults
+        .as_deref()
+        .and_then(UserDefaultsSource::defaults);
+    if let Some(current) = defaults.as_ref() {
+        for (key, value) in &current.values {
             if key == "teams" || key == "available_teams" {
                 continue;
             }

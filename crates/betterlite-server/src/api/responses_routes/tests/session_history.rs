@@ -137,7 +137,7 @@ async fn stored_turn(settings: &str, request_id: &str, request: &str, metadata: 
     );
     pool.get().await.unwrap().batch_execute(&row).await.unwrap();
     let loaded = config(&upstream, settings);
-    let (executor, mut memory) = executor_and_shared(&loaded, BTreeMap::new());
+    let (executor, mut memory) = executor_and_shared(&loaded, BTreeMap::new(), None);
     memory.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
     let state = ServerState::new(&loaded, Arc::new(executor), Arc::new(memory));
     Seeded {

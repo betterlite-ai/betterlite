@@ -31,7 +31,6 @@ use tokio_util::task::TaskTracker;
 use crate::key_create::effects::GeneratedDelivery;
 use crate::routes::user_management::mailer::InviteMailer;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::shared::routed_stores;
 
 pub(in crate::routes) struct KeyEventDispatch {
@@ -54,12 +53,13 @@ pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatc
         server: Arc::clone(state),
         stores,
     });
+    let parts = &state.audit_sink.parts;
     KeyEventDispatch {
-        audit: audit_sink::Slot::parts(state).key_audit(),
+        audit: parts.key_audit(),
         settings: state.config.sections.key_event_sinks.clone(),
         alerting: state.config.sections.user_delete.alerting.clone(),
         mailer,
-        tasks: Arc::clone(&state.audit_sink.tasks),
+        tasks: Arc::clone(&parts.tasks),
         secrets: Arc::clone(&state.shared.secrets),
         teams,
     }

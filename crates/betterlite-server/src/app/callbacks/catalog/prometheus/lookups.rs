@@ -50,7 +50,7 @@ pub struct SharedBudgetLookups {
 impl SharedBudgetLookups {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let settings = ResolverSettings::new(config);
+        let settings = ResolverSettings::new(config, shared);
         let tasks = &shared.http.tracker;
         let routed = shared_stores(shared);
         let orgs = OrgLookup {

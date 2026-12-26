@@ -76,7 +76,7 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
     // the protected block delegates its rejection to B757, outage recovery included
     let handler = AuthErrorHandler {
         ports: &ports,
-        settings: slot.settings,
+        settings: slot.current_settings(&rule.state.shared),
         routes,
         redactor,
     };

@@ -79,6 +79,7 @@ pub(super) async fn hook_failure(call: &Call<'_>, error: ProxyHookError, data: O
         ProxyHookError::ModifyResponse(_)
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => exception(500, "video processing failed".to_owned()),
     };
     handle_exception(call, failure, data).await

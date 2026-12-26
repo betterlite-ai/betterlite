@@ -57,7 +57,14 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,
@@ -94,7 +101,11 @@ async fn launch(
         outbound: shared.http.clone(),
         tasks: prepared.tasks,
     };
-    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    // the ROI gateway holds the application weakly, so this binding keeps it alive while it serves
+    let gateway = Arc::new(layered);
+    shared.roi_gateway.install(&gateway);
+    let stack = Router::clone(&gateway);
+    let served = Box::pin(serve(stack, shared, background, &prepared.host, listener)).await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
@@ -273,7 +284,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

@@ -1,0 +1,18 @@
+# With no general_settings.plugins the registry is empty, so GET /api/plugins answers an empty list to the admin.
+name: plugin-routes-list-empty
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /api/plugins
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

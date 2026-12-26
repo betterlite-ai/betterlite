@@ -36,7 +36,7 @@ use betterlite_server_management::audit::service::{
 use betterlite_server_ops::database_startup::native::Running;
 use chrono::DateTime;
 use rust_decimal::Decimal;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
@@ -79,15 +79,17 @@ async fn remove_job_from_scheduler(
     if pause {
         proxy_scheduler.pause();
     }
+    let locked = AsyncMutex::new(proxy_scheduler);
     shutdown
-        .remove_info_job(proxy, Some(&mut proxy_scheduler))
+        .remove_info_job(proxy, Some(&locked))
         .await
         .unwrap();
+    let held = locked.lock().await;
     if pause {
-        assert!(proxy_scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some());
+        assert!(held.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some());
     } else {
-        assert!(proxy_scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
-        assert_eq!(proxy_scheduler.state(), SchedulerState::Running);
+        assert!(held.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
+        assert_eq!(held.state(), SchedulerState::Running);
     }
 }
 
@@ -152,19 +154,14 @@ async fn remove_model_info_job_handles_each_refresh_kind() {
 async fn pause_scheduled_jobs_pauses_only_a_running_scheduler() {
     let shutdown = test_shutdown();
     shutdown.pause_scheduled_jobs(None).await.unwrap();
-    let mut stopped = scheduler();
-    shutdown
-        .pause_scheduled_jobs(Some(&mut stopped))
-        .await
-        .unwrap();
-    assert_eq!(stopped.state(), SchedulerState::Stopped);
-    let mut running = scheduler();
-    running.start();
-    shutdown
-        .pause_scheduled_jobs(Some(&mut running))
-        .await
-        .unwrap();
-    assert_eq!(running.state(), SchedulerState::Paused);
+    let stopped = AsyncMutex::new(scheduler());
+    shutdown.pause_scheduled_jobs(Some(&stopped)).await.unwrap();
+    assert_eq!(stopped.lock().await.state(), SchedulerState::Stopped);
+    let mut started = scheduler();
+    started.start();
+    let running = AsyncMutex::new(started);
+    shutdown.pause_scheduled_jobs(Some(&running)).await.unwrap();
+    assert_eq!(running.lock().await.state(), SchedulerState::Paused);
 }
 
 #[tokio::test]
@@ -192,23 +189,24 @@ async fn stop_in_flight_jobs_parses_timeouts_and_stops_a_running_scheduler() {
         ("SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS", "bad"),
     ]);
     shutdown.stop_in_flight_jobs(None, &invalid).await.unwrap();
-    let mut running = scheduler();
-    running.start();
+    let mut started = scheduler();
+    started.start();
+    let running = AsyncMutex::new(started);
     let error = shutdown
-        .stop_in_flight_jobs(Some(&mut running), &invalid)
+        .stop_in_flight_jobs(Some(&running), &invalid)
         .await
         .expect_err("invalid timeouts are rejected");
     assert_eq!(error.step, "stop_in_flight_jobs");
-    assert_eq!(running.state(), SchedulerState::Running);
+    assert_eq!(running.lock().await.state(), SchedulerState::Running);
     let zeros = environment_map(&[
         ("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "0"),
         ("SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS", "0"),
     ]);
     shutdown
-        .stop_in_flight_jobs(Some(&mut running), &zeros)
+        .stop_in_flight_jobs(Some(&running), &zeros)
         .await
         .unwrap();
-    assert_eq!(running.state(), SchedulerState::Stopped);
+    assert_eq!(running.lock().await.state(), SchedulerState::Stopped);
 }
 
 #[tokio::test]

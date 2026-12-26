@@ -393,6 +393,20 @@ async fn audit_takes_the_started_values() {
 }
 
 #[tokio::test]
+async fn audit_reaches_the_outputs() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let held = outputs
+        .audit
+        .get()
+        .expect("the outputs carry the started audit service");
+    assert!(Arc::ptr_eq(held, &started.stop.audit));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn audit_token_ends_with_health_cancel() {
     let outcome = timeout(Duration::from_secs(60), base_harness().run())
         .await
