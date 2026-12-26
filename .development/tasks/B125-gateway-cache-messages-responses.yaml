@@ -73,6 +73,7 @@ description: >-
   (POST /v1/messages); messages-no-cache; messages-stream-miss-then-hit.
 scope:
   paths:
+    - docs/deviations/B8741.yaml
     - "crates/betterlite-server/src/app/inference/fine_tuning/mount.rs"
     - crates/betterlite-server/src/app/inference/response_cache.rs
     - crates/betterlite-server/src/app/inference/response_cache/native_tests.rs
