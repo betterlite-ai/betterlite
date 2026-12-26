@@ -1,0 +1,18 @@
+name: models-blocked-hidden-from-list
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: paused, litellm_params: {model: openai/oracle-paused}, model_info: {id: first, blocked: true}}
+    - {model_name: paused, litellm_params: {model: openai/oracle-other}, model_info: {id: second, blocked: true}}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
