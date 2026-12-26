@@ -1,0 +1,34 @@
+kind: websocket
+name: live-deferred-setup
+path: /v1/realtime?model=live
+headers: {Authorization: Bearer sk-test}
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+execution_seconds: 30
+env: {LITELLM_MASTER_KEY: sk-test}
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  litellm_settings: {gemini_live_defer_setup: true}
+  model_list:
+    - model_name: live
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-studio
+expected_upstream_query: key=sk-studio
+input:
+  frames:
+  - direction: client_to_provider
+    action: send
+    text: '{"setup":{"model":"models/gemini-2.5-flash","generationConfig":{"responseModalities":["TEXT"]},"inputAudioTranscription":{},"systemInstruction":{"role":"user","parts":[{"text":"be brief"}]}}}'
+frames:
+- direction: provider_to_client
+  action: expect
+  barrier: created
+  text: '{"type":"session.created","event_id":"$generated","session":{"id":"$generated","modalities":["audio"],"model":"gemini-2.5-flash"}}'
+- direction: client_to_provider
+  action: send
+  barrier: created
+  text: '{"type":"session.update","session":{"instructions":"be brief","modalities":["text"]}}'
+close: {initiator: provider, code: 1000, reason: finished}

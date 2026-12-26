@@ -1,0 +1,92 @@
+kind: websocket
+name: live-key-order
+path: /v1/realtime?model=live
+headers: {Authorization: Bearer sk-test}
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+execution_seconds: 30
+env: {LITELLM_MASTER_KEY: sk-test}
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  litellm_settings: {gemini_live_defer_setup: false}
+  model_list:
+    - model_name: live
+      litellm_params:
+        model: gemini/gemini-2.5-flash
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-studio
+expected_upstream_query: key=sk-studio
+input:
+  frames:
+  - direction: client_to_provider
+    action: send
+    text: '{"setup":{"model":"models/gemini-2.5-flash","generationConfig":{"responseModalities":["AUDIO"]},"inputAudioTranscription":{}}}'
+  - direction: provider_to_client
+    action: expect
+    text: '{"setupComplete":{}}'
+  - direction: provider_to_client
+    action: expect
+    text: '{"toolCall":{"functionCalls":[{"id":"call_1","name":"lookup","args":{}}]},"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15,"promptTokensDetails":[{"modality":"AUDIO","tokenCount":10}]}}'
+  - direction: provider_to_client
+    action: expect
+    text: '{"serverContent":{"inputTranscription":{"text":"hello"}}}'
+  - direction: provider_to_client
+    action: expect
+    text: '{"serverContent":{"turnComplete":true},"toolCall":{"functionCalls":[{"id":"call_2","name":"lookup","args":{}}]},"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15,"promptTokensDetails":[{"modality":"AUDIO","tokenCount":10}]}}'
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"session.created","event_id":"$generated","session":{"id":"$generated","modalities":["audio"],"model":"gemini-2.5-flash"}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.created","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"in_progress","status_details":null,"output":[],"conversation_id":"$generated","modalities":["audio"],"temperature":null,"max_output_tokens":null}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.output_item.added","event_id":"$generated","response_id":"$generated","output_index":0,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"in_progress","call_id":"call_1","name":"lookup","arguments":""}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"conversation.item.added","event_id":"$generated","previous_item_id":null,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"in_progress","call_id":"call_1","name":"lookup","arguments":""}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.function_call_arguments.delta","event_id":"$generated","response_id":"$generated","output_index":0,"item_id":"$generated","call_id":"call_1","delta":"{}"}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.function_call_arguments.done","event_id":"$generated","response_id":"$generated","output_index":0,"item_id":"$generated","call_id":"call_1","name":"lookup","arguments":"{}"}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.output_item.done","event_id":"$generated","response_id":"$generated","output_index":0,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.done","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"completed","status_details":null,"output":[{"id":"$generated","object":"realtime.item","type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}],"conversation_id":"$generated","modalities":["audio"],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"audio_tokens":10,"cached_tokens":0,"cached_tokens_details":null,"image_tokens":null,"text_tokens":null,"video_tokens":null},"output_tokens_details":{"audio_tokens":null,"reasoning_tokens":null,"text_tokens":5},"cost":null,"input_token_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":10},"output_token_details":{"text_tokens":5,"audio_tokens":0}}}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.done","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"completed","status_details":null,"output":[],"conversation_id":"$generated","modalities":["audio"],"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":null,"output_tokens_details":null,"cost":null,"input_token_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":0},"output_token_details":{"text_tokens":0,"audio_tokens":0}}}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"conversation.item.input_audio_transcription.completed","event_id":"$generated","transcript":"hello","item_id":"$generated","content_index":0}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.done","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"completed","status_details":null,"output":[],"conversation_id":"$generated","modalities":["audio"],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"audio_tokens":10,"cached_tokens":0,"cached_tokens_details":null,"image_tokens":null,"text_tokens":null,"video_tokens":null},"output_tokens_details":{"audio_tokens":null,"reasoning_tokens":null,"text_tokens":5},"cost":null,"input_token_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":10},"output_token_details":{"text_tokens":5,"audio_tokens":0}}}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.created","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"in_progress","status_details":null,"output":[],"conversation_id":"$generated","modalities":["audio"],"temperature":null,"max_output_tokens":null}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.output_item.added","event_id":"$generated","response_id":"$generated","output_index":0,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"in_progress","call_id":"call_2","name":"lookup","arguments":""}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"conversation.item.added","event_id":"$generated","previous_item_id":null,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"in_progress","call_id":"call_2","name":"lookup","arguments":""}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.function_call_arguments.delta","event_id":"$generated","response_id":"$generated","output_index":0,"item_id":"$generated","call_id":"call_2","delta":"{}"}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.function_call_arguments.done","event_id":"$generated","response_id":"$generated","output_index":0,"item_id":"$generated","call_id":"call_2","name":"lookup","arguments":"{}"}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.output_item.done","event_id":"$generated","response_id":"$generated","output_index":0,"item":{"id":"$generated","object":"realtime.item","type":"function_call","status":"completed","call_id":"call_2","name":"lookup","arguments":"{}"}}'
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"response.done","event_id":"$generated","response":{"object":"realtime.response","id":"$generated","status":"completed","status_details":null,"output":[{"id":"$generated","object":"realtime.item","type":"function_call","status":"completed","call_id":"call_2","name":"lookup","arguments":"{}"}],"conversation_id":"$generated","modalities":["audio"],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"audio_tokens":10,"cached_tokens":0,"cached_tokens_details":null,"image_tokens":null,"text_tokens":null,"video_tokens":null},"output_tokens_details":{"audio_tokens":null,"reasoning_tokens":null,"text_tokens":5},"cost":null,"input_token_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":10},"output_token_details":{"text_tokens":5,"audio_tokens":0}}}}'
+close: {initiator: provider, code: 1000, reason: finished}
