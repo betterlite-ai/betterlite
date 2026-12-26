@@ -9,7 +9,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_processor::PassthroughProcessor;
 use crate::passthrough_route_helpers::router_relay::RouterPassthrough;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
@@ -36,7 +36,7 @@ pub type CatalogSource = dyn ModelNameCatalog + Send + Sync;
 pub struct VgwRouteDeps<P> {
     // create_pass_through_route as B3615's factory builds and calls it
     pub routes: Arc<dyn PassThroughRoutes>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     // Router.get_model_names for the router-model check
     pub catalog: Option<Arc<CatalogSource>>,
     // Router.allm_passthrough_route for a router-model request
