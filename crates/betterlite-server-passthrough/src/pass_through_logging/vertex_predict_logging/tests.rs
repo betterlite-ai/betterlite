@@ -1,11 +1,16 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_vertex::gemini_embedding_records::error::GeminiEmbeddingError;
 use betterlite_vertex::vertex_image_policy::error::PredictionError;
 use betterlite_vertex::vertex_text_embeddings::error::VertexTextEmbeddingError;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use super::detect::{audio_prediction_count, is_multimodal_embedding};
 use super::input::extract_input;
@@ -180,7 +185,7 @@ fn predict_text_embedding_sums_the_token_counts() {
 #[test]
 fn predict_text_embedding_writes_the_kwargs_and_the_logging_details() {
     let fixture = fixture(PREDICT_ROUTE, TEXT_BODY);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let outcome = logger
         .handle_predict_response(predict_input(&fixture))
         .expect("the embedding reply is logged");
@@ -248,7 +253,7 @@ fn predict_image_generation_sets_the_call_type() {
 #[test]
 fn predict_cost_failure_is_an_error() {
     let fixture = fixture(PREDICT_ROUTE, TEXT_BODY);
-    let logger = VertexPredictLogger::new(unpriced());
+    let logger = VertexPredictLogger::new(unpriced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("an unpriced model is an error");
     };
@@ -270,7 +275,7 @@ fn predict_cost_failure_is_an_error() {
 #[test]
 fn predict_invalid_json_body_is_a_decode_error() {
     let fixture = raw_fixture(PREDICT_ROUTE, b"{oops");
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("an invalid body is an error");
     };
@@ -283,7 +288,7 @@ fn predict_invalid_json_body_is_a_decode_error() {
 #[test]
 fn predict_non_object_body_is_a_shape_error() {
     let fixture = fixture(PREDICT_ROUTE, "[]");
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("a non-object body is an error");
     };
@@ -296,7 +301,7 @@ fn predict_non_object_body_is_a_shape_error() {
 #[test]
 fn predict_empty_predictions_take_the_image_error() {
     let fixture = fixture(PREDICT_ROUTE, r#"{"predictions":[]}"#);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("an empty predictions list is an error");
     };
@@ -312,7 +317,7 @@ fn predict_empty_predictions_take_the_image_error() {
 #[test]
 fn predict_null_predictions_take_the_image_shape_error() {
     let fixture = fixture(PREDICT_ROUTE, r#"{"predictions":null}"#);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("a null predictions value is an error");
     };
@@ -328,7 +333,7 @@ fn predict_null_predictions_take_the_image_shape_error() {
 #[test]
 fn predict_missing_predictions_is_a_text_embedding_error() {
     let fixture = fixture(PREDICT_ROUTE, r#"{"answers":[1]}"#);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("a body without predictions is an error");
     };
@@ -344,7 +349,7 @@ fn predict_missing_predictions_is_a_text_embedding_error() {
 #[test]
 fn predict_kwargs_keep_the_caller_entries() {
     let fixture = fixture(PREDICT_ROUTE, TEXT_BODY);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let mut input = predict_input(&fixture);
     input.kwargs = kwargs(&[("user", Json::Text("abc".to_owned()))]);
     let outcome = logger
@@ -401,7 +406,7 @@ fn multimodal_key_in_a_later_entry_is_detected() {
         "https://us-central1-aiplatform.googleapis.com/v1/projects/project/locations/us-central1/publishers/google/models/multimodalembedding@001:predict",
         r#"{"predictions":[{},{"other":1},{"videoEmbeddings":[]}]}"#,
     );
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_predict_response(predict_input(&fixture)) else {
         panic!("the multimodal step rejects the empty request");
     };
@@ -577,7 +582,7 @@ fn embed_usage_metadata_details_are_kept() {
 #[test]
 fn embed_cost_failure_is_an_error() {
     let fixture = fixture(EMBED_ROUTE, r#"{"embedding":{"values":[0.5]}}"#);
-    let logger = VertexPredictLogger::new(unpriced());
+    let logger = VertexPredictLogger::new(unpriced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_embed_content_response(embed_input(&fixture, None)) else {
         panic!("an unpriced model is an error");
     };
@@ -593,7 +598,7 @@ fn embed_cost_failure_is_an_error() {
 #[test]
 fn embed_body_without_embedding_is_an_error() {
     let fixture = fixture(EMBED_ROUTE, r#"{"values":[0.5]}"#);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_embed_content_response(embed_input(&fixture, None)) else {
         panic!("a reply without an embedding is an error");
     };
@@ -609,7 +614,7 @@ fn embed_body_without_embedding_is_an_error() {
 #[test]
 fn embed_batch_body_without_embeddings_is_an_error() {
     let fixture = fixture(BATCH_ROUTE, r#"{"values":[0.5]}"#);
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_embed_content_response(embed_input(&fixture, None)) else {
         panic!("a reply without embeddings is an error");
     };
@@ -625,7 +630,7 @@ fn embed_batch_body_without_embeddings_is_an_error() {
 #[test]
 fn embed_non_object_body_is_a_shape_error() {
     let fixture = fixture(EMBED_ROUTE, "[]");
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_embed_content_response(embed_input(&fixture, None)) else {
         panic!("a non-object body is an error");
     };
@@ -638,7 +643,7 @@ fn embed_non_object_body_is_a_shape_error() {
 #[test]
 fn embed_invalid_json_body_is_a_decode_error() {
     let fixture = raw_fixture(EMBED_ROUTE, b"{oops");
-    let logger = VertexPredictLogger::new(priced());
+    let logger = VertexPredictLogger::new(priced(), Arc::new(CatalogStore::bundled()));
     let Err(error) = logger.handle_embed_content_response(embed_input(&fixture, None)) else {
         panic!("an invalid body is an error");
     };
@@ -671,4 +676,26 @@ fn embed_inputs_join_the_part_text(
 ) {
     let parsed = request.map(json);
     assert_eq!(extract_input(parsed.as_ref(), batch), expected);
+}
+
+const SWAPPED_LYRIA: &str = r#"{"vertex_ai/lyria-002": {"litellm_provider": "vertex_ai", "mode": "audio_speech", "vertex_ai_audio_api": "lyria_predict", "output_cost_per_image": 0.25}}"#;
+
+// the Lyria price per prediction comes from the map the store holds when each reply is logged
+#[test]
+fn vertex_predict_logging_follows_a_swapped_cost_map() {
+    let store = Arc::new(CatalogStore::bundled());
+    let logger = VertexPredictLogger::new(priced(), Arc::clone(&store));
+    let first = fixture(AUDIO_ROUTE, AUDIO_BODY);
+    let before = logger
+        .handle_predict_response(predict_input(&first))
+        .expect("the audio reply is logged");
+    assert_eq!(number_text(kwarg(&before, "response_cost")), "0.12");
+    let catalog = ModelCatalog::parse(SWAPPED_LYRIA.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let second = fixture(AUDIO_ROUTE, AUDIO_BODY);
+    let after = logger
+        .handle_predict_response(predict_input(&second))
+        .expect("the audio reply is logged");
+    let cost: Decimal = number_text(kwarg(&after, "response_cost")).parse().unwrap();
+    assert_eq!(cost, Decimal::new(5, 1));
 }

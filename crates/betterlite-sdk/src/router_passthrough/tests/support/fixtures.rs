@@ -165,7 +165,7 @@ pub(crate) fn success_handler() -> Arc<OwnedSuccessHandler> {
         clock: Arc::new(FixedClock),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
         cost: None,
     })
 }

@@ -79,7 +79,7 @@ fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Starte
         &ports.client.deployments,
         &chat.client.deployments
     ));
-    assert!(Arc::ptr_eq(&ports.catalog, &chat.model_cost.load().catalog));
+    assert!(Arc::ptr_eq(&ports.model_cost, &chat.model_cost));
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &started.proxy_logging.internal_usage_cache()

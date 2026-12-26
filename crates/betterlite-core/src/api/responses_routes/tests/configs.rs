@@ -50,7 +50,7 @@ fn runtime() -> SubscriptionRuntime {
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a proxy policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("a proxied client");
-    SubscriptionRuntime::new(&config, &client)
+    SubscriptionRuntime::new(&config, &client, Arc::default())
 }
 
 impl EnvironmentLookup for FakeEnvironment {

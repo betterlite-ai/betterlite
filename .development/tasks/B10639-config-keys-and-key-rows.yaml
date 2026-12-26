@@ -1,0 +1,63 @@
+id: B10639
+title: Config sections and stored key rows the loader refuses since 12-25
+description: >-
+  main's scheduled run 51966913627 (https://github.com/betterlite-ai/betterlite/actions/runs/51966913627) at
+  88d53afcce3 fails these tests on config and stored rows the loader used to read: ConfigLoader answers Unsupported {
+  paths: ["mcp_servers"] }, ["litellm_settings.mcp_a..."] and ["model_list.N.litellm_params..."] for keys that a
+  section claimed before, server_registries mcp reads fail with missing field name, and key_reassignment reads fail
+  with KeyTable(Route(MissingAttribute)). They first fail between 2026-12-25 19:17 UTC and 2026-12-26 09:17 UTC; the
+  last green run was 51657116136 at ca3db2dd1 (2026-12-24 19:57 UTC). Find the commits in ca3db2dd1..88d53afcce3 that
+  dropped a section's claim on these keys, renamed a field or changed the stored row shape, and restore the claim or
+  the decoding where it was dropped.
+
+
+  The failing tests: `app::inference::route_ports::tests::responses_quiet_upstream_gets_a_ping` (betterlite-server); `app::mcp::core::tests::core_reads_the_id_jag_declaration_from_the_config_servers::case_2_id_jag_server` (betterlite-server); `app::mcp::core::tests::core_reads_the_id_jag_declaration_from_the_config_servers::case_3_other_auth` (betterlite-server); `app::mcp::core::tests::core_reads_the_id_jag_declaration_from_the_config_servers::case_4_no_auth` (betterlite-server); `boot_registries::tests::mcp_servers_with_an_alias_land_in_the_registry` (betterlite); `key_reassignment::tests::writer_outage_missing_key` (betterlite-server-management); `key_reassignment::tests::writer_outage_reads_reader` (betterlite-server-management); `server_registries::mcp::tests::mcp_tool_lister_cell_fails_until_a_lister_is_installed` (betterlite-server-ops).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10639.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server-management/src/key_reassignment/**
+    - crates/betterlite-server-management/src/key_reassignment.rs
+    - crates/betterlite-server/src/app/mcp/core/**
+    - crates/betterlite-server/src/app/mcp/core.rs
+    - docs/deviations/B10639.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite, red-betterlite-server, red-betterlite-server-management, red-betterlite-server-ops]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite
+      why: a test of betterlite that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^boot_registries::/)'
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::route_ports::/) | test(/^app::mcp::core::/)'
+    - id: red-betterlite-server-management
+      why: a test of betterlite-server-management that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_reassignment::/)'
+    - id: red-betterlite-server-ops
+      why: a test of betterlite-server-ops that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 800
+  max_new_expects: 0

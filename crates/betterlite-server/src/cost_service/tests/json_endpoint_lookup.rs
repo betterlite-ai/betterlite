@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::BundledCatalog;
@@ -26,6 +27,7 @@ fn json_endpoint_the_cortecs_base_names_cortecs() {
         environment: &environment,
         bundled_catalog: &catalog,
         http: &http,
+        overrides: &Arc::default(),
     };
     let service = build_cost_service(&config, inputs, TimeZoneDatabase::from_env())
         .expect("the bundled catalog builds the cost service");
