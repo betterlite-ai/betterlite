@@ -13,6 +13,7 @@ use betterlite_core::api::container_file_endpoints::ContainerFileEndpoints;
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
 use betterlite_core::api::container_resource_http::ContainerResourceHandler;
 use betterlite_core::api::container_resource_ops::ContainerOperations;
+use betterlite_core::api::container_router_calls::types::ContainerRouteType::{Create, List};
 use betterlite_core::api::container_router_calls::types::{
     ContainerReply, ContainerRouteType, ContainerSdkError,
 };
@@ -61,6 +62,11 @@ fn argument(key: &str, expected: &'static str) -> ContainerSdkError {
         key: key.to_owned(),
         expected,
     }
+}
+
+enum CollectionRequest<'call> {
+    Create(&'call ContainerCreateCall),
+    List(&'call ContainerListCall),
 }
 
 type Collection<'call> = (
@@ -155,6 +161,39 @@ impl Upstream {
         Ok((handler, deps))
     }
 
+    async fn send_collection(
+        &self,
+        request: CollectionRequest<'_>,
+    ) -> Result<JsonValue, ContainerSdkError> {
+        let (route, id, timeout) = match request {
+            CollectionRequest::Create(call) => (Create, &call.litellm_call_id, call.timeout),
+            CollectionRequest::List(call) => (List, &call.litellm_call_id, call.timeout),
+        };
+        let logging = self.logging(route.name(), id.as_deref())?;
+        let (handler, deps) = self.collection(&logging, timeout)?;
+        match request {
+            CollectionRequest::Create(call) => {
+                let answer = acreate_container(&handler, &self.configs, deps, call)
+                    .await
+                    .map_err(|failure| ContainerSdkError::Class(failure.class))?;
+                let mut reply = encode(&answer)?;
+                if let JsonValue::Object(fields) = &mut reply {
+                    fields.insert(
+                        "_hidden_params".to_owned(),
+                        JsonValue::Object(answer.hidden_params),
+                    );
+                }
+                Ok(reply)
+            }
+            CollectionRequest::List(call) => {
+                let page = alist_containers(&handler, &self.configs, deps, call)
+                    .await
+                    .map_err(|failure| ContainerSdkError::Class(failure.class))?;
+                encode(page)
+            }
+        }
+    }
+
     async fn resource(
         &self,
         call: ContainerFileCall,
@@ -204,34 +243,11 @@ impl Upstream {
 #[async_trait]
 impl ContainerSdk for Upstream {
     async fn create(&self, call: ContainerCreateCall) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.logging(
-            ContainerRouteType::Create.name(),
-            call.litellm_call_id.as_deref(),
-        )?;
-        let (handler, deps) = self.collection(&logging, call.timeout)?;
-        let answer = acreate_container(&handler, &self.configs, deps, &call)
-            .await
-            .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-        let mut reply = encode(&answer)?;
-        if let JsonValue::Object(fields) = &mut reply {
-            fields.insert(
-                "_hidden_params".to_owned(),
-                JsonValue::Object(answer.hidden_params),
-            );
-        }
-        Ok(reply)
+        self.send_collection(CollectionRequest::Create(&call)).await
     }
 
     async fn list(&self, call: ContainerListCall) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.logging(
-            ContainerRouteType::List.name(),
-            call.litellm_call_id.as_deref(),
-        )?;
-        let (handler, deps) = self.collection(&logging, call.timeout)?;
-        let answer = alist_containers(&handler, &self.configs, deps, &call)
-            .await
-            .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-        encode(answer)
+        self.send_collection(CollectionRequest::List(&call)).await
     }
 
     async fn retrieve(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
