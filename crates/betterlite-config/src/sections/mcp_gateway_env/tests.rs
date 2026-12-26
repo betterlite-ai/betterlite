@@ -109,3 +109,18 @@ fn replays_the_config_yaml_corpus(
         .expect("every corpus seed loads");
     assert_eq!(config.sections.mcp_gateway_env.server_name, "corp-mcp");
 }
+
+#[test]
+fn the_two_flags_and_identity_fields_load_independently() {
+    let settings = load(&[
+        ("LITELLM_MCP_SERVER_NAME", ""),
+        ("LITELLM_MCP_SERVER_DESCRIPTION", "Read only"),
+        ("LITELLM_USE_SHORT_MCP_TOOL_PREFIX", "false"),
+        ("GENERIC_INCLUDE_CLIENT_ID", "true"),
+    ])
+    .unwrap();
+    assert_eq!(settings.server_name, "litellm-mcp-server");
+    assert_eq!(settings.server_description, "Read only");
+    assert!(!settings.short_tool_prefix);
+    assert!(settings.include_client_id);
+}
