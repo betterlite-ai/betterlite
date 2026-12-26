@@ -166,7 +166,7 @@ fn check_provider(kind: Kind, provider: &str, model: &str) -> Result<(), Generic
     let id = provider
         .parse::<ProviderId>()
         .map_err(|_| status(Some(400), unknown_message(kind, provider)))?;
-    let selected = get_provider_video_config((kind == Kind::Generation).then_some(model), id)
+    let selected = get_provider_video_config(matches!(kind, Kind::Generation).then_some(model), id)
         .map_err(|error| status(Some(400), error.to_string()))?;
     if matches!(&selected, Some(VideoConfigTag::OpenAi)) {
         return Ok(());

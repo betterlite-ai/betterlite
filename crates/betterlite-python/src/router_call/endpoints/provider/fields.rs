@@ -91,7 +91,9 @@ pub(super) fn secret_headers(headers: BTreeMap<String, String>) -> BTreeMap<Stri
         .map(|(name, value)| (name, SecretString::from(value)))
         .collect()
 }
-pub(super) fn http_headers(headers: BTreeMap<String, SecretString>) -> FieldsResult<HeaderMap> {
+pub(in crate::router_call::endpoints) fn http_headers(
+    headers: BTreeMap<String, SecretString>,
+) -> FieldsResult<HeaderMap> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         let header = HeaderName::from_bytes(name.as_bytes()).map_err(internal)?;

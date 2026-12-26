@@ -117,9 +117,7 @@ impl Resources {
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
     async fn text(&self, mut args: RequestMap) -> Answer {
-        if let Some(Json::Text(model)) = args.get("model")
-            && !model.contains('/')
-        {
+        if matches!(args.get("model"), Some(Json::Text(model)) if !model.contains('/')) {
             args.entry("custom_llm_provider".to_owned())
                 .or_insert_with(|| Json::Text("openai".to_owned()));
         }

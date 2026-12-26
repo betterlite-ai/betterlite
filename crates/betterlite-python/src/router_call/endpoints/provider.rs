@@ -1,6 +1,6 @@
 mod batches;
 mod error;
-mod fields;
+pub(super) mod fields;
 mod files;
 mod media;
 pub(super) mod relay;
