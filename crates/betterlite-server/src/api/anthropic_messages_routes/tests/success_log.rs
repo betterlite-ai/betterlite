@@ -235,23 +235,24 @@ async fn messages_success_log_native_includes_the_upstream_exchange() {
     pair.request.url = "https://api.anthropic.com/v1/messages".parse().unwrap();
     let prefix = parse_prompt(&sent.body).unwrap();
     let scope = cache_scope("caller-1", "deployment-1", "sk-provider", model);
-    let key = format!("prompt-cache-observation:{scope}:{}", prefix.fingerprint);
-    assert_cache_creation(&server, &key, event, call).await;
+    assert_cache_creation(&server, &scope, &prefix.fingerprint, event, call).await;
 }
 
 async fn assert_cache_creation(
     server: &ServerState,
-    key: &str,
+    scope: &str,
+    fingerprint: &str,
     event: Arc<LoggerEvent>,
     call: Arc<SuccessCall>,
 ) {
     let cache = server.shared.proxy_logging.internal_usage_cache();
     let hook = prompt_cache_hook(Arc::clone(&cache));
     hook.async_log_success_call(event, call).await.unwrap();
-    let Some(Json::Text(stored)) = cache.async_get_cache(key, true).await else {
-        panic!("missing cache observation");
-    };
-    let observation: CacheObservation = serde_json::from_str(&stored).unwrap();
+    let key = format!("prompt-cache-observation:{scope}:{fingerprint}");
+    let stored = cache.async_get_cache(&key, true).await.unwrap();
+    let observation: CacheObservation =
+        serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
+    assert_eq!(observation.fingerprint, fingerprint);
     assert_eq!(observation.cached_tokens, 100);
 }
 
