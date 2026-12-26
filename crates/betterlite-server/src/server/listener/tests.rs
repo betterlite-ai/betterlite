@@ -143,13 +143,15 @@ async fn slow(request: Arc<Slow>) -> &'static str {
 
 // the handler answers with the scheme the listener put on the request
 fn scheme_router() -> Router {
-    let handler = |Extension(scheme): Extension<RequestScheme>| async move {
-        match scheme {
-            RequestScheme::Http => "http",
-            RequestScheme::Https => "https",
-        }
-    };
-    Router::new().route("/", get(handler))
+    Router::new().route(
+        "/",
+        get(|Extension(scheme): Extension<RequestScheme>| async move {
+            match scheme {
+                RequestScheme::Http => "http",
+                RequestScheme::Https => "https",
+            }
+        }),
+    )
 }
 
 // GET / answers at once, GET /slow says when it started and waits for the test to release it

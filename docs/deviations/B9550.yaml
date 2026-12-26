@@ -18,4 +18,7 @@ deviations:
 - what: Keep-alive timeouts longer than 4294967295 seconds use that ceiling.
   why: Hyper adds the timeout to the current instant. Capping it at about 136 years avoids overflow for the largest signed integers.
   link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/protocols/http/h11_impl.py#L326
-kept_bugs: []
+kept_bugs:
+- what: Uvicorn counts the current connection and rejects HTTP requests when the open connection count reaches limit_concurrency. A limit of 1 returns 503 for every non-WebSocket request.
+  why: Existing deployments can rely on this off-by-one threshold when sizing their workers. Allowing one more connection would change when callers receive 503.
+  link: https://github.com/encode/uvicorn/blob/0.54.0/uvicorn/protocols/http/h11_impl.py#L227-L233
