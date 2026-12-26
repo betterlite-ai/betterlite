@@ -9,12 +9,12 @@ execution_seconds: 30
 env: {LITELLM_MASTER_KEY: sk-test}
 config: |
   general_settings: {disable_model_info_refresh: true}
-  litellm_settings: {gemini_live_defer_setup: false}
+  litellm_settings: {ssl_verify: false, gemini_live_defer_setup: false}
   model_list:
     - model_name: live
       litellm_params:
         model: gemini/gemini-2.5-flash
-        api_base: __WEBSOCKET_PROVIDER__
+        api_base: __LIVE_PROVIDER__
         api_key: sk-studio
 expected_upstream_query: key=sk-studio
 input:

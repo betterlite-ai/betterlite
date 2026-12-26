@@ -1,3 +1,6 @@
+#[path = "../helpers/server/b1125/fixtures/live.rs"]
+mod live;
+
 use super::{
     DatabaseEnvironment,
     config::database_document,
@@ -174,6 +177,7 @@ impl Providers {
 fn config_path(
     root: &Path,
     providers: &Providers,
+    base: &str,
     db: Option<&PostgresFixture>,
 ) -> Result<PathBuf, OracleError> {
     let case = &providers.script;
@@ -183,10 +187,8 @@ fn config_path(
         &case.config
     };
     let mut config = template
-        .replace(
-            "__WEBSOCKET_PROVIDER__",
-            &format!("http://{}", providers.first.address),
-        )
+        .replace("__WEBSOCKET_PROVIDER__", base)
+        .replace("__LIVE_PROVIDER__", base)
         .replace("{{upstream}}", &providers.http.base_url);
     if let Some(next) = &providers.next {
         config = config.replace("__NEXT_PROVIDER__", &format!("http://{}", next.address));
@@ -210,6 +212,7 @@ fn attempt(
     side: (bool, Option<&PostgresFixture>),
 ) -> Result<bool, OracleError> {
     let (first, db) = side;
+    writeln!(io::stdout().lock(), "WebSocket {}", case.name).map_err(OracleError::Output)?;
     if let Some(limit) = case.max_parallel_requests {
         let fixture =
             db.ok_or_else(|| scenario_invalid(case, "parallel limit needs a key fixture"))?;
@@ -219,7 +222,8 @@ fn attempt(
     }
     let bounds = WebSocketBounds::default();
     let providers = runtime.block_on(Providers::prepare(case, &bounds))?;
-    let path = config_path(root, &providers, db)?;
+    let (base, front) = runtime.block_on(live::bind(case, providers.first.address))?;
+    let path = config_path(root, &providers, &base, db)?;
     let input = GatewayInput {
         options,
         group_dir: root,
@@ -227,9 +231,10 @@ fn attempt(
         case_env: &case.env,
     };
     let mut gateway = start_gateway(&input, first)?;
-    let result = runtime.block_on(sessions(case, providers, &gateway.base_url, &bounds));
+    let session = sessions(case, providers, &gateway.base_url, &bounds);
+    let result = runtime.block_on(try_join(session, live::serve(front)));
     let stopped = gateway.stop();
-    let different = result?;
+    let (different, ()) = result?;
     stopped?;
     Ok(different)
 }

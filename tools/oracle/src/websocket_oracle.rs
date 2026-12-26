@@ -1,7 +1,9 @@
+#[path = "helpers/server/b1125/events.rs"]
+mod events;
+
 use crate::websocket_driver::compare_transcript;
 use crate::websocket_driver::provider::ProviderObservation;
 use crate::websocket_driver::service::{Arguments, ServiceTag};
-use betterlite_models::decisions::Json;
 use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::compare::helper::HelperOutput;
 use betterlite_postgres_fixture::seed::DatabaseFixture;
@@ -122,14 +124,20 @@ pub(crate) fn upstream_matches(
     case: &WebSocketCase,
     record: &ProviderObservation,
 ) -> Result<(), String> {
-    let uri = &record.request_uri;
-    let query = uri.split_once('?').map_or("", |(_, query)| query);
-    let expected = case.expected_upstream_query.as_deref().unwrap_or_default();
-    let authorized = record.authorization == case.expected_upstream_auth;
+    let query = record
+        .request_uri
+        .split_once('?')
+        .map_or("", |(_, query)| query);
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),
-        (query == expected, "/upstream/query"),
-        (authorized, "/upstream/authorization"),
+        (
+            query == case.expected_upstream_query.as_deref().unwrap_or(""),
+            "/upstream/query",
+        ),
+        (
+            record.authorization == case.expected_upstream_auth,
+            "/upstream/authorization",
+        ),
     ])?;
     if case.upstream_status.is_none() {
         direction_matches(&case.frames, &record.frames)?;
@@ -157,9 +165,13 @@ pub(crate) fn output_matches(case: &WebSocketCase, output: &HelperOutput) -> Res
 pub struct Frame {
     pub direction: Direction,
     pub action: Action,
+    #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
     pub binary: Option<String>,
+    #[serde(default)]
     pub binary_data: Option<Vec<u8>>,
+    #[serde(default)]
     pub barrier: Option<String>,
 }
 
@@ -204,64 +216,46 @@ impl Initiator {
 
 pub fn direction_matches(expected: &[Frame], observed: &[Frame]) -> Result<(), String> {
     for direction in [Direction::ClientToProvider, Direction::ProviderToClient] {
-        let peer = |frame: &&Frame| frame.direction == direction;
-        compare_frames(expected.iter().filter(peer), observed.iter().filter(peer))?;
+        let expected_direction = expected
+            .iter()
+            .filter(|frame| frame.direction == direction)
+            .collect::<Vec<_>>();
+        let observed_direction = observed
+            .iter()
+            .filter(|frame| frame.direction == direction)
+            .collect::<Vec<_>>();
+        for (index, (left, right)) in expected_direction
+            .iter()
+            .zip(&observed_direction)
+            .enumerate()
+        {
+            if left.action != right.action {
+                return Err(format!("/{}/frames/{index}/action", peer_name(direction)));
+            }
+            if !events::same_text(left, right) || left.binary_data != right.binary_data {
+                return Err(changed_peer_path(direction, index, left));
+            }
+        }
+        if expected_direction.len() != observed_direction.len() {
+            let index = expected_direction.len().min(observed_direction.len());
+            let frame = expected_direction
+                .get(index)
+                .or_else(|| observed_direction.get(index));
+            if let Some(missing) = frame {
+                return Err(changed_peer_path(direction, index, missing));
+            }
+        }
     }
     Ok(())
 }
 
-fn compare_frames<'frame, Frames>(wanted: Frames, seen: Frames) -> Result<(), String>
-where
-    Frames: Iterator<Item = &'frame Frame>,
-{
-    let mut actual = seen.enumerate();
-    for (index, left) in wanted.enumerate() {
-        let mismatch = || changed_peer_path(index, left);
-        let (_, right) = actual.next().ok_or_else(mismatch)?;
-        if left.action != right.action {
-            let peer = peer_name(left.direction);
-            return Err(format!("/{peer}/frames/{index}/action"));
-        }
-        if left.binary_data != right.binary_data || !same_text(left, right) {
-            return Err(mismatch());
-        }
-    }
-    if let Some((index, extra)) = actual.next() {
-        return Err(changed_peer_path(index, extra));
-    }
-    Ok(())
-}
-
-fn same_text(left: &Frame, right: &Frame) -> bool {
-    let decode = |frame: &Frame| serde_json::from_str::<Json>(frame.text.as_deref()?).ok();
-    left.text == right.text
-        || decode(left)
-            .zip(decode(right))
-            .is_some_and(|(expected, observed)| event_matches(&expected, &observed))
-}
-
-// A fixture may mark a generated session, event, or item id. Every other key and array position must match.
-fn event_matches(expected: &Json, observed: &Json) -> bool {
-    match (expected, observed) {
-        (Json::Text(mark), Json::Text(id)) if mark == "$generated" => !id.is_empty(),
-        (Json::Object(fields), Json::Object(values)) => {
-            fields.len() == values.len()
-                && fields.iter().all(|(field, value)| {
-                    let item = values.get(field);
-                    item.is_some_and(|found| event_matches(value, found))
-                })
-        }
-        (Json::List(items), Json::List(actual)) => {
-            let mut pairs = items.iter().zip(actual);
-            items.len() == actual.len() && pairs.all(|(want, got)| event_matches(want, got))
-        }
-        _ => expected == observed,
-    }
-}
-
-fn changed_peer_path(index: usize, frame: &Frame) -> String {
-    let payload = frame.text.as_ref().map_or("binary", |_| "text");
-    format!("/{}/frames/{index}/{payload}", peer_name(frame.direction))
+fn changed_peer_path(direction: Direction, index: usize, frame: &Frame) -> String {
+    let payload = if frame.text.is_some() {
+        "text"
+    } else {
+        "binary"
+    };
+    format!("/{}/frames/{index}/{payload}", peer_name(direction))
 }
 
 const fn peer_name(direction: Direction) -> &'static str {
@@ -272,15 +266,20 @@ const fn peer_name(direction: Direction) -> &'static str {
 }
 
 pub fn close_matches(expected: Option<&Close>, observed: Option<&Close>) -> Result<(), String> {
-    match (expected, observed) {
-        (None, None) => Ok(()),
-        (Some(wanted), Some(actual)) => first_mismatch(&[
-            (wanted.initiator == actual.initiator, "/close/initiator"),
-            (wanted.code == actual.code, "/close/code"),
-            (wanted.reason == actual.reason, "/close/reason"),
-        ]),
-        (None, Some(_)) | (Some(_), None) => Err("/close".to_owned()),
-    }
+    let (Some(expected_close), Some(observed_close)) = (expected, observed) else {
+        return first_mismatch(&[(expected.is_none() == observed.is_none(), "/close")]);
+    };
+    first_mismatch(&[
+        (
+            expected_close.initiator == observed_close.initiator,
+            "/close/initiator",
+        ),
+        (expected_close.code == observed_close.code, "/close/code"),
+        (
+            expected_close.reason == observed_close.reason,
+            "/close/reason",
+        ),
+    ])
 }
 
 pub mod decode;

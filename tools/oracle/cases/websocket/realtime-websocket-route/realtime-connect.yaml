@@ -11,6 +11,16 @@ env:
   LITELLM_MASTER_KEY: sk-test
 expected_upstream_query: model=realtime-a&intent=conversation
 expected_upstream_auth: Bearer sk-provider
+input:
+  frames:
+  - direction: provider_to_client
+    action: expect
+    text: '{"type":"session.created"}'
+    barrier: created
+  - direction: client_to_provider
+    action: send
+    text: '{"type":"session.update","session":{"type":"realtime"}}'
+    barrier: created
 frames:
 - direction: provider_to_client
   action: expect
