@@ -1,0 +1,482 @@
+#![cfg(test)]
+
+use super::resources::Resources;
+use super::{Handshake, denied, mount, synthetic};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::auth::auth_route_patterns::key_auth::with_key_auth;
+use crate::budget_services::tests::support::{cache, counter, seed_spend, services};
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::state::ServerState;
+use async_trait::async_trait;
+use axum::Extension;
+use axum::extract::OriginalUri;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use betterlite_auth::budget_counter::CounterEntityType;
+use betterlite_auth::reservation_settlement::entry::ReservationEntry;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
+use betterlite_core::api::realtime_websocket_route::{Cleanup, Query, Templates};
+use betterlite_core::api::request_body::RequestBodyInput;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
+use rstest::rstest;
+use rust_decimal::Decimal;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::{
+    Error, Message, Utf8Bytes,
+    client::IntoClientRequest as _,
+    handshake::{client::Response, server},
+    protocol::{CloseFrame, frame::coding::CloseCode},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, accept_async, accept_hdr_async, connect_async,
+};
+
+type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+const KEY: (&str, &str) = ("authorization", "Bearer sk-test");
+const PROTOCOL: &str = "sec-websocket-protocol";
+const URL: &str = "/v1/realtime?model=realtime-a";
+const CREATED: &str = r#"{"type":"session.created"}"#;
+const UPDATE: &str = r#"{"type":"session.update"}"#;
+const LIMIT: Duration = Duration::from_secs(12);
+
+struct CheckQuery<'call>(&'call str);
+
+impl server::Callback for CheckQuery<'_> {
+    fn on_request(
+        self,
+        request: &server::Request,
+        response: server::Response,
+    ) -> Result<server::Response, server::ErrorResponse> {
+        assert_eq!(request.uri().query(), Some(self.0));
+        assert_eq!(
+            request.headers().get(header::AUTHORIZATION).unwrap(),
+            "Bearer sk-provider"
+        );
+        Ok(response)
+    }
+}
+
+struct Gateway {
+    addr: SocketAddr,
+    provider: TcpListener,
+    tasks: JoinSet<()>,
+}
+impl Gateway {
+    async fn start(
+        step: Option<Arc<dyn PreCall<UserAPIKeyAuth>>>,
+        key: Option<UserAPIKeyAuth>,
+    ) -> Self {
+        let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = provider.local_addr().unwrap();
+        let yaml = format!("general_settings: {{master_key: sk-test}}
+model_list:
+  - model_name: realtime-a
+    litellm_params: {{model: openai/realtime-a, api_base: 'http://{base}', api_key: sk-provider}}
+  - model_name: gpt-realtime-whisper
+    litellm_params: {{model: openai/gpt-realtime-whisper, api_base: 'http://{base}', api_key: sk-whisper}}
+");
+        let config = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&yaml)
+        .unwrap();
+        let state = state_for(&config);
+        let pre_call = step.unwrap_or_else(|| pre_call_step(&state));
+        let mut router = mount(Arc::clone(&state), pre_call);
+        if let Some(restricted) = key {
+            router = router.layer(Extension(restricted));
+        }
+        let app = with_key_auth(router, &state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            addr,
+            provider,
+            tasks,
+        }
+    }
+    async fn connect(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<(Client, Response), Error> {
+        let mut request = format!("ws://{}{path}", self.addr)
+            .into_client_request()
+            .unwrap();
+        for &(name, value) in headers {
+            request.headers_mut().insert(
+                header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        timeout(LIMIT, connect_async(request)).await.unwrap()
+    }
+    async fn forbidden(mut self, path: &str, headers: &[(&str, &str)]) {
+        let Error::Http(response) = self.connect(path, headers).await.unwrap_err() else {
+            panic!("expected HTTP refusal")
+        };
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.body().as_ref().is_none_or(Vec::is_empty));
+        assert!(self.provider.accept().now_or_never().is_none());
+        self.tasks.shutdown().await;
+    }
+    async fn relay(
+        mut self,
+        path: &str,
+        headers: &[(&str, &str)],
+        protocol: Option<&str>,
+        query: &str,
+    ) {
+        let (mut client, response) = self.connect(path, headers).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(
+            response
+                .headers()
+                .get(PROTOCOL)
+                .map(|value| value.to_str().unwrap()),
+            protocol
+        );
+        let (stream, _peer) = self.provider.accept().await.unwrap();
+        let mut upstream = accept_hdr_async(stream, CheckQuery(query)).await.unwrap();
+        upstream.send(Message::text(CREATED)).await.unwrap();
+        assert_eq!(
+            client.next().await.unwrap().unwrap(),
+            Message::text(CREATED)
+        );
+        client.send(Message::text(UPDATE)).await.unwrap();
+        assert_eq!(
+            upstream.next().await.unwrap().unwrap(),
+            Message::text(UPDATE)
+        );
+        let close = Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: Utf8Bytes::from("finished"),
+        }));
+        upstream.send(close.clone()).await.unwrap();
+        assert_eq!(client.next().await.unwrap().unwrap(), close);
+        self.tasks.shutdown().await;
+    }
+}
+
+#[rstest]
+#[case::v1("/v1/realtime")]
+#[case::bare("/realtime")]
+#[case::openai("/openai/v1/realtime")]
+#[tokio::test]
+async fn route_aliases(#[case] path: &str) {
+    let target = format!("{path}?model=realtime-a");
+    let gateway = Gateway::start(None, None).await;
+    timeout(
+        LIMIT,
+        gateway.relay(&target, &[KEY], None, "model=realtime-a"),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn realtime_connect() {
+    let gateway = Gateway::start(None, None).await;
+    timeout(
+        LIMIT,
+        gateway.relay(
+            "/v1/realtime?model=realtime-a&intent=conversation&ignored=x",
+            &[KEY, (PROTOCOL, " realtime, second ")],
+            Some("realtime"),
+            "model=realtime-a&intent=conversation",
+        ),
+    )
+    .await
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(PROTOCOL, " ,  , ".parse().unwrap());
+    assert!(Handshake(headers).protocol().is_none());
+}
+
+#[rstest]
+#[case::absent("")]
+#[case::conversation("intent=conversation")]
+#[tokio::test]
+async fn realtime_model_missing_403(#[case] raw: &str) {
+    let close = Query::parse(raw).model().unwrap_err();
+    assert_eq!(
+        (close.code, close.reason.as_str()),
+        (1008, "model query parameter is required")
+    );
+    Gateway::start(None, None)
+        .await
+        .forbidden(&format!("/realtime?{raw}"), &[KEY])
+        .await;
+}
+
+#[tokio::test]
+async fn realtime_model_denied_403() {
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"models":["realtime-a"]}"#).unwrap(),
+    ))
+    .unwrap();
+    let server = state_for(&empty_config());
+    let close = super::authorize(&server, &key, "realtime-b")
+        .await
+        .unwrap_err();
+    assert_eq!(close.code, 1008);
+    assert!(!close.reason.is_empty());
+    assert_eq!(denied(&"x".repeat(130)).reason, "x".repeat(120));
+    Gateway::start(None, Some(key))
+        .await
+        .forbidden("/v1/realtime?model=realtime-b", &[KEY])
+        .await;
+}
+
+#[rstest]
+#[case::default("intent=transcription", "gpt-realtime-whisper", None)]
+#[case::explicit(
+    "intent=transcription&model=realtime-a",
+    "realtime-a",
+    Some("realtime-a")
+)]
+#[case::empty("model=&intent=transcription", "", Some(""))]
+fn transcription_default_model(
+    #[case] raw: &str,
+    #[case] expected: &str,
+    #[case] explicit: Option<&str>,
+) {
+    let query = Query::parse(raw);
+    assert_eq!(query.model().unwrap(), expected);
+    let params = Templates::default().project(&query);
+    assert_eq!(params.get("model").map(String::as_str), explicit);
+    assert_eq!(params.get("intent").unwrap(), "transcription");
+    let (parts, ()) = Request::get(format!("/realtime?{raw}"))
+        .body(())
+        .unwrap()
+        .into_parts();
+    let original = parts.uri.clone();
+    let request = synthetic(parts, &RealtimeRequestBodyCache::default(), expected);
+    assert_eq!(request.uri.path(), "/v1/realtime");
+    assert_eq!(request.extensions.get::<OriginalUri>().unwrap().0, original);
+    assert_eq!(
+        &request.extensions.get::<RequestBodyInput>().unwrap().body,
+        &format!(r#"{{"model": "{expected}"}}"#).into_bytes()
+    );
+}
+
+struct Block;
+#[async_trait]
+impl PreCall<UserAPIKeyAuth> for Block {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        assert_eq!(input.route_type, RouteType::Realtime);
+        assert_eq!(input.request.method, Method::POST);
+        assert_eq!(input.request.uri.path(), "/v1/realtime");
+        assert!(input.request.headers.contains_key("authorization"));
+        assert_eq!(input.model, Some("realtime-a"));
+        let original = input.request.extensions.get::<OriginalUri>().unwrap();
+        assert_eq!(original.0.path(), "/realtime");
+        let body = &input
+            .request
+            .extensions
+            .get::<RequestBodyInput>()
+            .unwrap()
+            .body;
+        assert_eq!(body, br#"{"model": "realtime-a"}"#);
+        assert!(!input.skip_guardrails);
+        assert_eq!(
+            input.data.get("guardrails").unwrap(),
+            &JsonValue::from(vec!["first", "second"])
+        );
+        Err(PreCallError {
+            failure: PreCallFailure::Http {
+                status: 400,
+                detail: JsonValue::from("blocked"),
+            },
+            data: input.data,
+        })
+    }
+}
+#[tokio::test]
+async fn precall_guardrail_1011() {
+    let mut gateway = Gateway::start(Some(Arc::new(Block)), None).await;
+    let (mut client, response) = gateway
+        .connect(
+            "/realtime?model=realtime-a&guardrails=+first,+,second+",
+            &[KEY],
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(
+        timeout(LIMIT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::text(r#"{"type":"error","error":{"type":"guardrail_error","message":"blocked"}}"#)
+    );
+    assert_eq!(
+        timeout(LIMIT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: Utf8Bytes::from("Pre-call error")
+        }))
+    );
+    assert!(gateway.provider.accept().now_or_never().is_none());
+    gateway.tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn auth_missing() {
+    Gateway::start(None, None).await.forbidden(URL, &[]).await;
+}
+
+#[rstest]
+#[case::basic("Basic wrong")]
+#[case::bearer("Bearer sk-wrong")]
+#[tokio::test]
+async fn auth_invalid(#[case] credential: &str) {
+    Gateway::start(None, None)
+        .await
+        .forbidden(URL, &[("authorization", credential)])
+        .await;
+}
+
+#[rstest]
+#[case::api_key(("api-key","sk-test"), None)]
+#[case::browser((PROTOCOL,"realtime,openai-insecure-api-key.sk-test"),Some("realtime"))]
+#[case::first((PROTOCOL,"openai-insecure-api-key.sk-test,realtime"),Some("openai-insecure-api-key.sk-test"))]
+#[tokio::test]
+async fn alternate_auth(#[case] header: (&str, &str), #[case] selected: Option<&str>) {
+    let gateway = Gateway::start(None, None).await;
+    timeout(
+        LIMIT,
+        gateway.relay(URL, &[header], selected, "model=realtime-a"),
+    )
+    .await
+    .unwrap();
+}
+
+#[rstest]
+#[case::unauthorized(401, CloseCode::Policy)]
+#[case::forbidden(403, CloseCode::Policy)]
+#[case::limited(429, CloseCode::Again)]
+#[case::unavailable(503, CloseCode::Error)]
+#[tokio::test]
+async fn upstream_handshake_refusal(#[case] status: u16, #[case] code: CloseCode) {
+    use tokio::io::AsyncWriteExt as _;
+    let mut gateway = Gateway::start(None, None).await;
+    let (mut client, response) = gateway.connect(URL, &[KEY]).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let (mut stream, _peer) = timeout(LIMIT, gateway.provider.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\n\r\n");
+    stream.write_all(reply.as_bytes()).await.unwrap();
+    let message = format!("Upstream realtime handshake rejected with HTTP {status}");
+    assert_eq!(
+        timeout(LIMIT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::text(format!(
+            r#"{{"type":"error","error":{{"type":"server_error","message":"{message}"}}}}"#
+        ))
+    );
+    let close = CloseFrame {
+        code,
+        reason: Utf8Bytes::from(message),
+    };
+    assert_eq!(
+        timeout(LIMIT, client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::Close(Some(close))
+    );
+    gateway.tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn slot_release() {
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"models":["realtime-a"],"max_parallel_requests":1}"#).unwrap(),
+    ))
+    .unwrap();
+    let mut gateway = Gateway::start(None, Some(key)).await;
+    let (mut client, _response) = gateway.connect(URL, &[KEY]).await.unwrap();
+    let (stream, _peer) = timeout(LIMIT, gateway.provider.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut upstream = timeout(LIMIT, accept_async(stream)).await.unwrap().unwrap();
+    client.close(None).await.unwrap();
+    assert!(matches!(
+        timeout(LIMIT, upstream.next()).await.unwrap(),
+        Some(Ok(Message::Close(_)))
+    ));
+    let (_other, answer) = gateway.connect(URL, &[KEY]).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);
+    gateway.tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::unlogged(Cleanup::Unlogged, Decimal::ZERO)]
+#[case::failed(Cleanup::FailureLogged, Decimal::ZERO)]
+#[case::cancelled(Cleanup::Cancelled, Decimal::ONE)]
+#[case::success(Cleanup::SuccessLogged, Decimal::ONE)]
+#[tokio::test]
+async fn reservation_handoff(#[case] cleanup: Cleanup, #[case] remaining: Decimal) {
+    let store = cache();
+    let config = empty_config();
+    let (executor, mut shared) = executor_and_shared(&config);
+    shared.budget = Arc::new(services(&store, true));
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let name = "spend:user:realtime";
+    seed_spend(&store, name, 1.0_f64);
+    let entry = ReservationEntry {
+        counter_key: Some(name.to_owned()),
+        entity_type: CounterEntityType::User,
+        entity_id: "realtime".to_owned(),
+        reserved_cost: Some(Decimal::ONE),
+        applied_adjustment: Decimal::ZERO,
+    };
+    let handle = ReservationHandle::new(Decimal::ONE, vec![entry], Decimal::ZERO);
+    let slot = ReservationSlot::default();
+    slot.set(handle.clone());
+    let (mut parts, ()) = Request::new(()).into_parts();
+    parts.extensions.insert(slot.clone());
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut resources = Resources::take(&state, key, &parts);
+    assert!(slot.0.lock().unwrap().is_none());
+    resources.finish(cleanup).await;
+    assert_eq!(counter(&store, name).await, Some(remaining));
+    assert_eq!(handle.0.lock().unwrap().finalized, remaining.is_zero());
+}

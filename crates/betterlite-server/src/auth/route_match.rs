@@ -1,4 +1,5 @@
 use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
+use crate::api::realtime_websocket_route::{Handshake, PATHS};
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
@@ -127,6 +128,11 @@ fn vector_route(path: &str, method: &str) -> bool {
 struct RouteMatchAdmitted;
 
 fn mark_admitted(mut request: Request) -> Request {
+    // Key auth strips browser credentials before dispatch, but realtime must negotiate the original first offer.
+    if PATHS.contains(&request.uri().path()) {
+        let offers = Handshake(request.headers().clone());
+        request.extensions_mut().insert(offers);
+    }
     request.extensions_mut().insert(RouteMatchAdmitted);
     request
 }
