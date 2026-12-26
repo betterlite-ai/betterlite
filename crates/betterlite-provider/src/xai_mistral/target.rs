@@ -1,32 +1,76 @@
 use super::{Deployment, OperationError, failed};
+use crate::compatible_providers::credentials::{Link, first_set};
+use crate::provider::credentials::{Passed, Resolved};
 use crate::provider::subscription::provider_error;
-use betterlite_config::sections::{
-    Section as _, codestral_credentials, mistral_credentials, xai_identity,
-};
+use betterlite_config::sections::{Section as _, mistral_credentials, xai_identity};
 use betterlite_openai::xai_chat;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use std::collections::BTreeMap;
 use url::Url;
 
+const CODESTRAL_BASE: &str = "https://codestral.mistral.ai/v1";
+
+pub(super) async fn resolve_live(
+    deployment: &Deployment,
+    slug: &str,
+    secrets: &LiveSecrets,
+) -> Result<Resolved, OperationError> {
+    let passed = Passed::from(deployment);
+    let (base, default_base, configured, key) = if slug == "xai" {
+        // The gateway's provider globals carry litellm_settings.xai_key separately from the generic key.
+        let loaded = deployment
+            .anthropic
+            .as_ref()
+            .and_then(|runtime| runtime.credentials.xai_key.as_ref());
+        (
+            Link::Variable("XAI_API_BASE"),
+            xai_chat::DEFAULT_API_BASE,
+            loaded,
+            Link::Variable("XAI_API_KEY"),
+        )
+    } else {
+        (
+            Link::Secret("CODESTRAL_API_BASE"),
+            CODESTRAL_BASE,
+            None,
+            Link::Variable("CODESTRAL_API_KEY"),
+        )
+    };
+    let api_base = if passed.api_base.is_none() {
+        let chain = [base, Link::Text(Some(default_base))];
+        first_set(&chain, secrets)
+            .await?
+            .map(|text| text.expose_secret().to_owned())
+    } else {
+        None
+    };
+    let api_key = if passed.api_key.is_none() {
+        first_set(&[Link::Key(configured), key], secrets).await?
+    } else {
+        None
+    };
+    Ok(Resolved { api_base, api_key })
+}
+
+pub(super) fn apply(deployment: &mut Deployment, resolved: Resolved) -> Result<(), OperationError> {
+    if let Some(base) = resolved.api_base.as_deref() {
+        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+        deployment.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
+    }
+    resolved.apply(deployment);
+    Ok(())
+}
+
 pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
     let mut resolved = target.clone();
-    let runtime = target.self_hosted.as_deref();
-    let empty = BTreeMap::new();
-    let environment = runtime.map_or(&empty, |state| &state.environment);
-    let (base, key) = match slug {
-        "xai" => {
-            let settings = xai_identity::Raw::default()
-                .convert(environment)
-                .map_err(|error| failed(error.to_string()))?;
-            let info = xai_chat::provider_info(None, None, &settings);
-            (info.api_base, info.api_key)
-        }
-        "codestral" => {
-            let settings = codestral_credentials::Raw::default()
-                .convert(environment)
-                .map_err(|error| failed(error.to_string()))?;
-            (settings.chat_base, settings.chat_key)
-        }
+    let missing = |base: &str| target.api_base.is_empty().then(|| base.to_owned());
+    let api_base = match slug {
+        "xai" => missing(xai_chat::DEFAULT_API_BASE),
+        "codestral" => missing(CODESTRAL_BASE),
         _ => {
+            let runtime = target.self_hosted.as_deref();
+            let empty = BTreeMap::new();
+            let environment = runtime.map_or(&empty, |state| &state.environment);
             let settings = mistral_credentials::Raw::default()
                 .convert(environment)
                 .map_err(|error| failed(error.to_string()))?;
@@ -34,15 +78,17 @@ pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, Ope
                 runtime.and_then(|state| state.settings.api_base.as_deref()),
                 runtime.and_then(|state| state.settings.api_key.as_ref()),
             );
-            (base.to_owned(), key.cloned())
+            resolved.api_key = resolved.api_key.or_else(|| key.cloned());
+            missing(base)
         }
     };
-    if target.api_base.is_empty() {
-        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-        resolved.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
-        resolved.api_base = base;
-    }
-    resolved.api_key = resolved.api_key.or(key);
+    apply(
+        &mut resolved,
+        Resolved {
+            api_base,
+            api_key: None,
+        },
+    )?;
     Ok(resolved)
 }
 

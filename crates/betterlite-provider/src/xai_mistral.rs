@@ -18,6 +18,7 @@ use crate::prepared::body::{
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::provider::credentials::Purpose;
 use crate::provider::subscription::failure as failed;
 use crate::transform_retry::TransformRetry;
 use betterlite_http::proxy::ProxiedClient;
@@ -120,6 +121,23 @@ fn prepare_embedding(
 
 impl Adapter for XaiMistral {
     const NAME: &'static str = "xai_mistral";
+
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        let Some((slug @ ("xai" | "codestral"), _)) = deployment.model.split_once('/') else {
+            return Ok(());
+        };
+        let (Some(_), Some(runtime)) = (Purpose::of(request), deployment.regional.as_deref())
+        else {
+            return Ok(());
+        };
+        let resolved = target::resolve_live(deployment, slug, &runtime.secrets).await?;
+        target::apply(deployment, resolved)
+    }
+
     fn prepare(
         &self,
         request: &OperationRequest,

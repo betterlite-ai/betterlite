@@ -1,8 +1,10 @@
 #![cfg(test)]
 mod bindings;
 mod contract;
+mod live_target;
 
 use super::*;
+use crate::compatible_providers::tests::live_credentials::catalog;
 use crate::{operation::EmbeddingOperation, xai_mistral::contract::XaiMistralAuth};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
@@ -14,7 +16,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
@@ -33,12 +35,6 @@ fn listed(model: &str) -> Deployment {
             .collect(),
     )
     .unwrap()
-}
-fn catalog() -> CatalogCapabilities {
-    CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    }
 }
 #[rstest]
 #[case::mistral("mistral")]
