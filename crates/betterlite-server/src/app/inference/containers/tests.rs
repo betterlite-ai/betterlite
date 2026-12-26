@@ -29,10 +29,11 @@ use tower::ServiceExt as _;
 use super::dispatch::ManagedId;
 use super::failure::rejected;
 use super::input::{fields, upload};
-use super::{Call, ContainerRequests};
+use super::{Call, ContainerRequests, VERSION, file_content};
 use crate::api::container_file_requests::{
     ContainerFormData, ContainerFormValue, ContainerProcessingBody, ContainerRequestData,
 };
+use crate::app::inference::json_tail::TailCall;
 use crate::app::inference::router_calls::router_calls;
 use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
@@ -351,4 +352,40 @@ async fn file_hooks(#[case] route: ContainerRouteType, #[case] response: &str) {
     tasks.spawn_blocking(move || upstream.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
     assert!(sent.line.contains("/containers/cntr_1/files/cfile_1"));
+}
+
+#[rstest]
+#[case::charged(
+    r#"{"metadata":{"standard_logging_guardrail_information":[{"guardrail_cost":0.25}]}}"#,
+    Some("0.25")
+)]
+#[case::free(
+    r#"{"metadata":{"standard_logging_guardrail_information":[{"guardrail_cost":0}]}}"#,
+    None
+)]
+#[case::absent("{}", None)]
+#[tokio::test]
+async fn file_content_guardrail_cost(#[case] input: &str, #[case] expected: Option<&str>) {
+    let (state, observed) = configured("http://127.0.0.1:1/v1", CONFIG);
+    let (request, _body) = Request::get("/containers/cntr_1/files/cfile_1/content")
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let key = default_management_auth(None).unwrap();
+    let tail = TailCall {
+        state: &state,
+        key: &key,
+        request: &request,
+        call_id: Some("file-cost"),
+        version: VERSION,
+    };
+    let mut data = serde_json::from_str(input).unwrap();
+    let answer = file_content(&tail, &mut data, vec![0, 255]).await.unwrap();
+    let cost = answer.headers.get("x-litellm-response-cost");
+    assert_eq!(cost.map(|value| value.to_str().unwrap()), expected);
+    assert_eq!(observed.hooks.calls().successes, 1);
+    let ContainerProcessingBody::Bytes(bytes) = answer.body else {
+        panic!("file content must stay binary");
+    };
+    assert_eq!(bytes, vec![0, 255]);
 }

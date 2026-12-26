@@ -34,6 +34,7 @@ use crate::api::container_file_requests::{
     ContainerProcessingBody, ContainerProcessingReply, ContainerRequestData, RequestFailure,
 };
 use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::response_tail::header_cost;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::app::inference::json_tail::{TailCall, finish_json, hooked_headers, success_headers};
 use crate::app::inference::pre_call::pre_call_step;
@@ -224,7 +225,9 @@ async fn file_content(
         JsonValue::Null,
     )
     .await?;
-    let custom = success_headers(tail, data, &Object::new(), None)?;
+    let hidden = Object::new();
+    let cost = header_cost(&hidden, data);
+    let custom = success_headers(tail, data, &hidden, cost)?;
     let headers = hooked_headers(tail, data, &response, custom).await;
     let policy = &tail.state.config.sections.auth_request_policy;
     check_response_size(&bytes, policy.max_response_size_mb)
