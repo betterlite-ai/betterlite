@@ -291,18 +291,22 @@ fn fal_stream_before_validation() {
     );
 }
 
-#[test]
-fn fal_vision_dispatch() {
+fn prepared_vision(provider: &Provider) -> PreparedRequest {
     let mut target = deployment();
     target.api_base = "https://test.example/api/".to_owned();
     let OperationRequest::Chat(mut call) = chat() else {
         panic!("expected chat")
     };
     call.request=ChatRequest::parse(br#"{"model":"vision","temperature":0.5,"headers":{"x-test":"ok","authorization":"Bearer caller"},"messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
-    let provider = Provider::MediaProviders(MediaProviders::Fal);
-    let prepared = provider
+    provider
         .prepare(&OperationRequest::Chat(call), &target, &catalog())
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn fal_vision_dispatch() {
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    let prepared = prepared_vision(&provider);
     let PreparedRequest::Fal(plan) = &prepared else {
         panic!("expected Fal")
     };
@@ -314,21 +318,6 @@ fn fal_vision_dispatch() {
     );
     assert_eq!(http.headers.get("x-test").unwrap(), "ok");
     assert_eq!(http.headers.get_all("authorization").iter().count(), 1);
-    let mut headers = HeaderMap::new();
-    headers.insert("x-request-id", HeaderValue::from_static("fal-bad-reply"));
-    let malformed = Upstream::Buffered(UpstreamResponse {
-        status: 200,
-        headers,
-        body: b"{}".to_vec(),
-    });
-    let Err(OperationError::Provider { response }) = provider.decode(&prepared, malformed) else {
-        panic!("expected Fal reply error")
-    };
-    assert_eq!(response.status, 422);
-    assert_eq!(
-        response.headers.get("x-request-id").unwrap(),
-        "fal-bad-reply"
-    );
     assert_eq!(
         http.body,
         br#"{"prompt":"read","image_url":"https://test.example/file","temperature":0.5}"#
@@ -345,6 +334,27 @@ fn fal_vision_dispatch() {
     assert_eq!(choice.message.content.as_deref(), Some("result"));
     assert_eq!(choice.message.reasoning_content.as_deref(), Some("why"));
     assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+}
+
+#[test]
+fn malformed_fal_reply() {
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    let prepared = prepared_vision(&provider);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("fal-bad-reply"));
+    let malformed = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers,
+        body: b"{}".to_vec(),
+    });
+    let Err(OperationError::Provider { response }) = provider.decode(&prepared, malformed) else {
+        panic!("expected Fal reply error")
+    };
+    assert_eq!(response.status, 422);
+    assert_eq!(
+        response.headers.get("x-request-id").unwrap(),
+        "fal-bad-reply"
+    );
 }
 
 #[rstest]
@@ -391,11 +401,7 @@ fn fal_chat_stream_flag() {
     );
 }
 
-#[rstest]
-#[case::env(false, "https://env.example/up", "Key env-secret")]
-#[case::explicit(true, "http://127.0.0.1:9/v1/up", "Key configured-key")]
-#[tokio::test]
-async fn fal_runtime_settings(#[case] explicit: bool, #[case] url: &str, #[case] key: &str) {
+fn fal_deployment(explicit: bool) -> Deployment {
     let environment = BTreeMap::from([
         ("FAL_AI_API_KEY".to_owned(), "env-secret".to_owned()),
         (
@@ -427,6 +433,15 @@ async fn fal_runtime_settings(#[case] explicit: bool, #[case] url: &str, #[case]
         target.api_key = None;
         target.api_base.clear();
     }
+    target
+}
+
+#[rstest]
+#[case::env(false, "https://env.example/up", "Key env-secret")]
+#[case::explicit(true, "http://127.0.0.1:9/v1/up", "Key configured-key")]
+#[tokio::test]
+async fn fal_runtime_settings(#[case] explicit: bool, #[case] url: &str, #[case] key: &str) {
+    let mut target = fal_deployment(explicit);
     let OperationRequest::Chat(mut call) = chat() else {
         panic!("expected chat")
     };

@@ -527,31 +527,26 @@ mod media_providers {
     #[case::fal(
         VideoConfigTag::FalAi,
         "Key private",
-        "https://queue.fal.run",
-        "fal-ai/demo",
+        ("https://queue.fal.run", "fal-ai/demo", "/fal-ai/demo/requests/abc"),
         "prompt",
-        br#"{"request_id":"abc"}"#,
-        "/fal-ai/demo/requests/abc"
+        br#"{"request_id":"abc"}"#
     )]
     #[case::runway(
         VideoConfigTag::RunwayMl,
         "Bearer private",
-        "https://api.dev.runwayml.com/v1",
-        "text_to_video",
+        ("https://api.dev.runwayml.com/v1", "text_to_video", "/tasks/abc"),
         "promptText",
-        br#"{"id":"abc","status":"PENDING"}"#,
-        "/tasks/abc"
+        br#"{"id":"abc","status":"PENDING"}"#
     )]
     #[tokio::test]
     async fn queued_job(
         #[case] tag: VideoConfigTag,
         #[case] key: &str,
-        #[case] base: &str,
-        #[case] endpoint: &str,
+        #[case] urls: (&str, &str, &str),
         #[case] field: &str,
         #[case] body: &[u8],
-        #[case] content: &str,
     ) {
+        let (base, endpoint, content) = urls;
         let Creator::Hosted(host) = hosted(&configured("cinema")) else {
             panic!("expected hosted")
         };
@@ -580,6 +575,15 @@ mod media_providers {
         assert!(files.is_empty());
         assert_eq!(destination, format!("{base}/{endpoint}"));
         assert_eq!(data.get(field), Some(&Json::Text("river".to_owned())));
+        let id = created_id(provider, model, body, &data);
+        let (download, query) = provider
+            .transform_video_content_request(&id, None, context)
+            .unwrap();
+        assert_eq!(download, format!("{base}{content}"));
+        assert!(query.is_empty());
+    }
+
+    fn created_id(provider: &Creator, model: &str, body: &[u8], data: &Params) -> String {
         let raw = UpstreamResponse {
             status: 200,
             headers: HeaderMap::new(),
@@ -591,14 +595,10 @@ mod media_providers {
             custom_llm_provider: None,
         };
         let video = provider
-            .transform_video_create_response(model, reply, Some(&data))
+            .transform_video_create_response(model, reply, Some(data))
             .unwrap();
         assert_eq!(video.status, "queued");
-        let (download, query) = provider
-            .transform_video_content_request(&video.id, None, context)
-            .unwrap();
-        assert_eq!(download, format!("{base}{content}"));
-        assert!(query.is_empty());
+        video.id
     }
 
     use super::{JsonValue, VideoCallArgs, args, job};

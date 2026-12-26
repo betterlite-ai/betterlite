@@ -326,6 +326,25 @@ fn the_default_calculator_refuses_a_route_that_is_not_the_default_one() {
     ));
 }
 
+fn fal_catalog() -> Catalog {
+    Catalog(BTreeMap::from([
+        (
+            "fal-ai/flux/dev".to_owned(),
+            record(
+                r#"{"output_cost_per_image":0.025,"output_cost_per_pixel":2.384185791015625e-08}"#,
+            ),
+        ),
+        (
+            "fal_ai/high/1024-x-768/openai/gpt-image-2".to_owned(),
+            record(r#"{"output_cost_per_image":0.145}"#),
+        ),
+        (
+            "fal_ai/high/1024-x-1024/openai/gpt-image-2".to_owned(),
+            record(r#"{"output_cost_per_image":0.211}"#),
+        ),
+    ]))
+}
+
 #[rstest]
 #[case::pixel(
     "fal-ai/flux/dev",
@@ -343,22 +362,6 @@ fn the_default_calculator_refuses_a_route_that_is_not_the_default_one() {
     "0.356"
 )]
 fn fal_returned_dimensions(#[case] model: &str, #[case] data: &str, #[case] expected: &str) {
-    let catalog = Catalog(BTreeMap::from([
-        (
-            "fal-ai/flux/dev".to_owned(),
-            record(
-                r#"{"output_cost_per_image":0.025,"output_cost_per_pixel":2.384185791015625e-08}"#,
-            ),
-        ),
-        (
-            "fal_ai/high/1024-x-768/openai/gpt-image-2".to_owned(),
-            record(r#"{"output_cost_per_image":0.145}"#),
-        ),
-        (
-            "fal_ai/high/1024-x-1024/openai/gpt-image-2".to_owned(),
-            record(r#"{"output_cost_per_image":0.211}"#),
-        ),
-    ]));
     let body: Json = serde_json::from_str(&format!(r#"{{"data":{data}}}"#)).unwrap();
     let options = OptionalParams::from([("quality".to_owned(), Json::Text("high".to_owned()))]);
     let view = answer_view(ResponseKind::Image, &body).unwrap();
@@ -389,7 +392,7 @@ fn fal_returned_dimensions(#[case] model: &str, #[case] data: &str, #[case] expe
     let mut call = image_call("fal_ai", model, charge.response.image.response);
     call.optional_params = Some(&options);
     assert_eq!(
-        price(&call, &catalog).unwrap(),
+        price(&call, &fal_catalog()).unwrap(),
         expected.parse::<Decimal>().unwrap()
     );
 }
