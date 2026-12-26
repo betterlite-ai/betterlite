@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from http import HTTPStatus
 from typing import Final, NamedTuple
 
@@ -46,7 +46,7 @@ class Live(NamedTuple):
     messages: MessagesServer
 
 
-@pytest.fixture
+@pytest.fixture(autouse=False)
 def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
@@ -152,17 +152,24 @@ def test_streams_blocking(live: Live) -> None:
     stream.close()
 
 
-async def collect_chat(router: RouterCalls) -> list[ModelResponseStream]:
-    stream = stream_of(await router.acompletion(CHAT, PROMPT, stream=True))
-    chunks = [chunk async for chunk in stream]
-    assert hidden(stream, "model_id") == "east"
-    await stream.aclose()
-    assert await anext(stream, None) is None
-    return chunks
+async def collect_chat(
+    call: Awaitable[ModelResponse | RouterStream], field: str
+) -> tuple[list[ModelResponseStream], JsonValue]:
+    stream = stream_of(await call)
+    try:
+        chunks = [chunk async for chunk in stream]
+        assert await anext(stream, None) is None
+        return chunks, hidden(stream, field)
+    finally:
+        await stream.aclose()
 
 
 def test_streams_async(live: Live) -> None:
-    check_chunks(asyncio.run(collect_chat(live.router)))
+    chunks, model_id = asyncio.run(
+        collect_chat(live.router.acompletion(CHAT, PROMPT, stream=True), "model_id")
+    )
+    assert model_id == "east"
+    check_chunks(chunks)
 
 
 class SwitchingSource(ChatSource):
@@ -173,7 +180,8 @@ class SwitchingSource(ChatSource):
 
     @override
     def hidden_params(self) -> str:
-        return json.dumps({"model_id": self.model})
+        params: dict[str, str] = {"model_id": self.model}
+        return json.dumps(params)
 
     @override
     def next_chunk(self) -> str | None:
@@ -239,21 +247,24 @@ def test_messages_response(live: Live) -> None:
     assert call["body"]["metadata"] == METADATA
 
 
-async def read_messages(live: Live) -> bytes:
-    answer = await live.router.anthropic_messages(CLAUDE, PROMPT, stream=True, max_tokens=32)
+async def read_messages(router: RouterCalls) -> tuple[bytes, JsonValue]:
+    answer = await router.anthropic_messages(CLAUDE, PROMPT, stream=True, max_tokens=32)
     match answer:
         case MessagesStream():
-            assert hidden(answer, "api_base") == live.messages.url
-            frames = [frame async for frame in answer]
-            assert await anext(answer, None) is None
-            await answer.aclose()
-            return b"".join(frames)
+            try:
+                frames = [frame async for frame in answer]
+                assert await anext(answer, None) is None
+                return b"".join(frames), hidden(answer, "api_base")
+            finally:
+                await answer.aclose()
         case dict() | bytes():
             raise AssertionError("expected the messages byte stream")
 
 
 def test_messages_streams(live: Live) -> None:
-    assert asyncio.run(read_messages(live)) == STREAM_BYTES
+    body, api_base = asyncio.run(read_messages(live.router))
+    assert api_base == live.messages.url
+    assert body == STREAM_BYTES
 
 
 def test_messages_errors(live: Live) -> None:
@@ -317,16 +328,17 @@ def test_calls_fastest(live: Live) -> None:
     assert hidden(winner, FASTEST) is True
 
 
-async def fastest_stream(router: RouterCalls) -> list[ModelResponseStream]:
-    stream = await router.abatch_completion_fastest_response(
-        [CHAT, "gpt-group"], PROMPT, stream=True
-    )
-    assert hidden(stream, FASTEST) is True
-    return [chunk async for chunk in stream]
-
-
 def test_streams_fastest(live: Live) -> None:
-    check_chunks(asyncio.run(fastest_stream(live.router)))
+    chunks, fastest = asyncio.run(
+        collect_chat(
+            live.router.abatch_completion_fastest_response(
+                [CHAT, "gpt-group"], PROMPT, stream=True
+            ),
+            FASTEST,
+        )
+    )
+    assert fastest is True
+    check_chunks(chunks)
 
 
 def test_errors_fastest(live: Live) -> None:

@@ -160,6 +160,14 @@ def chat_result(answer: str | NativeRouterChatStream) -> ModelResponse | RouterS
             return RouterStream(answer)
 
 
+def model_groups(model: str | list[str]) -> str:
+    match model:
+        case str():
+            return model
+        case list():
+            return ",".join(model)
+
+
 class RouterCalls:
     def __init__(self, native_router: NativeRouter) -> None:
         self._native_router = native_router
@@ -234,12 +242,7 @@ class RouterCalls:
         stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4310
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        match model:
-            case list():
-                groups = ",".join(model)
-            case str():
-                groups = model
         kwargs["stream"] = stream
-        request = request_text(groups, messages_value(list(messages)), kwargs)
+        request = request_text(model_groups(model), messages_value(list(messages)), kwargs)
         with native_errors():
             return chat_result(await self._native_router.batch_fastest_response(request))
