@@ -5011,6 +5011,7 @@ dependencies = [
  "betterlite-prometheus",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-proxy",
  "betterlite-pyhost",
  "betterlite-rag",
  "betterlite-rate-limit",
