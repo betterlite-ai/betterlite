@@ -288,9 +288,9 @@ class MessageEvents(MessagesSource):
     @override
     async def anext_chunk(self) -> bytes | None:
         event = next(self.events, None)
+        if event is None:
+            return None
         match event:
-            case None:
-                return None
             case NativeError():
                 raise event
             case tuple():
