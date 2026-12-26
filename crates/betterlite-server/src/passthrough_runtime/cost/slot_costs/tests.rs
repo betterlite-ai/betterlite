@@ -51,6 +51,7 @@ fn slot_costs_price_a_chat_reply_as_b068_costs_do() {
         environment: &state.shared.environment,
         bundled_catalog: &snapshot.catalog,
         http: &state.shared.http,
+        overrides: &state.shared.config_sync.runtime_overrides,
     };
     let service = build_cost_service(&state.config, inputs, TimeZoneDatabase::from_env()).unwrap();
     let b068 = B068Costs {

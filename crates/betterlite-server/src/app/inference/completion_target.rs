@@ -126,7 +126,7 @@ impl Client {
         Self {
             calls,
             metadata,
-            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
             runtime: Arc::new(Runtime {
@@ -175,11 +175,12 @@ impl Client {
             },
             litellm_params: params,
         };
+        let snapshot = self.tables.model_cost.load();
         Ok(ChatDeployment::resolve_with(
             &entry,
             &self.defaults,
             None,
-            &self.tables.context(),
+            &self.tables.context(&snapshot),
         )?)
     }
 

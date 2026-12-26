@@ -88,7 +88,8 @@ impl SessionState {
         let (client, catalog, executor) = session_executor(&environment)?;
         let lookup = environment.clone();
         let config = ConfigLoader { lookup }.load("{}")?;
-        let subscription = SubscriptionRuntime::new(&config, &client);
+        let subscription =
+            SubscriptionRuntime::new(&config, &client, Arc::clone(&executor.model_cost));
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let credentials = session_credentials(
             secret_text(wire.api_key.as_ref()),
