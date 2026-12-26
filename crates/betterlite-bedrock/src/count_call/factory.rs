@@ -1,11 +1,15 @@
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+
 use crate::credentials::CredentialSource;
 
 use super::counter::BedrockTokenCounter;
-use super::handler::{BedrockCountTokensHandler, CountTokensEnvironment, CountTokensTransport};
+use super::handler::{BedrockCountTokensHandler, CountTokensTransport};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone)]
 pub struct BedrockModelInfo {
-    pub environment: CountTokensEnvironment,
+    // boto3's profile region, which no get_secret call reads
+    pub session_region: Option<String>,
+    pub secrets: LiveSecrets,
 }
 
 impl BedrockModelInfo {
@@ -24,7 +28,8 @@ impl BedrockModelInfo {
             handler: BedrockCountTokensHandler {
                 transport,
                 credentials,
-                environment: self.environment.clone(),
+                session_region: self.session_region.clone(),
+                secrets: self.secrets.clone(),
             },
         }
     }

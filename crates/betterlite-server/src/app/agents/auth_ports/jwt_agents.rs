@@ -5,11 +5,12 @@ use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::jwt_claims::handler::AgentLookup as HandlerAgentLookup;
 use betterlite_auth::jwt_keys::agent::AgentLookup;
 
-pub struct RegistryAgents {
+// B761's lookup over the shared registry itself, so an agent registered after startup still matches its claim
+pub struct RegistryJwtAgents {
     pub registry: Arc<AgentRegistry>,
 }
 
-impl AgentLookup for RegistryAgents {
+impl AgentLookup for RegistryJwtAgents {
     fn get_agent_list(&self) -> Vec<AgentResponse> {
         self.registry.get_agent_list(None)
     }
@@ -23,4 +24,4 @@ impl AgentLookup for RegistryAgents {
     }
 }
 
-impl HandlerAgentLookup for RegistryAgents {}
+impl HandlerAgentLookup for RegistryJwtAgents {}
