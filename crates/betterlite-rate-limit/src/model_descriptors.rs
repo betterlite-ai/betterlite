@@ -58,6 +58,25 @@ fn inherited_team_limit(
     if key_owns_limit { None } else { team_limit }
 }
 
+fn key_scope<'key>(
+    auth: &'key UserAPIKeyAuth,
+    model: &RateLimitedModel,
+    resolver: &dyn ModelGroupResolver,
+) -> Result<ScopeDescriptor<'key>, ModelDescriptorsError> {
+    let query = LimitQuery {
+        model_name: Some(model.group.as_str()),
+        catalog: resolver.deployment_catalog(),
+    };
+    let tokens = model.limit_in(get_key_model_tpm_limit(auth, &query)?.as_ref());
+    let requests = model.limit_in(get_key_model_rpm_limit(auth, &query)?.as_ref());
+    Ok(ScopeDescriptor {
+        key: "model_per_key",
+        id: account_limits(auth).hashed_api_key,
+        requests,
+        tokens,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct ScopeDescriptor<'scope> {
     key: &'scope str,
@@ -167,22 +186,8 @@ impl ModelDescriptorBuilder {
         let Some(model) = self.rated_model(requested_model) else {
             return Ok(());
         };
-        let query = LimitQuery {
-            model_name: Some(model.group.as_str()),
-            catalog: self.resolver.deployment_catalog(),
-        };
-        let tokens = model.limit_in(get_key_model_tpm_limit(auth, &query)?.as_ref());
-        let requests = model.limit_in(get_key_model_rpm_limit(auth, &query)?.as_ref());
-        self.push_model_descriptor(
-            out,
-            &model,
-            ScopeDescriptor {
-                key: "model_per_key",
-                id: account_limits(auth).hashed_api_key,
-                requests,
-                tokens,
-            },
-        );
+        let scope = key_scope(auth, &model, self.resolver.as_ref())?;
+        self.push_model_descriptor(out, &model, scope);
         Ok(())
     }
 
