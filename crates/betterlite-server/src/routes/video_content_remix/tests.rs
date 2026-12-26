@@ -343,7 +343,7 @@ async fn download_and_remix_payloads() {
 }
 
 #[tokio::test]
-async fn unsupported_transforms() {
+async fn openai_create_and_list_transforms() {
     let runtime = caller(&configured("cinema")).unwrap();
     let provider = &runtime.providers;
     let params = Params::new();
