@@ -25,6 +25,7 @@ use super::super::router::{AllowlistAdapter, PassthroughLookup};
 use super::vertex::port_inputs;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
 fn texts(values: &[&str]) -> JsonData {
     JsonData::Array(
@@ -237,10 +238,8 @@ async fn lookup_uses_the_router_catalog_and_strategy(#[case] model: &str, #[case
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn group_selector_uses_live_counts_instead_of_shuffle_weights() {
-    let state = state_for(&empty_config());
-    let mut parts = vertex_parts(&DEPLOYMENTS.replace("simple-shuffle", "least-busy"));
+fn install_least_busy(state: &ServerState, catalog: &str) {
+    let mut parts = vertex_parts(&catalog.replace("simple-shuffle", "least-busy"));
     let first = parts.entries.first_mut().unwrap();
     first
         .litellm_params
@@ -250,19 +249,70 @@ async fn group_selector_uses_live_counts_instead_of_shuffle_weights() {
         .insert("weight".to_owned(), Json::Number(Number::from(1_u64)));
     let router = ProxyRouter::build(parts).unwrap();
     assert!(state.shared.router.install(router));
+}
+
+#[rstest]
+#[case::group("media", "media", DEPLOYMENTS, "")]
+#[case::member("vision", "vision", DEPLOYMENTS, "")]
+#[case::group_alias("camera", "vision", DEPLOYMENTS, "")]
+#[case::global_alias(
+    "camera",
+    "translated",
+    DEPLOYMENTS,
+    "litellm_settings:\n  model_alias_map: {vision: translated}\n"
+)]
+#[case::fallback(
+    "unknown",
+    "vision",
+    &format!("{}  fallbacks:\n    - '*': [vision]\n", DEPLOYMENTS.replace("[vision]", "[unknown]")),
+    ""
+)]
+#[case::wildcard(
+    "gpt-4o",
+    "gpt-4o",
+    &DEPLOYMENTS.replace("model_name: vision", "model_name: 'openai/*'").replace("[vision]", "[gpt-4o]"),
+    ""
+)]
+#[case::provider_model(
+    "vertex_ai/gemini-1.5-pro",
+    "vertex_ai/gemini-1.5-pro",
+    &DEPLOYMENTS.replace("gemini-1.5-flash", "gemini-1.5-pro").replace("[vision]", "[vertex_ai/gemini-1.5-pro]"),
+    ""
+)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn least_busy_counts_use_the_resolved_catalog_group(
+    #[case] model: &str,
+    #[case] resolved: &str,
+    #[case] catalog: &str,
+    #[case] settings: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(settings)
+    .unwrap();
+    let state = state_for(&config);
+    install_least_busy(&state, catalog);
     let counters = state.routing.least_busy().unwrap();
-    let busy = request_count_key("vision", "ordinary").unwrap();
+    let busy = request_count_key(resolved, "ordinary").unwrap();
     assert!(counters.add_local(&busy, 1).is_none());
+    // Counts under other names point to the opposite deployment.
+    for other in [model, "vision", "media", "openai/*"] {
+        if other != resolved {
+            let competing = request_count_key(other, "enabled").unwrap();
+            assert!(counters.add_local(&competing, 1).is_none());
+        }
+    }
     let ports = PassThroughPorts::new(&state, port_inputs());
     let selected = ports
         .deployment_lookup
-        .deployment_for_pass_through("vision")
+        .deployment_for_pass_through(model)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        selected.litellm_params.get("model"),
-        Some(&Json::Text("vertex_ai/gemini-1.5-flash".to_owned()))
-    );
+    let Some(Json::Object(info)) = selected.model_info else {
+        panic!("the selected deployment carries model_info");
+    };
+    assert_eq!(info.get("id"), Some(&Json::Text("enabled".to_owned())));
 }
 
 #[tokio::test]

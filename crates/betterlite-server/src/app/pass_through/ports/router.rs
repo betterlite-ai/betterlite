@@ -158,7 +158,7 @@ impl PassthroughLookup {
         let resolver = CatalogResolver {
             catalog: catalog.snapshot,
             model_group_alias: &aliases,
-            model_alias_map: &BTreeMap::new(),
+            model_alias_map: &self.state.config.sections.pre_call.model_alias_map,
             view: catalog,
         };
         let strategy = strategy_from_config(router.settings.routing_strategy);
@@ -189,6 +189,7 @@ impl PassthroughLookup {
         })?;
         let mut picker = Picker {
             route,
+            catalog: &resolver,
             random: StdRng::from_rng(&mut random),
         };
         picker.deployment(&mut dispatch, &services, &mut random)

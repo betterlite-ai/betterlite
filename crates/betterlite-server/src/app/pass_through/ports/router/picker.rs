@@ -1,9 +1,11 @@
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::passthrough_selection::error::PassthroughSelectionError;
 use betterlite_router::passthrough_selection::select::select;
 use betterlite_router::passthrough_selection::selector::SelectorCaller;
 use betterlite_router::passthrough_selection::types::{SelectionRequest, SelectionServices};
+use betterlite_router::router_core::pipeline::resolve_catalog;
 use betterlite_router::router_core::route::RouteContext;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy::{self, Strategy, StrategyContext};
@@ -21,6 +23,7 @@ use tokio::task::block_in_place;
 // B396 runs simple-shuffle itself, but a routing group can name a different selector.
 pub(super) struct Picker<'route> {
     pub(super) route: &'route RouteContext<'route>,
+    pub(super) catalog: &'route CatalogResolver<'route>,
     pub(super) random: StdRng,
 }
 
@@ -39,18 +42,21 @@ impl SelectorCaller for Picker<'_> {
             SelectorCall::CostBased => RoutingStrategy::CostBasedRouting,
             SelectorCall::LatencyBased => RoutingStrategy::LatencyBasedRouting,
         };
-        let model_group = deployments.first()?.model_name.as_str();
+        // B396 passes only the pool. Recover its group from the same snapshot for selector counters.
+        let model_group = resolve_catalog(self.catalog, self.route.request)
+            .ok()?
+            .group;
         let resolution = Resolution {
             strategy,
             selector: Some(selector),
-            source: ResolutionSource::RoutingGroup(model_group.to_owned()),
+            source: ResolutionSource::RoutingGroup(model_group.clone()),
             bound: false,
             ignored_override: None,
         };
         let mut dispatch = StrategyDispatch::new(strategy, None).ok()?;
         let context = StrategyContext {
             deployments,
-            model_group,
+            model_group: &model_group,
             route: self.route,
             dispatch: &mut dispatch,
             resolution: &resolution,
