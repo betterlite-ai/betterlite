@@ -32,7 +32,7 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
-use super::prepare;
+use super::{RoutePreparation as _, ServerPreparation, prepare};
 
 const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
 const CHAT: &str = r#"{"model":"g","messages":[]}"#;
@@ -325,6 +325,33 @@ fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
         assert!(!result.data.contains_key("api_key"));
         assert!(!result.data.contains_key("api_base"));
     }
+}
+
+const ROUTE_KEY: &str = r#"{"api_key":"hashed-route-key","key_alias":"route-alias"}"#;
+const ROUTE_BODY: &str =
+    r#"{"model":"g","query":"q","documents":["a","b"],"litellm_call_id":"route-call"}"#;
+
+// a handler-level route hands its own body, so the key's facts land beside fields no chat request has
+#[test]
+fn route_preparation_adds_the_key_hash_and_keeps_the_body() {
+    let server = state("");
+    let mut call = caller(&server, &auth_for(key(ROUTE_KEY)), &[], None);
+    call.uri = Uri::from_static("/v1/rerank");
+    let preparation = ServerPreparation {
+        server: Arc::clone(&server),
+    };
+    let data = preparation
+        .prepare(&call, ROUTE_BODY.as_bytes())
+        .expect("the route data");
+    let metadata = object(&data, "metadata");
+    assert_eq!(
+        text(metadata, "user_api_key_hash"),
+        Some("hashed-route-key")
+    );
+    assert_eq!(text(metadata, "user_api_key_alias"), Some("route-alias"));
+    assert_eq!(text(&data, "query"), Some("q"));
+    assert_eq!(texts(&data, "documents"), ["a", "b"]);
+    assert_eq!(text(&data, "litellm_call_id"), Some("route-call"));
 }
 
 const GUARDRAIL_KEY: &str = r#"{"api_key":"sk-guard"}"#;

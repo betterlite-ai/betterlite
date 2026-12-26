@@ -1,0 +1,32 @@
+kind: http_scenario
+name: claude-gateway-oauth-route-aliases
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: true
+env:
+  PROXY_BASE_URL: https://proxy.example/edge
+steps:
+  - name: authorization-server
+    request: {method: GET, path: /claude_code_gateway/.well-known/oauth-authorization-server}
+    compare: {body: whole, headers: [content-type]}
+  - name: device-authorization
+    request: {method: POST, path: /claude_code_gateway/oauth/device_authorization}
+    capture:
+      - {name: device, pointer: /body/device_code, secret: true}
+      - {name: user, pointer: /body/user_code, secret: true}
+      - {name: verification, pointer: /body/verification_uri}
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - {pointer: /device_code, why: Each proxy generates its own login ID and polling secret.}
+        - {pointer: /user_code, why: Each proxy generates an independent confirmation code.}
+        - {pointer: /verification_uri, why: The link embeds the random login ID.}
+  - name: token
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=refresh_token&"
+    compare: {body: whole, headers: [content-type]}

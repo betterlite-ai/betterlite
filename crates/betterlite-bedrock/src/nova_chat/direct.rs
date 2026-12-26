@@ -15,8 +15,8 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 pub const CUSTOM_LLM_PROVIDER: ProviderId = ProviderId::AmazonNova;
 pub const DEFAULT_API_BASE: &str = "https://api.nova.amazon.com/v1";
 pub const RESPONSE_MODEL_PREFIX: &str = "amazon-nova/";
-const API_BASE_VARIABLE: &str = "AMAZON_NOVA_API_BASE";
-const API_KEY_VARIABLE: &str = "AMAZON_NOVA_API_KEY";
+pub const API_BASE_VARIABLE: &str = "AMAZON_NOVA_API_BASE";
+pub const API_KEY_VARIABLE: &str = "AMAZON_NOVA_API_KEY";
 
 // AmazonNovaChatConfig.get_supported_openai_params returns this list whatever the model is.
 pub const SUPPORTED_OPENAI_PARAMS: [&str; 11] = [

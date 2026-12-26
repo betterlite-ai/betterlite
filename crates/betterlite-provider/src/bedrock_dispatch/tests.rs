@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::gateway::{classified, service_failure, stream_error};
+use super::gateway::stream_failure::stream_error;
+use super::gateway::{classified, service_failure};
 use super::wire::{auth_failure, mantle_failure};
 use super::{BedrockChat, BedrockChatRequest, Call, Globals, compose, legacy, messages};
 use crate::azure_dispatch::call::Composition;
@@ -425,6 +426,8 @@ fn timeout_cause() {
 mod bindings;
 pub(crate) mod execution;
 mod families;
+mod live_environment;
+mod live_mantle;
 mod live_platform;
 mod replies;
 mod requests;

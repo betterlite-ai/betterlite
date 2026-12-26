@@ -178,6 +178,8 @@ impl RouterBatchRetrieve {
         let call = GenericRequest {
             call_type: CALL.to_owned(),
             args,
+            logging: None,
+            caller: None,
         };
         match self.executor.call(call).await? {
             GenericOutcome::Json(body) => Ok(Some(body)),

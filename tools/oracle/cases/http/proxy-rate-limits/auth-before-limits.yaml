@@ -38,4 +38,5 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - {pointer: /error/message, why: betterlite's invalid-lookup message omits the key hash segment, B2326's recorded deviation}
+        - pointer: /error/message
+          why: betterlite's invalid-lookup message omits the key hash segment, B2326's recorded deviation

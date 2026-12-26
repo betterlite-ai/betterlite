@@ -31,7 +31,8 @@ impl From<ClassifierPortError> for ClassifierCallError {
             ClassifierPortError::Generic(GenericError::Failed(failure)) => match &failure.cause {
                 FailureCause::Class(class)
                 | FailureCause::Messages { class, .. }
-                | FailureCause::Hop { class, .. } => matches!(class, ErrorClass::Timeout(_)),
+                | FailureCause::Hop { class, .. }
+                | FailureCause::Context { class, .. } => matches!(class, ErrorClass::Timeout(_)),
                 FailureCause::Passthrough(_) | FailureCause::Argument { .. } => false,
             },
             ClassifierPortError::Generic(GenericError::UnknownCallType(_))

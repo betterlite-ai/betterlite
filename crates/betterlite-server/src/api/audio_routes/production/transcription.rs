@@ -98,6 +98,7 @@ pub(super) fn served(
         additional_headers: reply.provider_headers.additional_headers,
         model_id: deployment.model_id.clone(),
         api_base: deployment.api_base.clone(),
+        cache_key: None,
     })
 }
 

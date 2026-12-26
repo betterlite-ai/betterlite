@@ -219,7 +219,13 @@ async fn missing_source_is_initialization_error() {
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(rule("claude"));
-    request.extensions_mut().insert(state_for(&config));
+    // the slot installs B8646's source, so this state drops it to stand for a composition without one
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state)
+        .expect("the state is unique")
+        .auth_model_grants
+        .source = None;
+    request.extensions_mut().insert(state);
     let Ok(staged) = stage_input(&request, Some(&context)) else {
         panic!("the stage input builds");
     };

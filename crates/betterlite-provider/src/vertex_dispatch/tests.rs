@@ -182,6 +182,7 @@ fn deployment() -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 
@@ -485,28 +486,28 @@ async fn a_second_call_through_the_same_deployment_reuses_its_credentials() {
     assert_eq!(first.project, second.project);
 }
 
-// the proxy's _stream_usage_tracking_updates: a chat stream asks the provider for usage, even when the caller turned it off
+// _complete_vertex_ai hands the caller's optional params on as given: a stream asks for no usage of its own
 #[test]
-fn a_vertex_stream_asks_the_provider_for_usage() {
-    let asked = Json::Object(IndexMap::from([(
-        String::from("include_usage"),
-        Json::Bool(true),
-    )]));
+fn a_vertex_stream_sends_only_the_callers_stream_options() {
     let streamed =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .expect("the streamed request parses");
     let streamed_options = convert::options(&streamed).expect("the streamed options encode");
-    assert_eq!(streamed_options.get("stream_options"), Some(&asked));
-    let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
-        .expect("the plain request parses");
-    let plain_options = convert::options(&plain).expect("the plain options encode");
-    assert_eq!(plain_options.get("stream_options"), None);
+    assert_eq!(streamed_options.get("stream_options"), None);
     let denied = ChatRequest::parse(
         br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
     )
     .expect("the denied request parses");
     let denied_options = convert::options(&denied).expect("the denied options encode");
-    assert_eq!(denied_options.get("stream_options"), Some(&asked));
+    let kept = Json::Object(IndexMap::from([(
+        String::from("include_usage"),
+        Json::Bool(false),
+    )]));
+    assert_eq!(denied_options.get("stream_options"), Some(&kept));
+    let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
+        .expect("the plain request parses");
+    let plain_options = convert::options(&plain).expect("the plain options encode");
+    assert_eq!(plain_options.get("stream_options"), None);
 }
 
 // LiteLLM's check_cache raises VertexAIError with the list status, and a create that fails keeps the create status

@@ -1,7 +1,7 @@
 pub mod listing;
 mod local_content;
 mod local_count;
-mod metadata;
+pub(crate) mod metadata;
 mod model_info;
 mod provider_counter;
 mod supported_params;

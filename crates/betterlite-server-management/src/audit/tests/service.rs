@@ -10,15 +10,16 @@ use secrecy::SecretString;
 
 use super::support::{
     Fixture, MapBuilder, MapResolver, PanickingRepository, RecordingLogger, RecordingRepository,
-    capture, disabled, enabled, fixture, logger_entry, record,
+    capture, clock, disabled, enabled, fixture, logger_entry, record,
 };
 use crate::audit::callbacks::AuditCallbackEntry;
 use crate::audit::service::{AuditService, AuditSubmission};
 use crate::python_hooks::slots::LoadedCallback;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
+use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
 use betterlite_server_base::audit_events::sink::AuditLogRepository;
-use betterlite_server_base::audit_events::sink::ObjectAuditLog;
+use betterlite_server_base::audit_events::sink::{AuditEventSink, ObjectAuditLog};
 
 const BEFORE: &str = r#"{"api_key": "sk-1234567890", "name": "team"}"#;
 const AFTER: &str = r#"{"api_key": "sk-1234567890"}"#;
@@ -472,4 +473,48 @@ async fn a_panicking_write_is_reported_under_the_audit_write_job_name() {
         "{output}"
     );
     assert!(output.contains("callback=audit_log_write"), "{output}");
+}
+
+#[tokio::test]
+async fn service_delivers_for_a_sink() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let first = Arc::new(RecordingLogger::watching("first", Arc::clone(&order)));
+    let named = Arc::new(RecordingLogger::watching("named", Arc::clone(&order)));
+    let named_logger: Arc<dyn CallbackLogger> = Arc::<RecordingLogger>::clone(&named);
+    let resolver: Arc<dyn LoggerResolver> =
+        Arc::new(MapResolver::with(vec![("named", named_logger)]));
+    let service_rows = Arc::new(RecordingRepository::new(false));
+    let service = Arc::new(
+        Fixture {
+            callbacks: vec![
+                logger_callback(&first),
+                AuditCallbackEntry::Named("named".to_owned()),
+            ],
+            resolver,
+            repository: trait_repository(&service_rows),
+            ..fixture()
+        }
+        .start(),
+    );
+    let sink_rows = Arc::new(RecordingRepository::new(false));
+    let sink = AuditEventSink {
+        settings: Arc::new(ConfiguredAuditSettings {
+            config: enabled().config,
+            callbacks: Vec::new(),
+        }),
+        callbacks: Arc::<AuditService>::clone(&service),
+        repository: trait_repository(&sink_rows),
+        clock: clock(),
+        new_id: Arc::new(|| "sink-audit-id".to_owned()),
+    };
+    sink.create_audit_log_for_update(record()).await;
+    flush(&service).await;
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec!["callback:first".to_owned(), "callback:named".to_owned()]
+    );
+    assert_eq!(first.delivered.lock().unwrap().len(), 1);
+    assert_eq!(named.delivered.lock().unwrap()[0].object_id, "team-1");
+    assert_eq!(sink_rows.inserted.lock().unwrap().len(), 1);
+    assert!(service_rows.inserted.lock().unwrap().is_empty());
 }

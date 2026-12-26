@@ -1,5 +1,6 @@
 pub mod decode;
 
+mod cached;
 pub(crate) mod direct;
 pub(crate) mod failure;
 pub(crate) mod handler;
@@ -20,20 +21,16 @@ use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
 use betterlite_core::routes::CallType;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use tokio::sync::OnceCell;
 
-use crate::api::request_intake::IntakeCaller;
-use crate::api::request_setup;
+use crate::api::request_setup::{RoutePreparation, ServerPreparation};
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::state::ServerState;
 
 use self::direct::DirectRerank;
 use self::failure::RerankFailure;
-
-// request_data carries the parsed body into B1103's intake and setup, preserving every unknown field
-pub(crate) trait RerankPreparation: Send + Sync {
-    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, RerankFailure>;
-}
 
 // The hook surface LiteLLM's rerank route awaits; B8399 swaps its ProxyLogging in later
 #[async_trait]
@@ -73,19 +70,28 @@ pub(crate) trait RerankRouting: Send + Sync {
 
 #[derive(Clone)]
 pub(crate) struct RerankRouteState {
-    pub(crate) preparation: Arc<dyn RerankPreparation>,
+    pub(crate) preparation: Arc<dyn RoutePreparation>,
     pub(crate) hooks: Arc<dyn RerankHooks>,
     pub(crate) sdk: Arc<dyn RerankRouter>,
     pub(crate) router: Option<Arc<dyn RerankRouting>>,
     pub(crate) detailed_timing: DetailedTiming,
     pub(crate) limits: ApiLimits,
+    // the response cache for the no-router branch; a route test without a server has none
+    pub(crate) cache: Option<RerankCache>,
+}
+
+// the route state holds no server, so the cache step keeps the one it is built from
+#[derive(Clone)]
+pub(crate) struct RerankCache {
+    pub(crate) slot: CacheStepSlot,
+    pub(crate) server: Arc<ServerState>,
 }
 
 pub(crate) fn routes(
     state: &Arc<ServerState>,
     optional_router: Option<Arc<dyn RerankRouting>>,
 ) -> Router {
-    let preparation: Arc<dyn RerankPreparation> = Arc::new(ProxyPreparation {
+    let preparation: Arc<dyn RoutePreparation> = Arc::new(ServerPreparation {
         server: Arc::clone(state),
     });
     let sdk: Arc<dyn RerankRouter> = Arc::new(DirectRerank::from_server(state));
@@ -96,24 +102,16 @@ pub(crate) fn routes(
         router: optional_router,
         detailed_timing: state.config.sections.detailed_timing,
         limits: ApiLimits::default(),
+        cache: Some(RerankCache {
+            slot: Arc::new(OnceCell::new()),
+            server: Arc::clone(state),
+        }),
     };
     let app = Router::new()
         .route("/v2/rerank", post(handler::rerank))
         .route("/v1/rerank", post(handler::rerank))
         .route("/rerank", post(handler::rerank));
     app.with_state(route_state)
-}
-
-struct ProxyPreparation {
-    server: Arc<ServerState>,
-}
-
-impl RerankPreparation for ProxyPreparation {
-    fn prepare(&self, caller: &IntakeCaller, body: &[u8]) -> Result<RequestData, RerankFailure> {
-        let outcome = request_setup::prepare(&self.server, caller, body)
-            .map_err(RerankFailure::from_intake)?;
-        Ok(outcome.data)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]

@@ -18,9 +18,9 @@ const RUN: &str =
 fn close_ends_a_stream_that_was_never_read() {
     let session = Session::build(SETTINGS).unwrap();
     let call: RunCall = read("assistant run request", RUN).unwrap();
-    let source = session
-        .run_sdk()
-        .run_thread_stream(call.into_call())
+    let sdk = session.run_sdk();
+    let source = get_runtime()
+        .block_on(sdk.run_thread_stream(call.into_call()))
         .unwrap();
     let stream = deferred(source, "openai".to_owned(), Arc::clone(&session.redactor));
     Python::initialize();

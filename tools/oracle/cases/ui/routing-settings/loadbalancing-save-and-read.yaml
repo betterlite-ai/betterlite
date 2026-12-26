@@ -1,0 +1,87 @@
+# The Loadbalancing tab reads /get/config/callbacks and /router/settings, then saves every router_settings key the callbacks read returned except retry_policy, model_group_retry_policy and routing_groups: numbers as numbers, "true"/"false" as booleans, the alias map as parsed JSON and a field showing the literal "null" as null. /config/update merges the sent keys over the stored row, drops the null ones and applies the row to the live router before it answers, so both reads that follow already show the save. A second save sends allowed_fails and num_retries as null, which keeps the stored values.
+name: ui-routing-settings-loadbalancing-save-and-read
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &callbacks /get/config/callbacks, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &settings /router/settings, headers: *admin, body: null}
+    compare: *same
+  # least-busy needs no routing_strategy_args, so the page leaves the key out; cooldown_time keeps the fraction the admin typed
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: least-busy
+          allowed_fails: 2
+          cooldown_time: 12.5
+          num_retries: 3
+          timeout: 45
+          max_retries: null
+          retry_after: 1
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {fast: route-fast}
+          enable_weighted_failover: false
+          enable_tag_filtering: true
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/routing_strategy
+          reference: least-busy
+          rust: least-busy
+          why: the save reaches the live router before /config/update answers
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18139-L18153
+        - pointer: /router_settings/model_group_alias/fast
+          reference: route-fast
+          rust: route-fast
+          why: the alias map the page parsed from its JSON field is stored and applied whole
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18139-L18153
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # a field the admin cleared shows "null", and the page sends it as null
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: simple-shuffle
+          allowed_fails: null
+          cooldown_time: 12.5
+          num_retries: null
+          timeout: 45
+          max_retries: null
+          retry_after: 1
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {fast: route-fast}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same

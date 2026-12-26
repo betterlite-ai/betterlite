@@ -26,7 +26,7 @@ use crate::cost_service::calculation::ServiceCost;
 
 mod logged;
 mod priced;
-mod tests;
+pub(crate) mod tests;
 
 // update_response_metadata for a router attempt; the service is None when the cost slot holds an error
 pub struct AttemptMetadata {

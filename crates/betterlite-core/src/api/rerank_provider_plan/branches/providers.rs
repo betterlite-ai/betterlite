@@ -4,6 +4,7 @@ use super::super::selection::SelectedConfig;
 use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::resolution::ResolvedModel;
+use betterlite_openai::fireworks_ai_common::FIREWORKS_KEY_NAMES;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 type Chain = (Option<SecretString>, Option<String>);
@@ -11,12 +12,6 @@ type Read<T> = Result<T, Box<RawException>>;
 const COHERE_BASE: &str = "https://api.cohere.com";
 const TOGETHER_BASE: &str = "https://api.together.ai/v1";
 const NVIDIA_BASE: &str = "https://ai.api.nvidia.com";
-const FIREWORKS_KEYS: [&str; 4] = [
-    "FIREWORKS_API_KEY",
-    "FIREWORKS_AI_API_KEY",
-    "FIREWORKSAI_API_KEY",
-    "FIREWORKS_AI_TOKEN",
-];
 const VOYAGE_KEYS: [&str; 2] = ["VOYAGE_API_KEY", "VOYAGE_AI_API_KEY"];
 const INFINITY_BASE_ERROR: &str =
     "Invalid api base. api_base=None. Set in call or via `INFINITY_API_BASE` env var.";
@@ -71,7 +66,7 @@ impl Branches<'_> {
                 .await
             }
             "fireworks_ai" => {
-                self.keyed_local(&FIREWORKS_KEYS, "FIREWORKS_AI_API_BASE")
+                self.keyed_local(&FIREWORKS_KEY_NAMES, "FIREWORKS_AI_API_BASE")
                     .await
             }
             "voyage" => self.keyed_local(&VOYAGE_KEYS, "VOYAGE_API_BASE").await,

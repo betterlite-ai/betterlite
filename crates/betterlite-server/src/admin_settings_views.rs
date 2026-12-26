@@ -22,6 +22,9 @@ use crate::proxy_config_state::state::ProxyConfigState;
 // user_api_key_dict for these routes: optional because FastAPI's auth dependency answers 401 when it is missing
 pub(crate) type Auth = Option<Extension<AuthContext>>;
 
+pub const MODEL_SETTINGS_PATH: &str = "/model/settings";
+pub const ALERTING_SETTINGS_PATH: &str = "/alerting/settings";
+
 // what B8675 builds once per mount: B8380's live config state, the config rows behind shared.db and B8399's live alerting arguments
 #[derive(Clone)]
 pub struct AdminSettingsState {
@@ -33,8 +36,8 @@ pub struct AdminSettingsState {
 // GET /model/settings and GET /alerting/settings; B8675 mounts them inside the proxy's auth layers
 pub fn routes(state: AdminSettingsState) -> Router {
     Router::new()
-        .route("/model/settings", get(providers::model_settings))
-        .route("/alerting/settings", get(alerting::alerting_settings))
+        .route(MODEL_SETTINGS_PATH, get(providers::model_settings))
+        .route(ALERTING_SETTINGS_PATH, get(alerting::alerting_settings))
         .with_state(state)
 }
 

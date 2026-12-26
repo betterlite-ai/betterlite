@@ -11,14 +11,17 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::dispatch::{Forwarding, Prepared, connection_args, connector_query};
 use super::{
-    AZURE_DEFAULT_API_VERSION, AzureAdTokenRequest, Branch, RealtimeConnectCall,
+    AZURE_DEFAULT_API_VERSION, AzureAdTokenRequest, Branch, ConnectSources, RealtimeConnectCall,
     RealtimeConnectDispatch, RealtimeConnectError, RealtimeConnection,
 };
+use crate::api::realtime_http_calls::error::LiveReadError;
+use crate::api::realtime_http_calls::provider::read_if_unset;
 
-// OpenAI and xAI differ only in where their base and key come from
-#[derive(Clone, Copy)]
+// OpenAI and xAI differ only in where their base and key come from; OpenAI's environment key is read per call before the branch
 pub(super) enum DirectProvider {
-    OpenAi,
+    OpenAi {
+        environment_key: Option<SecretString>,
+    },
     Xai,
 }
 
@@ -35,19 +38,19 @@ pub(super) fn connector<Config>(
     }
 }
 
-pub(super) fn azure_connection<Dispatch>(
+pub(super) async fn azure_connection<Dispatch>(
     dispatch: &Dispatch,
-    settings: &RealtimeConnectionSettings,
+    sources: ConnectSources<'_>,
     call: &RealtimeConnectCall<'_>,
     prepared: &Prepared,
 ) -> Result<RealtimeConnection<Dispatch::ProviderConfig>, RealtimeConnectError<Dispatch::Error>>
 where
     Dispatch: RealtimeConnectDispatch,
 {
-    let (api_base, api_key) = azure_base_and_key(settings, call, prepared);
+    let (api_base, api_key) = azure_base_and_key(sources, call, prepared).await?;
     let api_version = azure_api_version(call);
     let query = prepared.query_params.as_ref().map(connector_query);
-    let protocol = azure_protocol(settings, call, query.as_ref());
+    let protocol = azure_protocol(sources.settings, call, query.as_ref());
     // a truthy key suppresses the Azure AD lookup entirely
     let azure_ad_token = if api_key.is_none() {
         dispatch.azure_ad_token(AzureAdTokenRequest {
@@ -70,24 +73,31 @@ where
     ))
 }
 
-fn azure_base_and_key(
-    settings: &RealtimeConnectionSettings,
+// AZURE_API_BASE, then AZURE_API_KEY, each read only when every value before it in its chain is unset
+async fn azure_base_and_key(
+    sources: ConnectSources<'_>,
     call: &RealtimeConnectCall<'_>,
     prepared: &Prepared,
-) -> (Option<String>, Option<SecretString>) {
-    let api_base = first_text([
+) -> Result<(Option<String>, Option<SecretString>), LiveReadError> {
+    let settings = sources.settings;
+    let chained_base = first_text([
         prepared.dynamic_api_base.as_deref(),
         call.params.generic_api_base.as_deref(),
         settings.api_base.as_deref(),
-        settings.azure_api_base.as_deref(),
     ]);
-    let api_key = first_secret([
+    let chained_key = first_secret([
         prepared.dynamic_api_key.as_ref(),
         settings.api_key.as_ref(),
         settings.openai_key.as_ref(),
-        settings.azure_api_key.as_ref(),
     ]);
-    (api_base, api_key)
+    let base_unset = chained_base.is_none();
+    let environment_base = read_if_unset(sources.secrets, "AZURE_API_BASE", base_unset).await?;
+    let key_unset = chained_key.is_none();
+    let environment_key = read_if_unset(sources.secrets, "AZURE_API_KEY", key_unset).await?;
+    Ok((
+        chained_base.or_else(|| environment_base.map(|text| text.expose_secret().to_owned())),
+        chained_key.or(environment_key),
+    ))
 }
 
 fn azure_api_version(call: &RealtimeConnectCall<'_>) -> String {
@@ -111,6 +121,28 @@ fn azure_protocol(
     client_protocol(configured.as_deref(), query, call.client_sent_beta)
 }
 
+// OPENAI_API_KEY closes the OpenAI key chain, read only when the dynamic key and both globals are unset
+pub(super) async fn openai_connection<Config>(
+    sources: ConnectSources<'_>,
+    call: &RealtimeConnectCall<'_>,
+    prepared: &Prepared,
+) -> Result<RealtimeConnection<Config>, LiveReadError> {
+    let settings = sources.settings;
+    let chained = first_secret([
+        prepared.dynamic_api_key.as_ref(),
+        settings.api_key.as_ref(),
+        settings.openai_key.as_ref(),
+    ]);
+    let environment_key =
+        read_if_unset(sources.secrets, "OPENAI_API_KEY", chained.is_none()).await?;
+    Ok(direct_connection(
+        DirectProvider::OpenAi { environment_key },
+        settings,
+        call,
+        prepared,
+    ))
+}
+
 pub(super) fn direct_connection<Config>(
     provider: DirectProvider,
     settings: &RealtimeConnectionSettings,
@@ -120,14 +152,14 @@ pub(super) fn direct_connection<Config>(
     let dynamic = prepared.dynamic_api_base.as_deref();
     let generic = call.params.generic_api_base.as_deref();
     match provider {
-        DirectProvider::OpenAi => {
+        DirectProvider::OpenAi { environment_key } => {
             let api_base = first_text([dynamic, generic, settings.api_base.as_deref()])
                 .unwrap_or_else(|| String::from(DEFAULT_API_BASE));
             let api_key = first_secret([
                 prepared.dynamic_api_key.as_ref(),
                 settings.api_key.as_ref(),
                 settings.openai_key.as_ref(),
-                settings.openai_api_key.as_ref(),
+                environment_key.as_ref(),
             ]);
             connector(call, prepared, Some(api_base), api_key, Branch::OpenAi)
         }

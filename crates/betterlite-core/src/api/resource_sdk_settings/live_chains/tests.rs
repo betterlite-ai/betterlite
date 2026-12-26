@@ -8,55 +8,13 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::VertexTarget;
-use super::fixtures::{answer, managed, reads, recording};
+use super::fixtures::{answer, managed, reads, recording, tiers};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 const HOSTED: [&str; 2] = ["AZURE_API_KEY", "VERTEXAI_PROJECT"];
 
 fn live(fake: &Arc<RecordingReader>, pairs: &[(&str, &str)]) -> LiveSecrets {
     managed(fake, &HOSTED, pairs)
-}
-
-// the call's key and credentials and the settings' own tiers a test sets; every other field stays unset
-fn tiers(
-    call_key: Option<&str>,
-    call_credentials: Option<&str>,
-    api_key: Option<&str>,
-    azure_key: Option<&str>,
-    vertex_location: Option<&str>,
-) -> (ResourceSdkSettings, ResourceSdkRequestOptions) {
-    let settings = ResourceSdkSettings {
-        api_base: None,
-        api_version: None,
-        api_key: api_key.map(SecretString::from),
-        openai_key: None,
-        azure_key: azure_key.map(SecretString::from),
-        azure_ad_token: None,
-        organization: None,
-        vertex_project: None,
-        vertex_location: vertex_location.map(str::to_owned),
-        openai_base_url: None,
-        openai_api_base: None,
-        openai_api_key: None,
-        openai_organization: None,
-        azure_api_base: None,
-        azure_api_version: None,
-        azure_openai_api_key: None,
-        azure_api_key: None,
-        vertexai_project: None,
-        vertexai_location: None,
-        vertexai_credentials: None,
-    };
-    let request = ResourceSdkRequestOptions {
-        api_base: None,
-        api_version: None,
-        api_key: call_key.map(SecretString::from),
-        organization: None,
-        vertex_project: None,
-        vertex_location: None,
-        vertex_credentials: call_credentials.map(SecretString::from),
-    };
-    (settings, request)
 }
 
 async fn azure_key(settings: &ResourceSdkSettings, secrets: &LiveSecrets) -> Option<String> {
