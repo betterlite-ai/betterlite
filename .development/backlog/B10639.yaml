@@ -1,0 +1,13 @@
+id: B10639
+milestone: R2 bug fixes
+title: Config sections and stored key rows the loader refuses since 12-25
+status: todo
+depends_on: []
+file: tasks/B10639-config-keys-and-key-rows.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
