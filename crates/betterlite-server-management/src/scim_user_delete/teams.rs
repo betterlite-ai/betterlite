@@ -1,5 +1,6 @@
 use std::panic::Location;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -11,13 +12,13 @@ const WRITE_LEGACY_MEMBERS_SQL: &str = r#"UPDATE "LiteLLM_TeamTable" SET "member
 
 // existing_user.teams: every named team is read before the first write, and an id with no row is skipped
 pub(super) async fn load_teams(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     team_ids: &[String],
 ) -> Result<Vec<LiteLLMTeamTable>, ScimUserDeleteError> {
     let teams = TeamRepository {
         database: TeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: &stores.writer,
         },
         use_writer: false,
     };

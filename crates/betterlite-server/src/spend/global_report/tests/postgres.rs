@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, TimeZone as _, Utc};
@@ -71,7 +73,7 @@ async fn database() -> (PostgresFixture, PostgresGlobalReportStore) {
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     let store = PostgresGlobalReportStore {
         reports: PostgresScopedReportStore {
-            store: PostgresStore { pool: Some(pool) },
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
         },
     };
     (fixture, store)

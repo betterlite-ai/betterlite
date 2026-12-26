@@ -8,6 +8,7 @@ use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -328,7 +329,7 @@ impl Harness {
 
 fn state(store: Option<Arc<PostgresStore>>, now: fn() -> DateTime<Utc>) -> ToolPolicyState {
     ToolPolicyState {
-        store,
+        store: store.map(RoutedStores::writer_only),
         reconnect: None,
         registry: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         canceller: Box::new(TlsCanceller { tls: NoTls }),

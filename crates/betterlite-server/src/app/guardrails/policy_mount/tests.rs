@@ -125,7 +125,7 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
     let loaded = config("");
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -189,7 +189,8 @@ async fn mount_shares_persistence() {
     assert_eq!(crud.policies.lock().unwrap().sources.get("safety"), None);
     drop(app);
     assert_eq!(Arc::strong_count(persistence), before);
-    persistence.client.store.pool.as_ref().unwrap().close();
+    let pool = persistence.client.stores.writer.pool.as_ref();
+    pool.unwrap().close();
     fixture.close_async().await.unwrap();
 }
 

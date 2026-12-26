@@ -18,6 +18,7 @@ use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -188,7 +189,7 @@ fn policy_state(
     reconnect: Option<Arc<ServingReconnect>>,
 ) -> ToolPolicyState {
     ToolPolicyState {
-        store,
+        store: store.map(RoutedStores::writer_only),
         reconnect,
         registry,
         canceller: Box::new(TlsCanceller { tls: NoTls }),

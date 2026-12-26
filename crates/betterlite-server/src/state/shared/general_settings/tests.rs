@@ -59,7 +59,7 @@ async fn database() -> (PostgresFixture, Arc<PostgresStore>) {
 async fn general_settings_store_locks_the_outputs_live_config() {
     let config = empty_config();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let live = Arc::clone(&outputs.config_sync.live_config);
     let shared = shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await

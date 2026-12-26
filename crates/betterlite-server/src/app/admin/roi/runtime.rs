@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
@@ -26,6 +25,7 @@ use crate::roi_spend::{PostgresSpendReader, SpendReads};
 use crate::roi_sync::manager::SyncManager;
 use crate::roi_sync::ports::{GitHubFactory, SyncClock, UuidSource};
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 // the address LiteLLM's estimator posts to over its ASGITransport; the in-process gateway reads only the path
 const GATEWAY_BASE: &str = "http://litellm.internal";
@@ -51,11 +51,8 @@ pub(super) struct RoiRuntime {
 impl RoiRuntime {
     pub(super) fn build(state: &Arc<ServerState>) -> Result<Self, RoiMountError> {
         let shared = &state.shared;
-        let repository = shared.db.as_ref().map(|db| -> Arc<dyn SettingsRepository> {
-            Arc::new(DatabaseSettingsRepository {
-                store: Arc::clone(db),
-                availability: Availability::default(),
-            })
+        let repository = shared_stores(shared).map(|stores| -> Arc<dyn SettingsRepository> {
+            Arc::new(DatabaseSettingsRepository { stores })
         });
         let settings = RoiSettingsState {
             repository,

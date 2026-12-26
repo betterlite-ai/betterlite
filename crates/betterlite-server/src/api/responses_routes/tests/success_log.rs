@@ -42,7 +42,7 @@ const UPSTREAM_ERROR: &str = r#"{"error":{"message":"boom","type":"server_error"
 
 // the server's Shared assembles a Responses terminal event into the logged response; state_for's chat assembler leaves it a stream event
 fn assembling_state(config: &Config) -> Arc<ServerState> {
-    let (executor, mut shared) = executor_and_shared(config, None);
+    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
         gemini: transform,

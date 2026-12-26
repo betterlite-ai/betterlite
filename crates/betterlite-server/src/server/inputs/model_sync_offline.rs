@@ -22,6 +22,7 @@ use betterlite_db::queues::pod_lock::owner::{PodId, PodOwnerError};
 use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
+use betterlite_models::source::CatalogStore;
 use betterlite_server_inference::router_preview_validation::catalog::{
     AutoRouterCatalog, AutoRouterCatalogEntry,
 };
@@ -83,8 +84,11 @@ impl RouterSearchRefresh for NoCatalog {
 }
 
 impl SharedModelSync {
-    // the group a test builds a ServerState over: no database, no read-through, the bundled cost map and a lock manager without Redis
-    pub fn offline(client: &ProxiedClient) -> Result<Self, ModelSyncOfflineError> {
+    // the group a test builds a ServerState over: no database, no read-through, the executor's cost map and a lock manager without Redis
+    pub fn offline(
+        client: &ProxiedClient,
+        model_cost: &Arc<CatalogStore>,
+    ) -> Result<Self, ModelSyncOfflineError> {
         let settings = Settings {
             local: true,
             url: DEFAULT_MODEL_COST_MAP_URL.to_owned(),
@@ -104,7 +108,7 @@ impl SharedModelSync {
             url: DEFAULT_BETA_HEADERS_URL.to_owned(),
         };
         let beta = BetaConfigLoader::new(client.clone(), beta_settings, ApiLimits::default());
-        let cost_map = catalog_service(&settings);
+        let cost_map = catalog_service(&settings, Arc::clone(model_cost));
         // the same source type the lifespan builds, over the local cost map, so a reload stays off the network
         let catalog_reload = catalog_source(
             Arc::clone(&cost_map),

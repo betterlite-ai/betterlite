@@ -86,10 +86,9 @@ pub(super) fn delete_ports(state: &KeyDeleteState) -> Result<DeletePorts<'_>, Ke
     ) else {
         return Err(KeyDeleteError::NoDatabase);
     };
-    let store = stores.writer.as_ref();
     Ok(DeletePorts {
         tables: PostgresKeyDelete {
-            store,
+            stores,
             clock: &SystemArchiveClock,
         },
         jwt,
@@ -97,8 +96,7 @@ pub(super) fn delete_ports(state: &KeyDeleteState) -> Result<DeletePorts<'_>, Ke
             invalidation: shared,
         },
         groups: PostgresKeyGroups {
-            store,
-            availability: &stores.availability,
+            stores,
             cache: shared,
         },
     })

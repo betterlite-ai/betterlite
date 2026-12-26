@@ -29,7 +29,7 @@ impl OrganizationMemberAdder for Effects<'_> {
             settings: self.engine.server.config.sections.member_row_write.clone(),
             params: self.engine.server.creation_defaults.users().params,
         };
-        let store = PostgresMemberStore::new(self.stores.writer.as_ref());
+        let store = PostgresMemberStore::new(self.stores);
         let context = AddContext {
             store: Some(&store),
             access: self,

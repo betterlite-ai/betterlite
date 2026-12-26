@@ -39,12 +39,12 @@ use jiff::tz::TimeZoneDatabase;
 use serde::Serialize;
 
 use self::engine::{Engine, Prepared, RouteAccess, RouteBudget, decode, facts, prepare};
-use crate::app::spend::cli_writer_store;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub(crate) const MEMBER_ADD: &str = "/organization/member_add";
 pub(crate) const MEMBER_UPDATE: &str = "/organization/member_update";
@@ -60,11 +60,10 @@ enum MemberEndpoint {
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let store = cli_writer_store(state);
-    let budget: Option<Arc<dyn BudgetStore>> =
-        store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
-        });
+    let stores = routed_stores(state);
+    let budget: Option<Arc<dyn BudgetStore>> = stores
+        .clone()
+        .map(|routed| -> Arc<dyn BudgetStore> { Arc::new(PostgresBudgetStore { stores: routed }) });
     Router::new()
         .route(
             MEMBER_ADD,
@@ -79,7 +78,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             delete(member_endpoint).layer(Extension(MemberEndpoint::Delete)),
         )
         .with_state(Arc::new(Engine {
-            store,
+            stores,
             budget,
             member_settings: state.config.sections.member_row_write.clone(),
             creation_defaults: Arc::clone(&state.creation_defaults),
@@ -179,9 +178,9 @@ struct MemberPorts<'engine> {
 impl<'engine> MemberPorts<'engine> {
     fn new(engine: &'engine Engine) -> Self {
         Self {
-            store: engine.store.as_deref().map(PostgresMemberStore::new),
+            store: engine.stores.as_ref().map(PostgresMemberStore::new),
             access: RouteAccess {
-                store: engine.store.as_deref(),
+                store: engine.stores.as_ref().map(|stores| stores.writer.as_ref()),
             },
         }
     }

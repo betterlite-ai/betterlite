@@ -3,9 +3,9 @@ use std::convert::Infallible;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, OrganizationMembership};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Client;
 use serde::de::DeserializeOwned;
 use tokio_postgres::Row;
@@ -53,19 +53,23 @@ impl JsonRow for OrganizationMembership {}
 impl JsonRow for LiteLLMUserTable {}
 
 pub struct PostgresMemberStore<'store> {
-    store: &'store PostgresStore,
+    stores: &'store RoutedStores,
 }
 
 impl<'store> PostgresMemberStore<'store> {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - the handlers construct this port handle by its fixed name
-    pub const fn new(store: &'store PostgresStore) -> Self {
-        Self { store }
+    pub const fn new(stores: &'store RoutedStores) -> Self {
+        Self { stores }
     }
 
     // ast-grep-ignore: no-one-line-functions - the port method is the one place the driver error becomes ours
     async fn session(&self) -> Result<Client, MemberStoreError> {
-        self.store.session().await.map_err(MemberStoreError::Query)
+        self.stores
+            .writer
+            .session()
+            .await
+            .map_err(MemberStoreError::Query)
     }
 
     async fn query_json<T>(
@@ -106,7 +110,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         &self,
         email: &str,
     ) -> Result<Vec<LiteLLMUserTable>, MemberStoreError> {
-        PostgresMemberTables::new(self.store)
+        PostgresMemberTables::new(self.stores)
             .find_users_by_email(email)
             .await
             .map_err(MemberStoreError::User)
@@ -116,7 +120,7 @@ impl OrganizationMemberStore for PostgresMemberStore<'_> {
         &self,
         fields: &BTreeMap<String, JsonData>,
     ) -> Result<Option<LiteLLMUserTable>, MemberStoreError> {
-        PostgresMemberTables::new(self.store)
+        PostgresMemberTables::new(self.stores)
             .create_user(fields)
             .await
             .map_err(MemberStoreError::User)

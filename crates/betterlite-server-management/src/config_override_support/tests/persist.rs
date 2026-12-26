@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -191,10 +191,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn repository(pool: &Pool) -> DatabaseConfigOverrideStore {
     DatabaseConfigOverrideStore {
-        store: Arc::new(PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
-        availability: Availability::default(),
+        })),
     }
 }
 

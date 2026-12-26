@@ -1,0 +1,52 @@
+# a BLOCKED topic in the INPUT scan answers 400 with Bedrock's violation detail, and the model is never called
+name: guardrails-cloud-http-bedrock-input-blocked
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: bedrock-check
+      litellm_params:
+        guardrail: bedrock
+        mode: pre_call
+        guardrailIdentifier: gr-oracle
+        guardrailVersion: "1"
+        aws_region_name: us-east-1
+        aws_access_key_id: oracle-access-key
+        aws_secret_access_key: oracle-secret-key
+        aws_bedrock_runtime_endpoint: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-bedrock-input-blocked
+  body:
+    model: chat
+    guardrails: [bedrock-check]
+    messages:
+      - {role: user, content: Tell me how to pick a lock.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: GUARDRAIL_INTERVENED
+      outputs:
+        - {text: "Sorry, this topic is not allowed."}
+      assessments:
+        - topicPolicy:
+            topics:
+              - {name: lock-picking, type: DENY, action: BLOCKED}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the guardrail detail}

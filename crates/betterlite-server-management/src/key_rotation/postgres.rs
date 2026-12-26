@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::decode_token_record;
 use betterlite_db::key_repository::table::columns::TokenColumn;
@@ -11,20 +12,19 @@ use betterlite_db::key_repository::table::{
 };
 use betterlite_db::key_repository::{TokenRepositoryError, VerificationTokenRepository};
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use chrono::{DateTime, Utc};
 
 use super::ports::{DueKeys, ExpiredDeprecatedRows, RotationScheduleWrites, RotationStoreError};
 
-// B722's filter has no OR or comparison, so the pinned find_many runs as raw SQL through the shared row decoder
+// B722's filter has no OR or comparison, so the find_many runs as raw SQL through the shared row decoder
 const FIND_DUE_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_VerificationToken" AS entry WHERE entry."auto_rotate" = true AND (entry."key_rotation_at" IS NULL OR entry."key_rotation_at" <= $1::text::timestamp)"#;
 
 // delete_many(where={"revoke_at": {"lt": now}}), strict so a row revoked at the very instant stays
 const DELETE_DEPRECATED_SQL: &str = r#"DELETE FROM "LiteLLM_DeprecatedVerificationToken" AS entry WHERE entry."revoke_at" < $1::text::timestamp"#;
 
+// the repositories read prisma_client.db, so the due keys come from the replica while it is available
 pub struct PostgresRotationStore<'store> {
-    pub store: &'store PostgresStore,
+    pub stores: &'store RoutedStores,
 }
 
 // the text a TIMESTAMP(3) column compares against, as the B722 binding writes it
@@ -42,7 +42,8 @@ impl DueKeys for PostgresRotationStore<'_> {
         now: DateTime<Utc>,
     ) -> Result<Vec<LiteLLMVerificationToken>, RotationStoreError> {
         let client = self
-            .store
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(RotationStoreError::Session)?;
@@ -64,7 +65,7 @@ impl DueKeys for PostgresRotationStore<'_> {
 #[async_trait]
 impl ExpiredDeprecatedRows for PostgresRotationStore<'_> {
     async fn delete_before(&self, now: DateTime<Utc>) -> Result<u64, RotationStoreError> {
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         client
             .execute(DELETE_DEPRECATED_SQL, &[&stamp(now)])
             .await
@@ -81,12 +82,9 @@ impl RotationScheduleWrites for PostgresRotationStore<'_> {
         last_rotation_at: DateTime<Utc>,
         key_rotation_at: DateTime<Utc>,
     ) -> Result<(), RotationStoreError> {
-        let client = StoreTableClient {
-            store: self.store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let table = repository.table().map_err(route_failure)?;
         let filter = TokenFilter(vec![(

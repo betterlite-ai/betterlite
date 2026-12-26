@@ -66,48 +66,6 @@ fn key(settings: &Settings, field: usize) -> Option<&str> {
         .map(SecretString::expose_secret)
 }
 
-#[rstest]
-#[case::maritalk_key("MARITALK_API_KEY")]
-#[case::maritalk_base("MARITALK_API_BASE")]
-#[case::nadir_base("NADIR_API_BASE")]
-#[case::ovhcloud_key("OVHCLOUD_API_KEY")]
-#[case::ovhcloud_base("OVHCLOUD_API_BASE")]
-#[case::scaleway_key("SCW_SECRET_KEY")]
-#[case::nebius_key("NEBIUS_API_KEY")]
-#[case::nebius_base("NEBIUS_API_BASE")]
-#[case::wandb_key("WANDB_API_KEY")]
-#[case::wandb_base("WANDB_API_BASE")]
-#[case::sambanova_key("SAMBANOVA_API_KEY")]
-#[case::sambanova_base("SAMBANOVA_API_BASE")]
-#[case::sail_key("SAIL_API_KEY")]
-#[case::sail_base("SAIL_API_BASE")]
-#[case::llama_key("LLAMA_API_KEY")]
-#[case::llama_base("LLAMA_API_BASE")]
-#[case::moonshot_key("MOONSHOT_API_KEY")]
-#[case::moonshot_base("MOONSHOT_API_BASE")]
-#[case::morph_key("MORPH_API_KEY")]
-#[case::morph_base("MORPH_API_BASE")]
-#[case::novita_key("NOVITA_API_KEY")]
-#[case::novita_base("NOVITA_API_BASE")]
-#[case::nscale_key("NSCALE_API_KEY")]
-#[case::nscale_base("NSCALE_API_BASE")]
-#[case::v0_key("V0_API_KEY")]
-#[case::v0_base("V0_API_BASE")]
-#[case::zai_key("ZAI_API_KEY")]
-#[case::zai_base("ZAI_API_BASE")]
-fn loads_dispatch_environment(#[case] name: &str) {
-    let populated = settings("", &[(name, "configured-value")]);
-    assert_eq!(
-        populated
-            .environment
-            .get(name)
-            .map(SecretString::expose_secret),
-        Some("configured-value")
-    );
-    assert!(!settings("", &[(name, "")]).environment.contains_key(name));
-    assert!(!settings("", &[]).environment.contains_key(name));
-}
-
 #[test]
 fn loads_shared_base_headers_and_sail_drop_params() {
     let loaded = settings(

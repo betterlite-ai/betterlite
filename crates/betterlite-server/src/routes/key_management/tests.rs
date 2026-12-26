@@ -179,7 +179,7 @@ async fn state_with_hooks(
     python: Arc<PythonHooks>,
     pool: &Pool,
 ) -> Arc<ServerState> {
-    let mut startup = StartupOutputs::in_memory().unwrap();
+    let mut startup = StartupOutputs::in_memory(&Arc::default()).unwrap();
     startup.python_hooks = python;
     startup.db = Some(Arc::new(PostgresStore {
         pool: Some(pool.clone()),

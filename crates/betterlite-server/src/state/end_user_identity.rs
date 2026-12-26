@@ -150,7 +150,8 @@ fn build_resolver(
     }))
 }
 
-pub(crate) fn production_end_users(
+#[must_use]
+pub fn production_end_users(
     stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,

@@ -1,0 +1,59 @@
+name: guardrails-third-party-a-l-http-aporia-post-call-block
+# a post_call /validate answer with action block turns the model's answer into a 400
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: aporia-guard
+      litellm_params:
+        guardrail: aporia
+        mode: post_call
+        api_key: oracle-aporia-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-aporia-post-call-block
+  body:
+    model: gpt-4o
+    guardrails: [aporia-guard]
+    messages:
+      - {role: user, content: Describe a medieval battle.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-aporia-post-call-block
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: The knights cut down their enemies., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 6, total_tokens: 12}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: block
+      revised_response: null
+      explain_log:
+        - {policy_id: violence, target: response, result: issue_detected}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [x-aporia-api-key]
+  ignore:
+    - {pointer: /error/message, why: LiteLLM renders the HTTPException detail mapping as Python text}

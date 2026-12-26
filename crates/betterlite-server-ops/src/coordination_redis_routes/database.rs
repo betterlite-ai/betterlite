@@ -1,11 +1,7 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::ConfigRepository;
 
 use crate::coordination_redis_routes::settings::{GENERAL_SETTINGS_PARAM, SettingsFailure};
@@ -20,26 +16,13 @@ pub trait GeneralSettingsRows: Send + Sync {
 
 // B725's repository, built the way LiteLLM builds it: ConfigRepository(prisma_client) reads the row from the writer.
 pub struct DatabaseGeneralSettings {
-    pub store: Arc<PostgresStore>,
-    pub availability: Availability,
-}
-
-impl DatabaseGeneralSettings {
-    fn repository(&self) -> ConfigRepository<'_> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
-        ConfigRepository::new(Some(client), true)
-    }
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
 impl GeneralSettingsRows for DatabaseGeneralSettings {
     async fn read(&self) -> Result<Option<JsonValue>, SettingsFailure> {
-        let parameter = self
-            .repository()
+        let parameter = ConfigRepository::new(Some(self.stores.client()), true)
             .get_param(GENERAL_SETTINGS_PARAM)
             .await
             .map_err(|error| SettingsFailure::Database(error.to_string()))?;
@@ -60,7 +43,7 @@ impl GeneralSettingsRows for DatabaseGeneralSettings {
     async fn write(&self, row: &JsonValue) -> Result<(), SettingsFailure> {
         let data: JsonData = serde_json::from_value(row.clone())
             .map_err(|error| SettingsFailure::Database(error.to_string()))?;
-        self.repository()
+        ConfigRepository::new(Some(self.stores.client()), true)
             .set_param(GENERAL_SETTINGS_PARAM, data)
             .await
             .map(|_stored| ())

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
 use async_trait::async_trait;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
@@ -23,21 +23,14 @@ pub(super) struct ServerCapabilities {
 }
 
 impl ServerCapabilities {
-    // litellm.model_cost at the call, as the model info route reads it: the installed router's map, or the bundled one before a router
+    // litellm.model_cost at the call, as the model info route reads it: the installed router's map, or the live cost map before a router
     fn metadata(&self) -> Option<MetadataState> {
         let state = self.state.upgrade()?;
-        let built = MetadataState::build(
+        Some(MetadataState::build(
             &state.config,
-            Arc::clone(&state.executor.bundled_catalog),
+            &state.executor.model_cost.load(),
             state.shared.router.get().as_deref(),
-        );
-        match built {
-            Ok(metadata) => Some(metadata),
-            Err(error) => {
-                tracing::warn!(%error, "the ROI estimator could not load the capability tables");
-                None
-            }
-        }
+        ))
     }
 
     async fn supports_over(
@@ -77,7 +70,7 @@ impl ServerCapabilities {
 
 #[async_trait]
 impl CapabilityLookup for ServerCapabilities {
-    // _supports_factory answers False when the lookup raises, so a stopped server or tables that did not load answer false
+    // _supports_factory answers False when the lookup raises, so a stopped server answers false
     async fn supports(&self, model: &str, provider: Option<&str>, key: &str) -> bool {
         let Some(metadata) = self.metadata() else {
             return false;

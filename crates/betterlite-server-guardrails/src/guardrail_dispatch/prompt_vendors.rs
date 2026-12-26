@@ -1,5 +1,5 @@
 pub(super) mod aim;
-pub(super) mod aporia;
+pub mod aporia;
 pub(super) mod cato;
 pub(super) mod dynamoai;
 pub(super) mod enkryptai;

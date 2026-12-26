@@ -11,9 +11,9 @@ use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSou
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::management_routes::key_routes::KeyManagementRoute;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::mcp::table_access::store::McpTableStore;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -47,7 +47,7 @@ use betterlite_server_management::key_update::error::resolve_failure;
 use super::support::{NO_DATABASE, block_failure, failure, limit_failure, org_failure};
 
 pub(super) struct Checks<'deps> {
-    pub(super) store: Option<&'deps PostgresStore>,
+    pub(super) stores: Option<&'deps RoutedStores>,
     pub(super) teams: &'deps TeamLookup,
     pub(super) access: &'deps TeamAccess,
     pub(super) reads: Option<&'deps PostgresKeyLimitReads>,
@@ -128,10 +128,10 @@ impl PatchPolicyChecks for Checks<'_> {
         hashed_token: Option<&str>,
         route: &str,
     ) -> Result<(), CaughtFailure> {
-        let Some(store) = self.store else {
+        let Some(stores) = self.stores else {
             return Err(failure(String::from(NO_DATABASE)));
         };
-        let block = PostgresKeyBlock { store };
+        let block = PostgresKeyBlock { stores };
         let teams = Teams { lookup: self.teams };
         let deps = AccessDependencies {
             store: &block,

@@ -100,7 +100,7 @@ pub(crate) async fn create(
         return fine_tuning_reply::unauthenticated();
     };
     let (parts, body) = request.into_parts();
-    let data = match request_body(&route.provider.limits, body).await {
+    let data = match request_body::<JsonObject>(&route.provider.limits, body).await {
         Ok(data) => data,
         Err(response) => return *response,
     };

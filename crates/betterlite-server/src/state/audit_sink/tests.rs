@@ -172,7 +172,7 @@ pub(crate) fn started_service(store_audit_logs: bool) -> StartedService {
 
 // in-memory outputs whose audit slot holds the service, set before Shared reads it
 pub(crate) fn outputs_with(service: &Arc<AuditService>) -> StartupOutputs {
-    let mut outputs = StartupOutputs::in_memory().unwrap();
+    let mut outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     outputs.audit = Arc::new(AuditServiceSlot::from(Arc::clone(service)));
     outputs
 }

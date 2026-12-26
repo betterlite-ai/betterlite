@@ -40,8 +40,7 @@ use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::PodLockManager;
-use betterlite_db::queues::pod_lock::cache::RedisLockCache;
+use betterlite_db::queues::pod_lock::{PodLockManager, cache::RedisLockCache};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
@@ -50,13 +49,10 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::reload::CatalogService;
-use betterlite_policy::attachment::AttachmentRegistry;
-use betterlite_policy::registry::PolicyRegistry;
+use betterlite_models::{reload::CatalogService, source::CatalogStore};
+use betterlite_policy::{attachment::AttachmentRegistry, registry::PolicyRegistry};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog;
@@ -81,12 +77,10 @@ use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_ops::settings_services::ports::LitellmSettingPublisher;
 use betterlite_server_spend::cost_settings_routes::port::ConfigOverlayPort as CostPort;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
-use tokio::sync::watch;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock, watch};
 
 use crate::admission_control::in_flight::InFlightRequests;
-use crate::app::admin::roi::RoiSlot;
-use crate::app::admin::roi::gateway::GatewayApp;
+use crate::app::admin::roi::{RoiSlot, gateway::GatewayApp};
 use crate::app::inference::router_completion::AssembledCompletion;
 use crate::app::mcp::state::McpState;
 use crate::app::spend::cli_writer_store;
@@ -104,10 +98,8 @@ use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::shared_ports::settings::ProxySettingsStore;
-use crate::spend::runtime::SpendRuntimeSlot;
-use crate::spend::startup::SpendProducerHandle;
-use crate::state::audit_sink;
-use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
+use crate::state::{audit_sink, auth_key_lookup::failure_hook::DbFailureAlerts};
 
 // the lifespan's Redis clients; a part that needs its own client builds it with this factory
 pub struct SharedRedis {
@@ -173,7 +165,8 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
-    pub bundled_catalog: Arc<ModelCatalog>,
+    // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
+    pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
     pub http: ProxiedClient,
     pub aws_credentials: AwsCredentialChain,
@@ -295,4 +288,13 @@ pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
         .routed_db
         .clone()
         .or_else(|| cli_writer_store(state).map(RoutedStores::writer_only))
+}
+
+// the same stores for wiring that holds only Shared: a database handed over without routing serves as the writer alone
+#[must_use]
+pub(crate) fn shared_stores(shared: &Shared) -> Option<RoutedStores> {
+    shared
+        .routed_db
+        .clone()
+        .or_else(|| shared.db.clone().map(RoutedStores::writer_only))
 }
