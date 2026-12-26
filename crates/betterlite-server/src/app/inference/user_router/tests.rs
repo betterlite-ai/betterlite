@@ -12,6 +12,8 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
@@ -22,6 +24,7 @@ use rstest::rstest;
 
 use super::{UserRouter, UserRouterSource};
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::chat_target::tests::upsert;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::cooldown_selection::cool;
 use crate::app::inference::router_completion::tests::state_from;
@@ -398,6 +401,23 @@ async fn refuse_an_aleph_alpha_row_with_a_config_yaml_id_the_proxy_aleph_key() {
     );
     let config = format!(r#"{{"model_list":[{row}]}}"#);
     let built = users.build(user_config(&config)).await.unwrap();
+    // Aleph Alpha is a legacy SDK provider outside the router's provider list (router.py L9650-L9656).
+    // First check admission, then exercise the credential boundary with that row in the user's live catalog.
+    assert!(model_names(&built).is_empty());
+    let refused = Box::pin(call_leg(&built, CallLeg::Completion))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("user-model"), "{refused}");
+    let entry: ModelEntry = serde_json::from_str(&row).unwrap();
+    upsert(
+        &built.router,
+        DeploymentSpec {
+            model_name: entry.model_name,
+            model_info: entry.model_info,
+            litellm_params: entry.litellm_params,
+            extra: entry.extra,
+        },
+    );
     Box::pin(call_leg(&built, CallLeg::Completion))
         .await
         .unwrap();
