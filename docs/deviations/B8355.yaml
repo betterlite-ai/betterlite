@@ -9,4 +9,10 @@ deviations:
   - what: Passthrough calls return the body as bytes or a byte stream without HTTP status or headers.
     why: The router endpoint boundary carries JSON, bytes and streams. It has no HTTP response type.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6935
+  - what: Video, vector store and batch calls reject an unrecognized argument with an error naming its key instead of ignoring it.
+    why: betterlite fails closed when a keyword maps to no provider field, so a misspelled option cannot be dropped silently.
+    link: ""
+  - what: extra_query reaches the query string on video and vector store calls, while LiteLLM forwards it only for some handlers such as video_list.
+    why: extra_query is a declared option on every video call, so betterlite sends it rather than silently ignoring it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L255
 kept_bugs: []
