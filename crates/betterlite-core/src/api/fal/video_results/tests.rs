@@ -8,13 +8,13 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::videos::reply::VideoObjectType;
 use betterlite_test_ports::refused_port::RefusedPort;
-use http::header::HeaderMap;
+use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use url::Url;
 
-use super::content::{content_response, extract_video_url};
+use super::content::{content_response, extract_video_url, joined_headers};
 use super::error::VideoResultsError;
 use super::status::{
     StatusCall, StatusRequest, result_request, status_response, status_video_object,
@@ -515,6 +515,15 @@ fn an_unsuccessful_artifact_status_is_an_error() {
             if fields.is_empty() && text == "gone"
     ));
     assert_eq!(transport.recorded().len(), 1);
+}
+
+#[test]
+fn repeated_headers_join_with_comma_space() {
+    let mut headers = HeaderMap::new();
+    headers.append("x-info", HeaderValue::from_static("a"));
+    headers.append("x-info", HeaderValue::from_static("b"));
+    let joined = joined_headers(&headers);
+    assert_eq!(joined.get("x-info").expect("the header"), "a, b");
 }
 
 #[test]

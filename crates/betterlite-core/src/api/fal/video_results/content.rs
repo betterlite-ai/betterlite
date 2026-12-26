@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::header::HeaderMap;
 use url::Url;
 
+use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::decode::{FalVideoReply, decode_fal_video_reply};
 use crate::api::fal::video_prepare::error::get_error_class;
 
@@ -39,11 +43,29 @@ where
     if !(200..=299).contains(&response.status) {
         return Err(VideoResultsError::ArtifactStatus {
             status: response.status,
-            headers: text_headers(&response.headers),
+            headers: joined_headers(&response.headers),
             text: decode_replacing_invalid(&response.body),
         });
     }
     Ok(response.body)
+}
+
+#[must_use]
+pub fn joined_headers(headers: &HeaderMap) -> VideoHeaders {
+    let mut joined = BTreeMap::new();
+    for (name, value) in text_headers::<Vec<(String, String)>>(headers) {
+        match joined.entry(name) {
+            Entry::Vacant(slot) => {
+                slot.insert(value);
+            }
+            Entry::Occupied(mut slot) => {
+                let current = slot.get_mut();
+                current.push_str(", ");
+                current.push_str(&value);
+            }
+        }
+    }
+    joined
 }
 
 pub fn extract_video_url(reply: &FalVideoReply) -> Result<String, VideoResultsError> {

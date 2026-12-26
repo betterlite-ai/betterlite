@@ -22,7 +22,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoReply,
 };
 use betterlite_http::client_kind::ClientKind;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, outbound::text_headers};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::SecretString;
 
@@ -149,7 +149,7 @@ impl Queue {
             Job::Fal(_) => {
                 let decoded = decode::decode_fal_video_reply(
                     raw.status,
-                    &text_headers(&raw.headers),
+                    &content::joined_headers(&raw.headers),
                     &raw.body,
                 )?;
                 create::create_response(&create::CreateResponseInput {
@@ -208,7 +208,7 @@ impl Queue {
 pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
     UpstreamReply {
         status: raw.status,
-        headers: text_headers(&raw.headers),
+        headers: content::joined_headers(&raw.headers),
         body: raw.body.clone(),
     }
 }
