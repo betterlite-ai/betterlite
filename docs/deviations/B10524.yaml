@@ -1,0 +1,6 @@
+task: B10524
+deviations:
+  - what: Azure AI rerank rejects an oidc/ assertion requiring a tenant and client exchange.
+    why: ProductionAzureTokens exposes scope-based grants only. Its AzureOidcExchange and resolver integration are private to shared_ports/secrets/azure.rs outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L361-L369
+kept_bugs: []

@@ -6,13 +6,14 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::OptionalRerankParams;
 use betterlite_provider::api::rerank_operations::choice::map_with;
-use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, HostedConfig};
+use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, Entra, HostedConfig};
 use betterlite_provider::model_hub_dispatch::credentials::Globals;
 use betterlite_provider::model_hub_dispatch::rerank::huggingface_rerank_config;
 use secrecy::ExposeSecret as _;
 
 use super::ProxyOperations;
 
+mod sources;
 mod tests;
 
 pub(super) fn map_hub(
@@ -48,12 +49,7 @@ pub(super) async fn send_hub(
             .await
             .map_err(|error| fail(&error.to_string()))?,
     };
-    let global_base = sections.embedding_provider_settings.api_base.as_deref();
-    let base = match request
-        .api_base
-        .or(global_base)
-        .filter(|base| !base.is_empty())
-    {
+    let base = match request.api_base {
         Some(base) => Some(base.to_owned()),
         None => secrets
             .first_str(&["HF_API_BASE", "HUGGINGFACE_API_BASE"])
@@ -77,20 +73,25 @@ pub(super) async fn send_azure(
     logging: &mut LoggingState,
 ) -> Result<RerankResponse, Box<RawException>> {
     let server = operations.context.server;
-    let globals = &server.config.sections.azure_provider_globals.globals;
+    let sections = &server.config.sections;
+    let environment = operations.context.environment;
+    let sources = sources::Sources(environment);
+    let entra = Entra {
+        environment,
+        refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
+        sources: &sources,
+    };
     let azure = AzureAi::for_send(
         request.api_base,
         request.api_key,
-        globals.azure_key.as_ref(),
+        sections.azure_provider_globals.globals.azure_key.as_ref(),
         &server.shared.live_secrets,
+        entra,
     )
     .await
     .map_err(|error| {
-        Box::new(value_failure(
-            &error.to_string(),
-            request.model,
-            request.provider,
-        ))
+        let message = error.to_string();
+        Box::new(value_failure(&message, request.model, request.provider))
     })?;
     operations
         .send_selected(&HostedConfig::Azure(azure), request, logging)

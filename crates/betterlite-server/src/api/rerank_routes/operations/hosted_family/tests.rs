@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use super::sources::Sources;
+use betterlite_azure::credentials::source::CredentialSources as _;
 use rstest::rstest;
+use std::collections::BTreeMap;
 
 use super::super::dashscope::tests::{Deployment, RESULTS, assert_post, upstream};
 use crate::api::rerank_routes::tests::{error_body, error_text};
@@ -62,14 +65,73 @@ async fn hosted_hub_live() {
 #[tokio::test]
 async fn hosted_hub_globals() {
     let server = upstream("200 OK", HUB_REPLY);
-    let settings = format!(
-        "litellm_settings:\n  huggingface_key: global\n  api_base: http://{}",
-        server.address
-    );
-    let deployment = Deployment::new(HUB, "      api_key: ''", &settings);
+    let settings = "litellm_settings: {huggingface_key: global, api_base: 'http://127.0.0.1:1'}";
+    let deployment = Deployment::new(HUB, "      api_key: ''", settings);
+    deployment.answer(SHORT_BASE, &format!("http://{}/hub", server.address));
     deployment.call("", 200).await;
-    deployment.assert_reads(&[]);
-    assert_post(server, "/rerank", Some("Bearer global"), HUB_BODY);
+    deployment.assert_reads(&[SHORT_BASE]);
+    assert_post(server, "/hub/rerank", Some("Bearer global"), HUB_BODY);
+}
+
+#[rstest]
+#[case::absent("", &[AZURE_KEY])]
+#[case::empty("      api_key: ''", &[])]
+#[tokio::test]
+async fn hosted_azure_entra(#[case] key: &str, #[case] reads: &[&str]) {
+    let server = upstream("200 OK", RESULTS);
+    let params = format!("      api_base: http://{}\n{key}", server.address);
+    let deployment = Deployment::new(
+        AZURE,
+        &params,
+        "environment_variables: {AZURE_AD_TOKEN: entra}",
+    );
+    if reads.is_empty() {
+        deployment.answer(AZURE_KEY, "ignored");
+    }
+    deployment.call("", 200).await;
+    deployment.assert_reads(reads);
+    assert_post(server, "/v1/rerank", Some("Bearer entra"), AZURE_BODY);
+}
+
+#[test]
+fn hosted_default_source() {
+    let env = BTreeMap::new();
+    assert!(Sources(&env).default_credential("scope").is_some());
+}
+
+const UNAVAILABLE: &str = "Azure token unavailable";
+
+#[rstest]
+#[case::client_secret(
+    "AZURE_TENANT_ID: tenant, AZURE_CLIENT_SECRET: confidential",
+    false,
+    UNAVAILABLE
+)]
+#[case::password(
+    "AZURE_USERNAME: guest, AZURE_PASSWORD: confidential",
+    false,
+    UNAVAILABLE
+)]
+#[case::refresh("AZURE_CREDENTIAL: ClientSecretCredential", true, UNAVAILABLE)]
+#[case::oidc(
+    "AZURE_TENANT_ID: tenant, AZURE_AD_TOKEN: oidc/gcp/aud",
+    false,
+    "no OIDC source is configured"
+)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_azure_sources(
+    #[case] variables: &str,
+    #[case] refresh: bool,
+    #[case] message: &str,
+) {
+    let settings = format!(
+        "litellm_settings: {{enable_azure_ad_token_refresh: {refresh}}}\nenvironment_variables: {{AZURE_AUTHORITY_HOST: 'http://127.0.0.1:1', AZURE_CLIENT_ID: app, {variables}}}"
+    );
+    let deployment = Deployment::new(AZURE, "      api_base: http://127.0.0.1:1", &settings);
+    let body = deployment.call("", 500).await;
+    let error = error_body(&body);
+    assert!(error_text(&error, "message").contains(message), "{body:?}");
+    deployment.assert_reads(&[AZURE_KEY]);
 }
 
 #[rstest]

@@ -8,7 +8,7 @@ use secrecy::SecretString;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{AzureAi, HostedConfig, HostedError};
+use super::{AzureAi, Entra, HostedConfig, HostedError};
 use crate::api::rerank_contracts::{
     BaseRerankConfig as _, EnvironmentRequest, Headers, MapCohereRerankParams, Params,
     RerankLogging, RerankProviderResponse, ResponseTransform,
@@ -16,20 +16,13 @@ use crate::api::rerank_contracts::{
 
 #[test]
 fn supported_names() {
+    let azure = HostedConfig::Azure(AzureAi::default());
+    let names = "query documents top_n max_chunks_per_doc rank_fields return_documents";
+    assert_eq!(azure.supported_rerank_params("").join(" "), names);
+    let fireworks = HostedConfig::Fireworks.supported_rerank_params("");
     assert_eq!(
-        HostedConfig::Azure(AzureAi::default()).supported_rerank_params(""),
-        [
-            "query",
-            "documents",
-            "top_n",
-            "max_chunks_per_doc",
-            "rank_fields",
-            "return_documents"
-        ]
-    );
-    assert_eq!(
-        HostedConfig::Fireworks.supported_rerank_params(""),
-        ["query", "documents", "top_n", "return_documents"]
+        fireworks.join(" "),
+        "query documents top_n return_documents"
     );
 }
 
@@ -50,19 +43,15 @@ fn header_overrides(#[case] provider: &str) {
         litellm_params: None,
     };
     let mut expected = headers.clone();
-    let result = if provider == "azure" {
+    let config = if provider == "azure" {
         expected.insert("accept".to_owned(), "application/json".to_owned());
         expected.insert("content-type".to_owned(), "application/json".to_owned());
         HostedConfig::Azure(AzureAi::default())
-            .validate_environment(request)
-            .unwrap()
     } else {
         expected.insert("Content-Type".to_owned(), "application/json".to_owned());
         HostedConfig::Fireworks
-            .validate_environment(request)
-            .unwrap()
     };
-    assert_eq!(result, expected);
+    assert_eq!(config.validate_environment(request).unwrap(), expected);
 }
 
 #[test]
@@ -91,28 +80,30 @@ fn fireworks_defaults() {
     );
 }
 
-#[test]
-fn fireworks_reply_defaults() {
+fn decode(config: &HostedConfig<'_>, headers: Headers, body: &[u8]) -> RerankResponse {
     let raw = RerankProviderResponse {
         status_code: 200,
-        headers: Headers::new(),
-        body: br#"{"results":[{"index":1,"relevance_score":1,"document":{"text":"selected"}}]}"#
-            .to_vec(),
+        headers,
+        body: body.to_vec(),
     };
-    let reply = HostedConfig::Fireworks
-        .transform_rerank_response(
-            RerankResponse::default(),
-            ResponseTransform {
-                model: "model",
-                raw_response: &raw,
-                logging: &mut RerankLogging::default(),
-                api_key: None,
-                request_data: &Params::new(),
-                optional_params: &Params::new(),
-                litellm_params: &Params::new(),
-            },
-        )
-        .unwrap();
+    let request = ResponseTransform {
+        model: "model",
+        raw_response: &raw,
+        logging: &mut RerankLogging::default(),
+        api_key: None,
+        request_data: &Params::new(),
+        optional_params: &Params::new(),
+        litellm_params: &Params::new(),
+    };
+    config
+        .transform_rerank_response(RerankResponse::default(), request)
+        .unwrap()
+}
+
+#[test]
+fn fireworks_reply_defaults() {
+    let body = br#"{"results":[{"index":1,"relevance_score":1,"document":{"text":"selected"}}]}"#;
+    let reply = decode(&HostedConfig::Fireworks, Headers::new(), body);
     Uuid::parse_str(&reply.id.unwrap()).unwrap();
     let hit = reply.results.unwrap().pop().unwrap();
     assert_eq!(hit.document.unwrap().text, "selected");
@@ -138,25 +129,8 @@ fn azure_hidden_model(#[case] group: Option<&str>, #[case] model: Option<&str>) 
     if let Some(name) = group {
         headers.insert("azureml-model-group".to_owned(), name.to_owned());
     }
-    let raw = RerankProviderResponse {
-        status_code: 200,
-        headers,
-        body: br#"{"id":"id","results":[]}"#.to_vec(),
-    };
-    let reply = HostedConfig::Azure(AzureAi::default())
-        .transform_rerank_response(
-            RerankResponse::default(),
-            ResponseTransform {
-                model: "model",
-                raw_response: &raw,
-                logging: &mut RerankLogging::default(),
-                api_key: None,
-                request_data: &Params::new(),
-                optional_params: &Params::new(),
-                litellm_params: &Params::new(),
-            },
-        )
-        .unwrap();
+    let azure = HostedConfig::Azure(AzureAi::default());
+    let reply = decode(&azure, headers, br#"{"id":"id","results":[]}"#);
     let expected = model.map_or(Json::Null, |name| Json::Text(name.to_owned()));
     assert_eq!(reply.hidden_params.get("model"), Some(&expected));
     assert_eq!(reply.id.as_deref(), Some("id"));
@@ -195,6 +169,6 @@ fn azure_omitted_return_documents() {
 async fn azure_requires_absolute_url(#[case] base: Option<&str>) {
     let secrets = live_with_reader(Arc::default(), None, Arc::default());
     let key = SecretString::from("explicit");
-    let result = AzureAi::for_send(base, Some(&key), None, &secrets).await;
+    let result = AzureAi::for_send(base, Some(&key), None, &secrets, Entra::default()).await;
     assert!(matches!(result, Err(HostedError::Base(_))));
 }

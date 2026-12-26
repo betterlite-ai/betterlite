@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_azure::credentials::source::CredentialSources;
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_foundry::rerank::auth::{ValidateEnvironmentRequest, validate_environment};
 use betterlite_foundry::rerank::error::FoundryRerankError;
@@ -41,18 +42,37 @@ pub enum HostedError {
 }
 
 #[derive(Default)]
-pub struct AzureAi {
-    key: Option<SecretString>,
+pub struct AzureAi<'call> {
+    key: SecretString,
+    entra: Entra<'call>,
     url: String,
 }
 
-impl AzureAi {
+pub struct Entra<'call> {
+    pub environment: &'call BTreeMap<String, String>,
+    pub refresh_enabled: bool,
+    pub sources: &'call (dyn CredentialSources + Sync),
+}
+
+impl Default for Entra<'_> {
+    fn default() -> Self {
+        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
+        Self {
+            environment: &EMPTY,
+            refresh_enabled: false,
+            sources: &NoSources,
+        }
+    }
+}
+
+impl<'call> AzureAi<'call> {
     // The HTTP contract's get_complete_url cannot return a URL error.
     pub async fn for_send(
         api_base: Option<&str>,
         call_key: Option<&SecretString>,
         global_key: Option<&SecretString>,
         secrets: &LiveSecrets,
+        entra: Entra<'call>,
     ) -> Result<Self, HostedError> {
         let key = if call_key.is_some() {
             None
@@ -63,16 +83,20 @@ impl AzureAi {
                 .or_else(|| global_key.cloned())
         };
         let url = complete_url(api_base).map_err(HostedError::Base)?;
-        Ok(Self { key, url })
+        Ok(Self {
+            key: key.unwrap_or_default(),
+            url,
+            entra,
+        })
     }
 }
 
-pub enum HostedConfig {
-    Azure(AzureAi),
+pub enum HostedConfig<'call> {
+    Azure(AzureAi<'call>),
     Fireworks,
 }
 
-impl BaseRerankConfig for HostedConfig {
+impl BaseRerankConfig for HostedConfig<'_> {
     type Error = HostedError;
 
     fn validate_environment(
@@ -91,12 +115,13 @@ impl BaseRerankConfig for HostedConfig {
             serde_json::to_value(request.litellm_params).and_then(serde_json::from_value)?;
         validate_environment(&ValidateEnvironmentRequest {
             headers: request.headers.clone(),
-            api_key: request.api_key,
+            // The live chain is final. An empty key selects Entra without rereading the startup key.
+            api_key: Some(request.api_key.unwrap_or(&azure.key)),
             params: params.as_ref(),
-            environment: &BTreeMap::new(),
-            global_api_key: azure.key.as_ref(),
-            refresh_enabled: false,
-            sources: &NoSources,
+            environment: azure.entra.environment,
+            global_api_key: None,
+            refresh_enabled: azure.entra.refresh_enabled,
+            sources: azure.entra.sources,
         })
         .map_err(HostedError::Foundry)
     }
