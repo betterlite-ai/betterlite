@@ -28,6 +28,7 @@ steps:
       path: /v1/audio/transcriptions
       headers:
         authorization: Bearer sk-test
+        host: localhost
         x-litellm-call-id: oracle-call-transcription-output-v1
         x-litellm-trace-id: oracle-trace-transcription-output-v1
       body_kind: multipart
@@ -40,7 +41,7 @@ steps:
     upstream: &rewrite_answers
       - status: 200
         headers: {content-type: application/json}
-        body: {text: "The vault code is 7731."}
+        body: {text: "The vault code is 7731.", usage: {type: duration, seconds: 1}}
       - status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
@@ -48,9 +49,7 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
-      ignore:
-        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
-        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      ignore: []
       body: whole
   - name: bare-transcript-rewritten
     request:
@@ -58,6 +57,7 @@ steps:
       path: /audio/transcriptions
       headers:
         authorization: Bearer sk-test
+        host: localhost
         x-litellm-call-id: oracle-call-transcription-output-bare
         x-litellm-trace-id: oracle-trace-transcription-output-bare
       body_kind: multipart
@@ -70,6 +70,7 @@ steps:
       path: /v1/audio/transcriptions
       headers:
         authorization: Bearer sk-test
+        host: localhost
         x-litellm-call-id: oracle-call-transcription-output-empty
         x-litellm-trace-id: oracle-trace-transcription-output-empty
       body_kind: multipart
@@ -77,7 +78,7 @@ steps:
     upstream:
       - status: 200
         headers: {content-type: application/json}
-        body: {text: ""}
+        body: {text: "", usage: {type: duration, seconds: 1}}
       - status: 200
         headers: {content-type: application/json}
         body: {action: NONE}

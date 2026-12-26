@@ -44,6 +44,7 @@ steps:
       path: /v2/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-v2
         x-litellm-trace-id: oracle-trace-rerank-aliases-v2
@@ -67,8 +68,7 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      ignore: []
       body: whole
   - name: v1-cohere-query-and-instruction-rewritten
     request:
@@ -76,6 +76,7 @@ steps:
       path: /v1/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-v1
         x-litellm-trace-id: oracle-trace-rerank-aliases-v1
@@ -88,6 +89,7 @@ steps:
       path: /rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-bare
         x-litellm-trace-id: oracle-trace-rerank-aliases-bare
@@ -114,6 +116,7 @@ steps:
       path: /v1/rerank
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-rerank-aliases-vllm
         x-litellm-trace-id: oracle-trace-rerank-aliases-vllm

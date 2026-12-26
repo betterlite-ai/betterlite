@@ -40,13 +40,12 @@ steps:
     upstream: &transcript_answer
       - status: 200
         headers: {content-type: application/json}
-        body: {text: "The vault code is 7731."}
+        body: {text: "The vault code is 7731.", usage: {type: duration, seconds: 1}}
     compare: &transcript_only
       headers: [content-type, x-litellm-call-id]
       headers_present: []
       upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      ignore: []
       body: whole
   - name: bare-transcription-input-unscanned
     request:

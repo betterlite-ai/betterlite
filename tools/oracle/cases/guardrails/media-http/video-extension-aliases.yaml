@@ -29,6 +29,7 @@ steps:
       path: /v1/videos/extensions
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-extension-v1
         x-litellm-trace-id: oracle-trace-video-extension-v1
@@ -47,9 +48,8 @@ steps:
     compare: &scan_then_video
       headers: [content-type, x-litellm-call-id]
       headers_present: []
-      upstream_headers: [authorization, x-api-key]
-      ignore:
-        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
       body: whole
   - name: bare-extension-prompt-rewritten
     request:
@@ -57,6 +57,7 @@ steps:
       path: /videos/extensions
       headers:
         authorization: Bearer sk-test
+        host: localhost
         content-type: application/json
         x-litellm-call-id: oracle-call-video-extension-bare
         x-litellm-trace-id: oracle-trace-video-extension-bare
