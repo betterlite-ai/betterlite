@@ -57,8 +57,8 @@ pub(in crate::api) async fn database() -> (PostgresFixture, Pool) {
 // the routed server with the fixture as its one store, the store ensure_batch_response_managed_file_ids reads
 pub(in crate::api) fn routed_server(config: &Config, pool: Pool) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let catalog = Arc::clone(&executor.bundled_catalog);
-    let mut memory = shared(catalog, executor.client.clone(), BTreeMap::new()).unwrap();
+    let model_cost = Arc::clone(&executor.model_cost);
+    let mut memory = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
     memory.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
     let server = Arc::new(ServerState::new(
         config,
