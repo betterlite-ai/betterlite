@@ -32,6 +32,7 @@ pub mod callback_loggers;
 pub mod central_auth_checks;
 pub mod chat_calls;
 pub mod cost_service;
+pub mod creation_defaults;
 pub mod credentials;
 pub mod current_spend;
 pub mod custom_auth;
@@ -130,6 +131,8 @@ pub struct ServerState {
     pub central_auth_checks: central_auth_checks::Slot,
     pub chat_calls: chat_calls::Slot,
     pub cost_service: cost_service::Slot,
+    // the user and team defaults every create reads, which a stored litellm_settings row replaces
+    pub creation_defaults: Arc<creation_defaults::CreationDefaults>,
     pub credentials: credentials::Slot,
     pub current_spend: current_spend::Slot,
     pub custom_auth: custom_auth::Slot,
@@ -227,6 +230,7 @@ impl ServerState {
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
             chat_calls: chat_calls::Slot::default(),
             cost_service: cost_service::Slot::new(config, &shared),
+            creation_defaults: Arc::new(creation_defaults::CreationDefaults::new(config, &shared)),
             credentials: credentials::Slot::new(config, &shared),
             current_spend: current_spend::Slot::new(config, &shared),
             custom_auth: custom_auth::Slot::new(config, &shared),

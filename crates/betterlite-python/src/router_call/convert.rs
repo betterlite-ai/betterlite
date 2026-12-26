@@ -77,7 +77,12 @@ pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError
         });
     };
     let args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
-    Ok(GenericRequest { call_type, args })
+    Ok(GenericRequest {
+        call_type,
+        args,
+        logging: None,
+        caller: None,
+    })
 }
 
 pub(crate) fn batch_answer(

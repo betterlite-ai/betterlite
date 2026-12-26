@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::auth_user_lookup;
+use crate::sections::auth_user_lookup::DefaultUserParams;
 use crate::sections::team_limits::{self, AVAILABLE_TEAMS_PATH};
 
 // reuse auth_user_lookup's view for list_available_teams; transparent keeps serde_ignored reporting unknown keys
@@ -45,13 +46,19 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let users = self.users.convert(lookup)?;
-        let available_teams =
-            match team_limits::available_teams(users.default_internal_user_params.as_ref()) {
-                Ok(Some(teams)) => AvailableTeams::Configured(teams),
-                Ok(None) => AvailableTeams::Absent,
-                // team_limits reads the record when it is used, so the loader keeps the typed cause for the route
-                Err(_) => AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
-            };
-        Ok(Settings { available_teams })
+        Ok(Settings {
+            available_teams: available_teams(users.default_internal_user_params.as_ref()),
+        })
+    }
+}
+
+// the view of default_internal_user_params list_available_teams reads, from the config file or a stored litellm_settings row
+#[must_use]
+pub fn available_teams(params: Option<&DefaultUserParams>) -> AvailableTeams {
+    match team_limits::available_teams(params) {
+        Ok(Some(teams)) => AvailableTeams::Configured(teams),
+        Ok(None) => AvailableTeams::Absent,
+        // team_limits reads the record when it is used, so the loader keeps the typed cause for the route
+        Err(_) => AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
     }
 }

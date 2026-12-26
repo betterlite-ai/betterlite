@@ -8,6 +8,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http_fixture::error::FixtureError;
@@ -531,6 +532,23 @@ fn generic_failure_keeps_a_class_status(#[case] error: GenericError, #[case] sta
     };
     assert_eq!(failure.status, Some(status));
     assert_eq!(failure.message, message);
+}
+
+// the router hands the polyfill error back as it was raised, so the route answers it on its context branch
+#[test]
+fn generic_failure_keeps_a_context_error() {
+    let cause = FailureCause::Context {
+        class: api_class(400, None, "bad edit"),
+        error: ContextManagementError {
+            status_code: 400,
+            message: "the edit is refused".to_owned(),
+        },
+    };
+    let MessagesCallError::Context(context) = generic_failure(GenericError::from(cause)) else {
+        panic!("the context error became a call failure");
+    };
+    assert_eq!(context.status, 400);
+    assert_eq!(context.message, "the edit is refused");
 }
 
 fn headed_failure(cause: FailureCause, headers: &ResponseHeaders) -> GenericError {

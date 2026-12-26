@@ -34,6 +34,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
     FailureContext, MessagesFailure,
 };
 use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
@@ -271,6 +272,10 @@ impl MessagesDispatcher for GatewayRouterMessages {
 
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
+    // the polyfill's own error keeps LiteLLM's class name, so the router hands it back for the route's context branch
+    if let MessagesCallError::Context(context) = error {
+        return MessagesFailure::with_status(context.status, CONTEXT_CLASS, context.message);
+    }
     let status = error.status();
     // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
     let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));

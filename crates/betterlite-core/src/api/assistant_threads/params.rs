@@ -5,7 +5,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::AdTokenRead;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue, resolve_fine_tuning_timeout,
 };
@@ -205,16 +205,13 @@ pub(super) fn forwarded_azure_timeout(params: &ThreadParams) -> Result<Option<f6
 }
 
 // absent extra_body pops nothing, an explicit null reads AZURE_AD_TOKEN, and the body's token is popped and wins
-pub(super) fn facade_azure_token(
-    resources: &ResourceSdkSettings,
-    params: &ThreadParams,
-) -> Option<SecretString> {
+pub(super) fn facade_azure_token(params: &ThreadParams) -> (AdTokenRead, Option<SecretString>) {
     match &params.extra_body {
-        ThreadExtraBody::Absent => None,
-        ThreadExtraBody::Null => resources.azure_ad_token.clone(),
+        ThreadExtraBody::Absent => (AdTokenRead::Skip, None),
+        ThreadExtraBody::Null => (AdTokenRead::FromEnvironment, None),
         ThreadExtraBody::Body(body) => match body.get("azure_ad_token") {
-            Some(Json::Text(token)) => Some(SecretString::from(token.clone())),
-            Some(_) | None => None,
+            Some(Json::Text(token)) => (AdTokenRead::Skip, Some(SecretString::from(token.clone()))),
+            Some(_) | None => (AdTokenRead::Skip, None),
         },
     }
 }
