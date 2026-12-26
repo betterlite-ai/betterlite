@@ -1,0 +1,39 @@
+# Both model insights routes stop at the key check, before the metric literal is validated.
+name: model-insights-auth-required
+config: |
+  general_settings:
+    master_key: oracle-b8272-auth
+  model_list: []
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model-insights
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights/tasks
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights?metric=latency
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

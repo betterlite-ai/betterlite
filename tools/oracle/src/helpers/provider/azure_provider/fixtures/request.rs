@@ -63,6 +63,7 @@ pub(crate) fn request(case: &Case) -> Result<Request, Box<HelperError>> {
             credentials,
             stream: None,
             supplied: None,
+            openai_system_messages_first: false,
         }))),
         Operation::Embedding => embedding_request(case, credentials),
         Operation::Text => Ok(Request::Text(Box::new(TextCall {

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod logger;
+pub(crate) mod observer;
 mod runtime_install;
 mod view;
 

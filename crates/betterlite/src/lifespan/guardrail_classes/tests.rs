@@ -23,6 +23,7 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::error::ClassPortsError;
+use super::mcp_ports::McpSlot;
 use super::{ClassInputs, build_classes};
 use crate::config_boot::test_support::managed_state;
 use crate::lifespan::ports::Env;
@@ -53,6 +54,7 @@ fn ports_for(
         worker_prompt: false,
         tool_calls: &started.tool_calls,
         python_hooks: &started.python_hooks,
+        mcp: &McpSlot::default(),
     })
 }
 

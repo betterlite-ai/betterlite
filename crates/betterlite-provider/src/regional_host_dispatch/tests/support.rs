@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::regional_host_keys::Settings as SectionSettings;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
@@ -14,12 +16,18 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::chat::dispatch;
 use crate::regional_host_dispatch::context::CallLogging;
+use crate::regional_host_dispatch::credentials::resolve;
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
 mod chat;
 mod chat_default;
@@ -130,4 +138,29 @@ pub(super) fn proxy_policy() -> ProxyPolicy {
         fallback: BTreeMap::new(),
         warnings: Vec::new(),
     }
+}
+
+// the gateway stage's credentials::resolve over a fixture's passed values and section, with the variables it sets in an environment-only map
+pub(super) async fn resolved(
+    regional: Regional,
+    purpose: Purpose,
+    passed: Passed<'_>,
+    settings: &SectionSettings,
+    variables: &[(&str, Option<&str>)],
+) -> (Option<String>, Option<String>) {
+    let environment = variables
+        .iter()
+        .filter_map(|(name, value)| value.map(|text| ((*name).to_owned(), text.to_owned())))
+        .collect::<BTreeMap<_, _>>();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    };
+    let answer = resolve(regional, purpose, passed, settings, &secrets)
+        .await
+        .expect("the chains resolve");
+    (
+        answer.api_key.map(|key| key.expose_secret().to_owned()),
+        answer.api_base,
+    )
 }

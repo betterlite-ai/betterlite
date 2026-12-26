@@ -9,7 +9,7 @@ mod workspace_cases;
 
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::claude_platform_inputs::Settings as PlatformSettings;
+use betterlite_config::sections::claude_platform_inputs::PlatformEnvironment;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::value::RawValue;
@@ -66,13 +66,13 @@ fn raw_optional_params(entries: &[(&str, &str)]) -> BTreeMap<String, Box<RawValu
         .collect()
 }
 
-fn two_identities() -> (PlatformSettings, PlatformSettings) {
-    let first = support::settings(&[
+fn two_identities() -> (PlatformEnvironment, PlatformEnvironment) {
+    let first = support::environment(&[
         ("ANTHROPIC_AWS_API_KEY", "first-fixture-key"),
         ("ANTHROPIC_AWS_BASE_URL", "https://first.example"),
         ("ANTHROPIC_AWS_WORKSPACE_ID", "first-workspace"),
     ]);
-    let second = support::settings(&[
+    let second = support::environment(&[
         ("ANTHROPIC_AWS_API_KEY", "second-fixture-key"),
         ("ANTHROPIC_AWS_BASE_URL", "https://second.example"),
         ("ANTHROPIC_AWS_WORKSPACE_ID", "second-workspace"),
@@ -89,32 +89,20 @@ fn claude_platform_inputs_credential_identity_isolation() {
     debug_outputs_stay_separate(&first, &second);
 }
 
-fn workspaces_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
+fn workspaces_stay_separate(first: &PlatformEnvironment, second: &PlatformEnvironment) {
     let empty_inputs = support::empty_inputs();
     let empty_params = support::params(&[]);
     assert_eq!(
-        resolve_workspace_id(
-            &empty_params,
-            &empty_inputs,
-            &empty_inputs,
-            &first.environment
-        )
-        .unwrap(),
+        resolve_workspace_id(&empty_params, &empty_inputs, &empty_inputs, first).unwrap(),
         Some("first-workspace".to_owned())
     );
     assert_eq!(
-        resolve_workspace_id(
-            &empty_params,
-            &empty_inputs,
-            &empty_inputs,
-            &second.environment
-        )
-        .unwrap(),
+        resolve_workspace_id(&empty_params, &empty_inputs, &empty_inputs, second).unwrap(),
         Some("second-workspace".to_owned())
     );
 }
 
-fn urls_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
+fn urls_stay_separate(first: &PlatformEnvironment, second: &PlatformEnvironment) {
     let empty_params = support::params(&[]);
     let aws = support::aws_endpoints(&[]);
     let first_url = complete_url(
@@ -123,7 +111,7 @@ fn urls_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
             litellm_api_base: None,
             optional_params: &empty_params,
         },
-        &first.environment,
+        first,
         &aws,
     )
     .unwrap();
@@ -133,7 +121,7 @@ fn urls_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
             litellm_api_base: None,
             optional_params: &empty_params,
         },
-        &second.environment,
+        second,
         &aws,
     )
     .unwrap();
@@ -142,9 +130,9 @@ fn urls_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
     assert_ne!(first_url, second_url);
 }
 
-fn identity_keys_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
-    let first_key = first.environment.anthropic_aws_api_key.as_ref().unwrap();
-    let second_key = second.environment.anthropic_aws_api_key.as_ref().unwrap();
+fn identity_keys_stay_separate(first: &PlatformEnvironment, second: &PlatformEnvironment) {
+    let first_key = first.anthropic_aws_api_key.as_ref().unwrap();
+    let second_key = second.anthropic_aws_api_key.as_ref().unwrap();
     assert_ne!(first_key.expose_secret(), second_key.expose_secret());
     assert_eq!(
         sign_with_identity("https://first.example", "first", first_key),
@@ -156,9 +144,9 @@ fn identity_keys_stay_separate(first: &PlatformSettings, second: &PlatformSettin
     );
 }
 
-fn debug_outputs_stay_separate(first: &PlatformSettings, second: &PlatformSettings) {
-    assert!(!format!("{:?}", first.environment).contains("second-fixture-key"));
-    assert!(!format!("{:?}", second.environment).contains("first-fixture-key"));
+fn debug_outputs_stay_separate(first: &PlatformEnvironment, second: &PlatformEnvironment) {
+    assert!(!format!("{first:?}").contains("second-fixture-key"));
+    assert!(!format!("{second:?}").contains("first-fixture-key"));
     assert!(!format!("{first:?}").contains("second-workspace"));
     assert!(!format!("{second:?}").contains("first-workspace"));
 }
@@ -198,28 +186,26 @@ fn claude_platform_inputs_secret_safe_failure() {
     let workspace_secret = "fixture-workspace-secret";
     let api_secret = "fixture-api-secret";
     let credential_secret = "fixture-credential-secret";
-    let settings = support::settings(&[
+    let environment = support::environment(&[
         ("ANTHROPIC_AWS_WORKSPACE_ID", workspace_secret),
         ("ANTHROPIC_AWS_API_KEY", api_secret),
         ("ANTHROPIC_AWS_BASE_URL", "https://fixture.example"),
     ]);
     let secrets = [workspace_secret, api_secret, credential_secret];
-    debug_outputs_are_redacted(&settings, &secrets);
-    owned_errors_do_not_leak_secrets(&settings, credential_secret);
+    debug_outputs_are_redacted(&environment, &secrets);
+    owned_errors_do_not_leak_secrets(&environment, credential_secret);
     signing_failures_do_not_leak_secrets(credential_secret);
     signed_output_is_redacted(credential_secret);
 }
 
-fn debug_outputs_are_redacted(settings: &PlatformSettings, secrets: &[&str; 3]) {
-    let rendered_settings = format!("{settings:?}");
-    let rendered_environment = format!("{:?}", settings.environment);
+fn debug_outputs_are_redacted(environment: &PlatformEnvironment, secrets: &[&str; 3]) {
+    let rendered_environment = format!("{environment:?}");
     for secret in secrets {
-        assert!(!rendered_settings.contains(secret));
         assert!(!rendered_environment.contains(secret));
     }
 }
 
-fn owned_errors_do_not_leak_secrets(settings: &PlatformSettings, credential_secret: &str) {
+fn owned_errors_do_not_leak_secrets(environment: &PlatformEnvironment, credential_secret: &str) {
     let aws = support::aws_endpoints(&[]);
     let invalid = resolve_region(
         &support::params(&[("aws_region_name", support::text("BAD_REGION"))]),
@@ -242,7 +228,7 @@ fn owned_errors_do_not_leak_secrets(settings: &PlatformSettings, credential_secr
         )]),
         &support::empty_inputs(),
         &support::empty_inputs(),
-        &settings.environment,
+        environment,
     )
     .unwrap_err();
     assert!(

@@ -3,12 +3,14 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::super::RecordResponse;
+use super::super::breakdown::CalculatedCost;
 use super::super::hidden::record_hidden;
-use super::super::success::record_success;
+use super::super::success::{record_success, success_response};
+use super::super::{CostCalculation, CostRequest, PortFailure, RecordResponse};
 use super::support::{
     Fakes, decimal, json_text, openai, priced_gpt4o, run, state, stored_diagnostic,
 };
+use crate::cost::prepare::ResponseView;
 use crate::cost::usage::ResponseKind;
 
 const HIDDEN_REPLY: &str = r#"{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15},"_hidden_params":{"response_cost":0.5}}"#;
@@ -102,4 +104,67 @@ fn a_hidden_cost_on_a_generate_content_body_reads_it_as_a_mapping() {
         Decimal::ZERO,
     );
     assert_eq!(stored_diagnostic(&log), Some(json_text(FINDING)));
+}
+
+const IMAGE_REPLY: &str = r#"{"created":1,"data":[{"url":"https://images.example/1.png"}]}"#;
+
+// the image branch is the one a typed answer logged with aimage_generation reaches; it prices the answer above zero
+struct ImagePriced;
+
+#[async_trait::async_trait]
+impl CostCalculation for ImagePriced {
+    async fn calculate(&self, request: &CostRequest<'_>) -> Result<CalculatedCost, PortFailure> {
+        let ResponseView::Typed(view) = request.response else {
+            panic!("a typed answer reaches the calculator as a typed view")
+        };
+        assert_eq!(view.kind, ResponseKind::Image);
+        Ok(CalculatedCost {
+            amount: decimal("0.04"),
+            breakdown: None,
+        })
+    }
+}
+
+#[rstest]
+#[case::typed(SuccessResult::Typed(json_text(IMAGE_REPLY)), true)]
+#[case::other(SuccessResult::Other(json_text(IMAGE_REPLY)), false)]
+fn typed_answer_reads_by_the_log_call_type_and_other_as_a_mapping(
+    #[case] result: SuccessResult,
+    #[case] image: bool,
+) {
+    let response = success_response("aimage_generation", &result);
+    assert_eq!(
+        matches!(
+            response,
+            RecordResponse::Body {
+                kind: ResponseKind::Image,
+                ..
+            }
+        ),
+        image
+    );
+    assert_eq!(matches!(response, RecordResponse::Json(_)), !image);
+}
+
+#[test]
+fn typed_image_answer_is_priced_by_the_image_branch() {
+    let fakes = Fakes::default();
+    let mut recorder = fakes.recorder();
+    recorder.calculator = &ImagePriced;
+    let mut log = state(&log_of("aimage_generation"));
+    openai(&mut log);
+    let result = SuccessResult::Typed(json_text(IMAGE_REPLY));
+    let cost = run(record_success(&recorder, &mut log, &result));
+    assert_eq!(cost, Some(decimal("0.04")));
+}
+
+#[test]
+fn typed_answer_takes_its_hidden_cost_as_chat_does() {
+    let fakes = Fakes::default().with_cost(decimal("2"));
+    let mut log = state(&log_of("acompletion"));
+    openai(&mut log);
+    let result = SuccessResult::Typed(json_text(HIDDEN_REPLY));
+    let cost = run(record_success(&fakes.recorder(), &mut log, &result));
+    assert_eq!(cost, Some(decimal("0.5")));
+    assert!(fakes.observe().is_empty());
 }

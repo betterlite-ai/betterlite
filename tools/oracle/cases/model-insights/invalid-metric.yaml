@@ -1,0 +1,42 @@
+# FastAPI refuses a metric outside the literal with its 422 before the handler looks for a database.
+name: model-insights-invalid-metric
+config: |
+  general_settings:
+    master_key: oracle-b8272-metric
+  model_list: []
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model-insights?metric=latency
+      headers:
+        Authorization: Bearer oracle-b8272-metric
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights/tasks?metric=Spend
+      headers:
+        Authorization: Bearer oracle-b8272-metric
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights?metric=
+      headers:
+        Authorization: Bearer oracle-b8272-metric
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
