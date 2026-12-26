@@ -95,7 +95,9 @@ impl Session<'_> {
         let Some(id) = name.filter(|value| !value.is_empty()) else {
             return Ok((self.service.new_id)().to_string());
         };
-        let lookups = ScimLookups { store: self.store };
+        let lookups = ScimLookups {
+            stores: self.stores,
+        };
         match lookups.check_user_exists(id).await {
             Err(ProjectionError::UserNotFound { .. }) => Ok(id.to_owned()),
             Ok(_) => Err(LifecycleError::Conflict(id.to_owned())),
@@ -110,7 +112,7 @@ impl Session<'_> {
         let Some(address) = email else {
             return Ok(None);
         };
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         let Some(row) = client.query_opt(BY_EMAIL, &[&address]).await? else {
             return Ok(None);
         };
@@ -119,7 +121,9 @@ impl Session<'_> {
     }
 
     pub(super) async fn replace(&self, id: &str, user: &User) -> Result<User, LifecycleError> {
-        let lookups = ScimLookups { store: self.store };
+        let lookups = ScimLookups {
+            stores: self.stores,
+        };
         let existing = lookups.check_user_exists(id).await?;
         let previous = scim_active_value(existing.metadata.as_ref());
         let data = extract_scim_user_data(user);
@@ -165,7 +169,9 @@ impl Session<'_> {
         .await;
         if let Some(active) = sent.filter(|flag| *flag != previous.unwrap_or(true)) {
             set_user_keys_blocked(
-                &PostgresScimKeyRows { store: self.store },
+                &PostgresScimKeyRows {
+                    store: &self.stores.writer,
+                },
                 &AuthStoreKeyEviction {
                     invalidation: self.invalidation,
                 },
@@ -195,7 +201,7 @@ impl Session<'_> {
             .await
             .map_err(LifecycleError::Roster)?;
         let role = changes.role.map(|role| role.to_string());
-        let client = self.store.session().await?;
+        let client = self.stores.writer.session().await?;
         let row = client
             .query_one(
                 UPDATE,
@@ -223,7 +229,9 @@ impl Session<'_> {
         {
             *time = Timestamp::Aware(time.utc().fixed_offset());
         }
-        let lookups = ScimLookups { store: self.store };
+        let lookups = ScimLookups {
+            stores: self.stores,
+        };
         Ok(lookups.project_stored_user(&source).await?.user)
     }
 

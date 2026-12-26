@@ -302,7 +302,7 @@ async fn assert_persistence(state: &ServerState, routes: &GuardrailRouteState) {
     ));
     assert!(Arc::ptr_eq(&mutation.review_rows, &persistence.client));
     assert!(Arc::ptr_eq(
-        &persistence.client.store,
+        &persistence.client.stores.writer,
         state.shared.db.as_ref().unwrap()
     ));
     assert!(Arc::ptr_eq(
@@ -335,7 +335,7 @@ async fn mount_database_and_registries() {
     assert_persistence(&state, &routes).await;
     let mutation = routes.mutation.database.as_ref().unwrap();
     let rows = &mutation.review_rows;
-    let pool = rows.store.pool.as_ref().unwrap();
+    let pool = rows.stores.writer.pool.as_ref().unwrap();
     pool.get()
         .await
         .unwrap()

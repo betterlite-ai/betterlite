@@ -44,11 +44,12 @@ impl<Endpoint: AuthPubSub + 'static> ScimUserDeletion<'_, Endpoint> {
     // no transaction wraps the steps: each write commits on its own, a failure keeps the writes before it, and only a deleted user is evicted
     pub async fn delete_user(&self, user_id: &str) -> Result<(), ScimUserDeleteError> {
         tracing::debug!("SCIM DELETE USER request for user_id={user_id}");
-        let Some(store) = self.lookups.connected().ok() else {
+        let Some(stores) = self.lookups.connected().ok() else {
             return Err(ScimUserDeleteError::NoDatabase);
         };
+        let store = stores.writer.as_ref();
         let user = self.load_user(user_id).await?;
-        let teams = load_teams(store, &user.teams).await?;
+        let teams = load_teams(stores, &user.teams).await?;
         self.leave_teams(store, &teams, user_id).await?;
         set_user_keys_blocked(self.keys, self.key_eviction, user_id, true)
             .await

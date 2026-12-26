@@ -75,7 +75,7 @@ async fn execute(
     let auth = default_management_auth(context.principal.source_key.0.as_ref())
         .map_err(|_error| BulkError::ResponseShape)?;
     let caller = CreateCaller::from_auth(&auth)?;
-    if state.store.is_some() {
+    if state.stores.is_some() {
         audit::check_callbacks(&state.server.config.sections.audit_events)?;
     }
     let effects = state.effects(

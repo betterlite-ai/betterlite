@@ -17,6 +17,7 @@ use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::{ExportRow, ExportType};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
@@ -73,13 +74,13 @@ fn users() -> Arc<UserLookup> {
     Arc::new(user_lookup().expect("the user lookup"))
 }
 
-fn no_pool_store() -> Arc<PostgresStore> {
-    Arc::new(PostgresStore { pool: None })
+fn no_pool_stores() -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }))
 }
 
 fn connected(rows: Vec<Result<ExportRow, ExportFailure>>) -> ExportState {
     ExportState {
-        database: Some(no_pool_store()),
+        database: Some(no_pool_stores()),
         users: users(),
         repository: ExportRepositorySource::Scripted(Arc::new(ScriptedRepository::new(rows))),
     }
@@ -957,7 +958,7 @@ async fn limit_zero_rows_allowed_still_errors_on_the_first_row() {
 async fn limit_rows_stream_one_at_a_time_and_stop_when_the_body_is_dropped() {
     let counter = Arc::new(AtomicUsize::new(0));
     let state = ExportState {
-        database: Some(no_pool_store()),
+        database: Some(no_pool_stores()),
         users: users(),
         repository: ExportRepositorySource::Scripted(Arc::new(CountingRepository {
             counter: Arc::clone(&counter),
