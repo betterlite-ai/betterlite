@@ -96,7 +96,7 @@ async fn assert_live_bridge(app: Router) {
     let response = app.oneshot(posted("/v1/responses", request)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("x-litellm-cache-key"));
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(body.contains("response.completed"), "{body}");
     assert!(body.contains("bridged"), "{body}");

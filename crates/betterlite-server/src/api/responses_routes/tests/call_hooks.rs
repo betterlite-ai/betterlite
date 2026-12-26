@@ -72,7 +72,7 @@ async fn responses_log_one_hit(#[case] stream: bool, #[case] expected: &str) {
     state.shared.cache_writes.wait_idle().await;
     let second = app.oneshot(request(stream)).await.unwrap();
     assert_eq!(second.headers()["x-litellm-cache-key"], "same");
-    let bytes = to_bytes(second.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(second.into_body(), 0x0001_0000).await.unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(body.contains(expected), "{body}");
     assert!(!body.contains("_hidden_params"), "{body}");

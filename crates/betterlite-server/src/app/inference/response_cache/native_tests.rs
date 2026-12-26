@@ -163,7 +163,7 @@ impl Gateway {
             .unwrap();
         let reply = self.routes.clone().oneshot(request).await.unwrap();
         let (parts, received) = reply.into_parts();
-        let bytes = to_bytes(received, 65_536).await.unwrap();
+        let bytes = to_bytes(received, 0x0001_0000).await.unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert_eq!(parts.status, StatusCode::OK, "{text}");
         (parts.headers, text)
