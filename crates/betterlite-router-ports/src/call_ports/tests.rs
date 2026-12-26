@@ -12,7 +12,9 @@ use betterlite_config::sections::fallback_plans;
 use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughReply};
+use betterlite_core::api::passthrough_call::{
+    PassthroughBody, PassthroughCallError, PassthroughReply,
+};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -20,8 +22,8 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
-use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::GenericRequest;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{
@@ -48,7 +50,7 @@ use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
-use crate::call_ports::errors::router_from_generic;
+use crate::call_ports::errors::{router_from_generic, router_from_generic_ref, same_failure};
 use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::messages_call::MessagesCallAdapter;
@@ -104,7 +106,6 @@ fn messages_generic(
     )
     .unwrap()
 }
-
 fn messages_completion(router: Arc<ProxyRouter>) -> RouterCompletion {
     completion(
         router,
@@ -113,14 +114,12 @@ fn messages_completion(router: Arc<ProxyRouter>) -> RouterCompletion {
         Arc::new(UnmanagedPrompts),
     )
 }
-
 fn chain(source: &str) -> Vec<FallbackChainEntry> {
     match serde_json::from_str(source) {
         Ok(entries) => entries,
         Err(error) => panic!("invalid fallback chain: {error}"),
     }
 }
-
 fn policy_settings(source: &str) -> fallback_plans::Settings {
     fallback_plans::Settings {
         fallbacks: Vec::new(),
@@ -130,7 +129,6 @@ fn policy_settings(source: &str) -> fallback_plans::Settings {
         expose_router_debug_in_errors: false,
     }
 }
-
 fn fallback_settings(
     fallbacks: &str,
     content_policy: &[FallbackChainEntry],
@@ -143,7 +141,6 @@ fn fallback_settings(
         expose_router_debug_in_errors: false,
     }
 }
-
 const REFUSAL: &str = r#"{"stop_reason":"refusal","stop_details":{"category":"hate"}}"#;
 
 #[test]
@@ -174,7 +171,6 @@ fn refusal_needs_policy_fallback() {
     };
     assert!(!absent.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
-
 #[test]
 fn refusal_reads_request_chains() {
     let adapter = RefusalChecksAdapter {
@@ -213,7 +209,6 @@ fn refusal_reads_request_chains() {
     };
     assert!(wildcard.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
-
 #[test]
 fn refusal_wildcard_default() {
     let adapter = RefusalChecksAdapter {
@@ -225,7 +220,6 @@ fn refusal_wildcard_default() {
     let answer = json(REFUSAL);
     assert!(adapter.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
-
 #[test]
 fn endpoint_rewrites_model() {
     let adapter = EndpointModelsAdapter {
@@ -250,7 +244,6 @@ fn endpoint_rewrites_model() {
         "/v1/model/command-r/invoke"
     );
 }
-
 #[test]
 fn endpoint_keeps_untouched_paths() {
     let adapter = EndpointModelsAdapter {
@@ -277,7 +270,6 @@ fn endpoint_keeps_untouched_paths() {
         "/v1/chat/completions"
     );
 }
-
 #[tokio::test]
 async fn blocking_fallback_next_deploy() {
     let adapter = BlockingFallbacksAdapter {
@@ -312,7 +304,6 @@ async fn blocking_fallback_next_deploy() {
     };
     assert_eq!(fields.get("model"), Some(&target));
 }
-
 #[tokio::test]
 async fn generic_fallback_preserves_bytes() {
     let adapter = GenericFallbacksAdapter {
@@ -334,7 +325,6 @@ async fn generic_fallback_preserves_bytes() {
     };
     assert_eq!(bytes, payload);
 }
-
 #[tokio::test]
 async fn generic_fallback_preserves_http() {
     let adapter = GenericFallbacksAdapter {
@@ -368,7 +358,6 @@ async fn generic_fallback_preserves_http() {
     };
     assert_eq!(*body, bytes::Bytes::from_static(b"raw"));
 }
-
 #[tokio::test]
 async fn generic_fallback_preserves_json_list() {
     let adapter = GenericFallbacksAdapter {
@@ -952,4 +941,64 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
         class_message(&error.class),
         "specific_deployment must be a boolean"
     );
+}
+
+fn upstream_error() -> GenericError {
+    GenericError::from(PassthroughCallError::UpstreamStatus {
+        status: 429,
+        headers: vec![(String::from("retry-after"), String::from("3"))],
+        body: bytes::Bytes::from_static(b"slow"),
+    })
+}
+
+#[tokio::test]
+async fn fallback_keeps_upstream_status() {
+    let mapped = router_from_generic_ref(&upstream_error());
+    assert_eq!(class_status(&mapped.class), Some(429));
+    assert_eq!(
+        mapped
+            .response_headers
+            .as_deref()
+            .unwrap()
+            .get("retry-after"),
+        Some("3")
+    );
+    assert!(same_failure(&mapped, &mapped));
+    let mut changed_status = mapped.clone();
+    if let ErrorClass::Api(api) = &mut changed_status.class {
+        api.status = 400;
+    }
+    assert!(!same_failure(&mapped, &changed_status));
+    let mut changed_message = mapped.clone();
+    if let ErrorClass::Api(api) = &mut changed_message.class {
+        api.context.message.push('!');
+    }
+    assert!(!same_failure(&mapped, &changed_message));
+    let mut changed_id = mapped.clone();
+    changed_id.failed_deployment_id = Some(String::from("dep-a"));
+    assert!(!same_failure(&mapped, &changed_id));
+    let adapter = GenericFallbacksAdapter {
+        source: Arc::new(two_deployments()),
+        config: support::fallbacks_with_retries(0),
+    };
+    let attempt = PlannedAttempt::new();
+    lock(&attempt.outcomes).push_back(Err(upstream_error()));
+    let result = GenericFallbacks::run(
+        &adapter,
+        Box::new(fallback_run(chat_request("chat"), "null")),
+        attempt,
+    )
+    .await
+    .err()
+    .unwrap();
+    let GenericError::Failed(failed) = result else {
+        panic!("the walk keeps the generic failure");
+    };
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
+        failed.cause
+    else {
+        panic!("the upstream status survives the walk");
+    };
+    assert_eq!(status, 429);
+    assert_eq!(&*body, b"slow".as_slice());
 }

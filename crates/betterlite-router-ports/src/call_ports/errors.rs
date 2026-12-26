@@ -1,40 +1,91 @@
+use crate::completion_ports::error_classes::context;
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
 use crate::router_source::NoRouter;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
-use betterlite_error::error::ErrorClass;
+use betterlite_core::api::passthrough_call::PassthroughCallError;
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::{class_name, class_status};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::RouterError;
 
 pub(super) fn router_from_generic(error: GenericError) -> RouterError {
+    match &error {
+        GenericError::UnknownCallType(call_type) => RouterError::from(format!(
+            "no executor is registered for the call type {call_type}"
+        )),
+        GenericError::Failed(failure) => generic_failure_router(failure),
+    }
+}
+pub(super) fn router_from_generic_ref(error: &GenericError) -> RouterError {
     match error {
         GenericError::UnknownCallType(call_type) => RouterError::from(format!(
             "no executor is registered for the call type {call_type}"
         )),
-        GenericError::Failed(failure) => generic_failure_router(*failure),
+        GenericError::Failed(failure) => generic_failure_router(failure),
     }
 }
-fn generic_failure_router(failure: GenericFailure) -> RouterError {
-    let mut router = match failure.cause {
+fn generic_failure_router(failure: &GenericFailure) -> RouterError {
+    let mut router = match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => RouterError::from(class),
+        | FailureCause::Hop { class, .. } => RouterError::from(class.clone()),
         FailureCause::Context { class, error } => {
-            let mut raised = RouterError::from(class);
-            raised.context = Some(Box::new(error));
+            let mut raised = RouterError::from(class.clone());
+            raised.context = Some(Box::new(error.clone()));
             raised
         }
-        FailureCause::Passthrough(error) => RouterError::from(error.to_string()),
+        FailureCause::Passthrough(error) => passthrough_router(error),
         FailureCause::Argument { key, expected } => {
             RouterError::from(format!("the {key} argument is not {expected}"))
         }
     };
     router.failed_deployment_id = failure
         .retry_skip_deployment_id
-        .or(failure.failed_deployment_id);
-    router.response_headers = failure.response_headers;
+        .clone()
+        .or_else(|| failure.failed_deployment_id.clone());
+    router.response_headers = failure.response_headers.clone().or(router.response_headers);
     router
+}
+// an upstream answer keeps its status and headers so retry and fallback policy reads them; other causes stay plain
+fn passthrough_router(error: &PassthroughCallError) -> RouterError {
+    let message = error.to_string();
+    match error {
+        PassthroughCallError::UpstreamStatus {
+            status, headers, ..
+        } => with_headers(api_router(*status, message), headers),
+        PassthroughCallError::Mapped(provider) => match &provider.headers {
+            Some(headers) => with_headers(api_router(provider.status_code, message), headers),
+            None => api_router(provider.status_code, message),
+        },
+        PassthroughCallError::Routing { status, .. } => api_router(*status, message),
+        PassthroughCallError::ProviderNotFound(_)
+        | PassthroughCallError::Resolution(_)
+        | PassthroughCallError::MantleEndpoint(_)
+        | PassthroughCallError::Transport(_) => RouterError::from(message),
+    }
+}
+fn api_router(status: u16, message: String) -> RouterError {
+    RouterError::from(ErrorClass::Api(Box::new(ApiDetails {
+        context: context(message, None, None),
+        status,
+    })))
+}
+fn with_headers(mut router: RouterError, headers: &[(String, String)]) -> RouterError {
+    if !headers.is_empty() {
+        let held: ResponseHeaders = headers.iter().cloned().collect();
+        router.response_headers = Some(Box::new(held));
+    }
+    router
+}
+pub(super) fn same_failure(mapped: &RouterError, final_error: &RouterError) -> bool {
+    class_name(&mapped.class) == class_name(&final_error.class)
+        && class_status(&mapped.class) == class_status(&final_error.class)
+        && class_message(&mapped.class) == class_message(&final_error.class)
+        && mapped.failed_deployment_id == final_error.failed_deployment_id
 }
 pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>) -> GenericError {
     GenericError::Failed(Box::new(GenericFailure {

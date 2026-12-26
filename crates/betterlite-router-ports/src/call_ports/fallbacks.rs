@@ -1,4 +1,6 @@
-use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_from_generic};
+use super::errors::{
+    fallback_error, generic_from_router, retry_skip_id, router_from_generic_ref, same_failure,
+};
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -7,7 +9,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::{GenericOutcome, error::GenericError};
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, RouterStream, SyncAnswer, SyncAttempt,
@@ -31,14 +34,38 @@ impl RouterStream for MarkerStream {
         JsonObject::new()
     }
 }
+struct BridgeFailure {
+    original: GenericError,
+    mapped: RouterError,
+}
 struct BridgeAttempt {
     attempt: Arc<dyn GenericAttempt>,
     slot: Arc<Mutex<Option<GenericOutcome>>>,
+    failed: Arc<Mutex<Option<BridgeFailure>>>,
 }
 impl BridgeAttempt {
     fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         AsyncAnswer::Response(Box::new(Json::Text(String::new())))
+    }
+    fn record_failed(&self, error: GenericError) -> RouterError {
+        let mapped = router_from_generic_ref(&error);
+        let held = if is_passthrough(&error) {
+            Some(BridgeFailure {
+                original: error,
+                mapped: mapped.clone(),
+            })
+        } else {
+            None
+        };
+        *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = held;
+        mapped
+    }
+}
+fn is_passthrough(error: &GenericError) -> bool {
+    match error {
+        GenericError::UnknownCallType(_) => false,
+        GenericError::Failed(failure) => matches!(&failure.cause, FailureCause::Passthrough(_)),
     }
 }
 #[async_trait]
@@ -48,7 +75,13 @@ impl AsyncAttempt for BridgeAttempt {
             request.shift_remove(key);
         }
         let called = self.attempt.call(request);
-        let outcome = called.await.map_err(router_from_generic)?;
+        let outcome = match called.await {
+            Ok(answer) => {
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                answer
+            }
+            Err(error) => return Err(self.record_failed(error)),
+        };
         match outcome {
             GenericOutcome::Json(Json::Object(fields)) => {
                 Ok(AsyncAnswer::Response(Box::new(Json::Object(fields))))
@@ -61,6 +94,27 @@ impl AsyncAttempt for BridgeAttempt {
                 Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
             }
         }
+    }
+}
+fn passthrough_from_failure(
+    error: RouterError,
+    retry_skip: Option<String>,
+    recorded: Option<BridgeFailure>,
+) -> GenericError {
+    let Some(origin) = recorded else {
+        return generic_from_router(error, retry_skip);
+    };
+    if !same_failure(&origin.mapped, &error) {
+        return generic_from_router(error, retry_skip);
+    }
+    match origin.original {
+        GenericError::Failed(failure) => GenericError::Failed(Box::new(GenericFailure {
+            cause: failure.cause,
+            failed_deployment_id: error.failed_deployment_id,
+            retry_skip_deployment_id: retry_skip,
+            response_headers: error.response_headers,
+        })),
+        GenericError::UnknownCallType(call_type) => GenericError::UnknownCallType(call_type),
     }
 }
 fn finish_run(
@@ -93,9 +147,11 @@ impl GenericFallbacksAdapter {
         let _router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
         let slot = Arc::new(Mutex::new(None));
+        let failed = Arc::new(Mutex::new(None));
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Arc::clone(&slot),
+            failed: Arc::clone(&failed),
         });
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),
@@ -107,7 +163,10 @@ impl GenericFallbacksAdapter {
         };
         let answer = match walked {
             Ok(answer) => answer,
-            Err(error) => return Err(generic_from_router(error, retry_skip)),
+            Err(error) => {
+                let recorded = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+                return Err(passthrough_from_failure(error, retry_skip, recorded));
+            }
         };
         let stashed = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         finish_run(answer, stashed, retry_skip)
