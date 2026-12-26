@@ -8,13 +8,10 @@ use betterlite_router_ports::call_ports::deployments::{
     DeploymentsConfig, GenericDeploymentsAdapter,
 };
 use betterlite_router_ports::call_ports::endpoints::EndpointModelsAdapter;
-use betterlite_router_ports::call_ports::fallbacks::{
-    BlockingFallbacksAdapter, GenericFallbacksAdapter,
-};
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::call_ports::messages_attempt::MessagesConfig;
 use betterlite_router_ports::call_ports::messages_call::MessagesCallAdapter;
 use betterlite_router_ports::call_ports::messages_entry::MessagesEntryAdapter;
-use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_router_ports::call_ports::providers::GenericProvidersAdapter;
 use betterlite_router_ports::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
@@ -22,7 +19,6 @@ use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{MessagesCall, MessagesEntry, RefusalChecks};
-use betterlite_sdk::router_single_calls::ports::{BlockingFallbacks, PreCallChecks};
 
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
@@ -34,11 +30,11 @@ use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
 use crate::state::ServerState;
 
-// B10552's adapters over the startup router: the generic call's parts and the single calls' blocking walk.
+// The table and single calls share the generic walk's router and fallback policies.
 pub(super) struct CallPorts {
     pub(super) generic: RouterGenericParts,
-    pub(super) blocking: Arc<dyn BlockingFallbacks>,
-    pub(super) checks: Arc<dyn PreCallChecks>,
+    pub(super) source: Arc<dyn RouterSource>,
+    pub(super) fallbacks: Arc<FallbacksConfig>,
 }
 
 // The messages ports share one dispatcher and one fallback walk.
@@ -56,7 +52,11 @@ pub(super) fn call_ports(
     let router_handle = Arc::clone(&seam.router);
     let source: Arc<dyn RouterSource> = router_handle;
     let fallbacks = Arc::new(fallbacks_config(state, seam)?);
-    let messages = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
+    let MessagesPorts {
+        messages,
+        entry,
+        refusal,
+    } = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {
         completion: completion.clone(),
         fallbacks: Arc::new(GenericFallbacksAdapter {
@@ -76,22 +76,14 @@ pub(super) fn call_ports(
         controls: Arc::new(FallbackControlsAdapter {
             source: Arc::clone(&source),
         }),
-        refusal: messages.refusal,
-        messages: messages.messages,
-        entry: messages.entry,
+        refusal,
+        messages,
+        entry,
     };
-    let checks = Arc::new(PreCallChecksAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(PreCallConfig { checks: Vec::new() }),
-    });
-    let blocking = Arc::new(BlockingFallbacksAdapter {
-        source,
-        config: fallbacks,
-    });
     Ok(CallPorts {
         generic,
-        blocking,
-        checks,
+        source,
+        fallbacks,
     })
 }
 
