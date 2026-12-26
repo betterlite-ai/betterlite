@@ -4,7 +4,6 @@ mod urls;
 use super::{admin, state::LoginState};
 use crate::routes::tests::{empty_config, router, state_for};
 use crate::state::ServerState;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::tests::shared_config;
 use axum::{
     Router,
@@ -16,14 +15,12 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_redis_fixture::server::RedisFixture;
 use std::sync::Arc;
 use tokio::task::JoinSet;
-use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 #[tokio::test]
 async fn admin_shares_audit_spawner() {
     let server = state_for(&shared_config());
-    AuditSinkSlot::install(&server, &TaskTracker::new()).await;
-    let parts = AuditSinkSlot::parts(&server);
+    let parts = &server.audit_sink.parts;
     let login = LoginState::build(&server).unwrap();
     let effects = admin::effects(&login).unwrap();
     assert!(Arc::ptr_eq(&effects.audit_spawner, &parts.spawner));

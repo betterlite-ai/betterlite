@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::end_user_identity::wall_clock;
 use crate::state::shared::routed_stores;
@@ -75,7 +74,7 @@ impl BulkState {
         caller: CallerIdentity,
         changed_by: Option<String>,
     ) -> PostgresUserUpdates {
-        let parts = audit_sink::Slot::parts(&self.server);
+        let parts = &self.server.audit_sink.parts;
         let audit = self.stores.as_ref().map(|_routed| Arc::clone(&parts.sink));
         let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::clone(&parts.spawner);
         let breach: Arc<dyn BreachScreening> = Arc::<BreachChecker>::clone(&self.checker);

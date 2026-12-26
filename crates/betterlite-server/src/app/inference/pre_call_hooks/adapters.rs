@@ -114,6 +114,7 @@ pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => PreCallFailure::Proxy(Box::new(proxy_exception(
             raised.to_string(),
             openai_error_type_for(RAISED_STATUS),

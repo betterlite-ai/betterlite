@@ -7,7 +7,7 @@ use betterlite_logging::audit::delivery::{AuditCallback, AuditDelivery};
 
 use super::callbacks::AuditCallbackEntry;
 use super::python;
-use betterlite_server_base::audit_events::payload::build_audit_log_payload;
+use betterlite_server_base::audit_events::payload::{AuditLogPayload, build_audit_log_payload};
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::sink::AuditLogRepository;
 
@@ -25,13 +25,12 @@ pub(super) async fn write_audit_log(target: AuditWriteTarget<'_>, record: AuditL
     }
     tracing::debug!("creating audit log for {record:?}");
     let payload = build_audit_log_payload(&record);
-    let loggers = selected_loggers(
+    deliver_to_callbacks(
         target.entries,
-        &target.delivery.named,
+        target.delivery,
         target.settings.config.s3_audit_callback_params.as_ref(),
+        &payload,
     );
-    let dispatched = target.delivery.dispatch(&loggers, &payload);
-    tracing::debug!(?dispatched, "the audit log callbacks were dispatched");
     if !target.repository.available() {
         tracing::error!("prisma_client is None, cannot write audit log to DB");
         return;
@@ -39,6 +38,18 @@ pub(super) async fn write_audit_log(target: AuditWriteTarget<'_>, record: AuditL
     if let Err(error) = target.repository.insert_audit_log(&record).await {
         tracing::error!("Failed Creating audit log {error}");
     }
+}
+
+// _dispatch_audit_log_to_callbacks: one pass over litellm.audit_log_callbacks, shared by the service's own writes and a sink over the service
+pub(super) fn deliver_to_callbacks(
+    entries: &[AuditCallbackEntry],
+    delivery: &AuditDelivery,
+    s3_params: Option<&JsonValue>,
+    payload: &AuditLogPayload,
+) {
+    let loggers = selected_loggers(entries, &delivery.named, s3_params);
+    let dispatched = delivery.dispatch(&loggers, payload);
+    tracing::debug!(?dispatched, "the audit log callbacks were dispatched");
 }
 
 // the configured list keeps its order; an unresolved name is warned about and skipped by the named cache

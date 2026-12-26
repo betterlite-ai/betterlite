@@ -721,7 +721,10 @@ impl Default for FakeMessages {
 
 #[async_trait]
 impl MessagesCall for FakeMessages {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError> {
         lock(&self.inputs).push(input);
         let answer = lock(&self.answer).clone();
         let result = self.answer_result(answer)?;

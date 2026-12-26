@@ -68,6 +68,7 @@ pub(super) fn install(collabs: &Collaborators) {
     }
 }
 
+// What one rotation cycle reads: the routed stores, the shared spend lock and the scheduled regenerator.
 pub(super) struct RotationTick<'run> {
     pub(super) lock: &'run PodLockManager<RedisLockCache>,
     regenerator: ScheduledRegenerator,

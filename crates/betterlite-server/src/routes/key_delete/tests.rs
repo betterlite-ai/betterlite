@@ -23,7 +23,6 @@ use super::deps::DeletedHookValues;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::key_update::events::KeyEventDispatch;
 use crate::routes::tests::state_for;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -133,7 +132,7 @@ async fn deleted_hook_runs_on_the_tracker() {
 fn deleted_hook_reads_the_shared_audit_sink() {
     let state = state_for(&shared_config());
     let built = super::deps::build(&state);
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&built.events.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&built.events.audit.scheduler, &parts.scheduler));
 }

@@ -23,7 +23,7 @@ pub struct Slot {
     // both compile fixed patterns, so None only means the build itself is broken and rejections keep their own response
     pub routes: Option<RouteNormalizer>,
     pub redactor: Option<Redactor>,
-    // B012 installs the failure callbacks here; until then every rejection is answered as raised
+    // app::callbacks::start installs the proxy failure hook here; until then every rejection is answered as raised
     pub hook: Mutex<Option<Arc<dyn AuthFailureHook>>>,
 }
 

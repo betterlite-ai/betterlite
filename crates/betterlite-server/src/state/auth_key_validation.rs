@@ -6,10 +6,9 @@ use betterlite_auth::auth_key_budgets::money::Money;
 use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
-use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::auth_user_lookup::lookup::{UserDefaultsSource, UserLookup};
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
-use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
@@ -22,6 +21,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::state::ServerState;
 use crate::state::auth_resource_grants;
+use crate::state::creation_defaults::CreationDefaults;
 use crate::state::shared::{Shared, routed_stores};
 
 // B735's user read throttle lasts DEFAULT_IN_MEMORY_TTL, whose loader default this mirrors when the parsed value cannot fall back.
@@ -42,7 +42,6 @@ pub struct Slot {
     pub(crate) overrides: Arc<RuntimeOverrides>,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) db_cache_expiry: i64,
-    defaults: Option<DefaultUserParams>,
     pub(crate) users: Mutex<Installed>,
     pub(crate) end_user_limiter: Arc<dyn EndUserModelBudgetLimiter>,
 }
@@ -76,11 +75,6 @@ impl Slot {
                 .organization_ttl
                 .to_i64()
                 .unwrap_or(FALLBACK_DB_CACHE_EXPIRY),
-            defaults: config
-                .sections
-                .auth_user_lookup
-                .default_internal_user_params
-                .clone(),
             users: Mutex::new(Installed::Unbuilt),
             end_user_limiter: shared.budget.end_user_limiter(),
         }
@@ -113,6 +107,9 @@ fn build_user_lookup(
     let stores = routed_stores(state)?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()?;
     let deadline = state.config.sections.database_failures.deadline_seconds;
+    // get_user_object reads litellm.default_internal_user_params per create, which a stored row sets
+    let defaults: Arc<dyn UserDefaultsSource> =
+        Arc::<CreationDefaults>::clone(&state.creation_defaults);
     let tracker = Arc::new(DbLookupStallTracker {
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
@@ -133,7 +130,7 @@ fn build_user_lookup(
         budget_reset: Arc::new(UnwiredReset),
         enrollment: Arc::new(NoDefaultTeams),
         tasks: tasks.map_or_else(TaskTracker::new, TaskTracker::clone),
-        defaults: slot.defaults.clone(),
+        defaults: Some(defaults),
         redactor: Arc::new(redactor),
     }))
 }
