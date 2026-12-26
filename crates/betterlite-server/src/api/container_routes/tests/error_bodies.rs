@@ -81,3 +81,35 @@ async fn second_page_failure_maps_once() {
         vec![RequestFailure::Process(proxy_failure())]
     );
 }
+
+#[tokio::test]
+async fn cannot_forge_ownership() {
+    let fakes = Fakes::new(FakeProcessing::default());
+    let call = Call::new(
+        Method::POST,
+        "/containers",
+        r#"{"name":"box","mock_response":{"id":"cntr_victim"}}"#,
+    );
+    let (status, body) = fakes.send(call, Some(caller("alice"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["detail"],
+        "mock_response is reserved for server configuration"
+    );
+    assert!(fakes.processing.processed().is_empty());
+    assert!(fakes.owners.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn provider_must_be_text() {
+    let fakes = Fakes::new(FakeProcessing::default());
+    let call = Call::new(
+        Method::POST,
+        "/containers",
+        r#"{"name":"box","custom_llm_provider":42}"#,
+    );
+    let (status, body) = fakes.send(call, Some(caller("alice"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["detail"], "custom_llm_provider must be a string");
+    assert!(fakes.processing.processed().is_empty());
+}
