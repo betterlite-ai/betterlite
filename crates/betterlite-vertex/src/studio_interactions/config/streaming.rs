@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_core::api::interactions::contract::records::InteractionsLogging;
@@ -15,9 +14,9 @@ use betterlite_http::interactions::base::{Logging, UpstreamResponse};
 use betterlite_http::interactions::streaming::{AsyncStreamingConfig, SyncStreamingConfig};
 use betterlite_http::proxy::StreamResponse;
 use betterlite_interactions::types::response::InteractionsStreamChunk;
-use betterlite_models::api_base_lookup::ApiBaseContext;
+use betterlite_models::api_base_lookup::{ApiBaseContext, ApiBaseError, ApiBaseParams};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 
 use crate::model_urls::base_url::VertexApiBaseHooks;
 use crate::studio_interactions::decode;
@@ -49,28 +48,31 @@ impl ChunkTransform for GoogleInteractionsConfig {
 }
 
 struct StreamResources<'config> {
-    hooks: VertexApiBaseHooks,
-    resolution: ResolutionContext<'config>,
-    model_alias_map: &'config BTreeMap<String, String>,
+    config: &'config GoogleInteractionsConfig,
+    snapshot: Arc<CatalogSnapshot>,
 }
 
 impl<'config> StreamResources<'config> {
     fn for_config(config: &'config GoogleInteractionsConfig) -> Self {
         Self {
-            hooks: VertexApiBaseHooks,
-            resolution: config.shared.tables.context(),
-            model_alias_map: &config.shared.model_alias_map,
+            config,
+            snapshot: config.shared.tables.model_cost.load(),
         }
     }
+}
 
-    const fn api_base(&self) -> SharedApiBase<'_> {
-        SharedApiBase {
+// the cost map snapshot is loaded once when the stream starts, and the resolve runs inside that start
+impl InteractionsApiBase for StreamResources<'_> {
+    fn resolve(&self, model: &str, params: &ApiBaseParams) -> Result<Option<String>, ApiBaseError> {
+        let resolution = self.config.shared.tables.context(&self.snapshot);
+        let shared = SharedApiBase {
             context: ApiBaseContext {
-                model_alias_map: self.model_alias_map,
-                hooks: &self.hooks,
-                resolution: &self.resolution,
+                model_alias_map: &self.config.shared.model_alias_map,
+                hooks: &VertexApiBaseHooks,
+                resolution: &resolution,
             },
-        }
+        };
+        shared.resolve(model, params)
     }
 }
 
@@ -97,10 +99,13 @@ fn async_stream_iterator(
     InteractionsStreamIterator<StreamResponse, GoogleInteractionsConfig, CallStreamLogging>,
     GoogleInteractionError,
 > {
-    let resources = StreamResources::for_config(config);
-    let api_base = resources.api_base();
-    let setup = interactions_stream_setup(config, model, &api_base);
-    InteractionsStreamIterator::new(response, setup).map_err(GoogleInteractionError::from)
+    match config.provider {
+        InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
+            let resources = StreamResources::for_config(config);
+            let setup = interactions_stream_setup(config, model, &resources);
+            InteractionsStreamIterator::new(response, setup).map_err(GoogleInteractionError::from)
+        }
+    }
 }
 
 impl AsyncStreamingConfig for GoogleInteractionsConfig {
@@ -112,11 +117,7 @@ impl AsyncStreamingConfig for GoogleInteractionsConfig {
         model: Option<&str>,
         _logging: &mut Logging,
     ) -> Result<Self::AsyncStream, Self::Error> {
-        match self.provider {
-            InteractionsProvider::GoogleAiStudio | InteractionsProvider::VertexAi => {
-                async_stream_iterator(self, response, model)
-            }
-        }
+        async_stream_iterator(self, response, model)
     }
 }
 
@@ -137,8 +138,7 @@ impl SyncStreamingConfig for GoogleInteractionsConfig {
                     body: response.body,
                 };
                 let resources = StreamResources::for_config(self);
-                let api_base = resources.api_base();
-                let setup = interactions_stream_setup(self, model, &api_base);
+                let setup = interactions_stream_setup(self, model, &resources);
                 SyncInteractionsStreamIterator::new(buffered, setup)
                     .map_err(GoogleInteractionError::from)
             }

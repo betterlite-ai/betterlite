@@ -12,10 +12,10 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -23,7 +23,7 @@ use super::{build, ingest};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
-use crate::routes::tests::empty_config;
+use crate::routes::tests::{empty_config, state_for};
 use crate::server::logging_start::tests::SuccessCounter;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 
@@ -94,8 +94,7 @@ fn viewer_caller() -> AuthContext {
 
 fn replayer(registry: CallbackRegistry) -> Arc<CallbackReplayer> {
     let shared = Arc::new(RwLock::new(registry));
-    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    Arc::new(build::replayer(&empty_config(), redactor, shared).unwrap())
+    Arc::new(build::replayer(&state_for(&empty_config()), shared).unwrap())
 }
 
 async fn reply(caller: Option<AuthContext>, body: &str) -> (StatusCode, Bytes) {
@@ -238,6 +237,23 @@ async fn a_failing_middle_record_keeps_the_batch_going() {
     assert_eq!(body.failed, 1);
     assert_eq!(body.failures[0].index, 1);
     assert_eq!(body.failures[0].error, "year 10000 is out of range");
+}
+
+#[tokio::test]
+async fn db_override_turn_off_message_logging_replay() {
+    let server = state_for(&empty_config());
+    let payload = build::payload_config(&server).unwrap();
+    assert!(Arc::ptr_eq(&payload.redactor, &server.redactor));
+    assert!(!payload.privacy.current().turn_off_message_logging);
+    server
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("turn_off_message_logging", JsonValue::Bool(true));
+    assert!(
+        payload.privacy.current().turn_off_message_logging,
+        "the next replayed callback redacts its messages"
+    );
 }
 
 #[tokio::test]

@@ -206,6 +206,7 @@ pub(super) fn shared(
         resolved.chat.client.clone(),
         Arc::clone(&first.clock),
         first.tasks.clone(),
+        Arc::clone(&resolved.chat.model_cost),
     );
     // premium_user is false in open-source LiteLLM
     let proxy_logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)

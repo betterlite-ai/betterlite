@@ -31,7 +31,7 @@ where
     L: EnvironmentLookup + Sync,
 {
     let config = ConfigLoader { lookup }.load("{}").unwrap();
-    SubscriptionRuntime::new(&config, &proxied_client())
+    SubscriptionRuntime::new(&config, &proxied_client(), Arc::default())
 }
 
 #[test]
@@ -67,7 +67,7 @@ impl Transport for TokenExchange {
 }
 
 // the token directory and API base every account fixture resolves from
-fn oauth_env() -> (tempfile::TempDir, BTreeMap<String, String>) {
+pub(super) fn oauth_env() -> (tempfile::TempDir, BTreeMap<String, String>) {
     let dir = tempfile::tempdir().unwrap();
     let env = BTreeMap::from([
         (
@@ -190,7 +190,7 @@ async fn responses_headers_use_the_generic_key() {
     let config = ConfigLoader { lookup }
         .load("litellm_settings:\n  api_key: generic-key\n")
         .unwrap();
-    let runtime = SubscriptionRuntime::new(&config, &proxied_client());
+    let runtime = SubscriptionRuntime::new(&config, &proxied_client(), Arc::default());
     let params = CreateParams::default();
     let headers = runtime
         .xai_account
@@ -215,7 +215,7 @@ async fn openai_responses_keep_the_openai_key_and_base() {
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -265,33 +265,16 @@ async fn typed_xai_batch_actions(
     #[case] path: &str,
     #[case] wire: &str,
 ) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let (config, client, limits) = native_runtime();
     let runtime = Runtime {
         client: &client,
         config: &config,
-        limits: WireDecodeLimits {
-            max_json_bytes: 1024,
-            max_items: 128,
-            max_event_bytes: 64,
-        },
+        limits,
     };
     let create = serde_json::from_str(r#"{"input_file_id":"file-1"}"#).unwrap();
     let action = choice.unwrap_or(Action::Create(&create));
     let server = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
-    let mut target = deployment("id", Duration::from_secs(8));
-    target.litellm_model = "xai/up".to_owned();
-    target.api_base = format!("http://{}/v1", server.address);
-    let dispatch = Dispatch::new(
-        vec![target],
-        Arc::new(NoRules),
-        Arc::new(RecordingLog::new(Trace::default())),
-    );
+    let dispatch = serving_dispatch(&server);
     let answer = native(&dispatch, "id", action, &runtime).await.unwrap();
     match answer.body {
         Reply::Batch(job) => assert_eq!(job.id, "batch_a"),

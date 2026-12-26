@@ -24,7 +24,7 @@ use betterlite_guardrails::mcp_end_user_permission::ports::{
 use betterlite_guardrails::mcp_security::ports::RegisteredServers;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -63,7 +63,8 @@ pub struct ClassPortInputs {
     pub vertex: VertexCredentials,
     // the proxy's internal usage cache, where Bedrock's incremental scan remembers scanned segments
     pub usage_cache: Arc<DualCache<LocalMemoryOps>>,
-    pub catalog: Arc<ModelCatalog>,
+    // the one live cost map; a scan loads it once and lends that catalog to every lookup in the scan
+    pub model_cost: Arc<CatalogStore>,
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
@@ -92,7 +93,8 @@ pub struct ClassPorts {
     pub vertex: VertexCredentials,
     // the proxy's internal usage cache, where Bedrock's incremental scan remembers scanned segments
     pub usage_cache: Arc<DualCache<LocalMemoryOps>>,
-    pub catalog: Arc<ModelCatalog>,
+    // the one live cost map; a scan loads it once and lends that catalog to every lookup in the scan
+    pub model_cost: Arc<CatalogStore>,
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
@@ -125,7 +127,7 @@ impl ClassPortInputs {
             aws: self.aws,
             vertex: self.vertex,
             usage_cache: self.usage_cache,
-            catalog: self.catalog,
+            model_cost: self.model_cost,
             routes: self.routes,
             legacy_guardrails: self.legacy_guardrails,
             add_function_to_prompt: self.add_function_to_prompt,

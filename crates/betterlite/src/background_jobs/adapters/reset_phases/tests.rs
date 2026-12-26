@@ -143,7 +143,7 @@ fn logging_wiring(sink: Arc<RecordingSink>) -> LoggingWiring {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
         normalizer: Arc::new(Normalizer::new().unwrap()),
         truncator: Base64Truncator::new(4_096).unwrap(),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
     };
     LoggingWiring::start(LoggingInputs {
         settings: &settings,

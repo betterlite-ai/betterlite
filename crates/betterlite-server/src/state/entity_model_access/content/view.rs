@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use betterlite_auth::auth_model_patterns::pattern::{
@@ -7,7 +8,7 @@ use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, Mod
 use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use serde::Deserialize;
 
 use crate::api::file_content_route::catalog::failed;
@@ -52,13 +53,20 @@ where
     Ok(view)
 }
 
-#[derive(Debug)]
-pub(super) struct ProviderCatalog(pub(super) Arc<ModelCatalog>);
+// can_key_call_model's provider inference over the map the store holds when each check runs
+pub(crate) struct ProviderCatalog(pub(crate) Arc<CatalogStore>);
+
+impl fmt::Debug for ProviderCatalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderCatalog").finish_non_exhaustive()
+    }
+}
 
 impl ProviderInference for ProviderCatalog {
     fn identify(&self, model: &str) -> Option<IdentifiedModel> {
+        let snapshot = self.0.load();
         CatalogProviderInference {
-            catalog: Some(&self.0),
+            catalog: Some(&snapshot.catalog),
         }
         .identify(model)
     }

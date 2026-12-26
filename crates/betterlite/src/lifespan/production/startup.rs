@@ -15,7 +15,7 @@ use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
-use betterlite_server_ops::periodic_reloads::sources::JitterFactory as _;
+use betterlite_server_ops::periodic_reloads::sources::{CatalogJitter, JitterFactory as _};
 use futures_util::future::OptionFuture;
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
@@ -48,7 +48,6 @@ use crate::startup_checks::database_steps::{
 };
 use crate::startup_checks::jwt::init_jwt_auth;
 use crate::verbose_levels::LevelPlan;
-use betterlite_server_ops::periodic_reloads::sources::CatalogJitter;
 
 fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
     Box::pin(async move {

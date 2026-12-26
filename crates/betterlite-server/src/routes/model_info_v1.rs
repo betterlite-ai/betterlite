@@ -21,6 +21,7 @@ use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::model_query::read_query;
 use crate::state::ServerState;
+use crate::state::auth_model_lists::{ProviderSets, grown_listings};
 
 mod effects;
 mod ports;
@@ -30,14 +31,15 @@ mod world;
 // GET /model/info and GET /v1/model/info are the same handler, as LiteLLM stacks both decorators on model_info_v1.
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let world = Arc::new(World::new(state));
+    let sets = Arc::clone(&state.auth_model_lists.sets);
     Router::new()
         .route("/model/info", get(model_info))
         .route("/v1/model/info", get(model_info))
-        .with_state(world)
+        .with_state((world, sets))
 }
 
 async fn model_info(
-    State(world): State<Arc<World>>,
+    State((world, sets)): State<(Arc<World>, Arc<ProviderSets>)>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
@@ -68,7 +70,7 @@ async fn model_info(
         router: world.routers.get(),
         world,
     };
-    match answer(&view, &auth, &values, &query).await {
+    match answer(&view, &sets, &auth, &values, &query).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(error) => (error.status, Json(detail_body(error.detail))).into_response(),
     }
@@ -77,16 +79,20 @@ async fn model_info(
 // The litellm_model_id branch answers one deployment, every other call answers the listing; the user_model global has no betterlite counterpart.
 async fn answer(
     view: &RequestWorld,
+    sets: &ProviderSets,
     auth: &UserAPIKeyAuth,
     values: &BTreeMap<String, String>,
     query: &Query,
 ) -> Result<JsonObject, ModelInfoError> {
+    let snapshot = sets.model_cost.load();
+    let listings = sets.listings.get(&snapshot, grown_listings);
     let request = Request {
         caller: auth,
         query,
         settings: Settings {
             infer_model_from_keys: view.world.infer_model_from_keys,
         },
+        provider_models: &listings.models_by_provider,
     };
     // LiteLLM checks llm_model_list before llm_router, and startup installs a router even for an empty model_list
     let loaded = Loaded {

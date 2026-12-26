@@ -72,11 +72,10 @@ fn completion_state(state: &Arc<ServerState>) -> CompletionState {
     let executor = Arc::clone(&state.executor);
     CompletionState {
         state: Arc::clone(state),
-        execution: Arc::new(CompletionExecutor {
-            client: executor.client.clone(),
-            bundled_catalog: Arc::clone(&executor.model_cost.load().catalog),
-            catalog: OnceCell::new(),
-        }),
+        execution: Arc::new(CompletionExecutor::new(
+            executor.client.clone(),
+            Arc::clone(&executor.model_cost),
+        )),
         dispatch: Arc::new(Dispatch::new(
             executor.deployments.clone(),
             Arc::new(NoRules),
@@ -140,7 +139,7 @@ impl TextCompletionCall for CompletionCalls {
     }
 
     async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        self.execution.endpoint(deployment).await
+        self.execution.endpoint(deployment)
     }
 
     async fn stream(
@@ -234,7 +233,7 @@ async fn execute(
     };
     // only a logged stream keeps the chat chunks its end of stream assembles
     let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
-    let endpoint = state.execution.endpoint(deployment).await;
+    let endpoint = state.execution.endpoint(deployment);
     let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {

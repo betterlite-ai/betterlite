@@ -2,13 +2,16 @@
 use super::model_routes;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;
+use crate::routing::routing_value_store::wall_clock;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_router::cooldown_state::health::{HealthSnapshot, HealthState};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use serde::Deserialize;
@@ -243,4 +246,90 @@ async fn infers_provider_from_keys() {
     assert_eq!(status, 200);
     let names = ids(body.as_bytes());
     assert!(names.iter().any(|name| name == "gpt-4o"));
+}
+
+// oracle-down's one deployment and one of oracle-up's two fail their probe
+const HEALTH: &str = "model_list:
+  - {model_name: oracle-down, litellm_params: {model: openai/oracle-down}, model_info: {id: id-down}}
+  - {model_name: oracle-up, litellm_params: {model: azure/oracle-up}, model_info: {id: id-up}}
+  - {model_name: oracle-up, litellm_params: {model: azure/oracle-spare}, model_info: {id: id-spare}}
+";
+const PROXY_WIDE: &str = "general_settings: {model_list_healthy_only: true}\n";
+const POLICY: &str = "router_settings: {allowed_fails_policy: {RateLimitErrorAllowedFails: 3}}\n";
+
+async fn send_unhealthy(settings: &str, uri: &str) -> (u16, String) {
+    let state = {
+        let loader = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        };
+        let config = loader.load(&format!("{HEALTH}{settings}")).unwrap();
+        let built = state_for(&config);
+        let installed =
+            built
+                .shared
+                .router
+                .install_from_config(&config, false, RouterConstruction::default());
+        assert!(installed.unwrap());
+        built
+    };
+    let failed = HealthState {
+        is_healthy: false,
+        timestamp: wall_clock()(),
+        reason: String::from("probe failed"),
+    };
+    let snapshot = HealthSnapshot::from([
+        (String::from("id-down"), failed.clone()),
+        (String::from("id-up"), failed),
+    ]);
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime.health.set_states(&snapshot).await.unwrap();
+    let request = Request::get(uri).body(Body::empty()).unwrap();
+    let response = router(state, Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[rstest]
+#[case::flag_hides_the_down_group("", "/v1/models?healthy_only=true", &["oracle-up"])]
+#[case::no_flag_lists_both("", "/v1/models", &["oracle-down", "oracle-up"])]
+#[case::setting_hides_without_the_flag(PROXY_WIDE, "/models", &["oracle-up"])]
+#[case::false_keeps_the_setting(PROXY_WIDE, "/v1/models?healthy_only=false", &["oracle-up"])]
+#[case::allowed_fails_policy_hides_nothing(
+    POLICY,
+    "/v1/models?healthy_only=true",
+    &["oracle-down", "oracle-up"]
+)]
+#[tokio::test]
+async fn healthy_only_lists_the_groups_with_a_healthy_deployment(
+    #[case] settings: &str,
+    #[case] uri: &str,
+    #[case] listed: &[&str],
+) {
+    let (status, body) = send_unhealthy(settings, uri).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), listed);
+}
+
+#[rstest]
+#[case::hidden(
+    "/v1/models/oracle-down?healthy_only=true",
+    404,
+    r#"{"detail":"The model `oracle-down` does not exist or is not accessible"}"#
+)]
+#[case::visible(
+    "/models/oracle-up?healthy_only=true",
+    200,
+    r#"{"id":"oracle-up","object":"model","created":1677610602,"owned_by":"azure"}"#
+)]
+#[tokio::test]
+async fn healthy_only_retrieve_answers_404_only_for_a_hidden_group(
+    #[case] uri: &str,
+    #[case] status: u16,
+    #[case] body: &str,
+) {
+    assert_eq!(send_unhealthy("", uri).await, (status, body.to_owned()));
 }

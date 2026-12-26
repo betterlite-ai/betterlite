@@ -32,6 +32,7 @@ use crate::state::central_auth_checks::build::stores::permission_store;
 use crate::state::shared::routed_stores;
 
 mod cache;
+mod tests;
 pub(crate) mod view;
 
 pub(crate) fn production_rule<Catalog>(
@@ -54,7 +55,7 @@ where
         tasks: tasks.clone(),
     };
     let (team_rows, membership_rule) = database_sources(&stores, &context);
-    let provider = ProviderCatalog(Arc::clone(&state.shared.model_cost.load().catalog));
+    let provider = ProviderCatalog(Arc::clone(&state.shared.model_cost));
     let projects = OrgLookup {
         store: Some(Arc::new(DatabaseOrgStore {
             reader: stores.reader.as_ref().clone(),

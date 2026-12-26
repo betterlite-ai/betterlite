@@ -37,6 +37,7 @@ use crate::state::ServerState;
 mod anthropic;
 mod call_hooks;
 mod hosted;
+mod model_cost;
 mod reasoned;
 mod regional;
 mod self_hosted;

@@ -75,8 +75,9 @@ pub(super) async fn apply_batch_guardrail(
     let cache = UsageScanCache {
         cache: Arc::clone(&runtime.usage_cache),
     };
+    let snapshot = runtime.model_cost.load();
     let mut invocation = BatchInvocation {
-        api: runtime.invocation(data, log, &environment),
+        api: runtime.invocation(data, log, &environment, &snapshot),
         cache: &cache,
         cache_ttl_seconds: SCAN_CACHE_TTL_SECONDS,
         tool_results_only: false,
@@ -132,7 +133,8 @@ async fn send_scan(
         .aws_environment(request_data)
         .await
         .map_err(|error| failed(&error.to_string()))?;
-    let mut invocation = runtime.invocation(request_data, None, &environment);
+    let snapshot = runtime.model_cost.load();
+    let mut invocation = runtime.invocation(request_data, None, &environment, &snapshot);
     let scanned = Box::pin(make_bedrock_api_request(
         &mut invocation,
         scan,

@@ -4,6 +4,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
+use betterlite_models::source::CatalogStore;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use betterlite_tokenizer::reservation::RequestBody;
 
@@ -21,7 +22,8 @@ const MAX_TOKEN_FIELDS: [&str; 3] = ["max_tokens", "max_completion_tokens", "max
 pub struct IoTokenReservations {
     pub counter: Arc<dyn IoCounter>,
     pub estimator: Arc<dyn InputTokenCounter>,
-    pub catalog: Arc<ModelCatalog>,
+    // each pre-call reads max output tokens from the map this store holds when the call starts
+    pub model_cost: Arc<CatalogStore>,
     pub clock: IoClock,
 }
 
@@ -37,7 +39,8 @@ impl IoTokenReservations {
         }
         let model = deployment.model.unwrap_or_default();
         let estimated_input = estimate_input_tokens(self.estimator.as_ref(), model, request).await;
-        let max_tokens = resolve_max_tokens(request, deployment.model, &self.catalog)?;
+        let model_cost = self.model_cost.load();
+        let max_tokens = resolve_max_tokens(request, deployment.model, &model_cost.catalog)?;
         let minute = minute_label((self.clock)());
         let Some(keys) = minute_keys(deployment, &minute) else {
             return Ok(None);

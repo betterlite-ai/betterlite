@@ -17,6 +17,7 @@ use betterlite_config::spend_queue::DEFAULT_LOCK_TTL_SECONDS;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::model_catalog_fetch::{FetchError, HttpFetch};
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::owner::{PodId, PodOwnerError};
 use betterlite_db::search_tools::convert::tool::SearchTool;
@@ -42,6 +43,8 @@ use crate::state::shared::SharedModelSync;
 pub enum ModelSyncOfflineError {
     #[error("the pod lock owner could not be made")]
     Owner(#[from] PodOwnerError),
+    #[error("the offline cost map fetch could not be built")]
+    Fetch(#[from] FetchError),
     #[error("the offline cost map source could not be built")]
     Catalog(#[from] CatalogSourceError),
 }
@@ -110,11 +113,8 @@ impl SharedModelSync {
         let beta = BetaConfigLoader::new(client.clone(), beta_settings, ApiLimits::default());
         let cost_map = catalog_service(&settings, Arc::clone(model_cost));
         // the same source type the lifespan builds, over the local cost map, so a reload stays off the network
-        let catalog_reload = catalog_source(
-            Arc::clone(&cost_map),
-            ProxyTrust::default(),
-            &BTreeMap::new(),
-        )?;
+        let fetch = HttpFetch::new(ProxyTrust::default(), &BTreeMap::new())?;
+        let catalog_reload = catalog_source(Arc::clone(&cost_map), Arc::new(fetch))?;
         Ok(Self {
             deployment_sync: Arc::new(NoDeploymentSync),
             auto_router_catalog: Arc::new(NoCatalog),

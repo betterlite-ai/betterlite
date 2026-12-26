@@ -6,10 +6,10 @@ use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCache
 use betterlite_anthropic::cache_prediction_targets::target::WireRequest;
 use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::usage::Usage;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{CatalogTables, ResolutionContext};
+use betterlite_models::source::CatalogStore;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::routing_baselines::collector::{
     BaselineLog, BaselineRouter, CacheHit, Clock, Collector, CompletionEvent, PreCallRequest,
@@ -214,9 +214,9 @@ where
 }
 
 pub(super) async fn run(input: &Input) -> Result<Output, String> {
-    let bundled = BundledCatalog::default().get();
-    let tables = CatalogTables::new(bundled);
-    let resolution = tables.context();
+    let tables = CatalogTables::new(Arc::new(CatalogStore::bundled()));
+    let snapshot = tables.model_cost.load();
+    let resolution = tables.context(&snapshot);
     let specs: Vec<DeploymentSpec> = input.deployments.iter().map(deployment_spec).collect();
     let clock = ProbeClock(Arc::new(Mutex::new(0.0_f64)));
     let collector = Collector::new(

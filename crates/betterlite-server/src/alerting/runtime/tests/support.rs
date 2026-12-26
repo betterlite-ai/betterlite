@@ -20,6 +20,7 @@ use betterlite_logging::budget_email::event::{EntityType, WebhookEvent, WebhookE
 use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_logging::http_analytics_loggers::delivery::{Delivery, PostRequest, PostResponse};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -351,6 +352,7 @@ pub(super) struct Fixture {
     pub(super) client: ProxiedClient,
     pub(super) clock: FakeClock,
     pub(super) tasks: TaskTracker,
+    pub(super) model_cost: Arc<CatalogStore>,
 }
 
 impl Fixture {
@@ -360,6 +362,7 @@ impl Fixture {
             client: proxied_client(),
             clock: FakeClock::at(1_000.0),
             tasks: TaskTracker::new(),
+            model_cost: Arc::new(CatalogStore::bundled()),
         }
     }
 
@@ -378,6 +381,7 @@ impl Fixture {
             clock: self.clock.handle(),
             tasks: self.tasks.clone(),
             router: None,
+            model_cost: Arc::clone(&self.model_cost),
         }
     }
 

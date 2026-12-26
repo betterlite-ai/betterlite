@@ -11,10 +11,9 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -23,6 +22,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::Slot;
+use crate::routes::tests::snapshot_over;
 use crate::server::shared_state::shared;
 
 const CATALOG: &str = r#"{"ollama/llama3": {"litellm_provider": "ollama"}}"#;
@@ -58,17 +58,10 @@ fn slot(source: &str, environment: &BTreeMap<String, String>, catalog: &str) -> 
     }
     .load(source)
     .expect("the config");
-    let parsed_catalog =
-        ModelCatalog::parse(catalog.as_bytes(), UnknownFields::Warn).expect("the catalog");
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let snapshot = CatalogSnapshot {
-        catalog: Arc::new(parsed_catalog),
-        cost_map: Arc::default(),
-        provenance: CatalogProvenance::default(),
-    };
-    let model_cost = Arc::new(CatalogStore::from(Arc::new(snapshot)));
+    let model_cost = Arc::new(CatalogStore::from(snapshot_over(catalog)));
     let shared = shared(model_cost, client, environment.clone()).expect("the shared state");
     Slot::new(&config, &shared)
 }
@@ -266,4 +259,30 @@ async fn other_provider() {
     {
         panic!("the openai listing asked an endpoint");
     }
+}
+
+#[tokio::test]
+async fn auth_model_lists_follows_a_swapped_cost_map() {
+    let first = r#"{"first-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#;
+    let slot = slot("model_list: []\n", &BTreeMap::new(), first);
+    let before = slot
+        .providers
+        .valid_models(Some("openai"), None)
+        .expect("openai is a known provider");
+    assert_eq!(before, ["first-listed-model"]);
+    slot.sets.model_cost.store(snapshot_over(
+        r#"{"second-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#,
+    ));
+    let after = slot
+        .providers
+        .valid_models(Some("openai"), None)
+        .expect("openai is a known provider");
+    assert!(
+        after.contains(&"second-listed-model".to_owned()),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&"first-listed-model".to_owned()),
+        "{after:?}"
+    );
 }

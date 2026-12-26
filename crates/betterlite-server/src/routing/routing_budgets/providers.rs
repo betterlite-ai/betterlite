@@ -26,7 +26,7 @@ pub(super) fn providers(state: &ServerState) -> Providers {
             global: proxy.global_use_litellm_proxy,
         },
         resolution: ProviderResolution {
-            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             known_model_names: config
                 .model_list
                 .iter()
@@ -48,7 +48,8 @@ impl ProviderLookup for Providers {
             .iter()
             .any(|row| row.litellm_params.contains_key("api_base"))
         {
-            let context = self.resolution.context();
+            let snapshot = self.resolution.model_cost.load();
+            let context = self.resolution.context(&snapshot);
             return deployments
                 .iter()
                 .map(|row| {

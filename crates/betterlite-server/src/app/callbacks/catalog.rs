@@ -109,6 +109,7 @@ impl CallbackLoggers {
                     counters: Arc::clone(&shared.cache),
                 }),
                 budget: Arc::new(SharedBudgetLookups::new(config, shared)),
+                model_cost: Arc::clone(&shared.model_cost),
             },
         };
         Self::with_ports(config, ports)

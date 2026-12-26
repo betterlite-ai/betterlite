@@ -41,7 +41,6 @@ use betterlite_guardrails::mcp_end_user_permission::ports::{
 use betterlite_guardrails::mcp_security::ports::RegisteredServers;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -392,7 +391,7 @@ pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
             clock: Arc::new(TestClock),
             executor: Arc::new(NoVertexCredentials),
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),

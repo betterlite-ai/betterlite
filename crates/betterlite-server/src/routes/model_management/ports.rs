@@ -8,6 +8,7 @@ use betterlite_auth::auth_model_lists::wildcard::{
     DeploymentLookup, ExpansionContext, WildcardError,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::model_management::public_model_groups;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -39,8 +40,13 @@ pub(crate) struct RoutePorts<'state> {
 
 #[async_trait]
 impl GroupInfoPorts for RoutePorts<'_> {
+    // _get_model_group_info reads litellm.public_model_groups per request
     fn public_model_groups(&self) -> Option<Vec<String>> {
-        self.state.public_model_groups.clone()
+        self.state.overrides.current(
+            "public_model_groups",
+            &self.state.public_model_groups,
+            |value| public_model_groups(Some(value)),
+        )
     }
 
     fn internal_to_public(&self) -> BTreeMap<String, String> {
@@ -151,13 +157,14 @@ impl GroupInfoPorts for RoutePorts<'_> {
     }
 }
 
-// model_deprecations: collect_model_deprecations over the router's deployments and the bundled catalog.
+// model_deprecations: collect_model_deprecations over the router's deployments and the map loaded for this request.
 impl DeprecationSource for RoutePorts<'_> {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
+        let model_cost = self.state.model_cost.load();
         let Some(router) = self.router.as_ref() else {
             return collect_model_deprecations(
                 &[],
-                self.state.catalog.as_ref(),
+                model_cost.catalog.as_ref(),
                 &SystemClock,
                 warn_within_days,
                 None,
@@ -168,7 +175,7 @@ impl DeprecationSource for RoutePorts<'_> {
             snapshot.models.iter().map(Deployment::from_spec).collect();
         collect_model_deprecations(
             &deployments,
-            self.state.catalog.as_ref(),
+            model_cost.catalog.as_ref(),
             &SystemClock,
             warn_within_days,
             None,

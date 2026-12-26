@@ -243,7 +243,7 @@ pub(in crate::guardrail_dispatch) fn build(
         base: base.clone(),
         client: ports.client.clone(),
         aws: ports.aws.clone(),
-        catalog: Arc::clone(&ports.catalog),
+        model_cost: Arc::clone(&ports.model_cost),
         tool_calls: Arc::clone(&ports.tool_calls),
         tool_cache: ports.tool_calls.for_key(None),
         usage_cache: Arc::clone(&ports.usage_cache),

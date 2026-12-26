@@ -92,7 +92,7 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
         .text_transport(&deployment, &request, false, &Settings::default())
         .await
         .expect("transport request");
-    let transform = TRANSFORMS.selected(executor.route(&deployment).await.text_provider());
+    let transform = TRANSFORMS.selected(executor.route(&deployment).text_provider());
     transform(
         built.model.as_deref().expect("model"),
         built.messages.as_deref().expect("messages"),

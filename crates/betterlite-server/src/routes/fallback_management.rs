@@ -20,7 +20,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     };
     let names = cfg.model_list.iter().map(|item| item.model_name.clone());
     let settings = settings_store(cfg, &state.shared.environment);
-    let service = Service::new(cfg, settings, store, Some(names.collect()));
+    let model_cost = Arc::clone(&state.shared.model_cost);
+    let service = Service::new(cfg, settings, store, Some(names.collect()), model_cost);
     let layers = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
             StatusCode::REQUEST_TIMEOUT

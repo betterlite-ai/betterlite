@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use crate::cost_adjustments::{AdjustmentEntry, MarginFieldEntry, STORE_MODEL_IN_DB};
+use crate::cost_adjustments::{
+    AdjustmentEntry, AdjustmentKind, MarginFieldEntry, STORE_MODEL_IN_DB, parse_stored_adjustments,
+};
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::settings::JsonValue;
 
 #[test]
 fn loads_cost_adjustments() {
@@ -301,4 +304,79 @@ fn loads_cost_management_switches_from_references() {
             .store_model_in_db,
         "a reference turns storage on from the variable it names, with STORE_MODEL_IN_DB unset"
     );
+}
+
+fn stored(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_stored_map_reads_like_the_config_map() {
+    let discount = parse_stored_adjustments(
+        AdjustmentKind::Discount,
+        &stored(r#"{"openai": 0.25, "anthropic": {"percentage": 0.1}}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        discount,
+        BTreeMap::from([
+            ("anthropic".to_owned(), AdjustmentEntry::Unsupported),
+            (
+                "openai".to_owned(),
+                AdjustmentEntry::Percent(Decimal::new(25, 2))
+            ),
+        ]),
+        "a discount takes only a bare number per provider"
+    );
+    let margin = parse_stored_adjustments(
+        AdjustmentKind::Margin,
+        &stored(r#"{"global": {"percentage": 0.1, "fixed_amount": "0.01"}}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        margin,
+        BTreeMap::from([(
+            "global".to_owned(),
+            AdjustmentEntry::Split {
+                percentage: MarginFieldEntry::Number(Decimal::new(1, 1)),
+                fixed_amount: MarginFieldEntry::Number(Decimal::new(1, 2)),
+            }
+        )])
+    );
+}
+
+#[test]
+fn a_stored_margin_field_of_another_type_names_its_path() {
+    let refused = parse_stored_adjustments(
+        AdjustmentKind::Margin,
+        &stored(r#"{"openai": {"percentage": []}}"#),
+    );
+    assert!(matches!(
+        refused,
+        Err(ConfigError::Unsupported { paths }) if paths == ["litellm_settings.cost_margin_config.openai.percentage"]
+    ));
+}
+
+#[rstest]
+#[case::discount(AdjustmentKind::Discount)]
+#[case::margin(AdjustmentKind::Margin)]
+fn a_stored_null_turns_the_adjustment_off(#[case] kind: AdjustmentKind) {
+    assert_eq!(
+        parse_stored_adjustments(kind, &JsonValue::Null).unwrap(),
+        BTreeMap::new()
+    );
+}
+
+#[rstest]
+#[case::discount(AdjustmentKind::Discount, "litellm_settings.cost_discount_config")]
+#[case::margin(AdjustmentKind::Margin, "litellm_settings.cost_margin_config")]
+fn a_stored_value_that_is_not_a_map_names_its_key(
+    #[case] kind: AdjustmentKind,
+    #[case] expected: &str,
+) {
+    let error = parse_stored_adjustments(kind, &stored(r#"["openai"]"#)).unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigError::InvalidScalar { path, .. } if path == expected
+    ));
 }

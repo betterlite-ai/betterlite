@@ -53,10 +53,9 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::future::IntoFuture as _;
-use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{future::IntoFuture as _, str::FromStr as _};
 use tokio::sync::Notify;
 mod json_endpoint_lookup;
 mod slot_build;
@@ -100,11 +99,12 @@ fn configured_service(
     let catalog = ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn).unwrap();
     let lookup = CatalogLookup::new(CATALOG.as_bytes(), Arc::new(catalog), settings).unwrap();
     let database = TimeZoneDatabase::from_env();
+    let overlay = Arc::default();
     let hf = HfConfigClient {
         client,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
-    CostService::new(lookup, adjustments, Policies::native(), database)
+    CostService::new(lookup, adjustments, Policies::native(), database, overlay)
         .expect("the fixture catalog parses")
         .with_model_info(hf, ModelInfoCache::new(capacity), tiers)
 }
