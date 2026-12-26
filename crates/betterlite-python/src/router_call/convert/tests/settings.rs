@@ -676,3 +676,94 @@ fn settings_timeout_rejects_non_finite_seconds_by_name() {
         ("timeout", "a number or a string")
     );
 }
+
+#[test]
+fn settings_cooldown_options_reach_the_decision_policy() {
+    let parsed = parse_settings(
+        r#"{
+        "disable_cooldowns": true,
+        "allowed_fails": 2,
+        "litellm_allowed_fails": 7,
+        "cooldown_time": 60,
+        "allowed_fails_policy": {
+            "BadRequestErrorAllowedFails": 0,
+            "ContentPolicyViolationErrorAllowedFails": 1,
+            "AuthenticationErrorAllowedFails": 2,
+            "TimeoutErrorAllowedFails": 3,
+            "RateLimitErrorAllowedFails": 4,
+            "InternalServerErrorAllowedFails": 5,
+            "ServiceUnavailableErrorAllowedFails": 6,
+            "BadGatewayErrorAllowedFails": 7,
+            "NotFoundErrorAllowedFails": 8
+        }
+    }"#,
+    );
+    let section = &parsed.config.sections.cooldown_decisions;
+    assert!(section.disable_cooldowns);
+    assert_eq!(section.allowed_fails, 2);
+    assert_eq!(section.default_allowed_fails, 7);
+    assert_eq!(section.cooldown_time.to_bits(), 60.0_f64.to_bits());
+    let policy = section.allowed_fails_policy.as_ref().unwrap();
+    assert_eq!(policy.bad_request, Some(0));
+    assert_eq!(policy.content_policy_violation, Some(1));
+    assert_eq!(policy.authentication, Some(2));
+    assert_eq!(policy.timeout, Some(3));
+    assert_eq!(policy.rate_limit, Some(4));
+    assert_eq!(policy.internal_server, Some(5));
+    assert_eq!(policy.service_unavailable, Some(6));
+    assert_eq!(policy.bad_gateway, Some(7));
+    assert_eq!(policy.not_found, Some(8));
+}
+
+#[test]
+fn settings_global_allowed_fails_becomes_the_router_default() {
+    let parsed = parse_settings(r#"{"litellm_allowed_fails":0,"disable_cooldowns":false}"#);
+    let section = &parsed.config.sections.cooldown_decisions;
+    assert_eq!(section.allowed_fails, 0);
+    assert_eq!(section.default_allowed_fails, 0);
+    assert!(!section.disable_cooldowns);
+    assert_eq!(section.allowed_fails_policy, None);
+}
+
+#[test]
+fn settings_null_cooldown_keys_keep_the_defaults() {
+    let parsed = parse_settings(
+        r#"{"disable_cooldowns":null,"allowed_fails_policy":null,"litellm_allowed_fails":null}"#,
+    );
+    assert_eq!(
+        parsed.config.sections.cooldown_decisions,
+        parse_settings("{}").config.sections.cooldown_decisions
+    );
+}
+
+#[test]
+fn settings_cooldown_options_reject_wrong_types_by_name() {
+    assert_field_errors(&[
+        (
+            r#"{"disable_cooldowns":"true"}"#,
+            "disable_cooldowns",
+            "a boolean",
+        ),
+        (
+            r#"{"disable_cooldowns":0}"#,
+            "disable_cooldowns",
+            "a boolean",
+        ),
+        (
+            r#"{"allowed_fails_policy":[]}"#,
+            "allowed_fails_policy",
+            "a JSON object",
+        ),
+        (
+            r#"{"litellm_allowed_fails":false}"#,
+            "litellm_allowed_fails",
+            "a number",
+        ),
+    ]);
+    assert_unknown_setting(r#"{"disable_cooldowns":true,"other":2}"#, "other");
+    assert!(
+        invalid_settings(r#"{"allowed_fails_policy":{"Unknown":1}}"#)
+            .to_string()
+            .contains("Unknown")
+    );
+}
