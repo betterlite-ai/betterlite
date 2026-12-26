@@ -1,0 +1,81 @@
+kind: http_scenario
+name: aggregator-media-auth-errors
+config: |-
+  model_list:
+    - model_name: openrouter-image
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-id}
+    # a provider 401 cools its deployment down, so the edit 401 goes through a deployment of its own
+    - model_name: openrouter-image-edit
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-edit-id}
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # a request without the proxy key is refused before any provider request, so no mock answer is queued
+  - name: generation-without-a-proxy-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json}
+      body: {model: openrouter-image, prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message for the missing key.}
+  - name: edit-without-a-proxy-key
+    request:
+      method: POST
+      path: /images/edits
+      headers: {}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image}
+          - {name: prompt, text: turn the sky into a starry night}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    compare: *refused
+  # OpenRouter's own 401 keeps its status, type, param and code on both image routes
+  - name: generation-upstream-401
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: openrouter-image, prompt: a lighthouse on a cliff at dusk}
+    upstream: &upstream_401
+      - status: 401
+        headers: {content-type: application/json}
+        body:
+          error: {message: No auth credentials found, code: 401}
+    compare: &upstream_refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: betterlite wraps the provider text in its own message.}
+  - name: edit-upstream-401
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: openrouter-image-edit}
+          - {name: prompt, text: turn the sky into a starry night}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *upstream_401
+    compare: *upstream_refused

@@ -10,7 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use super::RouterGeneric;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
 
 // B310's update-before-fallbacks step and its retry-plus-fallback walk, carrying B10154's whole outcome so a bytes, stream or http answer survives the chain.
@@ -117,10 +117,9 @@ pub trait MessagesEntry: Send + Sync {
     ) -> Result<GenericOutcome, GenericError>;
 }
 
-// The entry's arguments: the router it re-enters, the call type, the executor under original_generic_function and the request kwargs.
+// The entry's arguments: the router it re-enters, the executor under original_generic_function, and the call type with the request kwargs.
 pub struct MessagesEntryCall<'call> {
     pub router: &'call RouterGeneric,
-    pub call_type: &'call str,
     pub executor: Arc<dyn GenericCallExecutor>,
-    pub request: RequestMap,
+    pub request: GenericRequest,
 }

@@ -1,0 +1,56 @@
+# The General tab reads /config/list?config_type=general_settings (field_name, field_type, field_value, field_default_value, stored_in_db), sends POST /config/field/update with config_type general_settings for every value it sets, and POST /config/field/delete on reset or when a List field is cleared; a cleared number field is not sent at all. The update answers with the stored config row, and each read lists the field as stored in the database until it is deleted.
+name: ui-routing-settings-general-field-update-and-reset
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &list "/config/list?config_type=general_settings", headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: &field_update /config/field/update
+      headers: *admin
+      body: {field_name: max_parallel_requests, field_value: 50, config_type: general_settings}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: allowed_file_extensions, field_value: [".pdf", ".txt"], config_type: general_settings}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: store_prompts_in_spend_logs, field_value: true, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *same
+  # reset on the number field
+  - request:
+      method: POST
+      path: &field_delete /config/field/delete
+      headers: *admin
+      body: {field_name: max_parallel_requests, config_type: general_settings}
+    compare: *same
+  # the List field cleared in the form
+  - request:
+      method: POST
+      path: *field_delete
+      headers: *admin
+      body: {field_name: allowed_file_extensions, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *same

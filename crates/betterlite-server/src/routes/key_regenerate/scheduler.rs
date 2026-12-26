@@ -68,8 +68,9 @@ pub(super) fn install(collabs: &Collaborators) {
     }
 }
 
-// What one rotation cycle reads: the routed stores, the shared spend lock and the scheduled regenerator.
+// The rotation cycle and its regenerator use the same routed stores.
 pub(super) struct RotationTick<'run> {
+    stores: &'run RoutedStores,
     pub(super) lock: &'run PodLockManager<RedisLockCache>,
     regenerator: ScheduledRegenerator,
     settings: Settings,
@@ -81,7 +82,7 @@ pub(super) struct RotationTick<'run> {
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn rotation_tick<'run>(
     server: &'run Arc<ServerState>,
-    stores: &RoutedStores,
+    stores: &'run RoutedStores,
     tasks: TaskTracker,
 ) -> RotationTick<'run> {
     let regenerator = ScheduledRegenerator {
@@ -90,6 +91,7 @@ pub(super) fn rotation_tick<'run>(
         tasks,
     };
     RotationTick {
+        stores,
         lock: server.shared.model_sync.spend_lock.as_ref(),
         regenerator,
         settings: server.key_rotation.settings.clone(),
@@ -103,7 +105,7 @@ impl RotationTick<'_> {
     #[cfg_attr(test, mutants::skip)]
     pub(super) async fn run(&self) {
         let due = PostgresRotationStore {
-            stores: &self.regenerator.stores,
+            stores: self.stores,
         };
         let clock = SystemRotationClock;
         let manager = KeyRotationManager {

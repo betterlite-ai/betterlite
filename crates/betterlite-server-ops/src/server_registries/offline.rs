@@ -59,8 +59,8 @@ impl CredentialExecutor for NoCredentials {
 #[must_use]
 pub fn pass_through_state() -> PassThroughState {
     let secrets = LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
         environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        lookup: Arc::new(SecretLookup::environment_only()),
     };
     PassThroughState::new(
         Arc::new(SystemClock),

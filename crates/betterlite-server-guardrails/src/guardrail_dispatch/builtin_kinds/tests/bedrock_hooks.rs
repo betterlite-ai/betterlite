@@ -7,7 +7,8 @@ use super::{
 };
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
-use crate::guardrail_dispatch::tests::{caller, install, runtime, test_ports::ports};
+use crate::guardrail_dispatch::tests::test_ports::{ports, test_secrets};
+use crate::guardrail_dispatch::tests::{caller, install, runtime};
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
@@ -28,7 +29,6 @@ use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
@@ -133,13 +133,10 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
 async fn bedrock_authorization(region_variable: &str, region: &str) -> String {
     let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let mut class_ports = ports();
-    class_ports.environment = Arc::new(BTreeMap::from([
-        (
-            "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
-            server.base.clone(),
-        ),
-        (region_variable.to_owned(), region.to_owned()),
-    ]));
+    class_ports.secrets = test_secrets(&[
+        ("AWS_BEDROCK_RUNTIME_ENDPOINT", server.base.as_str()),
+        (region_variable, region),
+    ]);
     let (held, store) = runtime(class_ports);
     let params = r#"{"guardrail":"bedrock","mode":"pre_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#;
     install(&held, "bedrock-env", params).await;
