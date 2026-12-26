@@ -9,7 +9,6 @@ use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_i
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
-use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_mcp::lens_billing::completion::{
     BillingError, InternalAuthorizer, ReservationRelease,

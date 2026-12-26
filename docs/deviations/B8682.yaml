@@ -15,4 +15,7 @@ deviations:
   - what: Without general_settings.master_key, a Lens analysis call answers 500 "Lens analysis needs general_settings.master_key", where LiteLLM authorizes the analysis key without one.
     why: The key layer's internal job path checks every resolved key against the configured master key and has no branch without one.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3938-L3977
+  - what: The Lens analysis chat call gives its callbacks no turn_off_message_logging, so they log the analysis prompt and reply in full unless message logging is off for the proxy or the key, where LiteLLM's inherit_message_logging_privacy(True) forces turn_off_message_logging true for that call.
+    why: The chat pipeline's call setup in betterlite-sdk call_setup/function_setup.rs builds its callback params from an empty PrivacyContext and no route hands it an inherited one yet, so the privacy scope analyze enters on the internal request reaches no callback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/lens/inference.py#L151
 kept_bugs: []
