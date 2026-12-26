@@ -22,6 +22,7 @@ pub(crate) fn install_applied(
 ) {
     let tasks = state
         .audit_sink
+        .parts
         .tasks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

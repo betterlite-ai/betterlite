@@ -95,7 +95,7 @@ fn content_length(head: &str) -> usize {
 }
 
 async fn serve_once_with(
-    listener: TcpListener,
+    listener: &TcpListener,
     status: &str,
     answer: &'static str,
 ) -> (String, String) {
@@ -215,12 +215,18 @@ async fn post_flow(server_config: &Config, body: &str) -> (StatusCode, Json) {
     read_json(response).await
 }
 
-struct Exchange {
-    head: String,
+pub(super) struct Exchange {
+    pub(super) head: String,
     sent: String,
-    status: StatusCode,
+    pub(super) status: StatusCode,
     body: Json,
     state: Arc<RouteState>,
+}
+
+// the server under test and the socket its configured deployments point at
+pub(super) struct Served {
+    pub(super) server: Arc<ServerState>,
+    pub(super) listener: TcpListener,
 }
 
 async fn exchange(
@@ -230,19 +236,30 @@ async fn exchange(
     body: &str,
     reply: (&'static str, &'static str),
 ) -> Exchange {
-    let (reply_status, reply_body) = reply;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = state_for(&serve(port));
+    exchange_on(&Served { server, listener }, path, auth_fields, body, reply).await
+}
+
+pub(super) async fn exchange_on(
+    served: &Served,
+    path: &str,
+    auth_fields: &str,
+    body: &str,
+    reply: (&'static str, &'static str),
+) -> Exchange {
+    let (reply_status, reply_body) = reply;
+    let Served { server, listener } = served;
     let auth = caller(auth_fields);
-    let route_state = Arc::new(RouteState::new(&server, Arc::new(PassThroughHooks)));
+    let route_state = Arc::new(RouteState::new(server, Arc::new(PassThroughHooks)));
     let mut incoming = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    incoming.extensions_mut().insert(Arc::clone(&server));
+    incoming.extensions_mut().insert(Arc::clone(server));
     incoming.extensions_mut().insert(auth.clone());
-    let intake = intake_call(&server, &auth, &incoming);
+    let intake = intake_call(server, &auth, &incoming);
     let dispatched = Arc::clone(&route_state);
     let (response, provider_reply) = tokio::join!(
         Box::pin(route_flow::secret_route(

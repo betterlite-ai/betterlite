@@ -1,5 +1,4 @@
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::shared::routed_stores;
 use crate::team_access::access::TeamAccess;
@@ -75,7 +74,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     }
 }
 fn team_audit(state: &Arc<ServerState>) -> Arc<SinkTeamDeleteAudit> {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     Arc::new(SinkTeamDeleteAudit {
         sink: Arc::clone(&parts.sink),
         spawner: Arc::clone(&parts.spawner),
