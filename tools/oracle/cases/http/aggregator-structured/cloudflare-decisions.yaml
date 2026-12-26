@@ -44,6 +44,9 @@ steps:
           success: true
           errors: []
           messages: []
+    capture:
+      - {name: defect_probability, pointer: /body/answers/0/probability}
+      - {name: total_tokens, pointer: /body/usage/total_tokens}
     compare:
       body: whole
       headers: [content-type]
@@ -61,6 +64,7 @@ steps:
         questions:
           refund: {type: noul, instructions: Is the customer asking for a refund?}
           urgency: {type: choice, instructions: How urgent is this?, criteria: {low: can wait a week, high: needs action today}}
+          frustration: {type: score, instructions: "How frustrated is the customer?", criteria: [calm, upset]}
     upstream:
       - status: 200
         headers: {content-type: application/json}
@@ -70,10 +74,18 @@ steps:
             answers:
               refund: {type: noul, noul: 0.9921}
               urgency: {type: choice, choice: high, confidence: 0.8812, probabilities: {low: 0.1188, high: 0.8812}}
+              frustration:
+                type: score
+                score: 0.75
+                confidence: 0.5
+                legend: {"0": calm, "1": upset}
+                probabilities: {"0": 0.25, "1": 0.75}
             usage: {input_tokens: 184, output_tokens: 0}
           success: true
           errors: []
           messages: []
+    capture:
+      - {name: frustration, pointer: /body/answers/frustration/score}
     compare:
       body: whole
       headers: [content-type]
