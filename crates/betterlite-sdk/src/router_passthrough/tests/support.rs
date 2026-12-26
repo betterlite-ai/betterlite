@@ -174,6 +174,8 @@ pub(crate) fn generic_request(args: RequestMap) -> GenericRequest {
     GenericRequest {
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
         args,
+        logging: None,
+        caller: None,
     }
 }
 
@@ -397,7 +399,9 @@ impl RecordingExecutor {
 #[async_trait]
 impl GenericCallExecutor for RecordingExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let GenericRequest { call_type, args } = request;
+        let GenericRequest {
+            call_type, args, ..
+        } = request;
         self.calls
             .lock()
             .expect("the call log lock is not poisoned")

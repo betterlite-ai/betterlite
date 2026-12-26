@@ -23,8 +23,9 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::state::ServerState;
 
 use super::cached::{Cached, cached_chat};
+use super::call_hooks::error::HookSetupError;
 use super::call_hooks::failure::{exception, exception_response};
-use super::call_hooks::{HookSetupError, Hooked, RouteHooks};
+use super::call_hooks::{Hooked, RouteHooks};
 use super::failed_call::pre_call_failed;
 use super::failure::{internal_failure, not_found_failure};
 use super::intake::{intake_failure, routed_deployment};

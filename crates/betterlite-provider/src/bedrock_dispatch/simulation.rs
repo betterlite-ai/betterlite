@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Completion,
-    gateway::{Carried, malformed, rejected, stream_error, unavailable},
+    gateway::stream_failure::stream_error,
+    gateway::{Carried, malformed, rejected, unavailable},
     reply,
     transform::Inputs,
 };

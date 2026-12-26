@@ -204,7 +204,9 @@ impl DeploymentClients for Fakes {
 #[async_trait]
 impl GenericCallExecutor for Fakes {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let GenericRequest { call_type, args } = request;
+        let GenericRequest {
+            call_type, args, ..
+        } = request;
         // a vector store create without a model reaches its executor with no deployment model, so it goes under the empty name
         let model = match args.get("model") {
             None => String::new(),

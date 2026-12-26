@@ -18,8 +18,9 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::api::rerank_routes::routes as rerank_routes;
+use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
-use crate::routes::chat::call_hooks::tests::{hooked_app, posted};
+use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::state::ServerState;
 
 const CACHE_KEY: &str = "x-litellm-cache-key";
@@ -111,6 +112,17 @@ impl Gateway {
         (headers, body)
     }
 
+    async fn text_hit(&self, body: &str) -> (HeaderMap, String) {
+        let seen = Arc::new(SeenSuccesses::default());
+        record_successes(&self.state, &seen);
+        let hit = self.send(posted("/v1/completions", body)).await;
+        drain_tasks(&self.state).await;
+        let logged = seen.logged();
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].cache_hit, Some(true));
+        hit
+    }
+
     fn sent_bodies(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
         let bodies = sent.iter().map(|body| String::from_utf8(body.to_vec()));
@@ -147,7 +159,7 @@ fn upload(name: &str, audio: &str) -> Request<Body> {
 async fn text_repeat_hits_the_cache() {
     let gateway = boot(TEXT_MODEL, JSON, TEXT_ANSWER).await;
     let (first, missed) = gateway.send(posted("/v1/completions", TEXT)).await;
-    let (second, hit) = gateway.send(posted("/v1/completions", TEXT)).await;
+    let (second, hit) = gateway.text_hit(TEXT).await;
     assert_eq!(gateway.sent_bodies().len(), 1);
     assert!(!first.contains_key(CACHE_KEY));
     assert!(!second[CACHE_KEY].is_empty());
@@ -178,7 +190,7 @@ async fn text_stream_replays_as_sse() {
     let (first, streamed) = gateway.send(posted("/v1/completions", TEXT_STREAM)).await;
     assert!(!first.contains_key(CACHE_KEY));
     assert!(streamed.contains(r#""text":"Text""#), "{streamed}");
-    let (second, replayed) = gateway.send(posted("/v1/completions", TEXT_STREAM)).await;
+    let (second, replayed) = gateway.text_hit(TEXT_STREAM).await;
     assert_eq!(gateway.sent_bodies().len(), 1);
     assert!(!second[CACHE_KEY].is_empty());
     // the cache stored the answer assembled from every chunk, replayed as the chat deltas LiteLLM sends

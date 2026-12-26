@@ -802,6 +802,8 @@ async fn trait_maps_an_unknown_call_type_to_routing() {
         GenericRequest {
             call_type: String::from("video_generation"),
             args: minimal_map(),
+            logging: None,
+            caller: None,
         },
     )
     .await

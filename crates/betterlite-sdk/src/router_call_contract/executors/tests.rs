@@ -66,6 +66,8 @@ async fn executor_lookup_returns_the_one_registered_under_the_name() {
         .call(GenericRequest {
             call_type: String::from("acreate_batch"),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await
         .expect("the fake answers");
@@ -99,6 +101,8 @@ async fn executor_receives_the_arguments_in_order_with_a_later_key_winning() {
         .call(GenericRequest {
             call_type: String::from("aembedding"),
             args,
+            logging: None,
+            caller: None,
         })
         .await
         .expect("the fake answers");

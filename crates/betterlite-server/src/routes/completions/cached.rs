@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
@@ -8,12 +8,15 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_core::message_utilities::response_streams::StreamError;
 use betterlite_core::operation::text_completion::TextCompletionResult;
 use betterlite_core::operation::text_stream::TextStreamResult;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_openai::text_completion_response::CompletionResponse;
+use chrono::Utc;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
@@ -21,6 +24,7 @@ use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step};
+use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::routes::chat::call_hooks::RouteCall;
 
 use super::answer::completion_answer;
@@ -35,8 +39,14 @@ pub(super) async fn cached_call(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call: RouteCall<'_>,
+    mut call: RouteCall<'_>,
 ) -> Response {
+    let streaming = request.stream == Some(true);
+    let logging = call.stepped.as_ref().map(|step| &step.logging);
+    call.exit = match SuccessExit::for_step(&state.state, logging, streaming).await {
+        Ok(exit) => exit,
+        Err(error) => return internal_failure(&error.to_string(), call.id, call.include_call_id),
+    };
     let Some(mut attempt) = completion_attempt(state, deployment, &call).await else {
         return Box::pin(execute(state, request, deployment, call, None)).await;
     };
@@ -72,6 +82,55 @@ async fn completion_attempt(
     })
 }
 
+// The cache recorded the assembled answer before replay. Only the log gets its hidden cache verdict.
+fn log_hit(
+    exit: &SuccessExit,
+    logging: &Arc<Mutex<LoggingState>>,
+    hidden: JsonObject,
+    result: fn(Json) -> SuccessResult,
+) {
+    let original = logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .model_call_details
+        .get("original_response")
+        .cloned();
+    let Some(Json::Object(mut body)) = original else {
+        return;
+    };
+    body.insert("_hidden_params".to_owned(), Json::Object(hidden));
+    let reply = FullReply {
+        result: result(Json::Object(body)),
+        answered_at: Utc::now().fixed_offset(),
+    };
+    exit.log_full_reply(logging, reply);
+}
+
+// A replay has no upstream stream to finish. Log its cached chat response only when the client drains it.
+fn replay_stream(
+    chunks: Vec<JsonObject>,
+    call: &RouteCall<'_>,
+    hidden: JsonObject,
+) -> TextStreamResult {
+    let logging = call.stepped.as_ref().map(|step| Arc::clone(&step.logging));
+    let start = (chunks.into_iter(), call.exit.clone(), logging, hidden);
+    let replayed = stream::unfold(start, |(mut pending, exit, state, params)| async move {
+        if let Some(chunk) = pending.next() {
+            let item = Ok::<Json, StreamError>(Json::Object(chunk));
+            return Some((item, (pending, exit, state, params)));
+        }
+        if let (Some(success), Some(shared)) = (exit, state) {
+            log_hit(&success, &shared, params, SuccessResult::Chat);
+        }
+        None
+    });
+    TextStreamResult {
+        body: replayed.boxed(),
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    }
+}
+
 // a hit goes out through the route's own answer path, with no upstream headers or time
 async fn hit_response(
     answer: CachedAnswer,
@@ -82,15 +141,8 @@ async fn hit_response(
     let body = match answer.shape {
         AnswerShape::Body(body) => body,
         AnswerShape::Chunks(chunks) => {
-            let replayed = chunks
-                .into_iter()
-                .map(|chunk| Ok::<Json, StreamError>(Json::Object(chunk)));
-            let stream = TextStreamResult {
-                body: stream::iter(replayed).boxed(),
-                upstream_headers: HeaderMap::new(),
-                upstream_time: Duration::ZERO,
-            };
-            return streaming::render(stream, deployment, &call).await;
+            let stream = replay_stream(chunks, &call, answer.hidden);
+            return streaming::render(stream, deployment, &call, None).await;
         }
         // only an Anthropic Messages call replays cached stream events
         AnswerShape::Events(_) => {
@@ -112,6 +164,9 @@ async fn hit_response(
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::ZERO,
     };
+    if let (Some(exit), Some(step)) = (&call.exit, &call.stepped) {
+        log_hit(exit, &step.logging, answer.hidden, SuccessResult::Other);
+    }
     Box::pin(completion_answer(
         replayed,
         CompletionEndpoint::Text,

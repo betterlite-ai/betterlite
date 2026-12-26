@@ -35,7 +35,7 @@ impl CacheHitServices for EmbeddingHits<'_> {
         self.counter.count_response_text(self.model, text).await
     }
 
-    // the embeddings route logs no success of its own yet, so a complete hit has no callbacks to run
+    // the embeddings route logs a complete hit itself on the request's logging state, so the merge runs no callbacks
     fn log_complete_hit(&self, _hit: &CompleteHit<'_>) -> Result<(), CountError> {
         Ok(())
     }
