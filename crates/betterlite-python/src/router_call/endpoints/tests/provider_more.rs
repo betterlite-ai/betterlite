@@ -46,10 +46,32 @@ fn endpoint_embedding_resource_failure() {
     assert_eq!(payload.status_code, Some(401));
 }
 #[test]
+fn endpoint_embedding_resource_hidden_params() {
+    let args = arguments(
+        r#"{"model":"openai/text-embedding-3-small","input":"hi","extra_headers":{"x-test":"a"}}"#,
+    );
+    let (result, line, head, body) = call_server("aembedding", args, EMBEDDING);
+    assert!(line.starts_with("POST /v1/embeddings "), "{line}");
+    assert!(head.contains("x-test: a"), "{head}");
+    assert!(body.contains("hi"), "{body}");
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected an embedding object")
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("expected hidden params")
+    };
+    assert_eq!(hidden.len(), 4_usize);
+    assert_eq!(
+        hidden.get("custom_llm_provider"),
+        Some(&Json::Text("openai".to_owned()))
+    );
+}
+#[test]
 fn endpoint_video_custom_provider_model_handling() {
     let cases = [
         ("openai/sora-2", "sora-2"),
         ("anthropic/claude-video", "anthropic/claude-video"),
+        ("custom-video-model", "custom-video-model"),
     ];
     for (model, expected) in cases {
         let text =

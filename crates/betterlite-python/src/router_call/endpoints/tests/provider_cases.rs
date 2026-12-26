@@ -666,7 +666,7 @@ fn endpoint_video_rejects_unknown_arguments() {
     let cases = [
         (
             "avideo_generation",
-            r#"{"prompt":"cat","bogus":true}"#,
+            r#"{"prompt":"cat","bogus":true,"api_key":"sk-test","api_base":"http://127.0.0.1:1/v1"}"#,
             "bogus",
         ),
         ("avideo_list", r#"{"bogus":true}"#, "bogus"),
