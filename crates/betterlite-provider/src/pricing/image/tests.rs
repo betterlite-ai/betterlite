@@ -104,6 +104,9 @@ fn empty() -> Catalog {
 #[case::default_returned_count("stability", "sdxl", None, "0.08")]
 #[case::default_explicit_count("stability", "sdxl", Some(5), "0.20")]
 #[case::default_explicit_zero("stability", "sdxl", Some(0), "0.00")]
+#[case::recraft("recraft", "test-model", Some(5), "0.08")]
+#[case::fal("fal_ai", "test-model", Some(5), "0.08")]
+#[case::runwayml("runwayml", "test-model", Some(5), "0.08")]
 #[case::azure_ai_returned_count("azure_ai", "flux", None, "0.08")]
 #[case::azure_ai_explicit_count("azure_ai", "flux", Some(5), "0.20")]
 fn the_resolved_count_is_billed_at_the_deployment_price(
@@ -262,12 +265,9 @@ fn bedrock_with_an_unreadable_steps_option_is_a_typed_failure() {
 
 #[rstest]
 #[case::vertex("vertex_ai", "vertex_ai")]
-#[case::recraft("recraft", "recraft")]
 #[case::aiml("aiml", "aiml")]
 #[case::cometapi("cometapi", "cometapi")]
 #[case::gemini("gemini", "gemini")]
-#[case::fal("fal_ai", "fal_ai")]
-#[case::runwayml("runwayml", "runwayml")]
 fn a_provider_without_an_installed_calculator_is_a_typed_unavailable_adapter(
     #[case] provider: &str,
     #[case] name: &str,
