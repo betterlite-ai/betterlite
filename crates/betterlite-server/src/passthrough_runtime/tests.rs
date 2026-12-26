@@ -77,6 +77,7 @@ use super::{PassThroughRuntime, RuntimeInputs};
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -433,7 +434,7 @@ fn base() -> RuntimeInputs {
         tasks: TaskTracker::new(),
         http: fixtures.client,
         clock: Arc::new(FixedClock),
-        credentials: Arc::new(credential_router()),
+        credentials: Arc::new(SharedEndpointRouter::from(credential_router())),
         router_views: Arc::new(RouterViews {
             handle: Arc::new(RouterHandle::new(None)),
         }),
@@ -907,7 +908,7 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
 
 #[tokio::test]
 async fn tinyfish_credentials_read_the_live_router_key() {
-    let router = Arc::new(credential_router());
+    let router = Arc::new(SharedEndpointRouter::from(credential_router()));
     router
         .secrets
         .environment

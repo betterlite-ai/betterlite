@@ -1,0 +1,47 @@
+# with no thresholds configured the class default of 2 blocks a Hate severity of 2 before the model is called
+name: guardrails-cloud-http-azure-text-moderation-default
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: text-moderation
+      litellm_params:
+        guardrail: azure/text_moderations
+        mode: pre_call
+        api_key: oracle-azure-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-azure-text-moderation-default
+  body:
+    model: chat
+    guardrails: [text-moderation]
+    messages:
+      - {role: user, content: I dislike people from that town.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 2}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, ocp-apim-subscription-key]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the guardrail detail}

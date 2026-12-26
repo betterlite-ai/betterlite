@@ -1,0 +1,17 @@
+task: B147
+deviations:
+  - what: >-
+      The analytics walk expects the Audit Logs tab to say "Audit log history is unavailable in
+      this build." with no GET /audit request and no paid-tier text, since that path answers 404.
+    why: >-
+      The pinned OSS proxy has no audit list handler. B9741's log page patch and its row in
+      docs/deviations/B9741.yaml own the page change; this walk only checks it in the browser.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx#L99-L124
+  - what: >-
+      The walk expects the Lens traces tab to show its setup card from the real 501 of
+      GET /v1/traces, and never a trace row, because betterlite binds no trace storage.
+    why: >-
+      B110 records the missing ClickHouse trace backend in docs/deviations/B110.yaml, and the walk
+      checks that gap instead of covering it with browser data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_runtime.py#L17-L23
+kept_bugs: []

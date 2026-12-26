@@ -1,0 +1,61 @@
+kind: http_scenario
+name: video-status-model
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: deployment-id
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpmaXhlZDt2aWRlb19pZDp2aWRlb18xMjM=
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: public-name
+    request:
+      method: GET
+      path: /v1/videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  - name: provider-model
+    request:
+      method: GET
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: completed, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]

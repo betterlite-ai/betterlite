@@ -128,6 +128,7 @@ fn chat_call(
         credentials,
         stream,
         supplied: None,
+        openai_system_messages_first: deployment.openai_system_messages_first,
     })
 }
 fn embedding_call(

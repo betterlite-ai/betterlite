@@ -42,7 +42,8 @@ use betterlite_server_guardrails::{
         classes::{ClassStore, GuardrailClasses},
         decisions::DecisionsSlot,
         ports::{
-            CallerToolCalls, ClassPorts, CustomCodeHosts, VertexCredentials, load_stream_parts,
+            CallerToolCalls, ClassPorts, CustomCodeHosts, McpPorts, VertexCredentials,
+            load_stream_parts,
         },
         router_kinds::completion::CompletionSlot,
     },
@@ -152,6 +153,13 @@ fn tool_calls() -> Arc<dyn CallerToolCalls> {
     Arc::new(OpenToolCalls(store))
 }
 
+fn no_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    }
+}
+
 fn ports() -> ClassPorts {
     let (client, aws, tls) = outbound();
     ClassPorts {
@@ -159,10 +167,7 @@ fn ports() -> ClassPorts {
         client,
         tls,
         token: PreCallToken("preview".to_owned()),
-        secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        secrets: no_secrets(),
         embedder: Arc::default(),
         tool_calls: tool_calls(),
         presidio: presidio_runtime::Settings::default(),
@@ -190,6 +195,7 @@ fn ports() -> ClassPorts {
             module: Arc::new(Offline),
             sandbox: Arc::new(Offline),
         },
+        mcp: McpPorts::default(),
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     }
@@ -206,7 +212,10 @@ pub(super) fn offline() -> GuardrailClasses<DatabaseGuardrailRows> {
     .with_classes(Arc::<ClassStore>::clone(&store));
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings::default(),
     );
     let rows = DatabaseGuardrailRows::new(

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::sso_mappings::repository::SSO_CONFIG_ROW_ID;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::config::{ConfigError, ConfigRepository};
@@ -39,27 +39,19 @@ impl SsoSettingsWriter for DatabaseSsoSettingsWriter {
     }
 }
 
+// the config row reads keep LiteLLM's use_writer=True, so only the client is the routed one
 pub struct DatabaseEnvironmentVariables {
-    pub store: Arc<PostgresStore>,
-    pub availability: Arc<Availability>,
+    pub stores: RoutedStores,
     pub invalidator: Arc<dyn ConfigParamInvalidator>,
-}
-
-impl DatabaseEnvironmentVariables {
-    fn repository(&self) -> ConfigRepository<'_> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: self.availability.as_ref(),
-        };
-        ConfigRepository::new(Some(client), true)
-    }
 }
 
 #[async_trait]
 impl EnvironmentVariablesStore for DatabaseEnvironmentVariables {
     async fn environment_variables(&self) -> Result<Option<JsonData>, ConfigError> {
-        let Some(param) = self.repository().get_param(ENVIRONMENT_VARIABLES).await? else {
+        let Some(param) = ConfigRepository::new(Some(self.stores.client()), true)
+            .get_param(ENVIRONMENT_VARIABLES)
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(param.param_value))
@@ -69,7 +61,7 @@ impl EnvironmentVariablesStore for DatabaseEnvironmentVariables {
         &self,
         entries: &BTreeMap<String, JsonData>,
     ) -> Result<(), ConfigError> {
-        self.repository()
+        ConfigRepository::new(Some(self.stores.client()), true)
             .set_param(ENVIRONMENT_VARIABLES, JsonData::Object(entries.clone()))
             .await?;
         Ok(())

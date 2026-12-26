@@ -37,6 +37,7 @@ mod live_azure;
 mod mapping;
 mod stream;
 mod studio_media;
+mod system_messages_first;
 
 const OWN_KEY: &str = ", api_key: own-key";
 const PLAIN: &str = r#"{"model":"g","messages":[]}"#;
@@ -84,7 +85,7 @@ fn parts(source: &str, environment: &BTreeMap<String, String>) -> (Config, ChatE
     .unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

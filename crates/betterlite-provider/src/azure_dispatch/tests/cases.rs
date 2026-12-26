@@ -415,6 +415,7 @@ fn openai_side() {
         extra_headers: None,
         timeout: None,
         metadata: None,
+        openai_system_messages_first: false,
     };
     let plan = chat_plan(&composition, &call).expect("the OpenAI chat plan");
     let PreparedRequest::Chat(prepared) = plan.prepared else {

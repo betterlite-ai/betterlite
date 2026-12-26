@@ -7,11 +7,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
 use betterlite_http::user_url::validate::SystemResolver;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
 };
@@ -43,18 +44,33 @@ use crate::state::azure_runtime;
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
 
-// reads certificate files, so it runs before the async runtime starts
+// a private store no reload reaches, so only tests build an executor this way
 pub fn chat_executor(
     config: &Config,
     environment: &BTreeMap<String, String>,
     random: StdRng,
 ) -> Result<ChatExecutor, ChatSetupError> {
+    chat_executor_over(
+        config,
+        environment,
+        random,
+        Arc::new(CatalogStore::bundled()),
+    )
+}
+
+// reads certificate files, so it runs before the async runtime starts; the executor reads the live store it is given
+pub fn chat_executor_over(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    random: StdRng,
+    model_cost: Arc<CatalogStore>,
+) -> Result<ChatExecutor, ChatSetupError> {
     accepted(strategy_from_config(
         config.router_settings.routing_strategy,
     ))?;
     let defaults = openai_defaults(config);
-    // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
-    let catalog = BundledCatalog::default().get();
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
     let known_names = BTreeSet::new();
     // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
     let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
@@ -64,7 +80,7 @@ pub fn chat_executor(
         .collect();
     let resolution = resolution_context(
         GlobalCredentials::from(config),
-        &catalog,
+        &snapshot.catalog,
         environment,
         &known_names,
         &custom_providers,
@@ -90,7 +106,7 @@ pub fn chat_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        bundled_catalog: catalog,
+        model_cost,
     })
 }
 
@@ -156,7 +172,8 @@ fn chat_deployments(
         prefix_provider(&mut chat, custom_llm_provider);
         let provider = Provider::from_deployment(&chat, azure);
         if let Ok(Provider::Anthropic(adapter)) = &provider {
-            apply_anthropic_defaults(&mut chat, deployment, &bases, adapter.surface)?;
+            let credentials = &config.sections.anthropic_credentials;
+            apply_anthropic_defaults(&mut chat, deployment, &bases, credentials, adapter.surface)?;
         }
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment, defaults)?;

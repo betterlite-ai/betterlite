@@ -8,10 +8,13 @@ use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_guardrails::guardrail_initializers::error::InitializerError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use secrecy::{ExposeSecret, SecretString};
 
-use self::support::{boot_guardrail_config, config_from, config_with_lookup};
+use self::support::{
+    boot_guardrail_config, boot_with_ports, class_ports, config_from, config_with_lookup,
+};
 use super::{GuardrailBootError, start_configured};
 use crate::config_boot::test_support::capture_logs;
 use crate::lifespan::router_boot::tests::support::{environment, standalone_cache};
@@ -122,6 +125,44 @@ async fn guardrail_environment_reaches_the_handler() {
         Some("resolved-key")
     );
     assert_eq!(fields.api_base.as_deref(), Some("https://guard.example"));
+}
+
+// the overlay writes Started's live map after boot, so the handler must read that map and not a copy of it
+#[tokio::test]
+async fn boot_handler_reads_the_class_ports_live_map() {
+    let config = config_from(TOOL_POLICY_PRE_CALL);
+    let ports = class_ports(&environment(&[]));
+    let live_map = Arc::clone(&ports.secrets.environment);
+    let boot = boot_with_ports(&config, ports);
+    live_map
+        .lock()
+        .await
+        .insert("GUARD_KEY".to_owned(), "written-after-boot".to_owned());
+    let mut guardrail = config
+        .sections
+        .guardrail_params
+        .guardrails
+        .first()
+        .cloned()
+        .expect("the configured guardrail loads");
+    guardrail.litellm_params.base.fields.api_key = Some(SecretString::from("os.environ/GUARD_KEY"));
+    let started = initialize_guardrail(
+        boot.runtime.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .expect("the guardrail starts after boot");
+    assert_eq!(
+        started
+            .litellm_params
+            .base
+            .fields
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("written-after-boot")
+    );
 }
 
 #[tokio::test]

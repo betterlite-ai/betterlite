@@ -10,6 +10,7 @@ use betterlite_auth::auth_prefetch::rows::CachedProject;
 use betterlite_auth::auth_user_lookup::store::{UserStore, UserStoreError};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_repository::decode::{TokenDecodeError, decode_mapping};
 use betterlite_db::key_repository::table::columns::TokenColumn;
@@ -17,8 +18,6 @@ use betterlite_db::key_repository::table::{
     TOKEN_TABLE_ATTRIBUTE, TokenFilter, TokenTableError, TokenValue,
 };
 use betterlite_db::key_repository::{TokenRepositoryError, VerificationTokenRepository};
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use serde::Deserialize;
 use serde_json::Error as JsonError;
 
@@ -79,7 +78,7 @@ pub trait KeyLimitReads: Send + Sync {
 }
 
 pub struct PostgresKeyLimitReads {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
     pub projects: OrgLookup,
     pub users: Arc<dyn UserStore>,
     pub now: f64,
@@ -91,12 +90,9 @@ impl KeyLimitReads for PostgresKeyLimitReads {
         &self,
         owner: KeyOwner<'_>,
     ) -> Result<Vec<LiteLLMVerificationToken>, KeyLimitReadError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let table = repository.table().map_err(KeyLimitReadError::Table)?;
         let filter = TokenFilter(vec![(

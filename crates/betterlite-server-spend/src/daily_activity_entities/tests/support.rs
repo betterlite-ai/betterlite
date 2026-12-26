@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -68,7 +69,7 @@ pub(super) fn auth(user_id: Option<&str>, user_role: Option<&str>) -> UserAPIKey
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-pub(super) const fn context<'caller>(
+pub(super) fn context<'caller>(
     auth: &'caller UserAPIKeyAuth,
     lookup: &'caller UserLookup,
     database: Option<Arc<PostgresStore>>,
@@ -76,7 +77,7 @@ pub(super) const fn context<'caller>(
     EntityScopeContext {
         auth,
         lookup,
-        database,
+        database: database.map(RoutedStores::writer_only),
     }
 }
 

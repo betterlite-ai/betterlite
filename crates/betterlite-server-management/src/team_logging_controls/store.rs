@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_repository::table::TokenValue;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::columns::TeamColumn;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamQueryError, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -45,7 +45,7 @@ pub trait TeamLoggingStore: Send + Sync {
 }
 
 pub struct PostgresTeamLoggingStore {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
@@ -56,8 +56,8 @@ impl TeamLoggingStore for PostgresTeamLoggingStore {
     ) -> Result<Option<LiteLLMTeamTable>, TeamLoggingStoreError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: &self.store,
-                writer_db: &self.store,
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
             use_writer: false,
         };
@@ -78,7 +78,8 @@ impl TeamLoggingStore for PostgresTeamLoggingStore {
             TeamColumn::Metadata,
             TokenValue::Json(JsonData::String(metadata.to_owned())),
         );
-        let updated = write_team_update(&self.store, team_id, &data, None, Utc::now()).await?;
+        let updated =
+            write_team_update(&self.stores.writer, team_id, &data, None, Utc::now()).await?;
         Ok(updated)
     }
 }

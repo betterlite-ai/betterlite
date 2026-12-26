@@ -16,6 +16,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::stream::once;
+use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -29,6 +30,7 @@ use crate::routes::tests::state_for;
 // a recognized route, so the auth chain runs before the marking handler
 const MODEL_ROUTE: &str = "/v1/files";
 const MASTER_KEY: &str = "secret-master-key";
+const CLIENT_CREDENTIALS: &str = "  allow_client_side_credentials: true\n";
 const GRANT_SETTINGS: &str = "model_list:\n  - model_name: grant-model\n    litellm_params:\n      model: openai/gpt-4o\n      configurable_clientside_auth_params: [aws_role_name]\n";
 
 fn config(extra: &str) -> Config {
@@ -117,26 +119,39 @@ fn non_text_model_cannot_use_the_deployment_grant() {
     );
 }
 
-#[test]
-fn a_merged_object_gets_the_stage_scan_unless_client_credentials_are_allowed() {
+// a URL field stays refused under the opt-in too, B884's security decision
+#[rstest]
+#[case::strict_destination("", "api_base")]
+#[case::opted_in_destination(CLIENT_CREDENTIALS, "api_base")]
+#[case::strict_credential("", "aws_role_name")]
+fn a_merged_object_gets_the_stage_scan(#[case] settings: &str, #[case] field: &str) {
     let mut body = JsonObject::new();
     body.insert(
-        "api_base".to_owned(),
+        field.to_owned(),
         Json::Text("https://upstream.invalid".to_owned()),
     );
-    let strict = state_for(&config(""));
-    let refused = scan_object(&strict.request_body_safety, &body)
-        .expect_err("a merged api_base is refused like a body one");
+    let state = state_for(&config(settings));
+    let refused = scan_object(&state.request_body_safety, &body)
+        .expect_err("a merged banned field is refused like a body one");
     assert_eq!(refused.error_type, "auth_error");
     assert_eq!(refused.code, "401");
     assert!(
         refused
             .message
-            .contains("api_base is not allowed in request body"),
+            .contains(&format!("{field} is not allowed in request body")),
         "{}",
         refused.message
     );
-    let opted_in = state_for(&config("  allow_client_side_credentials: true\n"));
+}
+
+#[test]
+fn client_side_credentials_admit_a_merged_credential_field() {
+    let mut body = JsonObject::new();
+    body.insert(
+        "aws_role_name".to_owned(),
+        Json::Text("caller-role".to_owned()),
+    );
+    let opted_in = state_for(&config(CLIENT_CREDENTIALS));
     scan_object(&opted_in.request_body_safety, &body).unwrap();
 }
 

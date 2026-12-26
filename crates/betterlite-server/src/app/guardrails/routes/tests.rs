@@ -280,7 +280,7 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
     let loaded = config("");
     let executor = chat_executor(&loaded, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -302,7 +302,7 @@ async fn assert_persistence(state: &ServerState, routes: &GuardrailRouteState) {
     ));
     assert!(Arc::ptr_eq(&mutation.review_rows, &persistence.client));
     assert!(Arc::ptr_eq(
-        &persistence.client.store,
+        &persistence.client.stores.writer,
         state.shared.db.as_ref().unwrap()
     ));
     assert!(Arc::ptr_eq(
@@ -335,7 +335,7 @@ async fn mount_database_and_registries() {
     assert_persistence(&state, &routes).await;
     let mutation = routes.mutation.database.as_ref().unwrap();
     let rows = &mutation.review_rows;
-    let pool = rows.store.pool.as_ref().unwrap();
+    let pool = rows.stores.writer.pool.as_ref().unwrap();
     pool.get()
         .await
         .unwrap()
@@ -484,7 +484,7 @@ fn mounted_with_environment(source: &str, environment: BTreeMap<String, String>)
     .unwrap();
     let executor = chat_executor(&loaded, &environment, StdRng::seed_from_u64(1)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )

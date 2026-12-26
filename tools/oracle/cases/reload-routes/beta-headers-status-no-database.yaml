@@ -1,0 +1,17 @@
+# Without a database the beta headers status is not scheduled.
+name: reload-routes-beta-headers-status-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /schedule/anthropic_beta_headers_reload/status
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
