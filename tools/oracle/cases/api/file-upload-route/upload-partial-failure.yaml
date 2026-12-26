@@ -22,7 +22,7 @@ steps:
           - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
     upstream:
       - status: 429
-        headers: {content-type: application/json}
+        headers: {content-type: application/json, x-should-retry: "false"}
         body: {error: {type: rate_limit_error, message: slow down, param: null}}
     compare:
       headers: [content-type]
