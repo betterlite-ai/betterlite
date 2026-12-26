@@ -37,14 +37,14 @@ pub(super) struct HostedVllm {
 pub(super) enum Creator {
     OpenAi(OpenAi),
     Hosted(HostedVllm),
-    Queued(Box<Queue>),
+    Queued(Queue),
 }
 
 pub(super) struct Creators {
-    pub(super) openai: Creator,
-    pub(super) hosted: Creator,
     pub(super) fal: Creator,
     pub(super) runway: Creator,
+    pub(super) openai: Creator,
+    pub(super) hosted: Creator,
 }
 
 impl VideoGenerationProviders for Creators {
@@ -189,7 +189,7 @@ impl VideoHttpConfig for Creator {
         request_data: Option<&Params>,
     ) -> Result<VideoObject, Failure> {
         if let Self::Queued(queue) = self {
-            return queue.created(model, reply, request_data);
+            return queue.created(model, &reply, request_data);
         }
         self.openai()
             .transform_video_create_response(model, reply, request_data)
@@ -250,6 +250,7 @@ impl VideoHttpConfig for Creator {
                     facts.headers.insert(name.clone(), text.clone());
                 }
             }
+        } else {
         }
         facts
     }

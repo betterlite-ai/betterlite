@@ -161,10 +161,11 @@ impl OptionalParamsMapper for RouteMapper<'_> {
                 runway::map_openai_params(given, mapped, model, drop_params)
             }),
             Self::Fal(profile, store) => merged(non_default_params, optional, |given, mapped| {
+                let snapshot = store.load();
                 let context = Mapping {
                     model,
                     drop_params,
-                    catalog: &store.load().catalog,
+                    catalog: &snapshot.catalog,
                 };
                 profile.map_openai_params(given, mapped, context)
             }),

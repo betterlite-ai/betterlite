@@ -88,8 +88,8 @@ impl VideoStatusProviders for Creators {
             return Ok(None);
         };
         match config {
-            Creator::OpenAi(provider) => Ok(Some(provider)),
-            Creator::Queued(queue) => Ok(Some(queue.as_ref())),
+            Creator::OpenAi(openai) => Ok(Some(openai)),
+            Creator::Queued(queue) => Ok(Some(queue)),
             Creator::Hosted(_) => Ok(None),
         }
     }

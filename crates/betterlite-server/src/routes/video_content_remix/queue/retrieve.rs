@@ -60,7 +60,7 @@ impl VideoStatusConfig for Queue {
                     headers: context.headers.clone().into_iter().collect(),
                 };
                 probe
-                    .set(request)
+                    .set(Box::new(request))
                     .map_err(|_used| provider_failure(Failure::Operation))?;
                 url
             }

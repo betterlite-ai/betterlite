@@ -1,6 +1,7 @@
 mod retrieve;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
@@ -29,7 +30,7 @@ use super::creation::{Creator, Creators, HostedVllm};
 use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
 
 pub(super) enum Job {
-    Fal(OnceLock<StatusRequest>),
+    Fal(OnceCell<Box<StatusRequest>>),
     Runway,
 }
 
@@ -51,20 +52,20 @@ impl Creators {
                 .map(SecretString::from),
         };
         let mut runway = credentials::VideoCredentials::from_environment(&hosted.environment);
-        runway.api_key = key.clone();
+        runway.api_key.clone_from(&key);
         let version = api_version(&hosted.environment);
         let empty = BTreeMap::new();
         let queued = |job, auth| {
-            Creator::Queued(Box::new(Queue {
+            Creator::Queued(Queue {
                 openai: hosted.openai.clone(),
                 job,
                 auth,
                 now,
-            }))
+            })
         };
         Self {
             fal: queued(
-                Job::Fal(OnceLock::new()),
+                Job::Fal(OnceCell::new()),
                 fal.authorize(&empty, key.as_ref(), None)
                     .map_err(|error| AuthorizationError::Fal(Arc::new(error))),
             ),
@@ -107,7 +108,7 @@ impl Queue {
     pub(super) fn base(&self, base: Option<&str>) -> Result<String, Failure> {
         // The generation and content header hook is infallible. Reject absent credentials before building the outbound request.
         self.auth.as_ref().map_err(Clone::clone)?;
-        Ok(match self.job {
+        Ok(match &self.job {
             Job::Fal(_) => settings::complete_url(base),
             Job::Runway => base.unwrap_or(video_create::DEFAULT_API_BASE).to_owned(),
         })
@@ -120,7 +121,7 @@ impl Queue {
         options: &Params,
         base: &str,
     ) -> Result<(Params, RequestFiles, String), Failure> {
-        let (data, url) = match self.job {
+        let (data, url) = match &self.job {
             Job::Fal(_) => {
                 let mapped = params::map_openai_params(options, model, false)?;
                 create::create_request(model, prompt, base, &mapped)
@@ -137,14 +138,14 @@ impl Queue {
     pub(super) fn created(
         &self,
         model: &str,
-        reply: VideoReply<'_>,
+        reply: &VideoReply<'_>,
         data: Option<&Params>,
     ) -> Result<VideoObject, Failure> {
         let raw = reply.raw_response;
         let provider = reply.custom_llm_provider;
         let empty = Params::new();
         let request_data = data.unwrap_or(&empty);
-        let video = match self.job {
+        let video = match &self.job {
             Job::Fal(_) => {
                 let decoded = decode::decode_fal_video_reply(
                     raw.status,
@@ -170,14 +171,14 @@ impl Queue {
         variant: Option<&str>,
         base: &str,
     ) -> Result<String, Failure> {
-        if let Job::Fal(_) = self.job {
+        if let Job::Fal(_) = &self.job {
             return Ok(urls::job_urls(id, base)?.content);
         }
         let request = lifecycle_request(LifecycleOperation::Content { variant }, id, Some(base))?;
         Ok(request.url)
     }
 
-    pub(super) fn clients(&self) -> VideoClients<'_, ProxiedClient> {
+    pub(super) const fn clients(&self) -> VideoClients<'_, ProxiedClient> {
         VideoClients {
             sync: &self.openai.client,
             asynchronous: &self.openai.client,
@@ -186,7 +187,7 @@ impl Queue {
 
     pub(super) async fn download(&self, raw: &UpstreamResponse) -> Result<Vec<u8>, Failure> {
         let client = &self.openai.client;
-        match self.job {
+        match &self.job {
             Job::Fal(_) => Ok(content::content_response(
                 &self.clients(),
                 ClientKind::Asynchronous,

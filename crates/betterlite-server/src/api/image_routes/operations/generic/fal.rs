@@ -69,7 +69,7 @@ pub(super) async fn resolve<'call>(
         api_key: found.key,
         api_base: found.base.map_or_else(
             || DEFAULT_BASE_URL.to_owned(),
-            |base| base.expose_secret().to_owned(),
+            |explicit| explicit.expose_secret().to_owned(),
         ),
     };
     let auth = settings
@@ -82,9 +82,9 @@ pub(super) async fn resolve<'call>(
             ))
         })?;
     Ok(Generation {
-        profile: Profile::select(model),
         settings,
         auth,
+        profile: Profile::select(model),
         kept: &operations.kept,
     })
 }
