@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_models::source::CatalogStore;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_passthrough::pass_through_credentials::catalog_provider_resolver;
 use betterlite_server_passthrough::passthrough_vertex_live::rewriter::{
@@ -38,7 +38,7 @@ impl Helper for Op {
             } => {
                 // the LiteLLM side runs with no router, so the provider lookup is never read
                 let providers = catalog_provider_resolver(CatalogTables::new(Arc::new(
-                    ModelCatalog::default(),
+                    CatalogStore::default(),
                 )));
                 let rewriter =
                     build_setup_rewriter(project.clone(), location.clone(), None, providers);

@@ -5,47 +5,44 @@ use betterlite_openai::containers::container_file_http::ContainerFileUpload;
 use betterlite_openai::openai_base_config::Object;
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContainerRouteType {
-    UploadFile,
-    ListFiles,
-    RetrieveFile,
-    DeleteFile,
-    RetrieveFileContent,
-    Create,
-    List,
-    Retrieve,
-    Delete,
+macro_rules! container_routes {
+    ($($route:ident => $name:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ContainerRouteType {
+            $($route,)+
+        }
+
+        impl ContainerRouteType {
+            pub const ALL: [Self; 9] = [$(Self::$route,)+];
+
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$route => $name,)+
+                }
+            }
+
+            #[must_use]
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$route),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-impl ContainerRouteType {
-    pub const ALL: [Self; 9] = [
-        Self::UploadFile,
-        Self::ListFiles,
-        Self::RetrieveFile,
-        Self::DeleteFile,
-        Self::RetrieveFileContent,
-        Self::Create,
-        Self::List,
-        Self::Retrieve,
-        Self::Delete,
-    ];
-
-    // the route_type the proxy hands route_request, which is also the Router method's name
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::UploadFile => "aupload_container_file",
-            Self::ListFiles => "alist_container_files",
-            Self::RetrieveFile => "aretrieve_container_file",
-            Self::DeleteFile => "adelete_container_file",
-            Self::RetrieveFileContent => "aretrieve_container_file_content",
-            Self::Create => "acreate_container",
-            Self::List => "alist_containers",
-            Self::Retrieve => "aretrieve_container",
-            Self::Delete => "adelete_container",
-        }
-    }
+container_routes! {
+    UploadFile => "aupload_container_file",
+    ListFiles => "alist_container_files",
+    RetrieveFile => "aretrieve_container_file",
+    DeleteFile => "adelete_container_file",
+    RetrieveFileContent => "aretrieve_container_file_content",
+    Create => "acreate_container",
+    List => "alist_containers",
+    Retrieve => "aretrieve_container",
+    Delete => "adelete_container",
 }
 
 // every keyword the SDK call gets, and the upload, which no JSON map can hold

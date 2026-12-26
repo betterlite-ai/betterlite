@@ -11,9 +11,9 @@ use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::polling::registry::BackgroundPollRegistry;
 use betterlite_logging::logging_interactions::completion::InteractionLoggingObject;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::mcp_loop::service::McpTransports;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -144,7 +144,7 @@ impl Settings {
             studio,
             vertex,
             mint: Arc::new(mint),
-            tables: CatalogTables::new(BundledCatalog::default().get()),
+            tables: CatalogTables::new(Arc::new(CatalogStore::bundled())),
             model_alias_map: BTreeMap::new(),
         })
     }
