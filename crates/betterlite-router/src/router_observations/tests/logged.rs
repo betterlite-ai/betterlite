@@ -229,11 +229,12 @@ fn async_failure_event_without_litellm_params_names_nothing() {
 fn deployment_usage_reads_the_configured_limits(
     #[case] extra: &str,
     #[case] litellm_params: &str,
-    #[case] model_info: &str,
+    #[case] router_info: &str,
     #[case] expected: DeploymentUsage,
 ) {
+    let deployment = spec(extra, litellm_params, r#"{"id": "dep-1"}"#);
     assert_eq!(
-        deployment_usage(&spec(extra, litellm_params, model_info)),
+        deployment_usage(&deployment, &object(router_info)),
         expected
     );
 }
