@@ -12,9 +12,11 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tracing::Level;
 
 use super::observer::list_callback;
 use super::{candidate, installed_at, shutdown};
+use crate::health_readiness::tests::support::capture_logs;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::state::ServerState;
 
@@ -177,6 +179,32 @@ async fn missing_id_or_invalid_period_cannot_start_the_limiter() {
     state.routing_budgets.registered(&invalid);
     shutdown(&tasks).await;
     assert!(state.routing_budgets.current().is_none());
+}
+
+#[tokio::test]
+async fn invalid_duration_warns_and_removes_only_the_updated_budget() {
+    let (state, tasks) = installed_at(ENABLED).await;
+    let slot = &state.routing_budgets;
+    let windows = &slot.current().unwrap().runtime.windows;
+    let mut updated = budgeted("updated");
+    slot.registered(&updated);
+    slot.registered(&budgeted("other"));
+    assert_eq!(windows.load().deployment.as_ref().unwrap().len(), 2);
+    updated
+        .litellm_params
+        .insert("budget_duration".to_owned(), Json::Text("bad".to_owned()));
+    {
+        let (logs, _guard) = capture_logs(Level::WARN);
+        slot.registered(&updated);
+        let warning = logs.contents();
+        assert!(warning.contains("invalid deployment budget duration"));
+        assert!(warning.contains("updated"));
+    }
+    let snapshot = windows.load_full();
+    let remaining = snapshot.deployment.as_ref().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining.contains_key("other"));
+    shutdown(&tasks).await;
 }
 
 #[tokio::test]

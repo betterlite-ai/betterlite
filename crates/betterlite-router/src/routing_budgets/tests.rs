@@ -228,6 +228,16 @@ async fn routing_budgets_boundaries() {
     );
 }
 
+#[test]
+fn plain_window_source_copies_every_tier_into_the_snapshot() {
+    let mut configured = windows(Some(Decimal::TWO));
+    let source: &dyn WindowSource = &configured;
+    let snapshot = source.snapshot();
+    configured.unregister_deployment_budget("a");
+    assert!(configured.deployment.is_none());
+    assert_eq!(*snapshot, windows(Some(Decimal::TWO)));
+}
+
 #[tokio::test]
 async fn callback_filter_reads_the_live_windows_once_per_call() {
     let source = ArcSwap::from_pointee(windows(Some(Decimal::ONE)));
