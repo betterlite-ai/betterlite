@@ -8,7 +8,14 @@ from types import TracebackType
 from typing import ClassVar, NamedTuple, Required, Self, TypedDict
 
 import pytest
-from completion_server import GOOD_KEY, GOOD_MODEL
+from completion_server import (
+    BAD_KEY,
+    GOOD_KEY,
+    GOOD_MODEL,
+    UNKNOWN_MODEL,
+    CompletionServer,
+    header_of,
+)
 from messages_server import GOOD_KEY as MESSAGES_KEY
 from messages_server import MODEL as MESSAGES_MODEL
 from messages_server import MessagesServer
@@ -318,6 +325,41 @@ def test_blocking_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
     answer = ANSWER.validate_json(text)
     assert answer_content(answer) == "routed"
     assert ANSWER.validate_python(answer["_hidden_params"])["model_id"] == "east"
+
+
+def fallback_answer(model: str, base: str, key: str, fallback: JsonValue) -> dict[str, JsonValue]:
+    arguments: dict[str, JsonValue] = {
+        "model": f"openai/{model}",
+        "model_info": {"id": "east"},
+        "api_base": base,
+        "api_key": key,
+        "messages": [{"role": "user", "content": "fail"}],
+        "fallbacks": [fallback],
+    }
+    session = _native.NativeSession('{"environment": {}}')
+    result = session.completion(json.dumps({"arguments": arguments}))
+    return ANSWER.validate_json(TEXT.validate_python(result))
+
+
+def test_blocking_string_fallback() -> None:
+    with CompletionServer() as server:
+        answer = fallback_answer(UNKNOWN_MODEL, server.url, GOOD_KEY, f"openai/{GOOD_MODEL}")
+    assert [call["body"].get("model") for call in server.calls] == [UNKNOWN_MODEL, GOOD_MODEL]
+    assert answer["model"] == GOOD_MODEL
+
+
+def test_blocking_dict_fallback() -> None:
+    with RouterServer() as primary, CompletionServer() as backup:
+        fallback: dict[str, JsonValue] = {
+            "model": f"openai/{GOOD_MODEL}",
+            "api_base": backup.url,
+            "api_key": GOOD_KEY,
+        }
+        answer = fallback_answer("gpt-4o-mini", primary.url, BAD_KEY, fallback)
+    (call,) = backup.calls
+    assert header_of(call, "Authorization") == f"Bearer {GOOD_KEY}"
+    assert call["body"].get("model") == GOOD_MODEL
+    assert answer["model"] == GOOD_MODEL
 
 
 def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:

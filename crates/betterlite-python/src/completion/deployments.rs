@@ -138,11 +138,13 @@ fn fallback_entries(arguments: &RequestMap, settings: &CompletionSettings) -> Ve
         Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => Vec::new(),
     }
 }
-// completion_call::fallbacks::run_fallbacks removes model and fallbacks, then overlays the entry
+// A dictionary can keep the original model, but only its own deployment id can pin it.
 fn fallback_arguments(arguments: &RequestMap, entry: &Json) -> RequestMap {
     let mut attempt = arguments.clone();
-    attempt.shift_remove("model");
     attempt.shift_remove("fallbacks");
+    if let Some(Json::Object(info)) = attempt.get_mut("model_info") {
+        info.shift_remove("id");
+    }
     match entry {
         Json::Text(model) => {
             attempt.insert(String::from("model"), Json::Text(model.clone()));
@@ -152,7 +154,9 @@ fn fallback_arguments(arguments: &RequestMap, entry: &Json) -> RequestMap {
                 attempt.insert(name.clone(), value.clone());
             }
         }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {}
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
+            attempt.shift_remove("model");
+        }
     }
     attempt
 }
