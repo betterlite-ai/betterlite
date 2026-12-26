@@ -78,6 +78,17 @@ struct Provider {
     name: &'static str,
 }
 
+impl Provider {
+    fn respond(&self, request: &RequestMap, retry: bool) -> Result<CallOutcome, CallError> {
+        assert_eq!(request.get("model"), Some(&Json::Text("chat".to_owned())));
+        assert_eq!(request.get("retry"), retry.then_some(&Json::Bool(true)));
+        if model_info_id(request) == Some(FIRST) || request.contains_key("fail") {
+            return Err(self.failure.clone());
+        }
+        Ok(self.answer.clone())
+    }
+}
+
 #[async_trait]
 impl CallTarget for Provider {
     fn name(&self) -> &str {
@@ -89,21 +100,15 @@ impl CallTarget for Provider {
         request: RequestMap,
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        assert_eq!(request.get("model"), Some(&Json::Text("chat".to_owned())));
-        assert!(!request.contains_key("retry"));
-        if model_info_id(&request) == Some(FIRST) || request.contains_key("fail") {
-            return Err(self.failure.clone());
-        }
-        Ok(self.answer.clone())
+        self.respond(&request, false)
     }
 
     async fn retry(
         &self,
-        mut request: RequestMap,
-        logging: Option<&LoggingHandle>,
+        request: RequestMap,
+        _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        assert_eq!(request.shift_remove("retry"), Some(Json::Bool(true)));
-        self.call(request, logging).await
+        self.respond(&request, true)
     }
 }
 
