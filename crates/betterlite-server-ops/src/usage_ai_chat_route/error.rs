@@ -5,15 +5,12 @@ use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
-use betterlite_server_base::error_body::unauthenticated;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 
 use super::body::BodyError;
 
 #[derive(Debug, Error)]
 pub(super) enum UsageAiChatError {
-    #[error("the API key is not valid")]
-    Unauthenticated,
     #[error(transparent)]
     Body(#[from] BodyError),
     #[error(transparent)]
@@ -28,7 +25,6 @@ struct DetailError {
 impl IntoResponse for UsageAiChatError {
     fn into_response(self) -> Response {
         match self {
-            Self::Unauthenticated => unauthenticated(),
             Self::Body(error) => error.into_response(),
             Self::Caller(error) => {
                 let status = error

@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
@@ -48,7 +49,7 @@ pub enum ServerError {
     #[error(transparent)]
     ChatCalls {
         #[from]
-        source: ChatCallsError,
+        source: Arc<ChatCallsError>,
     },
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),

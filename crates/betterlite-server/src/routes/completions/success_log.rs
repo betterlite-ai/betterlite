@@ -13,7 +13,7 @@ use futures_util::StreamExt as _;
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream};
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
-use crate::app::inference::failure_logging::{FailureExit, HookStep};
+use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::streaming::items::{relay_failure, reported_failure};
@@ -42,7 +42,8 @@ impl StreamExits {
             key: &self.key,
             route: None,
         };
-        let _replacement = Box::pin(self.exit.hook(hook, &self.state)).await;
+        let logging = Some(self.exit.logging(&self.state));
+        let _replacement = Box::pin(hook_step(&self.exit.proxy_logging, hook, logging)).await;
     }
 
     // a chat chunk joins the log the end of stream assembles; a broken read and the provider's error event raise instead

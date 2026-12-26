@@ -4,6 +4,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_error::envelope::error_body_call_id;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_redact::secret::Redactor;
 
 use crate::routes::chat::headers::failure_headers;
@@ -73,6 +74,13 @@ pub(super) fn dispatch_failure(error: DispatchError, redactor: &Redactor) -> Mod
             param,
             code: Some(code),
             message,
+        },
+        DispatchError::Native { status, source } => ModerationFailure {
+            status,
+            error_type: Some(openai_error_type_for(status).to_owned()),
+            param: None,
+            code: Some(status.to_string()),
+            message: source.to_string(),
         },
         DispatchError::DeadlineExpired { .. } => {
             ModerationFailure::plain(408, None, "the moderation call passed its deadline")

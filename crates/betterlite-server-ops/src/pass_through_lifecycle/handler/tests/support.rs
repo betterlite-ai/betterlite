@@ -16,6 +16,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -202,6 +203,7 @@ impl Harness {
                 client_pool: Arc::<RecordingPool>::clone(&self.pool),
                 config: RequestSettings::default(),
                 logs: Arc::<RecordingFactory>::clone(&self.factory),
+                redactor: Arc::new(Redactor::new(16).unwrap()),
             }),
             sender: UpstreamSender { client: client() },
             hooks: Arc::<RecordingHooks>::clone(&self.hooks),

@@ -1,4 +1,6 @@
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -62,19 +64,29 @@ pub(crate) trait AudioCalls: Send + Sync {
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure>;
 }
+// the ProxyLogging steps LiteLLM's speech and transcription handlers call around the provider call
 #[async_trait]
 pub(crate) trait AudioHooks: Send + Sync {
-    async fn pre_call(
+    async fn pre_call_hook(
         &self,
         call_type: AudioCallType,
+        key: &UserAPIKeyAuth,
         data: &mut JsonObject,
-        call_id: &str,
     ) -> Result<(), AudioFailure>;
-    async fn response_headers(
+    fn request_succeeded(&self, call_id: &str);
+    async fn response_headers_hook(
         &self,
-        call_type: AudioCallType,
+        key: &UserAPIKeyAuth,
         data: &JsonObject,
-    ) -> Result<HeaderMap, AudioFailure>;
+        response: &JsonValue,
+        request_headers: &HeaderMap,
+    ) -> HeaderMap;
+    async fn post_call_failure_hook(
+        &self,
+        key: &UserAPIKeyAuth,
+        data: &JsonObject,
+        failure: &AudioFailure,
+    );
 }
 pub(crate) fn generic_failure(
     message: String,
