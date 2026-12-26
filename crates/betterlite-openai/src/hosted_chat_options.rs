@@ -46,22 +46,12 @@ pub fn map_renaming_token_limit(
         };
     }
 }
-// LiteLLM chains the explicit value, each environment alias, then the default, skipping an empty one at every step
-fn resolved_identity(
-    api_base: Option<&str>,
+pub(crate) fn resolved_identity(
+    base: &str,
     api_key: Option<&SecretString>,
-    environment_base: Option<&str>,
-    environment_key: Option<&SecretString>,
-    default_base: &str,
 ) -> (String, Option<SecretString>) {
-    let base = api_base
-        .filter(|value| !value.is_empty())
-        .or(environment_base)
-        .unwrap_or(default_base)
-        .to_owned();
     let key = api_key
         .filter(|key| !key.expose_secret().is_empty())
-        .or(environment_key)
         .cloned();
-    (base, key)
+    (base.to_owned(), key)
 }

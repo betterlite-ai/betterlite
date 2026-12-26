@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use super::defaults::{resolve_clarifai, resolve_compactifai, resolve_datarobot};
 use betterlite_logging::logging_pre_post::args::RawBody;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
@@ -20,6 +21,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -615,4 +617,29 @@ fn replays_host_named_reply_corpus(#[files("fuzz/corpus/host_named_reply/*")] pa
         "{name} does not match its mode tag"
     );
     let _decoded = decode_host_named_reply(body, mode, DEFAULTS);
+}
+
+type HostResolver = fn(Option<&str>, Option<&SecretString>) -> (String, SecretString);
+
+#[rstest]
+#[case::clarifai(resolve_clarifai, "https://api.clarifai.com/v2/ext/openai/v1", "")]
+#[case::compactifai(resolve_compactifai, "https://api.compactif.ai/v1", "")]
+#[case::datarobot(resolve_datarobot, "https://app.datarobot.com", "fake-api-key")]
+fn host_defaults_and_overrides(
+    #[case] resolve: HostResolver,
+    #[case] base: &str,
+    #[case] key: &str,
+) {
+    let (absent_base, absent_key) = resolve(None, None);
+    assert_eq!(absent_base, base);
+    assert_eq!(absent_key.expose_secret(), key);
+    let (empty_base, empty_key) = resolve(Some(""), Some(&SecretString::from("")));
+    assert_eq!(empty_base, base);
+    assert_eq!(empty_key.expose_secret(), key);
+    let (passed_base, passed_key) = resolve(
+        Some("https://explicit.example"),
+        Some(&SecretString::from("explicit-key")),
+    );
+    assert_eq!(passed_base, "https://explicit.example");
+    assert_eq!(passed_key.expose_secret(), "explicit-key");
 }

@@ -16,7 +16,7 @@ use tracing::subscriber::with_default;
 
 use super::cost::GenericPricing;
 use super::history::{fill_reasoning_content, thinking_active};
-use super::identity::complete_url;
+use super::identity::{complete_url, resolve};
 use super::messages::forward_or_collapse;
 use super::options::{map_openai_params, supported_openai_params};
 use super::request::{RequestInput, transform_request};
@@ -26,6 +26,7 @@ use crate::chat_content::Mode;
 use crate::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
+use secrecy::{ExposeSecret as _, SecretString};
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).expect("a JSON value")
@@ -939,4 +940,28 @@ fn the_cost_wrapper_forwards_the_model_usage_and_provider_tag() {
     assert_eq!(seen.0, "deepseek-reasoner");
     assert_eq!(seen.1, usage);
     assert_eq!(seen.2.as_deref(), Some("deepseek"));
+}
+
+#[rstest]
+#[case::absent(None, None, "https://api.deepseek.com/beta", None)]
+#[case::empty(Some(""), Some(""), "https://api.deepseek.com/beta", None)]
+#[case::passed(
+    Some("https://passed.test"),
+    Some("key"),
+    "https://passed.test",
+    Some("key")
+)]
+fn deepseek_chat_identity(
+    #[case] base: Option<&str>,
+    #[case] key: Option<&str>,
+    #[case] expected_base: &str,
+    #[case] expected_key: Option<&str>,
+) {
+    let explicit = key.map(SecretString::from);
+    let (url, credential) = resolve(base, explicit.as_ref());
+    assert_eq!(url, expected_base);
+    assert_eq!(
+        credential.as_ref().map(SecretString::expose_secret),
+        expected_key
+    );
 }

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::Sections;
-use betterlite_config::sections::hosted_chat_settings::Settings as HostedSettings;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -20,8 +19,7 @@ use super::map_renaming_token_limit;
 use crate::base_helpers::provider_config;
 use crate::openai_base_config::Headers;
 
-type ChatIdentity =
-    fn(&HostedSettings, Option<&str>, Option<&SecretString>) -> (String, Option<SecretString>);
+type ChatIdentity = fn(Option<&str>, Option<&SecretString>) -> (String, Option<SecretString>);
 
 fn loaded(entries: &[(&str, &str)]) -> Box<Sections> {
     let lookup: BTreeMap<String, String> = entries
@@ -428,110 +426,21 @@ fn featherless_validation_creates_headers_when_none_are_given() {
 }
 
 #[rstest]
-#[case::featherless_defaults(
-    featherless::chat_identity,
-    &[],
-    None,
-    None,
-    (None, "https://api.featherless.ai/v1")
-)]
-#[case::featherless_primary_environment(
-    featherless::chat_identity,
-    &[
-        ("FEATHERLESS_AI_API_BASE", "https://primary.example"),
-        ("FEATHERLESS_AI_API_KEY", "sk-primary"),
-    ],
-    None,
-    None,
-    (Some("sk-primary"), "https://primary.example")
-)]
-#[case::featherless_secondary_environment(
-    featherless::chat_identity,
-    &[
-        ("FEATHERLESS_API_BASE", "https://secondary.example"),
-        ("FEATHERLESS_API_KEY", "sk-secondary"),
-    ],
-    None,
-    None,
-    (Some("sk-secondary"), "https://secondary.example")
-)]
-#[case::featherless_primary_environment_wins(
-    featherless::chat_identity,
-    &[
-        ("FEATHERLESS_AI_API_BASE", "https://primary.example"),
-        ("FEATHERLESS_AI_API_KEY", "sk-primary"),
-        ("FEATHERLESS_API_BASE", "https://secondary.example"),
-        ("FEATHERLESS_API_KEY", "sk-secondary"),
-    ],
-    None,
-    None,
-    (Some("sk-primary"), "https://primary.example")
-)]
-#[case::featherless_explicit_wins(
-    featherless::chat_identity,
-    &[
-        ("FEATHERLESS_AI_API_BASE", "https://primary.example"),
-        ("FEATHERLESS_AI_API_KEY", "sk-primary"),
-    ],
-    Some("https://explicit.example"),
-    Some("sk-explicit"),
-    (Some("sk-explicit"), "https://explicit.example")
-)]
-#[case::featherless_empty_explicit_falls_through(
-    featherless::chat_identity,
-    &[
-        ("FEATHERLESS_AI_API_BASE", "https://primary.example"),
-        ("FEATHERLESS_AI_API_KEY", "sk-primary"),
-    ],
-    Some(""),
-    Some(""),
-    (Some("sk-primary"), "https://primary.example")
-)]
-#[case::aiml_defaults(
-    aiml::chat_identity,
-    &[],
-    None,
-    None,
-    (None, "https://api.aimlapi.com/v1")
-)]
-#[case::aiml_environment(
-    aiml::chat_identity,
-    &[
-        ("AIML_API_BASE", "https://aiml.example/v1"),
-        ("AIML_API_KEY", "sk-aiml"),
-    ],
-    None,
-    None,
-    (Some("sk-aiml"), "https://aiml.example/v1")
-)]
-#[case::aiml_explicit(
-    aiml::chat_identity,
-    &[
-        ("AIML_API_BASE", "https://aiml.example/v1"),
-        ("AIML_API_KEY", "sk-aiml"),
-    ],
-    Some("https://explicit.example/v1"),
-    Some("sk-explicit"),
-    (Some("sk-explicit"), "https://explicit.example/v1")
-)]
-#[case::aiml_image_alias_is_not_read(
-    aiml::chat_identity,
-    &[("AIMLAPI_KEY", "sk-image-only")],
-    None,
-    None,
-    (None, "https://api.aimlapi.com/v1")
-)]
+#[case::featherless_defaults(featherless::chat_identity, None, None, (None, "https://api.featherless.ai/v1"))]
+#[case::featherless_empty(featherless::chat_identity, Some(""), Some(""), (None, "https://api.featherless.ai/v1"))]
+#[case::featherless_explicit(featherless::chat_identity, Some("https://explicit.example"), Some("sk-explicit"), (Some("sk-explicit"), "https://explicit.example"))]
+#[case::aiml_defaults(aiml::chat_identity, None, None, (None, "https://api.aimlapi.com/v1"))]
+#[case::aiml_empty(aiml::chat_identity, Some(""), Some(""), (None, "https://api.aimlapi.com/v1"))]
+#[case::aiml_explicit(aiml::chat_identity, Some("https://explicit.example/v1"), Some("sk-explicit"), (Some("sk-explicit"), "https://explicit.example/v1"))]
 fn chat_identity_resolves_its_chain(
     #[case] chat_identity: ChatIdentity,
-    #[case] entries: &[(&str, &str)],
     #[case] explicit_base: Option<&str>,
     #[case] explicit_key: Option<&str>,
     #[case] expected: (Option<&str>, &str),
 ) {
     let (expected_key, expected_base) = expected;
-    let settings = loaded(entries).hosted_chat_settings;
     let key_override = explicit_key.map(secret);
-    let (base, key) = chat_identity(&settings, explicit_base, key_override.as_ref());
+    let (base, key) = chat_identity(explicit_base, key_override.as_ref());
     assert_eq!(base, expected_base);
     assert_eq!(
         key.as_ref().map(|secret| secret.expose_secret().to_owned()),
