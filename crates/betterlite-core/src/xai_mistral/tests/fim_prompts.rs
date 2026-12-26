@@ -24,6 +24,7 @@ async fn fim_renders_the_requested_custom_prompt_template() {
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let answer = codestral_fim(
         &call,
@@ -56,6 +57,7 @@ async fn fim_refuses_an_incomplete_custom_prompt_template() {
     let call = TextCompletionCallInput {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
+        logging: None,
     };
     let Err(error) = codestral_fim(
         &call,
@@ -100,6 +102,7 @@ async fn fim_refuses_a_malformed_custom_prompt_template(#[case] body: &str, #[ca
     let call = TextCompletionCallInput {
         deployment: deployment("id", Duration::from_secs(8)),
         request: &input,
+        logging: None,
     };
     let Err(error) = codestral_fim(
         &call,

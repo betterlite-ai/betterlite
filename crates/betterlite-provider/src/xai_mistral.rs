@@ -17,16 +17,15 @@ use crate::prepared::body::{
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
-use crate::provider::Adapter;
-use crate::provider::credentials::Purpose;
-use crate::provider::subscription::{failure as failed, provider_error};
+use crate::provider::subscription::failure as failed;
+use crate::provider::{Adapter, credentials::Purpose};
 use crate::transform_retry::TransformRetry;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
-use betterlite_openai::chat_choices::endpoint::complete_url;
+use betterlite_openai::chat_choices::decode_chat_choices;
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
@@ -43,7 +42,10 @@ use betterlite_prompts::arguments::json::Object as Body;
 use http::Method;
 use serde_json::Number;
 use std::str::FromStr as _;
-use url::Url;
+use uuid::Uuid;
+
+// the provider slugs whose calls this binding serves, read by the provider pick and its error body lookup
+pub(crate) const XAI_MISTRAL_SLUGS: [&str; 3] = ["xai", "mistral", "codestral"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;
@@ -138,10 +140,7 @@ impl Adapter for XaiMistral {
         };
         let resolved = target::resolve_live(deployment, slug, &runtime.secrets).await?;
         if let Some(base) = &resolved.api_base {
-            deployment.endpoint = Url::parse(&complete_url(Some(base))).map_err(|_error| {
-                let name = slug.to_ascii_uppercase();
-                provider_error(500, &format!("{name}_API_BASE is not a valid URL"))
-            })?;
+            deployment.endpoint = target::live_endpoint(base, slug)?;
         }
         resolved.apply(deployment);
         Ok(())
@@ -154,7 +153,7 @@ impl Adapter for XaiMistral {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         let (slug, model) = deployment.model.split_once('/').ok_or_else(unavailable)?;
-        if !matches!(slug, "mistral" | "codestral" | "xai") {
+        if !XAI_MISTRAL_SLUGS.contains(&slug) {
             return Err(unavailable());
         }
         if let OperationRequest::XaiMistral(native) = request {
@@ -191,16 +190,11 @@ impl Adapter for XaiMistral {
             return Err(unavailable());
         };
         let plan = prepared_plan.http()?;
-        let signed = target::sign(plan, deployment, client)
-            .await
-            .inspect_err(|error| prepared_plan.post_failure(error))?;
+        let signed = target::sign(plan, deployment, client).await?;
         if let Some(model) = &plan.search {
             return search::execute(&signed, client, deployment, model).await;
         }
-        let upstream = signed
-            .send(client, plan.stream)
-            .await
-            .inspect_err(|error| prepared_plan.post_failure(error))?;
+        let upstream = signed.send(client, plan.stream).await?;
         if let Upstream::Streaming(stream) = upstream {
             return Ok(search::events::native(stream, plan.xai));
         }
@@ -221,9 +215,7 @@ impl Adapter for XaiMistral {
         let plan = prepared_plan.http()?;
         let answer = match upstream {
             Upstream::Streaming(stream) => return Ok(OperationResult::Stream(Box::new(stream))),
-            Upstream::Buffered(raw) => {
-                success(raw).inspect_err(|error| prepared_plan.post_failure(error))?
-            }
+            Upstream::Buffered(raw) => success(raw)?,
             Upstream::Anthropic(_) => return Err(unavailable()),
         };
         if plan.chat.http.method == Method::GET {
@@ -235,18 +227,34 @@ impl Adapter for XaiMistral {
         let reply = if plan.xai {
             let answered =
                 response::transform_response(&response::ReplyInput { body: &answer.body })
-                    .map_err(|error| failed(error.to_string()))
-                    .inspect_err(|error| prepared_plan.post_failure(error))?;
+                    .map_err(|error| failed(error.to_string()))?;
             let mut result = answered.response.for_client(model);
             carry_xai_usage(&mut result.usage, &answered.usage)?;
-            result
+            reasoned(result, &answer.body)?
         } else {
             let decoded = reply::decode_mistral_chat(&answer.body)
                 .map_err(|error| failed(error.to_string()))?;
-            convert::<_, ChatResponse>(decoded.value)?.for_client(model)
+            let body = serde_json::to_vec(&decoded.value)
+                .map_err(|source| OperationError::Encode { source })?;
+            reasoned(
+                convert::<_, ChatResponse>(decoded.value)?.for_client(model),
+                &body,
+            )?
         };
         client_completion(reply, plan.search.is_some()).map(OperationResult::Chat)
     }
+}
+
+// convert_to_model_response_object takes each choice's reasoning and content from _extract_reasoning_content
+fn reasoned(mut reply: ChatResponse, body: &[u8]) -> Result<ChatResponse, OperationError> {
+    let choices = decode_chat_choices(body, None, false, Uuid::nil)
+        .map_err(|error| failed(error.to_string()))?;
+    let mut reasoning = Vec::new();
+    for (choice, decoded) in reply.choices.iter_mut().zip(choices) {
+        choice.message.content = decoded.message.content;
+        reasoning.push(decoded.message.reasoning_content);
+    }
+    Ok(reply.with_reasoning(reasoning))
 }
 
 fn client_completion(reply: ChatResponse, search: bool) -> Result<ChatCompletion, OperationError> {

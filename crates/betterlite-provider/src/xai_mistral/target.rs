@@ -3,12 +3,22 @@ use crate::compatible_providers::credentials::{Link, first_set};
 use crate::provider::credentials::{Passed, Resolved};
 use crate::provider::subscription::provider_error;
 use betterlite_config::sections::{Section as _, mistral_credentials, xai_identity};
+use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::xai_chat;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use url::Url;
 
 const CODESTRAL_BASE: &str = "https://codestral.mistral.ai/v1";
+
+fn xai_key(deployment: &Deployment) -> Option<&SecretString> {
+    if let Some(runtime) = &deployment.subscription {
+        return runtime.xai_account.identity.xai_key.as_ref();
+    }
+    // Calls without a subscription can still carry the provider globals.
+    deployment.anthropic.as_ref()?.credentials.xai_key.as_ref()
+}
 
 pub(super) async fn resolve_live(
     deployment: &Deployment,
@@ -17,15 +27,10 @@ pub(super) async fn resolve_live(
 ) -> Result<Resolved, OperationError> {
     let passed = Passed::from(deployment);
     let (base, default_base, configured, key) = if slug == "xai" {
-        // The gateway's provider globals carry litellm_settings.xai_key separately from the generic key.
-        let loaded = deployment
-            .anthropic
-            .as_ref()
-            .and_then(|runtime| runtime.credentials.xai_key.as_ref());
         (
             Link::Variable("XAI_API_BASE"),
             xai_chat::DEFAULT_API_BASE,
-            loaded,
+            xai_key(deployment),
             Link::Variable("XAI_API_KEY"),
         )
     } else {
@@ -52,11 +57,27 @@ pub(super) async fn resolve_live(
     Ok(Resolved { api_key, api_base })
 }
 
+pub(super) fn live_endpoint(base: &str, slug: &str) -> Result<Url, OperationError> {
+    Url::parse(&complete_url(Some(base))).map_err(|_error| {
+        let name = slug.to_ascii_uppercase();
+        provider_error(500, &format!("{name}_API_BASE is not a valid URL"))
+    })
+}
+
 pub(super) fn resolve<'call>(
     target: &'call Deployment,
     slug: &str,
 ) -> Result<Cow<'call, Deployment>, OperationError> {
     let mut resolved = Cow::Borrowed(target);
+    // A subscription-only caller has no live stage, but still carries the configured xAI key.
+    if slug == "xai"
+        && target.regional.is_none()
+        && target.api_key.is_none()
+        && target.subscription.is_some()
+        && let Some(key) = xai_key(target)
+    {
+        resolved.to_mut().api_key = Some(key.clone());
+    }
     match slug {
         "xai" | "codestral" if !target.api_base.is_empty() => return Ok(resolved),
         "xai" => xai_chat::DEFAULT_API_BASE.clone_into(&mut resolved.to_mut().api_base),
@@ -95,17 +116,9 @@ use super::contract::{XaiMistralAuth, XaiMistralHttp, XaiMistralPrepared};
 use super::{PreparedChat, PreparedHttp, PreparedRequest, TransformRetry, authorization_value};
 use betterlite_openai::xai_identity::models_request;
 use http::{HeaderMap, HeaderValue, Method, header::AUTHORIZATION};
-use secrecy::ExposeSecret as _;
 
 pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationError> {
-    let empty = BTreeMap::new();
-    let environment = target
-        .self_hosted
-        .as_deref()
-        .map_or(&empty, |state| &state.environment);
-    let settings = xai_identity::Raw::default()
-        .convert(environment)
-        .map_err(|error| failed(error.to_string()))?;
+    let settings = loaded_identity(target);
     // discovery appends /v1/models literally, so only the deployment's own base belongs here
     let base = Some(target.api_base.as_str()).filter(|base| !base.is_empty());
     let plan = models_request(target.api_key.as_ref(), base, &settings)
@@ -142,7 +155,6 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
 
 use super::{ChatOperation, ProxiedClient};
 use crate::prepared::body::headers as body_headers;
-use betterlite_core::xai_mistral::oauth::Account;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
 use std::borrow::Cow;
@@ -197,18 +209,13 @@ async fn oauth_target(
     deployment: &Deployment,
     client: &ProxiedClient,
 ) -> Result<(Url, HeaderValue), OperationError> {
-    let empty = BTreeMap::new();
-    let env = deployment
-        .self_hosted
-        .as_deref()
-        .map_or(&empty, |state| &state.environment);
-    // the runtime's lock serializes this refresh with the Responses path's
+    // the runtime's account is the one the Responses path refreshes under the same lock
     let runtime = deployment.subscription.as_deref().ok_or_else(|| {
         failed(String::from(
             "the xAI OAuth call has no shared subscription runtime",
         ))
     })?;
-    let account = Account::from_env(env, runtime).map_err(|error| failed(error.to_string()))?;
+    let account = &runtime.xai_account;
     let mut tokens = account.tokens(client, deployment.timeout);
     let headers = xai_chat::validate_environment(xai_chat::Environment {
         headers: Headers::new(),
@@ -232,4 +239,13 @@ async fn oauth_target(
     });
     let url = Url::parse(&base).map_err(|error| failed(error.to_string()))?;
     Ok((url, authorization_value(credential)?))
+}
+
+// the xAI keys and base the config loaded; a call without the shared runtime has only its deployment's own
+fn loaded_identity(target: &Deployment) -> xai_identity::Settings {
+    target
+        .subscription
+        .as_deref()
+        .map(|runtime| runtime.xai_account.identity.clone())
+        .unwrap_or_default()
 }

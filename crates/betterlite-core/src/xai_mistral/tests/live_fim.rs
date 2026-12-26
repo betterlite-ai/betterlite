@@ -23,6 +23,7 @@ async fn sent(passed: Option<&str>, settings: &Settings, secrets: &LiveSecrets) 
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     fim(
         &call,
@@ -90,6 +91,7 @@ async fn live_fim_rejects_invalid_keys_without_echoing_them(
     let call = TextCompletionCallInput {
         deployment: target,
         request: &input,
+        logging: None,
     };
     let Err(error) = fim(
         &call,

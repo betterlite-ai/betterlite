@@ -32,6 +32,7 @@ pub mod model_info;
 mod tests;
 
 use self::model_info::{CopilotModelInfo, CopilotModelInfoError};
+use crate::xai_mistral::oauth::Account;
 
 // LiteLLM's default HTTP client waits 600 seconds for an answer, as the ChatGPT transport does
 const TOKEN_REQUEST_DEADLINE: Duration = Duration::from_mins(10);
@@ -53,8 +54,8 @@ pub struct SubscriptionRuntime {
     pub experimental_handler: bool,
     pub client: ProxiedClient,
     pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
-    // the one lock every xAI token service the runtime serves refreshes under
-    pub refresh_lock: Arc<Mutex<()>>,
+    // the xAI identity and OAuth settings the config loaded, with the one lock every xAI token service refreshes under
+    pub xai_account: Account,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -81,7 +82,11 @@ impl SubscriptionRuntime {
             experimental_handler: config.sections.openai_provider.experimental_handler,
             client: client.clone(),
             copilot_model_info: CopilotModelInfo::new(config),
-            refresh_lock: Arc::new(Mutex::new(())),
+            xai_account: Account {
+                identity: config.sections.xai_identity.clone(),
+                oauth: config.sections.xai_oauth_settings.clone(),
+                refresh_lock: Arc::new(Mutex::new(())),
+            },
         }
     }
 

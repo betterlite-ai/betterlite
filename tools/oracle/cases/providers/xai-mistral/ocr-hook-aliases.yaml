@@ -1,0 +1,84 @@
+kind: http_scenario
+name: ocr-hook-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scan
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: oracle-mistral}
+  guardrails:
+    - guardrail_name: source-check
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        default_on: true
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+          - {keyword: restricted, action: MASK}
+    - guardrail_name: page-check
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: post_call
+        default_on: true
+        blocked_words:
+          - {keyword: confidential, action: MASK}
+env: {}
+steps:
+  - name: reject-document-reference-before-dispatch
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: &auth {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model: scan
+        document: {type: document_url, document_url: "https://example.org/forbidden/report.pdf"}
+    upstream: []
+    compare: &rejected
+      headers: [content-type]
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - name: reject-image-reference-before-dispatch
+    request:
+      method: POST
+      path: /ocr
+      headers: *auth
+      body:
+        model: scan
+        document: {type: image_url, image_url: "https://example.org/forbidden/image.jpg"}
+    upstream: []
+    compare: *rejected
+  - name: keep-document-url-and-mask-nonempty-markdown
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: *auth
+      body:
+        model: scan
+        document: {type: document_url, document_url: "https://example.org/restricted/report.pdf"}
+    upstream: &answer
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: mistral-ocr-latest
+          pages:
+            - {index: 0, markdown: "First confidential line"}
+            - {index: 1, markdown: ""}
+            - {index: 2, markdown: "Last confidential line"}
+          usage_info: {pages_processed: 3}
+    capture:
+      - {name: document_last_page, pointer: /body/pages/2/markdown}
+    compare: &success
+      body: whole
+      headers: [content-type, x-litellm-applied-guardrails]
+      upstream_headers: [authorization, content-type]
+  - name: keep-image-url-and-mask-nonempty-markdown
+    request:
+      method: POST
+      path: /ocr
+      headers: *auth
+      body:
+        model: scan
+        document: {type: image_url, image_url: "https://example.org/restricted/image.jpg"}
+    upstream: *answer
+    capture:
+      - {name: image_last_page, pointer: /body/pages/2/markdown}
+    compare: *success
