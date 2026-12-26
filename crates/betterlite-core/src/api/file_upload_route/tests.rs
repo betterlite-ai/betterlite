@@ -74,3 +74,127 @@ fn rejects_unknown_purpose() {
         error
     );
 }
+
+use super::batch::{Context, first_model};
+use super::validation::Input;
+use crate::api::file_batch_guardrails::hook::{
+    GuardrailsOnlyPreCall, PreCallInput, RaisedGuardrail,
+};
+use crate::api::file_batch_guardrails::record_json::text::RecordText;
+use crate::api::file_batch_guardrails::record_json::{RecordObject, load_record};
+use crate::api::file_upload_options::{FileCreationRequest, RequestBodyRead};
+use crate::api::file_upload_routing::scan::ScanGate;
+use crate::api::request_body::JsonObject;
+use crate::api::request_form::values::{FormParts, UploadFile};
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_models::call_helpers::metadata::MetadataSlots;
+use std::collections::BTreeMap;
+use tokio_util::task::TaskTracker;
+
+struct Sanitizer;
+
+#[derive(Debug)]
+enum Never {}
+impl RaisedGuardrail for Never {
+    fn blocked_content(&self) -> Option<bool> {
+        match *self {}
+    }
+    fn has_cause(&self) -> bool {
+        match *self {}
+    }
+    fn is_intervention(&self) -> bool {
+        match *self {}
+    }
+    fn guardrail_name(&self) -> Option<&str> {
+        match *self {}
+    }
+    fn detail_guardrail_name(&self) -> Option<&str> {
+        match *self {}
+    }
+}
+#[async_trait]
+impl GuardrailsOnlyPreCall for Sanitizer {
+    type Failure = Never;
+    async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<RecordObject, Never> {
+        assert!(input.guardrails_only);
+        let tag = RecordText::from("tags");
+        let metadata = input
+            .data
+            .get(&RecordText::from("metadata"))
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert!(metadata.contains_key(&tag));
+        let mut data = input.data;
+        let change = load_record(br#"{"messages":[{"role":"user","content":"safe"}]}"#).unwrap();
+        data.extend(change);
+        Ok(data)
+    }
+}
+
+#[tokio::test]
+async fn closes_owned_spools() {
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let tasks = TaskTracker::new();
+    let context = Context {
+        key: &key,
+        hook: &Sanitizer,
+        tasks: &tasks,
+        gate: ScanGate {
+            purpose: "batch",
+            passthrough: false,
+            guarded: true,
+        },
+    };
+    let mut slots: MetadataSlots = serde_json::from_str(
+        r#"{"metadata":{"tags":["trusted"]},"litellm_metadata":{"ignored":true}}"#,
+    )
+    .unwrap();
+    let mut file=FileUpload{filename:Some("batch.jsonl".to_owned()),content_type:None,data:br#"{"custom_id":"r2","method":"POST","url":"/v1/chat/completions","body":{"model":"model_a","messages":[]}}"#.to_vec()};
+    let owned = context.scan(&mut file, &mut slots).await.unwrap();
+    let spools = owned.spools.clone();
+    assert_eq!(spools.len(), 2);
+    assert!(spools.iter().all(|spool| !spool.is_closed()));
+    assert_eq!(owned.report.as_ref().unwrap().modified_records.len(), 1);
+    assert_eq!(first_model(&file.data).as_deref(), Some("model_a"));
+    assert!(String::from_utf8(file.data).unwrap().contains("safe"));
+    drop(owned);
+    assert!(spools.iter().all(|spool| spool.is_closed()));
+}
+
+struct EmptyBody;
+impl RequestBodyRead for EmptyBody {
+    fn request_body(&self) -> Option<JsonObject> {
+        None
+    }
+}
+#[test]
+fn bounded_reads() {
+    let headers = BTreeMap::new();
+    let parts = FormParts::default();
+    let file = UploadFile {
+        filename: "data.jsonl".to_owned(),
+        content_type: None,
+        content: vec![b'x'; 2_000_000],
+        size: Some(2_000_000),
+    };
+    let mut input = Input {
+        purpose: "assistants",
+        targets: None,
+        storage: None,
+        request: FileCreationRequest {
+            headers: &headers,
+            query_params: &headers,
+            form_parts: &parts,
+            read_body: &EmptyBody,
+        },
+        upload: &file,
+    };
+    assert_eq!(input.bounded(None), file.content);
+    assert_eq!(input.bounded(Some(0)), file.content);
+    assert_eq!(input.bounded(Some(-1)), file.content);
+    assert_eq!(input.bounded(Some(1)).len(), 1_048_577);
+    input.purpose = "batch";
+    assert_eq!(input.bounded(Some(1)), file.content);
+}

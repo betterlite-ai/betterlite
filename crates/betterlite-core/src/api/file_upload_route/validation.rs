@@ -76,7 +76,7 @@ impl<'form> Input<'form, '_> {
         })
     }
 
-    fn bounded(&self, limit: Option<i64>) -> &[u8] {
+    pub(super) fn bounded(&self, limit: Option<i64>) -> &[u8] {
         let data = &self.upload.content;
         if self.purpose == "batch" {
             return data;
