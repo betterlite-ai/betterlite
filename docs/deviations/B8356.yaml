@@ -1,0 +1,18 @@
+task: B8356
+deviations:
+  - what: An unsupported router setting supplied with a non-default value raises ValueError naming the key.
+    why: The native router accepts a subset of the constructor options. Ignoring an option could change routing without warning. Python callbacks and plugins cross as presence flags so the native check can name them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L837
+  - what: The Python router keeps the supplied default_litellm_params or an empty dictionary. Rust applies timeout, max_retries and metadata defaults to requests.
+    why: The native settings parser owns the request defaults. Adding them in Python would change the caller-facing dictionary and duplicate that logic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1130-L1133
+  - what: print_deployment masks only litellm_params.api_key even when redact_user_api_key_info is enabled.
+    why: The wheel does not include LiteLLM's general logging masker.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2450-L2454
+  - what: discard does nothing.
+    why: The wheel has no global router callback lists or live router registry to clean up.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1258-L1279
+  - what: flush_cache does nothing. reset clears the Python retry_policy and calls flush_cache.
+    why: Rust owns the router caches and exposes no flush operation. The wheel has no global callback lists to clear.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14745-L14759
+kept_bugs: []

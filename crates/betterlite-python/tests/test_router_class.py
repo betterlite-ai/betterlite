@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import inspect
+from collections.abc import Awaitable
 from typing import Final, Protocol
 
 import pytest
@@ -13,12 +14,14 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import _router_types
+from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.completion import settle_outcome
+from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
-from betterlite._router.settings import settings_text
+from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite.router import Router
-from betterlite.router import CustomRoutingStrategyBase as RouterStrategy
 from betterlite.types import router as router_types
 from betterlite.types.router import (
     AlertingConfig,
@@ -28,6 +31,7 @@ from betterlite.types.router import (
     RouterGeneralSettings,
     RoutingStrategy,
 )
+from betterlite.types.utils import ModelResponse
 
 
 class ReferenceRouter(Protocol):
@@ -53,7 +57,7 @@ def test_signature_parameters() -> None:
 
 def test_exports() -> None:
     assert betterlite.Router is Router
-    assert RouterStrategy is CustomRoutingStrategyBase
+    assert public_router.CustomRoutingStrategyBase is CustomRoutingStrategyBase
     assert router_types.CustomRoutingStrategyBase is CustomRoutingStrategyBase
     assert set(router_types.__all__) == {*_router_types.__all__, "CustomRoutingStrategyBase"}
     assert router_types.Deployment is _router_types.Deployment
@@ -82,6 +86,50 @@ def test_build_completion(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.cache_responses is False
 
 
+def test_build_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    with RouterServer() as server:
+        monkeypatch.setenv("OPENAI_API_BASE", server.url)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        model = deployment("chat", "openai/gpt-4o", server.url, GOOD_KEY)
+        router = Router([model])
+        result = router.chat.completions.create(
+            model="chat", messages=[{"role": "user", "content": "sync"}]
+        )
+        match result:
+            case ModelResponse():
+                assert result.choices[0].message.content == "sync"
+            case CustomStreamWrapper() | Awaitable():
+                pytest.fail("expected a synchronous completion")
+
+
+def test_build_async_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    with RouterServer() as server:
+        monkeypatch.setenv("OPENAI_API_BASE", server.url)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        model = deployment("chat", "openai/gpt-4o", server.url, GOOD_KEY)
+        router = Router([model], default_litellm_params={"acompletion": True})
+        result = router.chat.completions.create(
+            model="chat", messages=[{"role": "user", "content": "async"}]
+        )
+        match asyncio.run(settle_outcome(result)):
+            case ModelResponse() as answer:
+                assert answer.choices[0].message.content == "async"
+            case CustomStreamWrapper():
+                pytest.fail("expected an asynchronous completion")
+
+
+def test_build_chat_errors() -> None:
+    sync = Router()
+    with pytest.raises(ValueError, match="model"):
+        _ = sync.chat.completions.create(messages=[])
+    asynchronous = Router(default_litellm_params={"acompletion": True})
+    create = asynchronous.chat.completions.create
+    with pytest.raises(ValueError, match="model"):
+        asyncio.run(settle_outcome(create(messages=[])))
+    with pytest.raises(ValueError, match="stream"):
+        asyncio.run(settle_outcome(create(messages=[], model="chat", stream="invalid")))
+
+
 def test_build_defaults() -> None:
     first = Router()
     first.fallbacks.append({"primary": ["backup"]})
@@ -107,6 +155,25 @@ def test_build_defaults() -> None:
     assert second.cache_kwargs == {}
     assert second.router_general_settings == RouterGeneralSettings()
     assert second.num_retries == RETRIES
+
+
+def test_build_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    monkeypatch.delenv("DEFAULT_COOLDOWN_TIME_SECONDS", raising=False)
+    monkeypatch.delenv("ROUTER_MAX_FALLBACKS", raising=False)
+    defaults = Router()
+    assert (defaults.timeout, defaults.request_timeout) == (6000, None)
+    assert (defaults.cooldown_time, defaults.max_fallbacks) == (5, 5)
+    assert Router(timeout=12).request_timeout is None
+    monkeypatch.setenv("REQUEST_TIMEOUT", "90.5")
+    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", "3")
+    monkeypatch.setenv("ROUTER_MAX_FALLBACKS", "4")
+    configured = Router()
+    assert (configured.timeout, configured.request_timeout) == (90.5, None)
+    assert (configured.cooldown_time, configured.max_fallbacks) == (3, 4)
+    explicit = Router(timeout=2, cooldown_time=0)
+    assert (explicit.timeout, explicit.request_timeout) == (2, 90.5)
+    assert explicit.cooldown_time == 0
 
 
 def test_build_explicit_settings() -> None:
@@ -137,6 +204,10 @@ def test_settings_defaults() -> None:
     assert JSON_OBJECT.validate_json(text) == {}
     router = Router(router_general_settings=RouterGeneralSettings(), model_group_alias={})
     assert router.allowed_fails == betterlite.allowed_fails
+    nullable = Router(model_group_alias=None, router_general_settings=None, cache_responses=None)
+    assert nullable.model_group_alias == {}
+    assert nullable.router_general_settings == RouterGeneralSettings()
+    assert nullable.cache_responses is False
 
 
 def test_settings_nondefaults() -> None:
@@ -171,7 +242,19 @@ def test_settings_unsupported() -> None:
         Router(auto_router_capability_limit=int)
 
 
+def test_settings_validation() -> None:
+    with pytest.raises(ValueError, match="retry_policy"):
+        Router(retry_policy={"UnknownRetries": 0})
+    with pytest.raises(ValueError, match="exactly one key"):
+        Router(fallbacks=[{"first": ["fallback"], "second": ["fallback"]}])
+    with pytest.raises(ValueError, match="dictionary"):
+        Router(content_policy_fallbacks=["invalid"])
+
+
 def test_settings_models() -> None:
+    assert normalize_strategy(None) is None
+    assert normalize_strategy("simple-shuffle") == "simple-shuffle"
+    assert normalize_strategy(RoutingStrategy.COST_BASED) == "cost-based-routing"
     text = settings_text(
         SIGNATURE,
         retry_policy=RetryPolicy(DefaultRetries=0),
@@ -194,13 +277,16 @@ def test_settings_models() -> None:
 def test_settings_globals() -> None:
     original = betterlite.allowed_fails
     original_retries = betterlite.num_retries
+    suppressed = betterlite.suppress_debug_info
     try:
         betterlite.allowed_fails = GLOBAL_FAILS
         betterlite.num_retries = 0
+        betterlite.suppress_debug_info = False
         assert JSON_OBJECT.validate_json(settings_text(SIGNATURE, allowed_fails=1)) == {
             "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": 1,
         }
         router = Router()
+        assert betterlite.suppress_debug_info
         assert router.allowed_fails == GLOBAL_FAILS
         assert router.num_retries == 0
         explicit = Router(allowed_fails=1, num_retries=RETRIES)
@@ -209,6 +295,34 @@ def test_settings_globals() -> None:
     finally:
         betterlite.allowed_fails = original
         betterlite.num_retries = original_retries
+        betterlite.suppress_debug_info = suppressed
+
+
+def test_build_global_fallbacks() -> None:
+    original = betterlite.fallbacks
+    context = betterlite.context_window_fallbacks
+    content = betterlite.content_policy_fallbacks
+    default = betterlite.default_fallbacks
+    try:
+        betterlite.fallbacks = [{"primary": ["backup"]}]
+        betterlite.context_window_fallbacks = [{"small": ["large"]}]
+        betterlite.content_policy_fallbacks = [{"first": ["second"]}]
+        betterlite.default_fallbacks = ["last"]
+        router = Router()
+        assert router.fallbacks == [{"primary": ["backup"]}, {"*": ["last"]}]
+        assert router.context_window_fallbacks == [{"small": ["large"]}]
+        assert router.content_policy_fallbacks == [{"first": ["second"]}]
+        assert betterlite.fallbacks == [{"primary": ["backup"]}]
+        betterlite.default_fallbacks = None
+        explicit = Router(fallbacks=[], context_window_fallbacks=[], content_policy_fallbacks=[])
+        assert explicit.fallbacks == []
+        assert explicit.context_window_fallbacks == []
+        assert explicit.content_policy_fallbacks == []
+    finally:
+        betterlite.fallbacks = original
+        betterlite.context_window_fallbacks = context
+        betterlite.content_policy_fallbacks = content
+        betterlite.default_fallbacks = default
 
 
 class RecordingRouter(Router):
