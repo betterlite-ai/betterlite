@@ -36,8 +36,7 @@ pub struct UsageCachePorts {
 impl CounterCache for UsageCachePorts {
     async fn get_cache(&self, key: &str, local_only: bool) -> Option<CacheCounterValue> {
         let counter = counter_from_json(&self.cache.async_get_cache(key, local_only).await?)?;
-        // Settlement writes floating-point deltas. Atomic checks need exact integers,
-        // while batch readers and gauges keep the stored numeric representation.
+        // atomic checks need whole ints; batch readers and gauges keep the settled float form
         if let CacheCounterValue::Float(amount) = counter
             && amount.fract() == 0.0_f64
             && let Some(whole) = amount.to_i64()

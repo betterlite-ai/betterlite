@@ -13,12 +13,7 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, Ge
 use betterlite_sdk::router_completion::types::RouterError;
 
 pub(super) fn router_from_generic(error: GenericError) -> RouterError {
-    match &error {
-        GenericError::UnknownCallType(call_type) => RouterError::from(format!(
-            "no executor is registered for the call type {call_type}"
-        )),
-        GenericError::Failed(failure) => generic_failure_router(failure),
-    }
+    router_from_generic_ref(&error)
 }
 pub(super) fn router_from_generic_ref(error: &GenericError) -> RouterError {
     match error {

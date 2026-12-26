@@ -300,26 +300,28 @@ async fn child_keeps_parent_stash() {
     stop(&proxy).await;
 }
 
+const OVERFLOW: f64 = 9_223_372_036_854_775_808.0_f64;
+
+#[rstest]
+#[case::zero(0.0_f64, CacheCounterValue::Int(0))]
+#[case::whole(7.0_f64, CacheCounterValue::Int(7))]
+#[case::negative(-2.0_f64, CacheCounterValue::Int(-2))]
+#[case::negative_overflow(-OVERFLOW, CacheCounterValue::Int(i64::MIN))]
+#[case::fractional(1.5_f64, CacheCounterValue::Float(1.5_f64))]
+#[case::positive_overflow(OVERFLOW, CacheCounterValue::Float(OVERFLOW))]
 #[tokio::test]
-async fn settled_counters_preserve_fractions_and_overflow() {
+async fn settled_counters_preserve_fractions_and_overflow(
+    #[case] amount: f64,
+    #[case] expected: CacheCounterValue,
+) {
     let ports = UsageCachePorts { cache: cache() };
     let keys = [String::from("tokens")];
-    let overflow = 2.0_f64.powi(63);
-    for (amount, expected) in [
-        (0.0_f64, CacheCounterValue::Int(0)),
-        (7.0_f64, CacheCounterValue::Int(7)),
-        (-2.0_f64, CacheCounterValue::Int(-2)),
-        (-overflow, CacheCounterValue::Int(i64::MIN)),
-        (1.5_f64, CacheCounterValue::Float(1.5_f64)),
-        (overflow, CacheCounterValue::Float(overflow)),
-    ] {
-        ports.set_local_counter("tokens", amount, Some(60)).await;
-        assert_eq!(ports.get_cache("tokens", true).await, Some(expected));
-        assert_eq!(
-            ports.batch_get_cache(&keys, true).await,
-            Some(vec![Some(CacheCounterValue::Float(amount))])
-        );
-    }
+    ports.set_local_counter("tokens", amount, Some(60)).await;
+    assert_eq!(ports.get_cache("tokens", true).await, Some(expected));
+    assert_eq!(
+        ports.batch_get_cache(&keys, true).await,
+        Some(vec![Some(CacheCounterValue::Float(amount))])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
