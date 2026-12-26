@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod logger;
+mod model_cost;
 pub(crate) mod observer;
 mod registration;
 mod runtime_install;
