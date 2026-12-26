@@ -139,8 +139,8 @@ async fn gateway_logging_stream_records_headers_without_reading_the_body() {
         let response = held.httpx_response.as_ref().unwrap();
         assert_eq!(response.status, 202);
         assert_eq!(response.headers["content-type"], "text/event-stream");
-        assert!(response.body.is_empty());
-    }
+        assert!(response.body.is_empty())
+    };
     source.items.next().await.unwrap().unwrap();
     let sent = upstream.finish().unwrap();
     let held = logging.lock().unwrap();

@@ -61,13 +61,16 @@ pub(super) async fn request(
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))
 }
 
-async fn transform<Capabilities: ThinkingCapabilities + Send>(
+async fn transform<Capabilities>(
     host: &GatewayHost,
     call: &Call,
     context: &FailureContext<'_>,
     target: Target<'_>,
     thinking: &mut Capabilities,
-) -> Result<(PreparedTarget, Object), PortError> {
+) -> Result<(PreparedTarget, Object), PortError>
+where
+    Capabilities: ThinkingCapabilities + Send,
+{
     let (messages, params) = prompt_request(call)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
@@ -105,12 +108,15 @@ async fn transform<Capabilities: ThinkingCapabilities + Send>(
     Ok((prepared, body))
 }
 
-async fn host_request<Capabilities: ThinkingCapabilities + Send>(
+async fn host_request<Capabilities>(
     host: &GatewayHost,
     config: &MessagesHostConfig,
     input: TargetCall<'_>,
     thinking: &mut Capabilities,
-) -> Result<(PreparedTarget, Object), PortError> {
+) -> Result<(PreparedTarget, Object), PortError>
+where
+    Capabilities: ThinkingCapabilities + Send,
+{
     let host_call = MessagesHostCall {
         model: input.model,
         messages: input.messages,

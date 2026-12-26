@@ -1,3 +1,4 @@
+use std::str::{Utf8Error, from_utf8};
 use std::sync::PoisonError;
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -18,20 +19,18 @@ use indexmap::IndexMap;
 use super::{MessagesFailure, NativeRequest, PortError};
 
 fn inputs(sent: &UpstreamRequest) -> Result<PreCall, PortError> {
-    let text = String::from_utf8_lossy(&sent.body);
-    let body = serde_json::from_str(&text)
+    let invalid_utf8 = |error: Utf8Error| MessagesFailure::plain(error.to_string()).into_native();
+    let text = from_utf8(&sent.body).map_err(invalid_utf8)?;
+    let body = serde_json::from_str(text)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-    let headers = sent
-        .headers
-        .iter()
-        .map(|(key, value)| {
-            let value_text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            (key.to_string(), Json::Text(value_text))
-        })
-        .collect();
+    let mut headers = IndexMap::new();
+    for (key, value) in &sent.headers {
+        let value_text = from_utf8(value.as_bytes()).map_err(invalid_utf8)?;
+        headers.insert(key.to_string(), Json::Text(value_text.to_owned()));
+    }
     let message = IndexMap::from([
         ("role".to_owned(), Json::Text("user".to_owned())),
-        ("content".to_owned(), Json::Text(text.into_owned())),
+        ("content".to_owned(), Json::Text(text.to_owned())),
     ]);
     Ok(PreCall {
         input: Json::List(vec![Json::Object(message)]),
