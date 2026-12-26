@@ -45,6 +45,7 @@ fn groq_transcription_params(
                 let target = harness.dispatch.last();
                 assert_eq!(target.kind, TargetKind::OpenAi);
                 assert_eq!(target.model, "whisper-large-v3");
+                assert!(!target.optional_params.contains_key("drop_params"));
                 assert_eq!(
                     target.optional_params.get("language"),
                     Some(&value(r#""en""#))
