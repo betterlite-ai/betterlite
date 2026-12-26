@@ -1,6 +1,11 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "the cleanup scheduler slot stays empty until start hands the live scheduler over"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use betterlite_auth::fallback_budget::RouterFallbackBudgetCheck;
@@ -104,8 +109,13 @@ pub trait DeploymentRouter: Send + Sync {
     ) -> Result<(), RouterSettingsError>;
 }
 
+pub type LiveCleanupScheduler = Arc<AsyncMutex<dyn CleanupScheduler + Send>>;
+
+// empty while LiteLLM's scheduler is still stopped; start sets it once register_jobs made the scheduler
+pub type CleanupSchedulerSlot = OnceLock<LiveCleanupScheduler>;
+
 pub struct GeneralSettingsEffects {
-    pub scheduler: Option<Arc<AsyncMutex<Box<dyn CleanupScheduler + Send>>>>,
+    pub scheduler: Arc<CleanupSchedulerSlot>,
     pub cache: Arc<dyn CacheMaxSize + Send + Sync>,
     pub plugins: Arc<PluginRegistry>,
     pub stagger: StaggerSettings,
