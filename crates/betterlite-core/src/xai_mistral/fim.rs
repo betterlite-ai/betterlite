@@ -3,6 +3,7 @@ use betterlite_openai::codestral_records::options::map_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_request::{CUSTOM_PROMPT_PARAMS, CompletionRequest};
 use betterlite_prompts::factory::custom::{CustomPromptTemplate, RoleTemplate};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
@@ -20,9 +21,23 @@ pub fn options(input: &CompletionRequest) -> Result<Object, Failure> {
 
 const DEFAULT_ENDPOINT: &str = "https://codestral.mistral.ai/v1/fim/completions";
 
+pub(super) async fn resolve_key(
+    passed: Option<&SecretString>,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<Option<SecretString>, Failure> {
+    if let Some(key) = passed.or(settings.api_key.as_ref()) {
+        return Ok(Some(key.clone()));
+    }
+    secrets
+        .secret_text("CODESTRAL_API_KEY")
+        .await
+        .map_err(|error| Failure::internal(&error.to_string()))
+}
+
 pub fn fim_target(
     explicit: Option<&str>,
-    key: Option<&SecretString>,
+    key: Option<SecretString>,
     options: &mut Object,
     settings: &Settings,
 ) -> (String, Option<SecretString>) {
@@ -33,7 +48,7 @@ pub fn fim_target(
         .or_else(|| take("base_url"))
         .or_else(|| settings.global_base.clone())
         .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned());
-    (url, key.or(settings.fim_key.as_ref()).cloned())
+    (url, key)
 }
 
 use url::Url;

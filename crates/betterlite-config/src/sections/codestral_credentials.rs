@@ -2,6 +2,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::resolve::{resolve_secret, resolve_string};
 use crate::sections::{Section, resource_sdk_settings};
 
 #[derive(Debug, Default, Deserialize)]
@@ -10,10 +11,8 @@ pub struct Raw(resource_sdk_settings::Raw);
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    pub chat_base: String,
-    pub chat_key: Option<SecretString>,
     pub global_base: Option<String>,
-    pub fim_key: Option<SecretString>,
+    pub api_key: Option<SecretString>,
 }
 
 impl Section for Raw {
@@ -22,15 +21,13 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let global = self.0.convert(lookup)?;
-        let read = |name: &str| lookup.lookup(name).filter(|text| !text.is_empty());
-        let chat_key = read("CODESTRAL_API_KEY").map(SecretString::from);
+        let global = self.0.settings;
         Ok(Settings {
-            chat_base: read("CODESTRAL_API_BASE")
-                .unwrap_or_else(|| "https://codestral.mistral.ai/v1".to_owned()),
-            fim_key: global.api_key.or_else(|| chat_key.clone()),
-            global_base: global.api_base,
-            chat_key,
+            api_key: resolve_secret(global.api_key, "litellm_settings.api_key", lookup)?,
+            global_base: global
+                .api_base
+                .map(|base| resolve_string(base, "litellm_settings.api_base", lookup))
+                .transpose()?,
         })
     }
 }

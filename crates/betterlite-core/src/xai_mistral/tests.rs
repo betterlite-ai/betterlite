@@ -1,8 +1,10 @@
 #![cfg(test)]
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use rstest::rstest;
 mod edges;
 mod fim_prompts;
 mod fim_transport;
+mod live_fim;
 mod native_writes;
 mod stream_usage;
 use super::fim::fim_target;
@@ -65,20 +67,18 @@ fn into_dispatch(action: native::Action<'_>) -> dispatch::Action {
 fn fim_consumes_only_aliases_it_checks() {
     let settings = Settings {
         global_base: Some("global".to_owned()),
-        fim_key: Some(SecretString::from("global-key")),
-        chat_base: String::new(),
-        chat_key: None,
+        api_key: Some(SecretString::from("global-key")),
     };
     let mut options: Object =
         serde_json::from_str(r#"{"api_base":"first","base_url":"second"}"#).unwrap();
     let explicit = SecretString::from("explicit-key");
-    let (base, key) = fim_target(Some("explicit"), Some(&explicit), &mut options, &settings);
+    let (base, key) = fim_target(Some("explicit"), Some(explicit), &mut options, &settings);
     assert_eq!(base, "explicit");
     assert_eq!(key.unwrap().expose_secret(), "explicit-key");
     assert_eq!(options.len(), 2);
     let mut next = || {
         let (url, token) = fim_target(None, None, &mut options, &settings);
-        assert_eq!(token.unwrap().expose_secret(), "global-key");
+        assert!(token.is_none());
         (url, options.len())
     };
     assert_eq!(next(), ("first".to_owned(), 1));
@@ -574,7 +574,7 @@ async fn fim_sends_the_resolved_target_and_suffix() {
         "codestral-latest",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap()
@@ -617,7 +617,7 @@ async fn fim_stream_skips_non_records_and_keeps_delta() {
         "codestral",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     .unwrap()
@@ -653,7 +653,7 @@ async fn fim_returns_native_status(#[case] status: u16, #[case] line: &str) {
         "codestral",
         proxied_client(),
         &fim_prompts(),
-        &Settings::default(),
+        (&Settings::default(), &environment_only(&[])),
     )
     .await
     else {

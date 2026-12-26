@@ -356,9 +356,7 @@ impl OcrTranslations for Translation {
 fn fim_never_sends_deployment_secrets_to_an_untrusted_alias() {
     let settings = Settings {
         global_base: Some("https://codestral.test/fim".to_owned()),
-        chat_base: String::new(),
-        chat_key: None,
-        fim_key: None,
+        api_key: None,
     };
     let request =
         CompletionRequest::parse(br#"{"prompt":"p","base_url":"https://other.test"}"#).unwrap();
