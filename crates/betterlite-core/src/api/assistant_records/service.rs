@@ -11,6 +11,7 @@ use betterlite_openai::assistants::operations::AssistantsApi;
 use betterlite_openai::assistants::records::AssistantObject;
 use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
 use super::call::{AssistantCreateCall, AssistantCreateOutcome, AssistantCreateResult};
 use super::error::{AssistantCreateFailure, Entry, Raised};
@@ -22,6 +23,7 @@ const INVALID_FLAG: &str =
 // create_assistants and acreate_assistants, with every value the two façades read passed in.
 pub struct AssistantRecords<'context, 'resolution, Transport> {
     pub settings: resource_sdk_settings::Settings,
+    pub secrets: LiveSecrets,
     pub azure: azure_endpoints::Settings,
     pub environment: &'context (dyn EnvironmentLookup + Sync),
     pub sources: &'context (dyn CredentialSources + Sync),
@@ -50,13 +52,15 @@ fn call_kind(provider: &str) -> Option<projection::CallKind> {
 impl<Transport: AssistantsTransport> AssistantRecords<'_, '_, Transport> {
     pub async fn create_assistants(&self, input: &AssistantCreateInput) -> AssistantCreateOutcome {
         let selected = self.selection(input, Entry::Sync)?;
-        let call = self.call(input, &selected, matches!(selected.flag, Some(true)))?;
+        let call = self
+            .call(input, &selected, matches!(selected.flag, Some(true)))
+            .await?;
         self.answer(input, &selected, call).await
     }
 
     pub async fn acreate_assistants(&self, input: &AssistantCreateInput) -> AssistantCreateOutcome {
         let selected = self.selection(input, Entry::Async)?;
-        let call = self.call(input, &selected, true)?;
+        let call = self.call(input, &selected, true).await?;
         self.answer(input, &selected, call).await
     }
 
@@ -141,7 +145,8 @@ impl<Transport: AssistantsTransport> AssistantRecords<'_, '_, Transport> {
         })
     }
 
-    fn call(
+    // a timeout the façade refuses and a secret read that fails both surface as the façade's own failure
+    async fn call(
         &self,
         input: &AssistantCreateInput,
         selected: &Selection,
@@ -150,17 +155,22 @@ impl<Transport: AssistantsTransport> AssistantRecords<'_, '_, Transport> {
         let Some(kind) = call_kind(selected.provider.as_str()) else {
             return Err(Box::new(error::unsupported(&selected.provider)));
         };
-        let timeout = projection::timeout(input, &selected.provider).map_err(|source| {
-            Box::new(self.failure(input, &selected.mapped, selected.entry, &source.to_string()))
-        })?;
-        Ok(projection::call(&projection::CallRequest {
+        let failed = |message: String| {
+            Box::new(self.failure(input, &selected.mapped, selected.entry, &message))
+        };
+        let timeout = projection::timeout(input, &selected.provider)
+            .map_err(|source| failed(source.to_string()))?;
+        let request = projection::CallRequest {
             kind,
             settings: &self.settings,
-            environment: self.environment,
+            secrets: &self.secrets,
             input,
             timeout,
             is_async,
-        }))
+        };
+        projection::call(&request)
+            .await
+            .map_err(|source| failed(source.to_string()))
     }
 
     // B519 runs the create with the assigned flag; B686 reports the reply kind, so a page or a delete is no assistant
@@ -182,8 +192,12 @@ impl<Transport: AssistantsTransport> AssistantRecords<'_, '_, Transport> {
                 Ok(Some(assistant))
             }
             AssistantCreateCall::Azure(azure) => {
-                let request =
-                    projection::azure_request(&self.azure, self.environment, self.sources, azure);
+                let request = projection::azure::azure_request(
+                    &self.azure,
+                    self.environment,
+                    self.sources,
+                    azure,
+                );
                 let reply = AzureAssistantsApi {
                     transport: Arc::clone(&self.transport),
                 }

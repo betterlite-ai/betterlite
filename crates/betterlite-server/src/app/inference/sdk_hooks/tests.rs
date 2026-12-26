@@ -272,7 +272,9 @@ async fn messages_deployment_hook_renames_the_sent_tool() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     install(&state, Script::Rename);
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hello");
     let sent = provider.finish().unwrap();
     assert!(sent.body.contains("renamed"));
@@ -283,7 +285,11 @@ async fn messages_deployment_hook_renames_the_sent_tool() {
 async fn messages_hook_error_answers_without_a_send() {
     let state = state_for(&config(NOWHERE));
     let hook = install(&state, Script::Refuse);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(NOWHERE)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(NOWHERE), None)
+            .await,
+    );
     assert_eq!(error.status(), 500);
     assert!(error.to_string().contains("refused by the hook"));
     assert_eq!(hook.failures.load(Ordering::SeqCst), 0);
@@ -295,7 +301,11 @@ async fn messages_failure_hook_keeps_the_upstream_error() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     let hook = install(&state, Script::Listen);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(&api_base)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(&api_base), None)
+            .await,
+    );
     assert_eq!(error.status(), 400);
     assert!(error.to_string().contains("bad tool"));
     assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
@@ -308,7 +318,9 @@ async fn messages_success_hook_replaces_the_answer() {
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
     install(&state, Script::Replace);
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hooked");
     provider.finish().unwrap();
 }
@@ -317,7 +329,9 @@ async fn messages_success_hook_replaces_the_answer() {
 async fn messages_search_hook_answers_without_a_send() {
     let state = state_for(&config(NOWHERE));
     install_entry(&state, false);
-    let answered = messages_dispatch(&state).dispatch(request(NOWHERE)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(NOWHERE), None)
+        .await;
     assert_eq!(answer_text(answered), "hooked");
 }
 
@@ -325,7 +339,11 @@ async fn messages_search_hook_answers_without_a_send() {
 async fn messages_pre_request_hook_stops_the_send() {
     let state = state_for(&config(NOWHERE));
     install_entry(&state, true);
-    let error = failure_of(messages_dispatch(&state).dispatch(request(NOWHERE)).await);
+    let error = failure_of(
+        messages_dispatch(&state)
+            .dispatch(request(NOWHERE), None)
+            .await,
+    );
     assert_eq!(error.status(), 400);
     assert!(error.to_string().contains("pre-request refused"));
 }
@@ -335,7 +353,9 @@ async fn empty_messages_list_sends_the_request_unchanged() {
     let provider = upstream("200 OK", MESSAGE);
     let api_base = format!("http://{}", provider.address);
     let state = state_for(&config(&api_base));
-    let answered = messages_dispatch(&state).dispatch(request(&api_base)).await;
+    let answered = messages_dispatch(&state)
+        .dispatch(request(&api_base), None)
+        .await;
     assert_eq!(answer_text(answered), "hello");
     let sent = provider.finish().unwrap();
     assert!(sent.body.contains("original"));

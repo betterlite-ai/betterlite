@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
@@ -25,7 +25,7 @@ use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
-use betterlite_logging::logging_state::LoggingStateError;
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -33,8 +33,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::call_ports::messages_call::CONTEXT_CLASS;
 use betterlite_router_ports::call_ports::{
     MessagesDispatchResult as RouterDispatch, MessagesDispatcher,
 };
@@ -77,12 +77,10 @@ pub(crate) enum GatewaySetupError {
     CostMap(#[source] ModelCostMapError),
     #[error("the candidate patterns are invalid")]
     Patterns(#[source] CatalogLookupError),
-    #[error("the redactor is invalid")]
-    Redactor(#[source] RedactionError),
     #[error("the token counter could not be built")]
     Counter(#[source] CountError),
     #[error("the chat calls could not be built")]
-    Chat(#[source] ChatCallsError),
+    Chat(#[source] Arc<ChatCallsError>),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
     #[error("the Vertex deployment settings are invalid")]
@@ -104,7 +102,7 @@ pub(super) struct GatewayParts {
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
-    pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
+    pub(super) redactor: Arc<Redactor>,
 }
 impl GatewayMessagesDispatch {
     pub(crate) fn new(
@@ -130,7 +128,7 @@ impl GatewayMessagesDispatch {
         let rows = parts::GatewayRows {
             config: &state.config,
             executor: Arc::clone(&state.executor),
-            chat: GatewayChatCompletion::new(&state.config, Arc::clone(&state.executor), state),
+            calls: state.chat_calls(),
         };
         let built =
             parts::gateway_parts(state, rows, clock, vertex_google, vertex_credential_clock);
@@ -146,19 +144,22 @@ impl GatewayMessagesDispatch {
 // litellm.anthropic_messages under its client wrapper: the deployment hooks of one list read run around the send
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         let hooks = SdkHooks::snapshot(&self.callbacks, &self.logging)
             .map_err(|error| render::plain(error.to_string()))?;
         let request = pre_call(&hooks, data).await?;
         let hooked = converted(&request).map_err(|class| class_failure(&class))?;
-        let sent = service::dispatch_with(
-            &self.parts,
-            self.interceptors.as_ref(),
-            &hooks,
-            &policies::GatewayMcp,
-            hooked,
-        )
-        .await;
+        let entry = service::EntryHooks {
+            interceptors: self.interceptors.as_ref(),
+            sdk: &hooks,
+        };
+        let sent =
+            service::dispatch_with(&self.parts, entry, &policies::GatewayMcp, hooked, logging)
+                .await;
         settle(&hooks, &request, sent).await
     }
 }
@@ -193,14 +194,10 @@ impl GatewayRouterMessages {
             client: state.executor.client.clone(),
             policy: HttpPolicy::default(),
         };
-        let chat = GatewayChatCompletion {
-            calls: Arc::clone(&seam.calls),
-            context: None,
-        };
         let rows = parts::GatewayRows {
             config: seam.config,
             executor: Arc::clone(&seam.calls.executor),
-            chat: Ok(chat),
+            calls: Ok(Arc::clone(&seam.calls)),
         };
         let built = parts::gateway_parts(state, rows, clock, google, Arc::new(SystemClock));
         let parts = Arc::new(built);
@@ -259,7 +256,7 @@ impl MessagesDispatcher for GatewayRouterMessages {
 
     async fn chat(&self, call: MessagesForwardCall) -> Result<MessagesCallAnswer, MessagesFailure> {
         let model = call.model.clone();
-        let answer = bridge::chat_entry(&self.parts, &self.host, call)
+        let answer = bridge::chat_entry(&self.parts, &self.host, call, None)
             .await
             .map_err(chat_failure)?;
         Ok(MessagesCallAnswer {
@@ -275,6 +272,10 @@ impl MessagesDispatcher for GatewayRouterMessages {
 
 // the chat bridge fails with OpenAI wire types, and the router's failure table reads LiteLLM class names
 pub(crate) fn chat_failure(error: MessagesCallError) -> MessagesFailure {
+    // the polyfill's own error keeps LiteLLM's class name, so the router hands it back for the route's context branch
+    if let MessagesCallError::Context(context) = error {
+        return MessagesFailure::with_status(context.status, CONTEXT_CLASS, context.message);
+    }
     let status = error.status();
     // the class a provider error that names none gets; a status below 400 maps to no class, so it stays an APIError
     let fallback = status_class(status, "").map_or("APIError", |class| class_name(&class));

@@ -1,0 +1,18 @@
+# Without a database the alerting page answers 400 with db_not_connected_error before it checks the caller's role.
+name: admin-settings-alerting-settings-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /alerting/settings
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

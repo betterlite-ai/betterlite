@@ -4,6 +4,7 @@ use std::error::Error;
 use thiserror::Error;
 
 use crate::api::api_boundaries::ApiLimitError;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::TimeoutError;
 
 // the LiteLLM class a failure surfaces as, and the status its exception carries
@@ -26,6 +27,8 @@ where
     Limits(#[from] ApiLimitError),
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error("LiteLLM doesn't support {provider} for '{function}'. Only 'openai' is supported.")]
     Unsupported {
         provider: String,
@@ -61,7 +64,11 @@ where
                 Some("internal_server_error"),
                 true,
             ),
-            Self::Limits(_) | Self::Timeout(_) | Self::MissingAssistantId | Self::Dispatch(_) => {
+            Self::Limits(_)
+            | Self::Timeout(_)
+            | Self::Secret(_)
+            | Self::MissingAssistantId
+            | Self::Dispatch(_) => {
                 return None;
             }
         };

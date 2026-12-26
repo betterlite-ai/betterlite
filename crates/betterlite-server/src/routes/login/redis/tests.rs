@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::{SetupError, redis_family};
 use crate::routes::tests::state_for;
-use crate::state::shared::CacheEvents;
+use crate::state::shared::redis::CacheEvents;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_redis::redis_client_reuse::{
     service_event::ServiceEvent, service_hooks::ServiceHooks as _, transport::RedisCacheFamily,

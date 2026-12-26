@@ -704,7 +704,8 @@ fn assert_refusal_class(cause: FailureCause) {
         | FailureCause::Passthrough(_)
         | FailureCause::Argument { .. }
         | FailureCause::Messages { .. }
-        | FailureCause::Hop { .. } => {
+        | FailureCause::Hop { .. }
+        | FailureCause::Context { .. } => {
             panic!("a refused answer raises the content policy error")
         }
     }

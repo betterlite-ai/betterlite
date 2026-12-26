@@ -71,6 +71,7 @@ pub(crate) fn hook_exception(error: ProxyHookError, at: RaisedAt) -> ProxyExcept
         }
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => (raised.to_string(), RAISED_STATUS),
     };
     match at {

@@ -45,7 +45,7 @@ pub(super) struct UpdateEffects<'state> {
     pub(super) global_model_aliases: &'state BTreeMap<String, String>,
     pub(super) catalog: &'state ModelCatalog,
     pub(super) router_configured: bool,
-    pub(super) member_defaults: &'state MemberDefaults,
+    pub(super) member_defaults: MemberDefaults,
     pub(super) member_caller: &'state MemberCaller,
     pub(super) invalidation: Option<&'state AuthInvalidation>,
     pub(super) inflight: &'state MembershipInflight<()>,
