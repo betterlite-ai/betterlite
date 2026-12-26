@@ -23,20 +23,32 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::router_weights::Group;
+use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_logging::logging_metadata::base64::Base64Truncator;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_prompts::cache_accounting::dialect::ModelFacts;
+use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::prompt_affinity::cache::{PinCache, store_pin};
+use betterlite_router::prompt_affinity::service::{
+    InjectionDefaults, PromptAffinity, PromptAffinityDependencies, TokenGate,
+};
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
+use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::routing_plugins::error::PluginCallError;
+use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
@@ -44,10 +56,13 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, FallbackRun, RouterError, Selection,
 };
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -61,6 +76,7 @@ use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
 use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
 use super::stamps::StampsAdapter;
+use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
 const NO_ROUTER: &str = "No models configured on proxy";
@@ -511,4 +527,166 @@ async fn router_weights_send_every_selection_to_the_weighted_deployment() {
         picked_ids(&routing, &ignored).await,
         BTreeSet::from([String::from("dep-a"), String::from("dep-b")])
     );
+}
+
+#[derive(Default)]
+struct MemoryPins(Mutex<BTreeMap<String, Json>>);
+
+#[async_trait]
+impl PinCache for MemoryPins {
+    async fn store(&self, key: &str, value: &Json) {
+        lock(&self.0).insert(key.to_owned(), value.clone());
+    }
+
+    async fn read(&self, keys: &[String]) -> Vec<Option<Json>> {
+        let values = lock(&self.0);
+        keys.iter().map(|key| values.get(key).cloned()).collect()
+    }
+}
+
+struct Allows;
+
+#[async_trait]
+impl TokenGate for Allows {
+    async fn meets_minimum(&self, _model: &str, _messages: &[Json], _minimum: Option<u64>) -> bool {
+        true
+    }
+}
+
+struct NoFacts;
+
+impl ModelFacts for NoFacts {
+    fn cache_breakpoint_flag(&self, _model: &str) -> Option<bool> {
+        None
+    }
+
+    fn provider(&self, _model: &str) -> Option<String> {
+        None
+    }
+}
+
+impl CacheFacts for NoFacts {
+    fn supports_prompt_caching(&self, _model: &str, _provider: &str) -> bool {
+        true
+    }
+}
+
+struct Pinned {
+    affinity: PromptAffinity,
+}
+
+impl RouteServices for Pinned {
+    fn prompt_affinity(&self) -> Option<&PromptAffinity> {
+        Some(&self.affinity)
+    }
+}
+
+struct Inert;
+
+#[async_trait]
+impl RoutingPlugin for Inert {
+    async fn run(&self, _context: &RoutingContext) -> Result<Vec<u8>, PluginCallError> {
+        Ok(Vec::new())
+    }
+}
+
+struct Candidates;
+
+impl RouteServices for Candidates {
+    fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
+        let plugin: Arc<dyn RoutingPlugin> = Arc::new(Inert);
+        vec![plugin]
+    }
+}
+
+#[tokio::test]
+async fn prompt_messages_pin_deployment() {
+    let listed: Vec<Json> = serde_json::from_str(
+        r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#,
+    )
+    .unwrap();
+    let messages = Json::List(listed.clone());
+    let truncator = Base64Truncator::new(64).unwrap();
+    let pins = Arc::new(MemoryPins::default());
+    store_pin(pins.as_ref(), "dep-b", Some(&listed), None, &truncator)
+        .await
+        .unwrap();
+    let affinity = PromptAffinity::from(PromptAffinityDependencies {
+        pins,
+        gate: Arc::new(Allows),
+        facts: Arc::new(NoFacts),
+        catalog: Arc::new(ModelCatalog::parse(b"{}", UnknownFields::Warn).unwrap()),
+        settings: PromptCacheSettings::default(),
+        truncator,
+        defaults: InjectionDefaults::default(),
+    });
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.services = Arc::new(Pinned { affinity });
+    let routing = RoutingAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(config),
+    };
+    let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    request.insert(String::from("messages"), messages.clone());
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+}
+
+#[tokio::test]
+async fn request_kwargs_filter_pool() {
+    let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    let metadata = JsonObject::from([(
+        String::from("_routing_plugin_candidate_models"),
+        Json::List(vec![text("openai/gpt-4o-mini")]),
+    )]);
+    request.insert(String::from("metadata"), Json::Object(metadata));
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.services = Arc::new(Candidates);
+    let routing = RoutingAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(config),
+    };
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+}
+
+struct Down;
+
+#[async_trait]
+impl GenericAttempt for Down {
+    async fn call(&self, _request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        Err(GenericError::from(FailureCause::Class(server_error())))
+    }
+}
+
+#[tokio::test]
+async fn plain_error_keeps_retry_stamps() {
+    let fallbacks = fallbacks_adapter(two_deployments());
+    let adapter = GenericFallbacksAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::clone(&fallbacks.config),
+    };
+    let attempt: Arc<dyn GenericAttempt> = Arc::new(Down);
+    let run = FallbackRun {
+        request: chat_request("chat"),
+        fallbacks: Json::Null,
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: false,
+        caller: None,
+    };
+    let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
+        .await
+        .err()
+        .unwrap();
+    let GenericError::Failed(failed) = error else {
+        panic!("the walk keeps the generic failure");
+    };
+    let FailureCause::Class(ErrorClass::InternalServer(details)) = failed.cause else {
+        panic!("the internal server error survives the walk");
+    };
+    assert_eq!(details.max_retries, Some(1_u32));
 }
