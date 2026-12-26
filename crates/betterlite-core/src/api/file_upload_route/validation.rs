@@ -84,7 +84,7 @@ impl<'form> Input<'form, '_> {
         let end = limit
             .and_then(|size| usize::try_from(size).ok())
             .filter(|size| *size > 0)
-            .and_then(|size| size.checked_mul(1_048_576))
+            .and_then(|size| size.checked_mul(0x0010_0000))
             .and_then(|size| size.checked_add(1));
         end.and_then(|length| data.get(..length)).unwrap_or(data)
     }

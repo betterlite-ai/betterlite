@@ -35,7 +35,7 @@ pub enum Failure<Raised> {
 #[derive(Default)]
 pub struct Scan {
     pub report: Option<BatchGuardrailReport>,
-    pub(super) spools: Vec<Spool>,
+    pub spools: Vec<Spool>,
 }
 
 impl Drop for Scan {

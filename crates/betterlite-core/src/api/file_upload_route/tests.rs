@@ -76,6 +76,7 @@ use crate::api::file_batch_guardrails::hook::{
 };
 use crate::api::file_batch_guardrails::record_json::text::RecordText;
 use crate::api::file_batch_guardrails::record_json::{RecordObject, load_record};
+use crate::api::file_batch_rewrite::spool::Spool;
 use crate::api::file_upload_options::{FileCreationRequest, RequestBodyRead};
 use crate::api::file_upload_routing::scan::ScanGate;
 use crate::api::request_body::JsonObject;
@@ -89,28 +90,31 @@ use tokio_util::task::TaskTracker;
 struct Sanitizer;
 
 #[derive(Debug)]
-enum Never {}
-impl RaisedGuardrail for Never {
+struct UnexpectedFailure;
+impl RaisedGuardrail for UnexpectedFailure {
     fn blocked_content(&self) -> Option<bool> {
-        match *self {}
+        None
     }
     fn has_cause(&self) -> bool {
-        match *self {}
+        false
     }
     fn is_intervention(&self) -> bool {
-        match *self {}
+        false
     }
     fn guardrail_name(&self) -> Option<&str> {
-        match *self {}
+        None
     }
     fn detail_guardrail_name(&self) -> Option<&str> {
-        match *self {}
+        None
     }
 }
 #[async_trait]
 impl GuardrailsOnlyPreCall for Sanitizer {
-    type Failure = Never;
-    async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<RecordObject, Never> {
+    type Failure = UnexpectedFailure;
+    async fn pre_call_hook(
+        &self,
+        input: PreCallInput<'_>,
+    ) -> Result<RecordObject, UnexpectedFailure> {
         assert!(input.guardrails_only);
         let tag = RecordText::from("tags");
         let metadata = input
@@ -159,7 +163,7 @@ async fn closes_owned_spools() {
     assert_eq!(first_model(&file.data).as_deref(), Some("model_a"));
     assert!(String::from_utf8(file.data).unwrap().contains("safe"));
     drop(owned);
-    assert!(spools.iter().all(|spool| spool.is_closed()));
+    assert!(spools.iter().all(Spool::is_closed));
 }
 
 struct EmptyBody;
@@ -193,7 +197,7 @@ fn bounded_reads() {
     assert_eq!(input.bounded(None), file.content);
     assert_eq!(input.bounded(Some(0)), file.content);
     assert_eq!(input.bounded(Some(-1)), file.content);
-    assert_eq!(input.bounded(Some(1)).len(), 1_048_577);
+    assert_eq!(input.bounded(Some(1)).len(), 0x0010_0001);
     input.purpose = "batch";
     assert_eq!(input.bounded(Some(1)), file.content);
 }

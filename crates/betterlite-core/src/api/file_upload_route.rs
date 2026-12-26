@@ -30,7 +30,7 @@ impl<'form> TryFrom<&'form str> for Purpose<'form> {
     }
 }
 
-impl<'form> Purpose<'form> {
+impl Purpose<'_> {
     // The SDK exposes only four purposes but its multipart encoder merges extra_body last.
     #[must_use]
     pub fn sdk_fields(self) -> (CreatePurpose, Option<IndexMap<String, String>>) {

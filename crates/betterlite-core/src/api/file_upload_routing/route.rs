@@ -9,7 +9,7 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::files::records::FileObject;
+use betterlite_openai::files::records::{CreatePurpose, FileObject, FilesPurpose};
 use secrecy::SecretString;
 
 use super::error::{Refusal, RouteError, UploadPolicyError};
@@ -110,12 +110,7 @@ where
         return Err(RouteError::Policy(UploadPolicyError::from(refusal)));
     }
     let upload = &request.upload;
-    let name = upload
-        .extra_body
-        .as_ref()
-        .and_then(|body| body.get("purpose"))
-        .map_or_else(|| upload.purpose.wire_name(), String::as_str);
-    let purpose = Purpose::try_from(name).map_err(UploadPolicyError::Proxy)?;
+    let purpose = upload_purpose(upload).map_err(UploadPolicyError::Proxy)?;
     let selection = ExecutedSelection {
         purpose: purpose.name,
         model: request.model,
@@ -145,16 +140,17 @@ where
 }
 
 // the branches past storage: the named model's credentials, then managed targets, the legacy balancer, or files_settings
-async fn provider_upload<
+async fn provider_upload<Catalog, Grants, Providers, Repo, Balancer>(
+    deps: &RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
+    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
+) -> Routed<Catalog, Grants, Providers, Balancer>
+where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
     Providers: FileWriteProviders,
-    Repo,
+    Repo: Sync,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
->(
-    deps: &RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
-    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
-) -> Routed<Catalog, Grants, Providers, Balancer> {
+{
     if let Some(model) = request.model {
         let call = ModelUpload {
             upload: request.upload,
@@ -247,6 +243,30 @@ fn managed_hook_missing() -> ProxyException {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
+}
+
+fn upload_purpose<Logger, Client>(
+    upload: &UploadInput<Logger, Client>,
+) -> Result<Purpose<'_>, Box<ProxyException>> {
+    if let Some(fields) = &upload.extra_body
+        && let Some(name) = fields.get("purpose")
+    {
+        return Purpose::try_from(name.as_str());
+    }
+    Ok(Purpose {
+        name: upload.purpose.wire_name(),
+        kind: files_purpose(upload.purpose),
+    })
+}
+
+// the CreateFileRequest purposes as OpenAIFilesPurpose, the storage record's field
+const fn files_purpose(purpose: CreatePurpose) -> FilesPurpose {
+    match purpose {
+        CreatePurpose::Assistants => FilesPurpose::Assistants,
+        CreatePurpose::Batch => FilesPurpose::Batch,
+        CreatePurpose::FineTune => FilesPurpose::FineTune,
+        CreatePurpose::Messages => FilesPurpose::Messages,
+    }
 }
 
 // dict.update of a credential map into the request, for the GenericLiteLLMParams fields acreate_file reads
