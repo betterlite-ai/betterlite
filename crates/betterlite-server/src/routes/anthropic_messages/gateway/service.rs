@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
-use super::port::GatewayNativePort;
+use super::port::RequestPort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::MessagesCallError;
@@ -124,8 +124,9 @@ async fn native_entry(
 ) -> Result<MessagesEntryResult, GatewayEntryError> {
     let (parts, host) = (call.parts, call.host);
     let input = dispatch_input(dispatch, parts)?;
-    let port = GatewayNativePort {
-        host: parts.host.clone(),
+    let port = RequestPort {
+        host,
+        logging: call.logging.clone(),
     };
     let catalogs = CatalogSources {
         patterns: &host.anthropic.patterns,
@@ -151,7 +152,7 @@ async fn native_entry(
     let answered = MessagesPublicDispatch {
         native: &native_seams,
     }
-    .dispatch::<GatewayMessagesConfig, GatewayNativePort>(&input, &port)
+    .dispatch::<GatewayMessagesConfig, RequestPort<'_>>(&input, &port)
     .await
     .map_err(|error| dispatch_failure(context, error))?;
     outcome_entry(call, answered.outcome)

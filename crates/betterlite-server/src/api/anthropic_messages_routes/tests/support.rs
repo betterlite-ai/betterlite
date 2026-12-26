@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -530,7 +531,7 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
 pub(crate) struct FakeHooks {
     during: DuringReply,
     pub(crate) events: Events,
-    pub(crate) reject_success: Mutex<bool>,
+    pub(crate) reject_success: AtomicBool,
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
@@ -546,7 +547,7 @@ impl FakeHooks {
         Arc::new(Self {
             during,
             events,
-            reject_success: Mutex::new(false),
+            reject_success: AtomicBool::new(false),
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
             failures: Mutex::new(Vec::new()),
@@ -596,7 +597,7 @@ impl MessagesHooks for FakeHooks {
     }
 
     async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
-        if *self.reject_success.lock().unwrap() {
+        if self.reject_success.load(Ordering::Relaxed) {
             return Err(HookError::Http {
                 status: 403,
                 detail: JsonValue::String("refused by the hook".to_owned()),
@@ -654,8 +655,8 @@ impl MessagesHooks for FakeHooks {
 }
 
 pub(crate) struct Harness {
-    pub(super) server: Arc<ServerState>,
-    pub(super) recorder: Arc<Recorder>,
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) recorder: Arc<Recorder>,
     pub(crate) services: Arc<MessagesRouteServices>,
     pub(crate) dispatch: Arc<FakeDispatch>,
     pub(crate) pre_call: Arc<FakePreCall>,
