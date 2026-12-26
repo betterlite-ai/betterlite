@@ -187,8 +187,7 @@ async fn by_provider(
         text_of(&data, "input_file_id").unwrap_or_default()
     );
     route.access.unservable(&data, requested, &message)?;
-    let created = Box::pin(route.provider.create(&data, provider, call.resolution)).await;
-    created.map_err(|error| raised(&error, Some(error.status())))
+    create_direct(call, &data, provider).await
 }
 
 // prepare_data_with_credentials, then acreate_batch(custom_llm_provider=credentials["custom_llm_provider"], **data)
@@ -200,13 +199,17 @@ async fn create_with(
     let provider =
         text_of(credentials, PROVIDER).ok_or_else(|| raised(&format!("'{PROVIDER}'"), None))?;
     let _snapshot = prepare_data_with_credentials(&mut data, credentials, None, false);
-    let created = Box::pin(
-        call.route
-            .provider
-            .create(&data, &provider, call.resolution),
-    )
-    .await;
-    created.map_err(|error| raised(&error, Some(error.status())))
+    create_direct(call, &data, &provider).await
+}
+
+async fn create_direct(
+    call: &Call<'_>,
+    data: &JsonObject,
+    provider: &str,
+) -> Result<BatchObject, TuningError> {
+    Box::pin(call.route.provider.create(data, provider, call.resolution))
+        .await
+        .map_err(|error| raised(&error, Some(error.status())))
 }
 
 // B1112's run for one input, over the router port, the Files API probe and the runner clock

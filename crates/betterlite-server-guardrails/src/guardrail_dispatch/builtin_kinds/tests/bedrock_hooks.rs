@@ -29,6 +29,7 @@ use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
