@@ -15,8 +15,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::chatgpt_token_store::home::HomeEnvironment;
 use betterlite_config::sections::includes::load_file;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use compose::{Compose, Prometheus, Service, TracingProject, image_repository, parse_command};
 use config::ConfigInput;
@@ -270,22 +273,38 @@ fn tracing_key_at_startup(#[case] key: &str, #[case] expected: &str) {
 #[test]
 fn tracing_uses_clickhouse() {
     let repo = Repository::open();
-    let (path, loader, _count) = ConfigInput::Stack(Stack::Tracing).prepare(&repo);
+    // Use only the service environment so generated placeholders cannot hide a missing reference.
+    let (path, mut variables) = ConfigInput::Stack(Stack::Tracing).resolve(&repo);
+    let endpoint = "http://default:local-tracing@clickhouse:8123";
+    assert_eq!(variables["CLICKHOUSE_URL"], endpoint);
+    assert_eq!(variables["CLICKHOUSE_READER_URL"], endpoint);
+    assert_eq!(variables["CLICKHOUSE_DATABASE"], "litellm");
+    assert_eq!(variables["LITELLM_MASTER_KEY"], "local-tracing-master-key");
+    let host_key = "sk-tracing-fixture";
+    let interpolation = variables.insert("OPENAI_API_KEY".to_owned(), host_key.to_owned());
+    assert_eq!(interpolation.as_deref(), Some("${OPENAI_API_KEY:-}"));
+    let loader = ConfigLoader {
+        lookup: HomeEnvironment {
+            variables,
+            home: None,
+        },
+    };
     let loaded = load_file(&loader, path).unwrap();
     let [deployment] = loaded.model_list.as_slice() else {
         panic!("expected one tracing deployment");
     };
     assert_eq!(deployment.model_name, "gpt-6.1-sol");
-    assert_eq!(
-        deployment.litellm_params.model.as_deref(),
-        Some("openai/gpt-6.1-sol")
-    );
-    assert!(deployment.litellm_params.api_key.is_some());
-    assert!(loaded.general_settings.master_key.is_some());
+    let params = &deployment.litellm_params;
+    assert_eq!(params.model.as_deref(), Some("openai/gpt-6.1-sol"));
+    assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), host_key);
+    let master_key = loaded.general_settings.master_key.as_ref().unwrap();
+    assert_eq!(master_key.expose_secret(), "local-tracing-master-key");
     let tracing = &loaded.sections.agent_tracing;
     assert!(tracing.enabled);
-    assert!(tracing.clickhouse_url.is_some());
-    assert!(tracing.clickhouse_reader_url.is_some());
+    let writer = tracing.clickhouse_url.as_ref().unwrap();
+    let reader = tracing.clickhouse_reader_url.as_ref().unwrap();
+    assert_eq!(writer.expose_secret(), endpoint);
+    assert_eq!(reader.expose_secret(), endpoint);
     assert_eq!(tracing.clickhouse_database, "litellm");
 }
 
