@@ -35,7 +35,10 @@ use betterlite_server_mcp::mcp::{
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use std::fmt::Display;
 use std::sync::Arc;
-fn read<T, E: Display>(result: Result<T, E>) -> Result<T, UnionError> {
+fn read<Value, Fault>(result: Result<Value, Fault>) -> Result<Value, UnionError>
+where
+    Fault: Display,
+{
     match result {
         Ok(value) => Ok(value),
         Err(error) => Err(UnionError::Failed(error.to_string())),
@@ -58,7 +61,6 @@ impl Access {
         groups: SharedAccessGroups,
         gateway: &Gateway,
     ) -> Self {
-        let sections = &config.sections;
         Self {
             gateway: gateway.clone(),
             groups,
@@ -67,9 +69,9 @@ impl Access {
             cache: AuthToolsetCache {
                 cache: Arc::clone(&shared.auth_cache),
             },
-            settings: sections.mcp_access_requirements.clone(),
+            settings: config.sections.mcp_access_requirements.clone(),
             union: UnionSettings {
-                respects_scope: sections.mcp_allow_all_scope.respects_scope,
+                respects_scope: config.sections.mcp_allow_all_scope.respects_scope,
                 toolset_ttl_secs: core.settings.toolset_ttl_secs,
             },
         }
@@ -86,13 +88,13 @@ pub struct LiveAccessibleSources {
     pub(super) users: Users,
 }
 pub struct LiveServerAccess(pub(super) LiveAccessibleSources);
-struct Snapshot<'a> {
-    sources: &'a LiveAccessibleSources,
+struct Snapshot<'sources> {
+    sources: &'sources LiveAccessibleSources,
     ports: Arc<CentralPorts>,
     depth: i64,
     registry: ServerRegistry,
-    rows: Option<McpTableStore<'a>>,
-    tools: Option<MCPToolsetRepository<'a>>,
+    rows: Option<McpTableStore<'sources>>,
+    tools: Option<MCPToolsetRepository<'sources>>,
 }
 impl LiveAccessibleSources {
     async fn snapshot(&self) -> Result<Snapshot<'_>, UnionError> {
@@ -115,10 +117,10 @@ impl LiveAccessibleSources {
     }
 }
 // Budget checks borrow their model view. Keep these borrows local to one operation.
-struct View<'a> {
-    data: &'a Snapshot<'a>,
-    team: TeamAdmission<'a>,
-    org: TenantAdmission<'a>,
+struct View<'data> {
+    data: &'data Snapshot<'data>,
+    team: TeamAdmission<'data>,
+    org: TenantAdmission<'data>,
 }
 impl Snapshot<'_> {
     fn models(&self) -> ModelAccessContext<'_> {
@@ -131,7 +133,7 @@ impl Snapshot<'_> {
             max_recurse_depth: self.depth,
         }
     }
-    fn view<'a>(&'a self, models: &'a ModelAccessContext<'a>) -> View<'a> {
+    fn view<'data>(&'data self, models: &'data ModelAccessContext<'data>) -> View<'data> {
         let collab = &self.ports.collaborators;
         View {
             data: self,
@@ -143,41 +145,39 @@ impl Snapshot<'_> {
         }
     }
 }
-type Scope<'a> = &'a View<'a>;
-type Grants<'a> = DbGrantReads<'a, Scope<'a>, Scope<'a>>;
-type Session<'a> = UiSession<
-    LiveAccessReads<'a, Scope<'a>, SharedAccessGroups>,
-    Scope<'a>,
-    Grants<'a>,
-    LiveCeilingReads<Grants<'a>, SharedAccessGroups, Scope<'a>, Scope<'a>>,
+type Scope<'view> = &'view View<'view>;
+type Grants<'view> = DbGrantReads<'view, Scope<'view>, Scope<'view>>;
+type Session<'view> = UiSession<
+    LiveAccessReads<'view, Scope<'view>, SharedAccessGroups>,
+    Scope<'view>,
+    Grants<'view>,
+    LiveCeilingReads<Grants<'view>, SharedAccessGroups, Scope<'view>, Scope<'view>>,
     AdmittedUserReload<Users, LiveAccessibleSources>,
-    LiveSessionReads<Scope<'a>>,
+    LiveSessionReads<Scope<'view>>,
     Users,
 >;
-impl<'a> View<'a> {
-    fn grants(&'a self) -> ServerGrants<Grants<'a>> {
+impl View<'_> {
+    fn grants(&self) -> ServerGrants<Grants<'_>> {
         let sources = self.data.sources;
-        let access = &sources.access;
         ServerGrants {
             reads: DbGrantReads {
                 permissions: self,
                 registry: self,
                 teams: &sources.users.teams,
                 users: &sources.users.lookup,
-                servers: &access.registry.servers,
-                server_rows: access.rows(),
+                servers: &sources.access.registry.servers,
+                server_rows: sources.access.rows(),
             },
         }
     }
-    fn session(&'a self) -> Session<'a> {
+    fn session(&self) -> Session<'_> {
         let sources = self.data.sources;
-        let users = &sources.users;
         let access = &sources.access;
         let groups = || AgentAccessGroups {
             reads: access.groups.clone(),
         };
         let reads = LiveAccessReads {
-            teams: &users.teams,
+            teams: &sources.users.teams,
             team_budget: &self.team,
             org_budget: &self.org,
             organizations: Some(&self.data.ports.org),
@@ -198,12 +198,12 @@ impl<'a> View<'a> {
                 grants: self.grants(),
                 ceilings: Ceilings { reads: ceilings },
                 human: AdmittedUserReload {
-                    users: users.clone(),
+                    users: sources.users.clone(),
                     team_limits: sources.clone(),
                 },
             },
             reads: LiveSessionReads { permissions: self },
-            teams: users.clone(),
+            teams: sources.users.clone(),
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::{AuthToolsetCache, Scope, read, registry::union};
+use super::{AuthToolsetCache, View, read, registry::union};
 use betterlite_auth::admitted_user::{ReadFault, UserReads as _};
 use betterlite_auth::auth_cache::{WriteOptions, WriteTtl, keys::USER_NO_MCP_PERMISSION};
 use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
@@ -35,7 +35,7 @@ impl ToolsetCache for AuthToolsetCache {
         read(self.cache.async_delete_keys(&[key.to_owned()]).await)
     }
 }
-impl ObjectPermissionReads for Scope<'_> {
+impl ObjectPermissionReads for &View<'_> {
     type Error = UnionError;
     fn has_database(&self) -> bool {
         self.data.sources.access.stores.is_some()

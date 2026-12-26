@@ -29,14 +29,14 @@ pub(super) fn http_request(
     request.headers_mut().clone_from(&facts.headers);
     Some(request)
 }
-pub(super) struct Policy<'a> {
-    state: &'a ServerState,
+pub(super) struct Policy<'state> {
+    state: &'state ServerState,
     rule: CentralAuthChecksRule,
     limits: ApiLimits,
 }
-impl<'a> Policy<'a> {
+impl<'state> Policy<'state> {
     pub(super) fn new(
-        state: &'a Arc<ServerState>,
+        state: &'state Arc<ServerState>,
         facts: &AdmissionRequest,
         auth: &UserAPIKeyAuth,
     ) -> Option<Self> {
@@ -78,8 +78,8 @@ impl<'a> Policy<'a> {
     ) -> Option<Arc<ProductionPolicy>> {
         let request = http_request(state, facts)?;
         let context = project(auth, None, false);
-        let stage = stage_input(&request, Some(&context), Some(&facts.body)).ok()?;
-        let StageInput::AuthCommonChecks(input) = stage else {
+        let prepared = stage_input(&request, Some(&context), Some(&facts.body)).ok()?;
+        let StageInput::AuthCommonChecks(input) = prepared else {
             return None;
         };
         Some(Arc::new(ProductionPolicy {

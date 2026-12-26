@@ -1,4 +1,4 @@
-use super::{AuthToolsetCache, Scope, read};
+use super::{AuthToolsetCache, Scope, View, read};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::source_identity;
@@ -45,10 +45,10 @@ pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     };
     ServerRegistry::new(settings, config, database)
 }
-type Reads<'a> = LiveUnionReads<'a, McpTableStore<'a>, MCPToolsetRepository<'a>>;
-pub(super) fn union<'a>(
-    view: Scope<'a>,
-) -> ServerUnion<'a, Reads<'a>, Scope<'a>, AuthToolsetCache> {
+type Reads<'view> = LiveUnionReads<'view, McpTableStore<'view>, MCPToolsetRepository<'view>>;
+pub(super) fn union<'view>(
+    view: Scope<'view>,
+) -> ServerUnion<'view, Reads<'view>, Scope<'view>, AuthToolsetCache> {
     let data = view.data;
     let access = &data.sources.access;
     ServerUnion {
@@ -62,7 +62,7 @@ pub(super) fn union<'a>(
         cache: access.cache.clone(),
     }
 }
-impl GrantSource for Scope<'_> {
+impl GrantSource for &View<'_> {
     async fn managed_servers(
         &self,
         auth: Option<&UserAPIKeyAuth>,
@@ -80,7 +80,7 @@ impl GrantSource for Scope<'_> {
         Ok(session.access.ceilings.admin_view_unscoped(auth).await)
     }
 }
-impl RegistryReads for Scope<'_> {
+impl RegistryReads for &View<'_> {
     fn expand_permission_list(&self, names: &[String]) -> Result<Vec<String>, AccessReadError> {
         Ok(self.data.registry.expand_permission_list(names))
     }
@@ -104,7 +104,7 @@ impl RegistryReads for Scope<'_> {
             .map(|server| server.fields.server_id.clone()))
     }
 }
-impl RegistryGrantReads for Scope<'_> {
+impl RegistryGrantReads for &View<'_> {
     async fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
         ExpansionReads::expand_permission_list(self, ids)
     }
@@ -119,7 +119,7 @@ impl RegistryGrantReads for Scope<'_> {
             .collect()
     }
 }
-impl ExpansionReads for Scope<'_> {
+impl ExpansionReads for &View<'_> {
     fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
         self.data.registry.expand_permission_list(ids)
     }
@@ -127,7 +127,7 @@ impl ExpansionReads for Scope<'_> {
         self.data.registry.expand_tool_permissions(tools)
     }
 }
-impl AdmissionMarkReads for Scope<'_> {
+impl AdmissionMarkReads for &View<'_> {
     fn admission_marks(&self, auth: &UserAPIKeyAuth) -> AdmissionMarks {
         AdmissionMarks {
             admitted_user_subject: key_identity(auth).mcp_admitted_user_subject,

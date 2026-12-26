@@ -25,7 +25,7 @@ async fn invalidation() {
     assert_eq!(cache.get(key).await.unwrap(), None);
 }
 
-use super::LiveAccessibleSources;
+use super::{LiveAccessibleSources, View};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{ReplicaPair, state_over};
 use crate::state::ServerState;
@@ -38,7 +38,7 @@ use betterlite_auth::source_auth::fixtures::admitted_subject;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::access::RegistryReads;
+use betterlite_mcp::access::{AccessScope, RegistryReads};
 use betterlite_mcp::allowed_union::GrantSource as _;
 use betterlite_mcp::auth::object_permission_hydration::reads::{
     CachedLink, ObjectPermissionReads as _,
@@ -282,15 +282,7 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
         .await
         .unwrap();
     assert_eq!(editor.as_deref(), Some("team-policy"));
-    let agent = scope.agent_object_permission_link("bot").await.unwrap();
-    assert_eq!(agent.as_deref(), Some("agent-policy"));
-    let unassigned = scope
-        .agent_object_permission_link("unassigned")
-        .await
-        .unwrap();
-    assert_eq!(unassigned, None);
-    let absent = scope.agent_object_permission_link("missing").await.unwrap();
-    assert_eq!(absent, None);
+    agent_grants(scope).await;
     let client = scope.end_user_entitlement("client").await.unwrap().unwrap();
     assert_eq!(client.object_permission_id.as_deref(), Some("end-policy"));
     let member = admitted_subject(
@@ -301,10 +293,26 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
     .unwrap();
     let limits = sources.team_rpm_limits(&member).await.unwrap();
     assert_eq!(*limits.get("writing").unwrap().get("docs").unwrap(), 7);
+}
+
+async fn agent_grants(scope: &View<'_>) {
+    let agent = scope.agent_object_permission_link("bot").await.unwrap();
+    assert_eq!(agent.as_deref(), Some("agent-policy"));
+    let unassigned = scope
+        .agent_object_permission_link("unassigned")
+        .await
+        .unwrap();
+    assert_eq!(unassigned, None);
+    let absent = scope.agent_object_permission_link("missing").await.unwrap();
+    assert_eq!(absent, None);
+    let caller = autonomous();
     assert_eq!(
-        scope.managed_servers(Some(&autonomous())).await.unwrap(),
+        scope.managed_servers(Some(&caller)).await.unwrap(),
         ["docs"]
     );
+    let access = scope.access(Some(&caller)).await.unwrap();
+    assert_eq!(access.scope, AccessScope::Scoped);
+    assert_eq!(access.server_ids, ["docs"]);
 }
 
 #[tokio::test]
