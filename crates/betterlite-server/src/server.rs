@@ -52,10 +52,10 @@ struct Prepared {
 
 async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
+    let handoff = &inputs.config.sections.budget_admission_handoff;
+    let reservations = !handoff.disable_budget_reservation;
     let config = inputs.config;
     let chat = inputs.chat;
-    let handoff = &config.sections.budget_admission_handoff;
-    let reservations = !handoff.disable_budget_reservation;
     let shared = shared_from_startup(&config, &chat, inputs.startup, &tasks, reservations).await?;
     Ok(Prepared {
         config,
