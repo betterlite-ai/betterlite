@@ -188,7 +188,7 @@ impl Booting<'_, '_> {
             runner: self.runner,
             selecting: &selecting,
             redis: &redis,
-            overrides: &assembled.config_sync.runtime_overrides,
+            overrides: &assembled.config_sync.shared.runtime_overrides,
         };
         install_spend_runtime(&install)
             .await
