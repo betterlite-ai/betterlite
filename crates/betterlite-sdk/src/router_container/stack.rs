@@ -1,3 +1,4 @@
+use std::fmt::{self, Debug, Formatter};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,26 @@ impl ContainerConfigLookup for Configs {
     fn container_config(&self, provider: ProviderId) -> Option<&dyn BaseContainerConfig> {
         let config: &dyn BaseContainerConfig = &self.openai;
         (provider == ProviderId::Openai).then_some(config)
+    }
+}
+
+// Keep the price lookup behind the provider port without exposing the server's credentials in Debug.
+pub struct SessionCosts<Fee>(pub Fee);
+
+impl<Fee> Debug for SessionCosts<Fee> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionCosts")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<Fee> ContainerCosts for SessionCosts<Fee>
+where
+    Fee: Fn(u32, &str) -> Option<Decimal> + Send + Sync,
+{
+    fn code_interpreter_cost(&self, sessions: u32, provider: &str) -> Decimal {
+        (self.0)(sessions, provider).unwrap_or(Decimal::ZERO)
     }
 }
 

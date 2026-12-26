@@ -3,16 +3,21 @@ use std::time::Duration;
 use betterlite_core::api::container_collection_http::{
     CollectionReply, CollectionRequest, CollectionTransport,
 };
+use betterlite_http::proxy::pool::PoolError;
+use betterlite_openai::containers::container_file_http::request::SslVerify;
+
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::containers::container_file_http::proxied::{
     outbound_request, reply_headers,
 };
 use betterlite_openai::containers::container_file_http::transport::{
-    AsyncClient, ContainerHttpReply, ContainerHttpRequest, TransferError,
+    AsyncClient, BlockingClient, ClientSource, ContainerHttpReply, ContainerHttpRequest,
+    TransferError,
 };
 
 // The awaited container transport: one pooled client and the deadline its call asked for
+#[derive(Clone)]
 pub struct AsyncTransport {
     pub client: ProxiedClient,
     pub deadline: Duration,
@@ -70,4 +75,32 @@ pub async fn execute(
         headers: reply_headers(&answer.headers),
         body: answer.body,
     })
+}
+
+// The shared handler traits require both client types even on the async-only gateway.
+pub enum NoBlockingClient {}
+
+impl ClientSource for AsyncTransport {
+    type Blocking = NoBlockingClient;
+    type Asynchronous = Self;
+
+    fn blocking_client(&self, _verify: Option<&SslVerify>) -> Result<Self::Blocking, PoolError> {
+        Err(PoolError::Closed)
+    }
+
+    fn async_client(&self, _verify: Option<&SslVerify>) -> Result<Self, PoolError> {
+        Ok(self.clone())
+    }
+}
+
+impl BlockingClient for NoBlockingClient {
+    fn send(&self, _request: &ContainerHttpRequest) -> Result<ContainerHttpReply, TransferError> {
+        match *self {}
+    }
+}
+
+impl CollectionTransport for NoBlockingClient {
+    async fn send(&self, _request: &CollectionRequest) -> CollectionReply {
+        match *self {}
+    }
 }
