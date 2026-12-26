@@ -14,6 +14,19 @@ const KEY: &str = "litellm_settings.sse_keepalive_ping_interval_seconds";
 pub struct Raw {
     #[serde(default)]
     litellm_settings: RawLiteLlm,
+    #[serde(default)]
+    model_list: Vec<RawDeployment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDeployment {
+    #[serde(default)]
+    litellm_params: RawParams,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParams {
+    keepalive_seconds: Option<RawValue>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -54,6 +67,13 @@ impl Section for Raw {
             .ping_interval
             .map(|value| ping_setting(value, KEY, lookup))
             .transpose()?;
+        // Validate each row without promoting a deployment's interval to the global default.
+        for (index, deployment) in self.model_list.into_iter().enumerate() {
+            if let Some(value) = deployment.litellm_params.keepalive_seconds {
+                let path = format!("model_list.{index}.litellm_params.keepalive_seconds");
+                ping_setting(value, &path, lookup)?;
+            }
+        }
         Ok(Settings {
             // ast-grep-ignore: no-long-names
             sse_keepalive_ping_interval_seconds: ping_interval,
