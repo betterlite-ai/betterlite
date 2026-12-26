@@ -5,16 +5,16 @@ use betterlite_core::api::container_router_calls::types::{ContainerCallError, Co
 use betterlite_core::dispatch::container_call::error::ContainerEntryError;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_openai::openai_base_config::Object;
 
 use super::input::fields as original_fields;
-use super::{ContainerRequests, FailedPage, VERSION};
+use super::{FailedPage, VERSION};
 use crate::api::container_file_requests::{ContainerRequestData, RequestFailure};
 use crate::api::llm_api_exception::{
     FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
 };
 use crate::pre_call::failure::PreCallFailure;
 use crate::routes::chat::call_hooks::failure::exception;
+use crate::state::ServerState;
 
 pub(super) fn rejected(error: &ContainerEntryError) -> PreCallFailure {
     if let ContainerEntryError::Call(ContainerCallError::Sdk(ContainerSdkError::Argument {
@@ -43,45 +43,43 @@ pub(super) fn rejected(error: &ContainerEntryError) -> PreCallFailure {
     PreCallFailure::Proxy(Box::new(mapped))
 }
 
-impl ContainerRequests {
-    pub(super) async fn failed(
-        &self,
-        request: &Parts,
-        key: &UserAPIKeyAuth,
-        data: &ContainerRequestData,
-        failure: RequestFailure,
-    ) -> ProxyException {
-        let fallback = match failure {
-            RequestFailure::Process(source) => LlmApiFailure::from(source),
-            other @ (RequestFailure::NotBytes { .. } | RequestFailure::NotJson { .. }) => {
-                LlmApiFailure::from(exception(other.to_string(), 500))
-            }
-        };
-        let saved = request
-            .extensions
-            .get::<FailedPage>()
-            .and_then(|page| page.0.get());
-        let (fields, caught) = saved
-            .cloned()
-            .unwrap_or_else(|| (original_fields(data).unwrap_or_default(), fallback));
-        let id = fields
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let call = FailureCall {
-            key,
-            data: fields,
-            call_id: id.as_deref(),
-            model_id: None,
-            version: Some(VERSION),
-            redactor: &self.server.redactor,
-            notices: &self.server.proxy_diagnostics.notices,
-            timing: self.server.config.sections.detailed_timing,
-            logging: None,
-        };
-        match handle_llm_api_exception(caught, call, &self.server.shared.proxy_logging).await {
-            LlmApiAnswer::Proxy(mapped) => *mapped,
-            LlmApiAnswer::Status(status) => exception(status.detail.to_string(), status.status),
+pub(super) async fn failed(
+    server: &ServerState,
+    request: &Parts,
+    key: &UserAPIKeyAuth,
+    data: &ContainerRequestData,
+    failure: RequestFailure,
+) -> ProxyException {
+    let fallback = match failure {
+        RequestFailure::Process(source) => LlmApiFailure::from(source),
+        other @ (RequestFailure::NotBytes { .. } | RequestFailure::NotJson { .. }) => {
+            LlmApiFailure::from(exception(other.to_string(), 500))
         }
+    };
+    let saved = request
+        .extensions
+        .get::<FailedPage>()
+        .and_then(|page| page.0.get());
+    let (fields, caught) = saved
+        .cloned()
+        .unwrap_or_else(|| (original_fields(data).unwrap_or_default(), fallback));
+    let id = fields
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let call = FailureCall {
+        key,
+        data: fields,
+        call_id: id.as_deref(),
+        model_id: None,
+        version: Some(VERSION),
+        redactor: &server.redactor,
+        notices: &server.proxy_diagnostics.notices,
+        timing: server.config.sections.detailed_timing,
+        logging: None,
+    };
+    match handle_llm_api_exception(caught, call, &server.shared.proxy_logging).await {
+        LlmApiAnswer::Proxy(mapped) => *mapped,
+        LlmApiAnswer::Status(status) => exception(status.detail.to_string(), status.status),
     }
 }

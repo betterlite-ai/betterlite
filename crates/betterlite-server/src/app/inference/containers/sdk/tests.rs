@@ -26,6 +26,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 
+use super::files::{direct_list, direct_upload, file_logging};
 use super::{Function, SessionPrice, Upstream};
 use crate::routes::tests::{empty_config, state_for};
 
@@ -179,14 +180,14 @@ async fn explicit_file_logging(
     let mut call = file_call();
     call.mock_response = None;
     call.api_base = Some(base);
-    let logging = upstream.file_logging(route, &mut call).unwrap();
+    let logging = file_logging(&upstream, route, &mut call).unwrap();
     if route == ContainerRouteType::UploadFile {
         call.file = Some(upload());
-        let reply_file = upstream.direct_upload(&call, &logging).await.unwrap();
+        let reply_file = direct_upload(&upstream, &call, &logging).await.unwrap();
         assert_eq!(reply_file["id"], "cfile_1");
     } else {
         call.limit = Some(7);
-        let page = upstream.direct_list(&call, &logging).await.unwrap();
+        let page = direct_list(&upstream, &call, &logging).await.unwrap();
         assert_eq!(page["object"], "list");
     }
     check_file_log(

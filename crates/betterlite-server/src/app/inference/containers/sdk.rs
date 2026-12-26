@@ -27,11 +27,12 @@ use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{
     Configs, Decoder, NoPreCall, SessionClock, SessionIds, logging_state,
 };
+use betterlite_sdk::router_container::transport::AsyncTransport;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use self::files::{direct_list, direct_upload, file_logging, generated};
 use super::input::resource_request;
-use super::transport::Pool;
 use crate::state::ServerState;
 
 #[derive(Debug)]
@@ -84,11 +85,14 @@ enum CollectionRequest<'call> {
 }
 
 type Collection<'call> = (
-    GenericCollectionHandler<Pool, NoPreCall>,
+    GenericCollectionHandler<AsyncTransport, NoPreCall>,
     ContainerCallDeps<'call>,
 );
 
-fn encode<T: Serialize>(answer: T) -> Result<JsonValue, ContainerSdkError> {
+fn encode<T>(answer: T) -> Result<JsonValue, ContainerSdkError>
+where
+    T: Serialize,
+{
     serde_json::to_value(answer).map_err(|error| {
         tracing::error!(%error, "container reply encoding failed");
         argument("reply", "a JSON value")
@@ -134,20 +138,23 @@ impl Upstream {
         id: Option<&str>,
     ) -> Result<Mutex<LoggingState>, ContainerSdkError> {
         let name = match function {
-            Function::Explicit(route) => route.name().strip_prefix('a').unwrap_or(route.name()),
+            Function::Explicit(route) => {
+                let endpoint = route.name();
+                endpoint.strip_prefix('a').unwrap_or(endpoint)
+            }
             Function::Generated(endpoint) => endpoint,
         };
         logging_state(name, id, &self.redactor, &SessionIds, &self.clock)
             .map_err(|_error| argument("litellm_call_id", "a valid logging context"))
     }
 
-    fn pool(&self, timeout: Option<Duration>) -> Result<Pool, ContainerSdkError> {
+    fn pool(&self, timeout: Option<Duration>) -> Result<AsyncTransport, ContainerSdkError> {
         let deadline = match timeout.filter(|duration| !duration.is_zero()) {
             Some(duration) => duration,
             None => Duration::try_from_secs_f64(self.timeout)
                 .map_err(|_error| argument("timeout", "seconds"))?,
         };
-        Ok(Pool {
+        Ok(AsyncTransport {
             client: self.client.clone(),
             deadline,
         })
@@ -265,22 +272,22 @@ impl ContainerSdk for Upstream {
         endpoint: &str,
         call: ContainerFileCall,
     ) -> Result<ContainerReply, ContainerSdkError> {
-        self.generated(endpoint, call).await
+        generated(self, endpoint, &call).await
     }
 
     async fn list_files(
         &self,
         mut call: ContainerFileCall,
     ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.file_logging(ContainerRouteType::ListFiles, &mut call)?;
-        self.direct_list(&call, &logging).await
+        let logging = file_logging(self, ContainerRouteType::ListFiles, &mut call)?;
+        direct_list(self, &call, &logging).await
     }
 
     async fn upload_file(
         &self,
         mut call: ContainerFileCall,
     ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = self.file_logging(ContainerRouteType::UploadFile, &mut call)?;
-        self.direct_upload(&call, &logging).await
+        let logging = file_logging(self, ContainerRouteType::UploadFile, &mut call)?;
+        direct_upload(self, &call, &logging).await
     }
 }

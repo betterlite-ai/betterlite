@@ -3,7 +3,6 @@ mod failure;
 mod input;
 mod sdk;
 mod tests;
-mod transport;
 
 use std::mem::take;
 use std::sync::Arc;
@@ -27,7 +26,7 @@ use futures_util::future::try_join;
 use tokio::sync::OnceCell;
 
 use self::dispatch::Dispatch;
-use self::failure::rejected;
+use self::failure::{failed, rejected};
 use self::input::{fields, invalid, upload};
 use crate::api::container_file_requests::ports::RequestProcessing;
 use crate::api::container_file_requests::{
@@ -120,7 +119,7 @@ impl RequestProcessing for ContainerRequests {
         let Ok(view) = CallerView::from_principal(&caller.principal) else {
             return exception("Unable to resolve the authenticated caller".to_owned(), 500);
         };
-        self.failed(request, &view.key, data, failure).await
+        failed(&self.server, request, &view.key, data, failure).await
     }
 }
 
