@@ -170,14 +170,12 @@ pub(super) async fn success(
     let file =
         created.ok_or_else(|| expiry::detail(500, "Failed to create file. Please try again."))?;
     let logging = Arc::clone(&call.server.shared.proxy_logging);
-    let field = call.data.get("litellm_call_id");
-    let id = field
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let call_id = call.data.get("litellm_call_id").and_then(JsonValue::as_str);
+    let tracked = call_id.unwrap_or_default().to_owned();
     drop(call.server.shared.http.tracker.spawn(async move {
-        route_hooks::update_request_status(&logging, &id, RequestStatus::Success).await;
+        route_hooks::update_request_status(&logging, &tracked, RequestStatus::Success).await;
     }));
+
     let original = serde_json::to_value(&file).map_err(internal)?;
     let answer = route_hooks::post_call_success_hook(
         &call.server.shared.proxy_logging,
@@ -186,6 +184,7 @@ pub(super) async fn success(
         original,
     )
     .await?;
+
     let replacement = serde_json::from_value::<FileObject>(answer.clone()).ok();
     let hidden = replacement
         .as_ref()
@@ -208,6 +207,7 @@ pub(super) async fn success(
     Ok((headers, Json(body)).into_response())
 }
 
+// The failure hook observes the upload error, but its return value cannot replace that error.
 pub(super) async fn failure(call: &mut Call<'_>, error: Failure) -> Response {
     let path = call.caller.uri.path();
     let hook = FailureCall {
