@@ -1,6 +1,17 @@
-use rstest::rstest;
+use std::collections::BTreeMap;
+use std::str;
 
-use super::*;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use rstest::rstest;
+use tokio::net::TcpListener;
+use tower::ServiceExt as _;
+
+use super::{AnswerBody, answered, config, serve};
+use crate::routes::audio;
+use crate::routes::tests::state_for;
 
 const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -274,5 +285,108 @@ async fn inception_fim_reaches_the_fim_endpoint(#[case] path: &str, #[case] body
         answered.sent.contains("\"suffix\":\"return 1\""),
         "{path}: {}",
         answered.sent
+    );
+}
+
+fn groq_upload(format: &str) -> Request<Body> {
+    let parts = format!(
+        "--sample\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvoice\r\n\
+         --sample\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n\
+         --sample\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\n{format}\r\n\
+         --sample\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n\
+         Content-Type: audio/wav\r\n\r\nrecording\r\n--sample--\r\n"
+    );
+    Request::post("/v1/audio/transcriptions")
+        .header("content-type", "multipart/form-data; boundary=sample")
+        .body(Body::from(parts))
+        .expect("multipart request")
+}
+
+fn groq_app(source: &str) -> Router {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::from([
+            (String::from("OPENAI_API_KEY"), String::from("openai-only")),
+            (
+                String::from("OPENAI_ORGANIZATION"),
+                String::from("private-org"),
+            ),
+        ]),
+    }
+    .load(source)
+    .expect("groq config");
+    audio::routes(&state_for(&loaded))
+}
+
+#[rstest]
+#[case::verbose_json("api_key: deployment-key", false, "verbose_json", "deployment-key")]
+#[case::global_drop("drop_params: false", true, "srt", "global-key")]
+#[case::deployment_drop("drop_params: true", false, "srt", "global-key")]
+#[tokio::test]
+async fn groq_gateway_upload(
+    #[case] options: &str,
+    #[case] global_drop: bool,
+    #[case] format: &str,
+    #[case] key: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: voice\n    litellm_params: {{model: groq/whisper-large-v3, api_base: 'http://{address}/v1', {options}}}\nlitellm_settings: {{api_key: global-key, drop_params: {global_drop}}}\n"
+    );
+    let app = groq_app(&source);
+    let (result, sent) = tokio::join!(
+        app.oneshot(groq_upload(format)),
+        serve(listener, 200, r#"{"text":"Hello"}"#)
+    );
+    assert_eq!(result.expect("response").status(), StatusCode::OK, "{sent}");
+    assert!(sent.starts_with("POST /v1/audio/transcriptions "), "{sent}");
+    assert!(
+        sent.to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {key}\r\n"))
+    );
+    assert!(!sent.contains("private-org"));
+    assert!(!sent.contains("openai-only"));
+    assert!(sent.contains("\r\n\r\nwhisper-large-v3\r\n"));
+    assert!(sent.contains("\r\n\r\nen\r\n"));
+    assert!(sent.contains("\r\n\r\nrecording\r\n"));
+    if format == "srt" {
+        assert!(!sent.contains("response_format"));
+    } else {
+        assert!(sent.contains("\r\n\r\nverbose_json\r\n"));
+    }
+}
+
+#[tokio::test]
+async fn groq_gateway_refuses_srt_before_transport() {
+    let app = groq_app(
+        "model_list:\n  - model_name: voice\n    litellm_params: {model: groq/whisper-large-v3, api_base: 'http://127.0.0.1:9', api_key: groq-key}\n",
+    );
+    let response = app.oneshot(groq_upload("srt")).await.expect("response");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 8192).await.expect("body");
+    let raw = str::from_utf8(&bytes).expect("utf8 body");
+    assert!(
+        raw.contains("Groq doesn't support response_format=srt"),
+        "{raw}"
+    );
+    assert!(raw.contains("\"param\":null"), "{raw}");
+    let body: AnswerBody = serde_json::from_slice(&bytes).expect("error body");
+    let error = body.error.expect("unsupported parameters");
+    assert_eq!(error.kind.as_deref(), Some("None"));
+    assert_eq!(error.code.as_deref(), Some("400"));
+}
+
+#[tokio::test]
+async fn groq_gateway_cannot_use_an_openai_key() {
+    let app = groq_app(
+        "model_list:\n  - model_name: voice\n    litellm_params: {model: groq/whisper-large-v3, api_base: 'http://127.0.0.1:9'}\nlitellm_settings: {openai_key: openai-global}\n",
+    );
+    let response = app.oneshot(groq_upload("json")).await.expect("response");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), 8192).await.expect("body");
+    let raw = str::from_utf8(&bytes).expect("utf8 body");
+    assert!(
+        raw.contains("the transcription API key is not set"),
+        "{raw}"
     );
 }
