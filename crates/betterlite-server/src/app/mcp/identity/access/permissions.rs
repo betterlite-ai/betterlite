@@ -63,19 +63,11 @@ impl ObjectPermissionReads for &View<'_> {
         };
         read(cache.async_set(Some(key), &value, options).await)
     }
-    async fn permission(
-        &self,
-        object_permission_id: &str,
-        check_db_only: bool,
-    ) -> Result<Option<ObjectPermission>, Self::Error> {
+    async fn permission(&self, object_permission_id: &str, check_db_only: bool) -> GrantResult {
         let users = &self.data.sources.users;
         read(users.permission(object_permission_id, check_db_only).await)
     }
-    async fn team_permission(
-        &self,
-        team_id: &str,
-        check_db_only: bool,
-    ) -> Result<Option<ObjectPermission>, Self::Error> {
+    async fn team_permission(&self, team_id: &str, check_db_only: bool) -> GrantResult {
         let source = if check_db_only {
             TeamSource::Writer
         } else {
@@ -144,6 +136,7 @@ impl ObjectPermissionReads for &View<'_> {
     }
 }
 
+type GrantResult = Result<Option<ObjectPermission>, UnionError>;
 type LinkResult = Result<Option<String>, UnionError>;
 
 pub(super) fn link_error(fault: ReadFault) -> UnionError {
