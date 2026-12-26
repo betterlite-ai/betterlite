@@ -54,9 +54,6 @@ pub async fn build(
         ports.add_function_to_prompt,
     );
     let live = LiveGuardrail::Vendor(Box::new(vendor));
-    Ok(Arc::new(ports.live_callback(
-        live,
-        base,
-        CallbackScoping::default(),
-    )))
+    let callback = ports.live_callback(live, base, CallbackScoping::default());
+    Ok(Arc::new(callback))
 }
