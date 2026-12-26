@@ -210,9 +210,11 @@ def deployment(model_name: str, model: str, base: str, key: str) -> dict[str, Js
 
 
 def router_for(chat: RouterServer, messages: MessagesServer) -> _native.NativeRouter:
+    backup = deployment("backup-group", "openai/gpt-4o", chat.url, GOOD_KEY)
+    backup["model_info"] = {"id": "east"}
     deployments: list[JsonValue] = [
         deployment("gpt-group", "openai/gpt-4o", chat.url, GOOD_KEY),
-        deployment("backup-group", "openai/gpt-4o", chat.url, GOOD_KEY),
+        backup,
         deployment(
             "claude-group", f"anthropic/{MESSAGES_MODEL}", messages.url, MESSAGES_KEY
         ),
@@ -319,14 +321,9 @@ def test_bad_settings_json() -> None:
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
-def test_blocking_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as chat, MessagesServer() as messages:
-        prepare_env(monkeypatch, chat, messages)
-        entry = deployment("group", "openai/gpt-4o", chat.url, GOOD_KEY)
-        entry["model_info"] = {"id": "east"}
-        settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
-        router = _native.NativeRouter(json.dumps(settings))
-        text = expect_chat_text(router.completion(request_text("group", "routed")))
+def test_blocking_deployment_id(live_router: LiveRouter) -> None:
+    request = request_text("backup-group", "routed")
+    text = expect_chat_text(live_router.router.completion(request))
     answer = ANSWER.validate_json(text)
     assert answer_content(answer) == "routed"
     assert ANSWER.validate_python(answer["_hidden_params"])["model_id"] == "east"
