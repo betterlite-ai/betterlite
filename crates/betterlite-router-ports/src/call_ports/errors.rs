@@ -1,5 +1,3 @@
-use std::borrow::Borrow;
-
 use crate::completion_ports::error_classes::context;
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
 use crate::router_source::NoRouter;
@@ -14,15 +12,15 @@ use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::RouterError;
 
-pub(super) fn router_from_generic(error: impl Borrow<GenericError>) -> RouterError {
-    match error.borrow() {
+pub(super) fn router_from_generic(error: GenericError) -> RouterError {
+    match error {
         GenericError::UnknownCallType(call_type) => RouterError::from(format!(
             "no executor is registered for the call type {call_type}"
         )),
-        GenericError::Failed(failure) => generic_failure_router(failure),
+        GenericError::Failed(failure) => generic_failure_router(&failure),
     }
 }
-fn generic_failure_router(failure: &GenericFailure) -> RouterError {
+pub(super) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
     let mut router = match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
