@@ -1,18 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::GatewaySetupError;
 use super::chunk_source::GatewayChunkSource;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::state::ServerState;
 use async_trait::async_trait;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -75,6 +73,8 @@ pub(crate) struct GatewayChatCompletion {
 
 pub(super) struct ChatCallContext {
     pub(super) api_key: Option<SecretString>,
+    // the /v1/messages pre-call state, which an xAI failure posts on
+    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 enum CallMode {
@@ -90,17 +90,6 @@ struct ChatOverrides {
     timeout: Option<Duration>,
 }
 impl GatewayChatCompletion {
-    pub(super) fn new(
-        config: &Config,
-        executor: Arc<ChatExecutor>,
-        state: &ServerState,
-    ) -> Result<Self, GatewaySetupError> {
-        let calls = ChatCalls::new(config, executor, state).map_err(GatewaySetupError::Chat)?;
-        Ok(Self {
-            calls: Arc::new(calls),
-            context: None,
-        })
-    }
     async fn exchange(
         &self,
         arguments: &CompletionArguments,
@@ -130,6 +119,10 @@ impl GatewayChatCompletion {
         let input = ChatCallInput {
             deployment,
             request: &request,
+            logging: self
+                .context
+                .as_ref()
+                .and_then(|context| context.logging.as_deref()),
         };
         let exchange = match mode {
             CallMode::Complete => {

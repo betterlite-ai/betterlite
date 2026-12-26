@@ -23,7 +23,7 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::Utc;
 use std::collections::BTreeMap;
 
@@ -262,11 +262,6 @@ pub(super) fn provider_label(deployment: &ChatDeployment) -> String {
             |(label, _model)| label.to_owned(),
         ),
     }
-}
-
-pub(super) fn new_redactor() -> Result<Redactor, Box<ProviderFailure>> {
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|error| Box::new(ProviderFailure::status(500, error.to_string())))
 }
 
 pub(super) fn answered(deployment: &ChatDeployment, body: ProviderBody) -> ProviderOutcome {

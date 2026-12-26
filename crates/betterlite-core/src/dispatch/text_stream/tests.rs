@@ -155,6 +155,7 @@ fn request(
         request: Box::new(CompletionRequest::parse(body.as_bytes()).expect("completion request")),
         dispatch: Arc::clone(&dispatch),
         calls,
+        logging: None,
     };
     (dispatch, request)
 }
@@ -341,6 +342,7 @@ async fn a_dropped_text_stream_records_cancellation_once() {
         ),
         dispatch: Arc::clone(&dispatch),
         calls: Arc::new(Pending),
+        logging: None,
     };
     let result = dispatch
         .execute(

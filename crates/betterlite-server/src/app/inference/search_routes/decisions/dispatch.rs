@@ -73,7 +73,7 @@ impl RouterDecisions {
         *held = converted(&*input.data).map_err(|class| unconverted(route_type, &class))?;
         let steps = self.steps(input.route, Arc::clone(input.logging));
         let routed = steps
-            .call(held.clone(), auth_is_proxy_admin(input.key))
+            .call(held.clone(), auth_is_proxy_admin(input.key), None)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = HookCallType::Known(input.route.call_type());
         let proxy_logging = &self.state.shared.proxy_logging;
@@ -159,7 +159,12 @@ struct DirectDecisions {
 
 #[async_trait]
 impl MessagesDispatch for DirectDecisions {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+    // the call holds the route's own logging state, so the route passes it no pre-call state
+    async fn dispatch(
+        &self,
+        data: JsonMap,
+        _logging: Option<Arc<Mutex<LoggingState>>>,
+    ) -> Result<MessagesOutcome, MessagesCallError> {
         let failed = |class: ErrorClass| class_failure(&class);
         let args: RequestMap = converted(data).map_err(failed)?;
         let reply = Box::pin(self.executor.reply(args, Some(self.logging.as_ref())))

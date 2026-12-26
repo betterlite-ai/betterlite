@@ -906,3 +906,5 @@ fn chat_executor_holds_the_store_it_is_given() {
         })
     ));
 }
+
+mod xai_oauth;

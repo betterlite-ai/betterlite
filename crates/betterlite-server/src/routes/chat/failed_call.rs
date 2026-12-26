@@ -9,6 +9,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::stream::flatten_headers;
+use betterlite_provider::provider::Provider;
 
 use crate::api::llm_api_exception::convert::Raised;
 use crate::api::llm_api_exception::{
@@ -185,7 +186,7 @@ fn raised_failure(
     let headers = failure_headers(chat_error, None, call.id, Some(deployment));
     let (status, error_type, param, message) = match raised {
         DispatchRaised::Route(route) => {
-            let failed = route.failure(redactor);
+            let failed = route.failure(redactor, Provider::error_body(deployment));
             let message = route.to_string();
             let redacted = redactor.redact_internal_details(&message);
             call.errors

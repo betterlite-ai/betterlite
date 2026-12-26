@@ -13,7 +13,7 @@ use betterlite_cache::envelope::request::EnvelopeRequest;
 use betterlite_cache::types::control::DynamicCacheControl;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink, VerboseHooks};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::Payload;
 use betterlite_redis::redis_cache_values::error::RedisCacheValuesError;
 
@@ -103,13 +103,14 @@ fn log_write<Stored>(outcome: Result<Stored, RedisCacheValuesError>) {
 fn test_envelope(
     cache: &Arc<Cache>,
     clock: Clock,
+    redactor: Arc<Redactor>,
 ) -> Result<ResponseCache<ErrorLogger, SilentConsole>, CacheAdminError> {
     let backend = Arc::new(StoredBackend {
         backend: Arc::new(RedisValues {
             cache: Arc::clone(cache),
         }),
     });
-    cache_facade(cache, backend, clock)
+    cache_facade(cache, backend, clock, redactor)
 }
 
 // litellm.cache's own settings over a storage bridge, shared by the ping's test write and the gateway's response cache
@@ -117,6 +118,7 @@ pub fn cache_facade(
     cache: &Cache,
     backend: Arc<dyn EnvelopeBackend>,
     clock: Clock,
+    redactor: Arc<Redactor>,
 ) -> Result<ResponseCache<ErrorLogger, SilentConsole>, CacheAdminError> {
     let redis_flush_size = match cache.redis_flush_size {
         Some(size) => Some(
@@ -137,14 +139,23 @@ pub fn cache_facade(
             ttl: cache.ttl,
             redis_flush_size,
         },
-        hooks: test_hooks()?,
+        hooks: VerboseHooks {
+            logger: ErrorLogger,
+            console: SilentConsole,
+            set_verbose: SET_VERBOSE,
+            redactor,
+        },
         clock,
     })
 }
 
 // LiteLLM's /cache/ping test write: async_add_cache(result="test_key", model="test-model", messages=[...]).
-pub(crate) async fn add_test_key(cache: Arc<Cache>, clock: Clock) -> Result<(), CacheAdminError> {
-    let facade = test_envelope(&cache, clock)?;
+pub(crate) async fn add_test_key(
+    cache: Arc<Cache>,
+    clock: Clock,
+    redactor: Arc<Redactor>,
+) -> Result<(), CacheAdminError> {
+    let facade = test_envelope(&cache, clock, redactor)?;
     let mut request = EnvelopeRequest {
         cache_key: None,
         key: CacheKeyRequest {
@@ -173,17 +184,6 @@ pub(crate) async fn add_test_key(cache: Arc<Cache>, clock: Clock) -> Result<(), 
         )
         .await;
     Ok(())
-}
-
-fn test_hooks() -> Result<VerboseHooks<ErrorLogger, SilentConsole>, CacheAdminError> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|source| CacheAdminError::TestWrite { source })?;
-    Ok(VerboseHooks {
-        logger: ErrorLogger,
-        console: SilentConsole,
-        set_verbose: SET_VERBOSE,
-        redactor: Arc::new(redactor),
-    })
 }
 
 fn test_messages() -> KeyValue {
