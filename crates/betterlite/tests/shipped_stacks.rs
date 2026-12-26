@@ -17,7 +17,7 @@ use std::path::Path;
 use betterlite_config::sections::includes::load_file;
 use rstest::rstest;
 
-use compose::{Compose, Prometheus, image_repository, parse_command};
+use compose::{Compose, Prometheus, Service, image_repository, parse_command};
 use config::ConfigInput;
 use dockerfile::{Dockerfile, Instruction};
 use inputs::{DATABASE_IMAGE, NON_ROOT_IMAGE, PUBLISHED_PACKAGE, SOURCE_IMAGE, Stack, Startup};
@@ -167,7 +167,15 @@ fn bind_mounts_exist(#[case] stack: Stack) {
     Compose::read(&repo, stack)
         .services
         .values()
-        .for_each(|service| service.assert_bind_mounts(&repo));
+        .flat_map(Service::bind_mounts)
+        .for_each(|(source, _destination)| {
+            let path = repo.packaging.join(source);
+            assert!(
+                path.canonicalize()
+                    .is_ok_and(|file| file.is_file() && file.starts_with(&repo.packaging)),
+                "{stack:?}: invalid bind mount {source}"
+            );
+        });
 }
 
 #[rstest]

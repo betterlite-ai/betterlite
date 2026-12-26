@@ -93,16 +93,6 @@ impl Compose {
 }
 
 impl Service {
-    pub(super) fn assert_bind_mounts(&self, repo: &Repository) {
-        let missing = self
-            .bind_mounts()
-            .into_iter()
-            .map(|(source, _destination)| repo.packaging.join(source))
-            .filter(|path| !path.is_file() || !normalize(path).starts_with(&repo.packaging))
-            .collect::<Vec<_>>();
-        assert!(missing.is_empty(), "missing bind mounts: {missing:?}");
-    }
-
     pub(super) fn assert_liveliness(&self, repo: &Repository) {
         if self.build.is_none() {
             return;
