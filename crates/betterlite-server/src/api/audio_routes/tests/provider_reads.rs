@@ -48,6 +48,7 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
         calls: Arc::new(ProductionCalls {
             executor: Arc::new(server),
             vertex_mint: test_vertex_mint(),
+            cache: Arc::default(),
         }),
         hooks: None,
         upload_closes: Arc::default(),
