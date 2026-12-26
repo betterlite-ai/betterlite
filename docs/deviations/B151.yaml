@@ -1,0 +1,16 @@
+task: B151
+deviations:
+  - what: >-
+      The hardened stack requires every variable referenced by proxy_server_config.yaml:
+      ANTHROPIC_API_KEY, AZURE_API_BASE, AZURE_API_KEY, FAKE_OPENAI_API_BASE,
+      GOOGLE_API_KEY, GROQ_API_KEY, LANGFUSE_PROJECT1_PUBLIC, LANGFUSE_PROJECT1_SECRET,
+      LANGFUSE_PROJECT2_PUBLIC, LANGFUSE_PROJECT2_SECRET, LITELLM_MASTER_KEY,
+      OPENAI_API_KEY, RECORDER_OPENAI_BASE_URL, REDIS_HOST, REDIS_PASSWORD and REDIS_PORT.
+      An unset or empty variable stops config loading and the error names it.
+      LiteLLM resolves an unset variable to None and continues.
+    why: >-
+      The native loader rejects missing environment references so a misspelled
+      variable cannot silently leave credentials empty, as B189 and
+      docs/compatibility.md specify. Operators supply these variables in .env.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5772-L5788
+kept_bugs: []
