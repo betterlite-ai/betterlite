@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::model_registration::merge::update_dictionary;
@@ -61,10 +59,12 @@ pub async fn update_organization(
     principal: &Principal,
     body: &[u8],
 ) -> Result<OrganizationTableWithMembers, LegacyError> {
-    let store = state
+    let stores = state
         .database
-        .as_deref()
+        .as_ref()
         .ok_or(LegacyError::DatabaseNotConnected)?;
+    // prisma_client.db: the access check and the row read take the replica, the writes take the writer
+    let store = stores.read_target();
     let caller = state.access.caller(principal)?;
     let Some(user_id) = caller.user_id.clone() else {
         return Err(LegacyError::ActorMissing);
@@ -84,7 +84,7 @@ pub async fn update_organization(
     let mut payload = update_fields(&data, existing.metadata.as_ref(), updated_by)?;
     if data.object_permission.is_some() {
         apply_permission(
-            store,
+            stores,
             &mut payload,
             existing.object_permission_id.as_deref(),
         )
@@ -94,7 +94,7 @@ pub async fn update_organization(
     for field in BUDGET_TABLE_FIELDS {
         payload.remove(field);
     }
-    let raw = update_organization_row(store, &organization_id, &payload).await?;
+    let raw = update_organization_row(&stores.writer, &organization_id, &payload).await?;
     assemble(raw).map_err(|error| LegacyError::Internal(Box::new(error)))
 }
 
@@ -218,17 +218,11 @@ fn stored_metadata(stored: Option<&JsonData>) -> Result<JsonObject, LegacyError>
 }
 
 async fn apply_permission(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     payload: &mut BTreeMap<String, JsonData>,
     existing_permission_id: Option<&str>,
 ) -> Result<(), LegacyError> {
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
-    update_object_permission(payload, existing_permission_id, Some(prisma), &[]).await?;
+    update_object_permission(payload, existing_permission_id, Some(stores.client()), &[]).await?;
     Ok(())
 }
 

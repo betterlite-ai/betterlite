@@ -74,11 +74,15 @@ impl DeploymentLookup for ConfiguredDeployments {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let stores = routed_stores(state);
     let tag_store: Option<Arc<dyn TagStore>> = stores.as_ref().map(|routed| -> Arc<dyn TagStore> {
-        Arc::new(PostgresTagStore::new(Arc::clone(&routed.writer)))
+        Arc::new(PostgresTagStore {
+            stores: routed.clone(),
+        })
     });
     let budgets: Option<Arc<dyn BudgetStore>> =
         stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(&routed.writer)))
+            Arc::new(PostgresBudgetStore {
+                stores: routed.clone(),
+            })
         });
     let budget_table = Arc::new(TagBudgetTable { stores });
     let deployments = DeploymentSet::from_config(&state.config)
