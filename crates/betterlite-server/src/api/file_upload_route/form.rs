@@ -110,9 +110,8 @@ impl<'form> TryFrom<&'form FormParts> for Form<'form> {
                 "Input should be a valid boolean, unable to interpret input",
             ));
         }
-        if let (Some(purpose), Some(file), Ok(ScimBool(passthrough))) =
-            (purpose_field, file_field, flag)
-        {
+        let fields = (purpose_field, file_field, flag);
+        if let (Some(purpose), Some(file), Ok(ScimBool(passthrough))) = fields {
             Ok(Self {
                 parts,
                 purpose,
