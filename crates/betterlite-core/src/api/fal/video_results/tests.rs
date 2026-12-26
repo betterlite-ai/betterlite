@@ -523,8 +523,8 @@ const UTF16LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-
 const UTF16BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
 const UTF16_UNDERSCORE_LE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf_16le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
 const UTF16_UNDERSCORE_BE_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf_16be\r\ncontent-length: 34\r\nconnection: close\r\n\r\n\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
-const UTF16_NON_ASCII_PARAMETER_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le; name=\"caf\xc3\xa9.txt\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
-const UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; name=\"caf\xc3\xa9; charset=utf-16-be\"; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_NON_ASCII_PARAMETER_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-16-le; name=\"\xc3\xa9.txt\"\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const UTF16_QUOTED_SEMICOLON_TIMEOUT_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; name=\"\xc3\xa9; charset=utf-16-be\"; charset=utf-16-le\r\ncontent-length: 34\r\nconnection: close\r\n\r\nR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
 const UTF32_UNMARKED_ANSWER: &[u8] = b"HTTP/1.1 504 Gateway Timeout\r\ncontent-type: text/plain; charset=utf-32\r\nx-request-id: fal-artifact\r\ncontent-length: 4\r\nconnection: close\r\n\r\nbody";
 
 #[rstest]

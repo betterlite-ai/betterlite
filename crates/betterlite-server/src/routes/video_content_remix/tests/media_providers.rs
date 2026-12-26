@@ -459,7 +459,7 @@ async fn artifact_timeout_status() {
             "504 Gateway Timeout",
             &[(
                 "content-type",
-                "text/plain; charset=utf-16-le; name=\"caf\u{e9}.txt\"",
+                "text/plain; charset=utf-16-le; name=\"\u{e9}.txt\"",
             )],
             "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
         ),
