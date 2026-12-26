@@ -293,6 +293,19 @@ def test_bad_settings_json() -> None:
     assert ERROR.validate_json(str(raised.value))["type"] == "ValueError"
 
 
+def test_blocking_declared_deployment_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    with RouterServer() as chat, MessagesServer() as messages:
+        prepare_env(monkeypatch, chat, messages)
+        entry = deployment("group", "openai/gpt-4o", chat.url, GOOD_KEY)
+        entry["model_info"] = {"id": "east"}
+        settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
+        router = _native.NativeRouter(json.dumps(settings))
+        text = expect_chat_text(router.completion(request_text("group", "routed")))
+    answer = ANSWER.validate_json(text)
+    assert answer_content(answer) == "routed"
+    assert ANSWER.validate_python(answer["_hidden_params"])["model_id"] == "east"
+
+
 def test_blocking_completion_gil(monkeypatch: pytest.MonkeyPatch) -> None:
     with RouterServer(delay=SLOW) as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
