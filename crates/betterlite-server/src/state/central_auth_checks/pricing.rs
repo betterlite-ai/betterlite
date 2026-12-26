@@ -11,6 +11,7 @@ use betterlite_auth::auth_pricing::catalog::{
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router_ports::proxy_router::group_info;
 use serde_json::Number;
 
 use crate::proxy_router::source;
@@ -49,7 +50,7 @@ impl PricingCatalog for RouterPricing {
         else {
             return Ok(None);
         };
-        match source::model_group_info(&router.router, model) {
+        match group_info::model_group_info(&router.router, model) {
             Ok(Some(group)) => Ok(Some(ModelGroupCosts {
                 input_cost_per_token: group.input_cost_per_token.map(Money::Finite),
                 output_cost_per_token: group.output_cost_per_token.map(Money::Finite),

@@ -10,6 +10,7 @@ use betterlite_auth::auth_model_lists::wildcard::{
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
+use betterlite_router_ports::proxy_router::group_info::model_group_info as router_model_group_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_deprecation::clock::SystemClock;
 use betterlite_server_management::model_deprecation::report::collect_model_deprecations;
@@ -29,7 +30,6 @@ use indexmap::IndexMap;
 
 use super::access::RouteAccess;
 use super::state::{RouteState, internal_to_public_names};
-use crate::proxy_router::source::model_group_info as router_model_group_info;
 
 // The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {

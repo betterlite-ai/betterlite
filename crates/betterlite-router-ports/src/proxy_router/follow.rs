@@ -44,6 +44,7 @@ impl CostMapFollow for ProxyRouter {
         self.store_live_cost(&registry.model_cost);
         drop(registry);
         self.group_info.clear();
+        self.access_groups.clear();
         Ok(())
     }
 }

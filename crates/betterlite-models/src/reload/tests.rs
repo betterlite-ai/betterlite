@@ -249,7 +249,8 @@ fn registrations_get_the_snapshot_a_remote_adoption_stored() {
     let alpha = catalog_body("alpha", 60);
     let beta = catalog_body("beta", 60);
     let registrations = Arc::new(RecordingRegistrations::default());
-    let service = registrations_service(remote_source(), Arc::clone(&registrations));
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(remote_source(), shared);
     let client = Arc::new(ScriptedClient::new(vec![
         Reply::ok(&alpha),
         Reply::ok(&beta),
@@ -265,7 +266,8 @@ fn registrations_get_the_snapshot_a_remote_adoption_stored() {
 #[test]
 fn registrations_get_the_snapshot_a_local_reload_stored() {
     let registrations = Arc::new(RecordingRegistrations::default());
-    let service = registrations_service(CatalogSource::Local, Arc::clone(&registrations));
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(CatalogSource::Local, shared);
     let client = Arc::new(ScriptedClient::new(Vec::new()));
     let outcome = runtime().block_on(reload_once(&service, &client, &RecordingSleeper::default()));
     let reloaded = adopted(outcome);

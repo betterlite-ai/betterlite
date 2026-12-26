@@ -13,9 +13,9 @@ use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_usage::counters::BatchCounters;
 use betterlite_router::model_group_usage::metadata::GroupMetadata;
 use betterlite_router::model_group_usage::remaining::group_remaining_usage;
+use betterlite_router_ports::proxy_router::group_info;
 
 use crate::proxy_router::router::ProxyRouter;
-use crate::proxy_router::source;
 use crate::router_views::RouterViews;
 
 // litellm.proxy.proxy_server.llm_router as PrometheusLogger reads it: the router installed at the time of each call
@@ -38,7 +38,7 @@ impl GroupMetadata for GroupInfo<'_> {
         &self,
         model_group: &str,
     ) -> Result<Option<ModelGroupInfo>, Self::Error> {
-        source::model_group_info(self.router, model_group)
+        group_info::model_group_info(self.router, model_group)
     }
 }
 
