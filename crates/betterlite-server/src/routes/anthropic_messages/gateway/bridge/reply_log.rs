@@ -50,6 +50,8 @@ impl ChatCallContext {
             tracker: exit.tracker.clone(),
             // the messages route runs no response cache step, so the bridged stream stores no answer
             cache: None,
+            // the bridged call carries no failure exit, so a broken stream posts nothing on the request's state
+            failure: None,
         })
     }
 }
