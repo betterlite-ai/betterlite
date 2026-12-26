@@ -112,10 +112,31 @@ steps:
       path: /v1/workflows/runs/{{capture:alice_run:query}}/events
       headers: *admin
       body: {event_type: hook.waiting, step_name: approve}
-    compare: &event {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /event_id, why: each proxy generates its own event id},
       {pointer: /run_id, why: the event names each proxy's generated run id},
       {pointer: /created_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: *admin
+      body: {role: assistant, content: Approval requested, session_id: audit-review}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /message_id, why: each proxy generates its own message id},
+      {pointer: /run_id, why: the message names each proxy's generated run id},
+      {pointer: /created_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/events
+      headers: *bob
+      body: null
+    compare: *foreign
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
+      headers: *bob
+      body: null
+    compare: *foreign
   - request:
       method: GET
       path: /v1/workflows/runs
@@ -142,7 +163,10 @@ steps:
       path: /v1/workflows/runs/{{capture:alice_run:query}}/messages
       headers: *viewer
       body: null
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /messages/0/message_id, why: each proxy generates its own message id},
+      {pointer: /messages/0/run_id, why: the message names each proxy's generated run id},
+      {pointer: /messages/0/created_at, why: independent database clocks}]}
   - request:
       method: POST
       path: /v1/workflows/runs
