@@ -5,12 +5,23 @@ from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
 from pydantic import BaseModel, JsonValue
+from typing_extensions import override
 
 from betterlite import _native
 from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
 from betterlite._completion.completion import MODEL
-from betterlite._endpoints.payload import file_value
-from betterlite._router.calls import MessagesStream, RouterStream, native_errors, request_text
+from betterlite._endpoints.payload import FILE_KEY, plain_value
+from betterlite._responses import stream as responses
+from betterlite._router.calls import (
+    REPLY,
+    MessagesStream,
+    RouterStream,
+    model_response,
+    native_errors,
+    request_text,
+)
+from betterlite._text.stream import TextCompletionStreamWrapper
+from betterlite._text.text import text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
@@ -18,8 +29,12 @@ from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationRespo
 from betterlite.types.rerank import RerankResponse
 from betterlite.types.responses.api_response import ResponsesAPIResponse
 from betterlite.types.utils.text_completion import HiddenParams
+from betterlite.types.videos.main import CharacterObject, VideoObject
 
-Answer: TypeAlias = BaseModel | JsonValue | bytes | RouterStream | MessagesStream
+Answer: TypeAlias = (
+    BaseModel | JsonValue | bytes | RouterStream | MessagesStream
+    | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper
+)
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
 MODELS: Final[dict[str, type[BaseModel]]] = {
@@ -38,18 +53,70 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     "delete_container": ct.DeleteContainerResult, "adelete_container": ct.DeleteContainerResult,
     "alist_container_files": ct.ContainerFileListResponse,
     "aupload_container_file": ct.ContainerFileObject,
+    "avideo_generation": VideoObject, "video_generation": VideoObject,
+    "avideo_status": VideoObject, "video_status": VideoObject,
+    "avideo_remix": VideoObject, "video_remix": VideoObject,
+    "avideo_edit": VideoObject, "video_edit": VideoObject,
+    "avideo_extension": VideoObject, "video_extension": VideoObject,
+    "avideo_create_character": CharacterObject, "video_create_character": CharacterObject,
+    "avideo_get_character": CharacterObject, "video_get_character": CharacterObject,
 }
 
 
+class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
+    def __init__(self, source: _native.NativeRouterChatStream) -> None:
+        self.source = source
+
+    @override
+    def chunk(self) -> str | None:
+        with native_errors():
+            return self.source.next_chunk()
+
+    @override
+    async def achunk(self) -> str | None:
+        with native_errors():
+            return await self.source.anext_chunk()
+
+    @override
+    def close(self) -> None:
+        self.source.close()
+
+    @override
+    async def aclose(self) -> None:
+        await self.source.aclose()
+
+
+def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
+    match value:
+        case list():
+            return [encode_upload(item, blobs, key) for item in value]
+        case dict():
+            marker = JSON_OBJECT.validate_python(value[FILE_KEY])
+            index = marker["blob"]
+            match index:
+                case int():
+                    content = b64encode(blobs[index]).decode("ascii")
+                    name = marker["name"]
+                    kind = marker["content_type"]
+                    if name == "file" and kind is None and key in {"image", "mask"}:
+                        return content
+                    return {"filename": name, "content_type": kind, "data_base64": content}
+                case object():
+                    raise TypeError("expected an integer blob index")
+        case bool() | float() | str() | int() | None:
+            raise TypeError("expected a file or a list of files")
+
+
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
-    for key in ("file", "image", "mask"):
+    for key in ("file", "image", "mask", "input_reference", "video"):
         file = kwargs.get(key)
         if file is None:
             continue
         blobs: list[bytes] = []
-        file_value(key, file, blobs)
-        (content,) = blobs
-        kwargs[key] = b64encode(content).decode("ascii")
+        marker = plain_value(key, file, blobs)
+        if not blobs:
+            continue
+        kwargs[key] = encode_upload(marker, blobs, key)
         kwargs["_file_encoding"] = "base64"
     model = MODEL.validate_python(kwargs.pop("model", None))
     messages = JSON.validate_python(kwargs.pop("messages", None))
@@ -65,6 +132,7 @@ def endpoint_request(kwargs: dict[str, CallValue]) -> str:
 def answer_from(
     kind: str,
     value: str | bytes | _native.NativeRouterChatStream | _native.NativeRouterMessagesStream,
+    arguments: dict[str, CallValue] | None = None,
 ) -> Answer:
     match value:
         case bytes():
@@ -72,12 +140,23 @@ def answer_from(
         case _native.NativeRouterMessagesStream():
             return MessagesStream(value)
         case _native.NativeRouterChatStream():
-            return RouterStream(value)
+            if kind in {"responses", "aresponses"}:
+                return ResponseEvents(value)
+            stream = RouterStream(value)
+            if kind in {"text_completion", "atext_completion"} and arguments is not None:
+                return text_stream(stream, arguments)
+            return stream
         case str():
             model = MODELS.get(kind)
             if model is None:
-                return JSON.validate_json(value)
+                plain = JSON.validate_json(value)
+                match plain:
+                    case dict():
+                        plain.pop("_hidden_params", None)
+                return plain
             fields = JSON_OBJECT.validate_json(value)
+            if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
+                return text_from_chat(model_response(REPLY.validate_json(value)))
             hidden = fields.pop("_hidden_params", None)
             result = model.model_validate(fields)
             private: dict[str, CallValue] | None = result.__pydantic_private__
@@ -98,7 +177,7 @@ class BoundCall:
     def request(self, kwargs: dict[str, CallValue]) -> str:
         if self.call_type == "assistants":
             kwargs["_assistant_method"] = self.name
-        return endpoint_request(kwargs)
+        return endpoint_request(kwargs.copy())
 
     def sync(
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
@@ -106,7 +185,7 @@ class BoundCall:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
         with native_errors():
             raw = self.native.call(self.call_type, self.request(kwargs))
-            return answer_from(self.call_type, raw)
+            return answer_from(self.call_type, raw, kwargs)
 
     async def acall(
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
@@ -114,7 +193,7 @@ class BoundCall:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
         with native_errors():
             raw = await self.native.acall(self.call_type, self.request(kwargs))
-            return answer_from(self.call_type, raw)
+            return answer_from(self.call_type, raw, kwargs)
 
 
 class Caller(Protocol[Reply_co]):
@@ -154,131 +233,3 @@ class Endpoint(Generic[Mode]):
 class EndpointTable:
     def __init__(self, native_endpoints: _native.NativeRouterEndpoints) -> None:
         self.native_endpoints = native_endpoints
-
-    acreate_assistants = Endpoint(asynchronous=True)
-    adelete_assistant = Endpoint("assistants", asynchronous=True)
-    aget_assistants = Endpoint(asynchronous=True)
-    acreate_thread = Endpoint("assistants", asynchronous=True)
-    aget_thread = Endpoint("assistants", asynchronous=True)
-    a_add_message = Endpoint("assistants", asynchronous=True)
-    aget_messages = Endpoint("assistants", asynchronous=True)
-    arun_thread = Endpoint("assistants", asynchronous=True)
-    amoderation = Endpoint(asynchronous=True)
-    agenerate_content = Endpoint(asynchronous=True)
-    aadapter_generate_content = Endpoint(asynchronous=True)
-    aresponses = Endpoint(asynchronous=True)
-    afile_delete = Endpoint(asynchronous=True)
-    afile_content = Endpoint(asynchronous=True)
-    responses = Endpoint(asynchronous=False)
-    aget_responses = Endpoint(asynchronous=True)
-    acancel_responses = Endpoint(asynchronous=True)
-    acompact_responses = Endpoint(asynchronous=True)
-    adelete_responses = Endpoint(asynchronous=True)
-    alist_input_items = Endpoint(asynchronous=True)
-    _arealtime = Endpoint(asynchronous=True)
-    acreate_realtime_client_secret = Endpoint(asynchronous=True)
-    arealtime_calls = Endpoint(asynchronous=True)
-    # ast-grep-ignore: no-long-names
-    acreate_realtime_transcription_session = Endpoint(asynchronous=True)
-    _aresponses_websocket = Endpoint(asynchronous=True)
-    acreate_fine_tuning_job = Endpoint(asynchronous=True)
-    acancel_fine_tuning_job = Endpoint(asynchronous=True)
-    alist_fine_tuning_jobs = Endpoint(asynchronous=True)
-    aretrieve_fine_tuning_job = Endpoint(asynchronous=True)
-    afile_list = Endpoint("alist_files", asynchronous=True)
-    aimage_edit = Endpoint(asynchronous=True)
-    allm_passthrough_route = Endpoint(asynchronous=True)
-    avector_store_search = Endpoint(asynchronous=True)
-    vector_store_search = Endpoint(asynchronous=False)
-    vector_store_create = Endpoint(asynchronous=False)
-    avector_store_retrieve = Endpoint(asynchronous=True)
-    vector_store_retrieve = Endpoint(asynchronous=False)
-    avector_store_list = Endpoint(asynchronous=True)
-    vector_store_list = Endpoint(asynchronous=False)
-    avector_store_update = Endpoint(asynchronous=True)
-    vector_store_update = Endpoint(asynchronous=False)
-    avector_store_delete = Endpoint(asynchronous=True)
-    vector_store_delete = Endpoint(asynchronous=False)
-    avector_store_file_create = Endpoint(asynchronous=True)
-    vector_store_file_create = Endpoint(asynchronous=False)
-    avector_store_file_list = Endpoint(asynchronous=True)
-    vector_store_file_list = Endpoint(asynchronous=False)
-    avector_store_file_retrieve = Endpoint(asynchronous=True)
-    vector_store_file_retrieve = Endpoint(asynchronous=False)
-    avector_store_file_content = Endpoint(asynchronous=True)
-    vector_store_file_content = Endpoint(asynchronous=False)
-    avector_store_file_update = Endpoint(asynchronous=True)
-    vector_store_file_update = Endpoint(asynchronous=False)
-    avector_store_file_delete = Endpoint(asynchronous=True)
-    vector_store_file_delete = Endpoint(asynchronous=False)
-    generate_content = Endpoint(asynchronous=False)
-    agenerate_content_stream = Endpoint(asynchronous=True)
-    generate_content_stream = Endpoint(asynchronous=False)
-    aocr = Endpoint(asynchronous=True)
-    ocr = Endpoint(asynchronous=False)
-    asearch = Endpoint(asynchronous=True)
-    search = Endpoint(asynchronous=False)
-    adecisions = Endpoint(asynchronous=True)
-    decisions = Endpoint(asynchronous=False)
-    asystemone = Endpoint(asynchronous=True)
-    systemone = Endpoint(asynchronous=False)
-    avideo_generation = Endpoint(asynchronous=True)
-    video_generation = Endpoint(asynchronous=False)
-    avideo_list = Endpoint(asynchronous=True)
-    video_list = Endpoint(asynchronous=False)
-    avideo_status = Endpoint(asynchronous=True)
-    video_status = Endpoint(asynchronous=False)
-    avideo_content = Endpoint(asynchronous=True)
-    video_content = Endpoint(asynchronous=False)
-    avideo_remix = Endpoint(asynchronous=True)
-    video_remix = Endpoint(asynchronous=False)
-    avideo_create_character = Endpoint(asynchronous=True)
-    video_create_character = Endpoint(asynchronous=True)
-    avideo_get_character = Endpoint(asynchronous=True)
-    video_get_character = Endpoint(asynchronous=True)
-    avideo_edit = Endpoint(asynchronous=True)
-    video_edit = Endpoint(asynchronous=True)
-    avideo_extension = Endpoint(asynchronous=True)
-    video_extension = Endpoint(asynchronous=True)
-    acreate_container = Endpoint(asynchronous=True)
-    create_container = Endpoint(asynchronous=False)
-    alist_containers = Endpoint(asynchronous=True)
-    list_containers = Endpoint(asynchronous=False)
-    aretrieve_container = Endpoint(asynchronous=True)
-    retrieve_container = Endpoint(asynchronous=False)
-    adelete_container = Endpoint(asynchronous=True)
-    delete_container = Endpoint(asynchronous=False)
-    list_container_files = Endpoint(asynchronous=True)
-    alist_container_files = Endpoint(asynchronous=True)
-    upload_container_file = Endpoint(asynchronous=True)
-    aupload_container_file = Endpoint(asynchronous=True)
-    retrieve_container_file = Endpoint(asynchronous=True)
-    aretrieve_container_file = Endpoint(asynchronous=True)
-    delete_container_file = Endpoint(asynchronous=True)
-    adelete_container_file = Endpoint(asynchronous=True)
-    # ast-grep-ignore: no-long-names
-    retrieve_container_file_content = Endpoint(asynchronous=True)
-    # ast-grep-ignore: no-long-names
-    aretrieve_container_file_content = Endpoint(asynchronous=True)
-    acreate_skill = Endpoint(asynchronous=True)
-    alist_skills = Endpoint(asynchronous=True)
-    aget_skill = Endpoint(asynchronous=True)
-    adelete_skill = Endpoint(asynchronous=True)
-    acreate_interaction = Endpoint(asynchronous=True)
-    create_interaction = Endpoint(asynchronous=True)
-    aget_interaction = Endpoint(asynchronous=True)
-    get_interaction = Endpoint(asynchronous=True)
-    adelete_interaction = Endpoint(asynchronous=True)
-    delete_interaction = Endpoint(asynchronous=True)
-    acancel_interaction = Endpoint(asynchronous=True)
-    cancel_interaction = Endpoint(asynchronous=True)
-    acreate_agent = Endpoint(asynchronous=True)
-    create_agent = Endpoint(asynchronous=False)
-    alist_agents = Endpoint(asynchronous=True)
-    list_agents = Endpoint(asynchronous=False)
-    aget_agent = Endpoint(asynchronous=True)
-    get_agent = Endpoint(asynchronous=False)
-    adelete_agent = Endpoint(asynchronous=True)
-    delete_agent = Endpoint(asynchronous=False)
-    alist_agent_versions = Endpoint(asynchronous=True)
-    list_agent_versions = Endpoint(asynchronous=False)

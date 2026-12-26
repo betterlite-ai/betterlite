@@ -3,27 +3,57 @@ import importlib
 import inspect
 import io
 import json
+import threading
 from contextlib import closing
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FunctionType, MethodType
 from typing import Protocol
 
 import pytest
-from batch_server import BATCH_ID, BATCH_PATH, BatchServer, parameter_rows
+from batch_server import (
+    BATCH_ID,
+    BATCH_PATH,
+    ENDPOINT,
+    INPUT_FILE_ID,
+    WINDOW,
+    BatchServer,
+    parameter_rows,
+)
 from endpoint_server import GOOD_KEY, EndpointServer
 from pydantic import JsonValue
 from responses_server import DELTAS, GOOD_MODEL, RESPONSES_PATH, ResponsesServer
+from test_batch_list_cancel import ListServer
 from test_containers_crud import CONTAINER_NAME, CONTAINERS_PATH, ContainerServer
+from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
-from vector_server import SEARCH_PATH, SEARCH_QUERY, STORE_ID, VectorServer, search_payload
+from test_text_completion import (
+    CHAT_ANSWER,
+    CHAT_MODEL,
+    CHAT_PATH,
+    STREAM_PARTS,
+    TEXT_MODEL,
+    TextServer,
+)
+from vector_server import (
+    SEARCH_PATH,
+    SEARCH_QUERY,
+    STORE_ID,
+    STORE_PATH,
+    VectorServer,
+    search_payload,
+)
 
 from betterlite._completion.arguments import JSON_OBJECT, SessionLike
 from betterlite._native import NativeRouter, NativeRouterEndpoints
-from betterlite._router.calls import MessagesStream, native_errors
+from betterlite._responses import stream as response_stream
+from betterlite._router.calls import native_errors
 from betterlite._router.endpoint_table import BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
+from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
-from betterlite.exceptions import BadRequestError
+from betterlite.exceptions import AuthenticationError, BadRequestError, RateLimitError
 from betterlite.types.containers.main import ContainerObject
 from betterlite.types.llms.openai import OpenAIModerationResponse
 from betterlite.types.utils import (
@@ -45,9 +75,9 @@ class Reference(Protocol):
 LITELLM: Reference = importlib.import_module("litellm")
 
 
-def router_for(base: str, model: str) -> RouterEndpoints:
+def router_for(base: str, model: str, key: str = GOOD_KEY) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
-        "model": f"openai/{model}", "api_base": base, "api_key": GOOD_KEY,
+        "model": f"openai/{model}", "api_base": base, "api_key": key,
     }
     entry: dict[str, JsonValue] = {
         "model_name": "public", "litellm_params": params, "model_info": {"id": "east"},
@@ -116,7 +146,8 @@ def test_names_arguments() -> None:
     file = io.BytesIO(b"\x00\xff")
     body = endpoint_request({"file": file, "timeout": "1.5", "stream": False})
     assert JSON_OBJECT.validate_json(body) == {
-        "file": "AP8=", "_file_encoding": "base64", "timeout": 1.5, "stream": False,
+        "file": {"filename": "file", "content_type": None, "data_base64": "AP8="},
+        "_file_encoding": "base64", "timeout": 1.5, "stream": False,
     }
 
 
@@ -154,7 +185,10 @@ def test_calls_images() -> None:
         generator = router_for(f"{server.url}/v1", "dall-e-3")
         editor = router_for(f"{server.url}/v1", "dall-e-2")
         generated = generator.image_generation("a cat", "public")
-        edited = asyncio.run(editor.aimage_edit(model="public", image=b"png", prompt="a cat"))
+        edited = asyncio.run(editor.aimage_edit(
+            model="public", prompt="a cat",
+            image=[b"first-data", ("lake.png", b"lake-data", "image/webp")],
+        ))
         match generated, edited:
             case ImageResponse() as image, ImageResponse() as edit:
                 assert image.data[0].url == "https://example.test/generated.png"
@@ -165,7 +199,8 @@ def test_calls_images() -> None:
         assert creation["path"] == "/v1/images/generations"
         assert JSON_OBJECT.validate_json(creation["body"])["prompt"] == "a cat"
         assert change["path"] == "/v1/images/edits"
-        assert b"png" in change["body"]
+        for expected in (b"first-data", b"lake-data", b"lake.png", b"image/webp"):
+            assert expected in change["body"]
 
 
 def test_calls_retrieve_batch() -> None:
@@ -239,26 +274,129 @@ def test_calls_vector_search() -> None:
 
 async def read_events(router: RouterEndpoints) -> list[str]:
     stream = await router.aresponses(model="public", input="hi", stream=True)
-    events: list[str] = []
     match stream:
-        case MessagesStream():
-            async for chunk in stream:
-                match JSON_OBJECT.validate_json(chunk).get("delta"):
-                    case str() as delta:
-                        events.append(delta)
-                    case None | list() | dict() | bool() | int() | float():
-                        continue
+        case response_stream.BaseResponsesAPIStreamingIterator():
+            events = [event async for event in stream]
             await stream.aclose()
+            return [str(item.get("delta")) for item in events if item.get("delta") is not None]
         case object():
             pytest.fail("expected a stream")
-    return events
 
 
 def test_calls_response_stream() -> None:
     with ResponsesServer() as server:
-        assert asyncio.run(read_events(router_for(server.url, GOOD_MODEL))) == list(DELTAS)
-        (call,) = server.calls
-        assert call["path"] == RESPONSES_PATH
+        router = router_for(server.url, GOOD_MODEL)
+        assert asyncio.run(read_events(router)) == list(DELTAS)
+        match router.responses(model="public", input="hi", stream=True):
+            case response_stream.BaseResponsesAPIStreamingIterator() as stream:
+                deltas = [e.get("delta") for e in stream if e.get("delta") is not None]
+                assert deltas == list(DELTAS)
+                stream.close()
+            case object():
+                pytest.fail("expected sync responses events")
+        assert [call["path"] for call in server.calls] == [RESPONSES_PATH] * 2
+
+
+async def text_parts(router: RouterEndpoints) -> list[str | None]:
+    match await router.atext_completion("public", "hello", stream=True):
+        case TextCompletionStreamWrapper() as stream:
+            return [chunk.choices[0].text async for chunk in stream]
+        case object():
+            pytest.fail("expected a text stream")
+
+
+def test_calls_chat_text() -> None:
+    with closing(TextServer()) as server:
+        router = router_for(server.url, CHAT_MODEL)
+        match asyncio.run(router.atext_completion("public", "hello")):
+            case TextCompletionResponse() as answer:
+                assert answer.choices[0].text == CHAT_ANSWER
+            case object():
+                pytest.fail("expected the chat reply as text")
+        (request,) = server.calls
+        assert request["path"] == CHAT_PATH
+        assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
+
+
+def test_calls_text_stream() -> None:
+    with closing(TextServer()) as server:
+        router = router_for(server.url, TEXT_MODEL)
+        expected = [f"hello {part}" for part in STREAM_PARTS]
+        match router.text_completion("public", "hello", stream=True):
+            case TextCompletionStreamWrapper() as stream:
+                assert [part.choices[0].text for part in stream][: len(expected)] == expected
+            case object():
+                pytest.fail("expected a blocking stream")
+        assert asyncio.run(text_parts(router))[: len(expected)] == expected
+
+
+def test_calls_batch_operations() -> None:
+    with BatchServer() as create, ListServer() as pages:
+        router = router_for(create.url, GOOD_MODEL)
+        asyncio.run(router.acreate_batch(
+            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
+        ))
+        assert [call["path"] for call in create.calls] == [BATCH_PATH]
+        listing = router_for(pages.url, GOOD_MODEL)
+        asyncio.run(listing.alist_batches("public"))
+        asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID))
+        assert [call["path"] for call in pages.calls] == [
+            BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
+        ]
+
+
+def test_calls_create_resources() -> None:
+    with FileCallServer() as uploads, VectorServer() as vectors:
+        files = router_for(uploads.url, GOOD_MODEL)
+        asyncio.run(files.acreate_file(
+            "public", file=("rows.jsonl", b"row1"), purpose="batch", passthrough=True,
+        ))
+        assert uploads.last()["path"] == FILES_PATH
+        assert b"rows.jsonl" in uploads.last()["body"]
+        stores = router_for(vectors.url, GOOD_MODEL)
+        asyncio.run(stores.avector_store_create("public", name="docs"))
+        (sent,) = vectors.calls
+        assert sent["path"] == STORE_PATH
+        assert sent["body"]["name"] == "docs"
+
+
+class ProviderError(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        status = int(self.path.split("/")[1])
+        error = {"message": "rejected", "type": "invalid_request_error", "code": "denied",
+                 "param": "input"}
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"error": error}).encode())
+
+
+@pytest.mark.parametrize("status", [400, 429])
+def test_calls_provider_error(status: int) -> None:
+    with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            router = router_for(f"http://127.0.0.1:{server.server_port}/{status}", GOOD_MODEL)
+            limited = status == HTTPStatus.TOO_MANY_REQUESTS
+            expected = RateLimitError if limited else BadRequestError
+            with pytest.raises(expected) as raised:
+                asyncio.run(router.aembedding("public", ["hi"]))
+            assert raised.value.status_code == status
+            assert raised.value.type == ("throttling_error" if limited else "invalid_request_error")
+            assert raised.value.code == ("429" if limited else "denied")
+            assert raised.value.param == "input"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_calls_responses_error() -> None:
+    with ResponsesServer() as server:
+        router = router_for(server.url, GOOD_MODEL, "bad-key")
+        with pytest.raises(AuthenticationError) as raised:
+            asyncio.run(router.aresponses(model="public", input="hi"))
+        assert raised.value.status_code == HTTPStatus.UNAUTHORIZED
 
 
 def test_calls_hidden_params() -> None:
