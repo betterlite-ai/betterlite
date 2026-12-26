@@ -37,6 +37,7 @@ pub(super) fn message(
         SuccessResult::Chat(chat) => return Ok(chat),
         SuccessResult::Chunk(body)
         | SuccessResult::Other(body)
+        | SuccessResult::Typed(body)
         | SuccessResult::Embeddings(body) => body,
     };
     if let Json::Object(fields) = &raw {

@@ -1,14 +1,12 @@
 use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
 use crate::api::responses_routes::{
-    blocked::{CreateGuardrail, FailureDispatch},
+    blocked::{BlockedRequest, CreateGuardrail, FailureDispatch},
     handler::{CreateState, create},
-    stream::StreamState,
 };
+use crate::app::inference::route_ports::responses::ResponsesGenerator;
 use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::tests::state_for;
-use crate::shared_stream::passthrough::PassThroughHooks;
-use crate::sse_data_generator::types::SseDataGenerator;
 use async_trait::async_trait;
 use axum::{
     Router,
@@ -16,7 +14,6 @@ use axum::{
     http::Request,
     routing::post,
 };
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
@@ -39,20 +36,15 @@ pub(super) fn services(config: &Config) -> CreateState {
     CreateState {
         pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
         read,
+        generator: Arc::new(ResponsesGenerator {
+            server: Arc::clone(&server),
+        }),
         server,
         guardrail: None,
         failure: None,
         chat,
         cache: Arc::new(OnceCell::new()),
-        generator: Arc::new(SseDataGenerator {
-            hooks: Arc::new(PassThroughHooks),
-            error_state: Arc::new(StreamState),
-            cleanup: Arc::new(StreamState),
-            router: None,
-            global_keepalive: None,
-            expose_fallback_errors: false,
-            is_model_router: |_model| false,
-        }),
+        failures: Arc::new(OnceCell::new()),
     }
 }
 
@@ -85,7 +77,7 @@ impl FailureDispatch for Failure {
     async fn report(
         &self,
         error: &ModifyResponseFailure,
-        _auth: &UserAPIKeyAuth,
+        _request: BlockedRequest<'_>,
     ) -> Result<(), ProviderFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         *self.data.lock().unwrap() = Some(

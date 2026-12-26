@@ -19,6 +19,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex as AsyncMutex;
 
 fn deployment(source: &str, environment: &[(&str, &str)], params: &str) -> Deployment {
@@ -78,11 +79,23 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
-fn prepared(slug: &str, operation: &OperationRequest, deployment: &Deployment) -> PreparedRequest {
-    Compatible::from_slug(slug)
-        .unwrap()
-        .prepare(operation, deployment, &catalog())
-        .unwrap()
+// the adapter and the runtime its credential step awaits on, built outside the Result helper below
+fn host(slug: &str) -> (Compatible, Runtime) {
+    let adapter = Compatible::from_slug(slug).unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    (adapter, runtime)
+}
+
+// the route's order: the credential step over the call's own deployment copy, then the plain prepare
+fn prepared(
+    slug: &str,
+    operation: &OperationRequest,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let (adapter, runtime) = host(slug);
+    let mut call = deployment.clone();
+    runtime.block_on(adapter.credentials(operation, &mut call))?;
+    adapter.prepare(operation, &call, &catalog())
 }
 
 fn chat_operation(deployment: &Deployment, body: &str) -> ChatOperation {
@@ -100,7 +113,7 @@ fn chat(slug: &str, deployment: &Deployment, body: &str, streaming: bool) -> Pre
     } else {
         OperationRequest::Chat(Box::new(operation))
     };
-    let sent = prepared(slug, &request, deployment);
+    let sent = prepared(slug, &request, deployment).unwrap();
     let (PreparedRequest::Chat(result) | PreparedRequest::Stream(result)) = sent else {
         panic!("the {slug} chat request prepared as something else");
     };
@@ -116,7 +129,8 @@ fn embedding_operation(deployment: &Deployment, body: &str) -> EmbeddingOperatio
 
 fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
     let operation = OperationRequest::Embedding(Box::new(embedding_operation(deployment, body)));
-    let PreparedRequest::Embedding(embedded) = prepared(slug, &operation, deployment) else {
+    let PreparedRequest::Embedding(embedded) = prepared(slug, &operation, deployment).unwrap()
+    else {
         panic!("the {slug} embedding request prepared as something else");
     };
     *embedded
@@ -124,10 +138,7 @@ fn embedding(slug: &str, deployment: &Deployment, body: &str) -> PreparedChat {
 
 fn chat_error(slug: &str, deployment: &Deployment, body: &str) -> OperationError {
     let operation = OperationRequest::Chat(Box::new(chat_operation(deployment, body)));
-    Compatible::from_slug(slug)
-        .unwrap()
-        .prepare(&operation, deployment, &catalog())
-        .unwrap_err()
+    prepared(slug, &operation, deployment).unwrap_err()
 }
 
 fn body(prepared: &PreparedChat) -> Object {
@@ -188,7 +199,7 @@ fn a_to_l_hosts_stay_on_b038_binding() {
         control: ControlOptions::default(),
     }));
     assert!(matches!(
-        prepared("deepseek", &operation, &selected),
+        prepared("deepseek", &operation, &selected).unwrap(),
         PreparedRequest::Compatible(_)
     ));
 }
@@ -317,14 +328,11 @@ fn maritalk_runs_the_openai_like_transform_and_forwards_params() {
 }
 
 #[test]
-fn sail_resolves_its_descriptor_environment() {
+fn sail_sends_the_key_and_base_its_attempt_resolved() {
     let selected = deployment(
         "",
-        &[
-            ("SAIL_API_KEY", "environment-key"),
-            ("SAIL_API_BASE", "https://sail.test/v1"),
-        ],
-        r#"{"model":"sail-model"}"#,
+        &[],
+        r#"{"model":"sail-model","api_key":"environment-key","api_base":"https://sail.test/v1"}"#,
     );
     let prepared = chat(
         "sail",
@@ -427,8 +435,8 @@ fn novita_requires_its_key_and_marks_its_source() {
     assert!(error.to_string().contains("Missing Novita AI API Key"));
     let selected = deployment(
         "",
-        &[("NOVITA_API_KEY", "environment-key")],
-        r#"{"model":"novita-model"}"#,
+        &[],
+        r#"{"model":"novita-model","api_key":"environment-key"}"#,
     );
     let prepared = chat(
         "novita",
@@ -480,8 +488,8 @@ fn zai_keeps_cache_control() {
 fn sambanova_flattens_message_content_lists() {
     let selected = deployment(
         "",
-        &[("SAMBANOVA_API_KEY", "samba-key")],
-        r#"{"model":"llama","api_base":"https://samba.test/v1"}"#,
+        &[],
+        r#"{"model":"llama","api_key":"samba-key","api_base":"https://samba.test/v1"}"#,
     );
     let prepared = chat(
         "sambanova",
@@ -771,7 +779,7 @@ fn other_m_to_z_embeddings_keep_the_b038_path() {
         &selected,
         r#"{"model":"alias","input":"hello"}"#,
     )));
-    let sent = prepared("zai", &operation, &selected);
+    let sent = prepared("zai", &operation, &selected).unwrap();
     assert!(matches!(sent, PreparedRequest::Compatible(_)));
 }
 
@@ -875,8 +883,8 @@ fn an_explicit_content_type_is_not_replaced() {
 fn embedding_hosts_resolve_chat_and_embedding_identity_separately() {
     let chat_deployment = deployment(
         "litellm_settings:\n  api_base: https://global.test/v1\n",
-        &[("SAMBANOVA_API_BASE", "https://env.test/v1")],
-        r#"{"model":"llama"}"#,
+        &[],
+        r#"{"model":"llama","api_base":"https://env.test/v1"}"#,
     );
     let prepared = chat(
         "sambanova",
@@ -982,6 +990,9 @@ mod audio;
 mod dispatch;
 mod endpoints;
 mod execution;
+mod live_audio;
+mod live_credentials;
+mod no_environment;
 mod parameters;
 mod request_headers;
 mod runtime;
