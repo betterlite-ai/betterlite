@@ -12,14 +12,16 @@ mod inputs;
 mod repository;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
+use betterlite_config::sections::includes::load_file;
 use rstest::rstest;
 
 use compose::{Compose, Prometheus, image_repository, parse_command};
 use config::ConfigInput;
-use dockerfile::Dockerfile;
+use dockerfile::{Dockerfile, Instruction};
 use inputs::{DATABASE_IMAGE, NON_ROOT_IMAGE, PUBLISHED_PACKAGE, SOURCE_IMAGE, Stack, Startup};
-use repository::{Repository, normalize};
+use repository::Repository;
 
 #[rstest]
 #[case::source_image(SOURCE_IMAGE)]
@@ -33,12 +35,10 @@ fn rust_image_matches_toolchain(#[case] image: &str) {
     let dockerfile = Dockerfile::read(&repo.root.join(image));
     let tags = dockerfile.rust_tags();
     assert!(!tags.is_empty(), "{image}: no Rust builder");
-    for tag in &tags {
-        assert!(
-            tag.starts_with(prefix.as_str()),
-            "{image}: {tag} must start with {prefix}"
-        );
-    }
+    assert!(
+        tags.iter().all(|tag| tag.starts_with(prefix.as_str())),
+        "{image}: all Rust tags must start with {prefix}, found {tags:?}"
+    );
 }
 
 #[rstest]
@@ -90,11 +90,25 @@ fn copy_sources_exist(#[case] image: &str) {
         .iter()
         .chain(additions.iter().filter(|source| !source.contains("://")))
         .for_each(|source| {
+            let path = repo.root.join(source);
             assert!(
-                repo.root.join(source).exists(),
-                "{image}: missing source {source}"
+                Path::new(source).is_relative()
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|file| file.starts_with(&repo.root)),
+                "{image}: missing source in build context: {source}"
             );
         });
+}
+
+#[test]
+#[should_panic(expected = "JSON-array COPY")]
+fn rejects_json_stage_copy() {
+    let copy = Instruction {
+        name: "COPY".to_owned(),
+        arguments: r#"--from=builder ["/app/script", "/bin/"]"#.to_owned(),
+    };
+    copy.source_paths(Path::new("Dockerfile"));
 }
 
 #[rstest]
@@ -111,6 +125,10 @@ fn entrypoint_script_is_copied(#[case] image: &str) {
         .strip_prefix("/app/docker/")
         .expect("ENTRYPOINT must use /app/docker/");
     let source = format!("packaging/docker/{name}");
+    assert!(
+        Path::new(name).is_relative() && repo.packaging.join(name).is_file(),
+        "{image}: missing entrypoint {source}"
+    );
     let sources = dockerfile.local_sources("COPY");
     assert!(
         sources.contains(&source.as_str()) || sources.contains(&"packaging/docker"),
@@ -125,38 +143,18 @@ fn entrypoint_script_is_copied(#[case] image: &str) {
 fn compose_build_wiring(#[case] stack: Stack) {
     let repo = Repository::open();
     let compose = Compose::read(&repo, stack);
-    let builds = compose
+    assert!(
+        compose
+            .services
+            .get("litellm")
+            .is_some_and(|service| service.build.is_some()),
+        "{stack:?}: no proxy build"
+    );
+    compose
         .services
         .iter()
         .filter_map(|(name, service)| service.build.as_ref().map(|build| (name, build)))
-        .collect::<Vec<_>>();
-    assert!(!builds.is_empty(), "{stack:?}: no build services");
-    for (name, build) in &builds {
-        let context = repo.packaging.join(build.context.as_deref().unwrap_or("."));
-        assert_eq!(
-            context
-                .canonicalize()
-                .unwrap_or_else(|error| panic!("{stack:?}/{name}: {}: {error}", context.display())),
-            repo.root,
-            "{stack:?}/{name}: build.context"
-        );
-        let dockerfile = build.dockerfile(&repo);
-        assert_eq!(
-            dockerfile.selected_stage(build.target.as_deref()),
-            "runtime",
-            "{stack:?}/{name}"
-        );
-        if dockerfile.copies_from("dashboard") {
-            let dashboard = build
-                .additional_contexts
-                .get("dashboard")
-                .expect("missing dashboard context");
-            assert_eq!(
-                normalize(&repo.packaging.join(dashboard)),
-                repo.root.join("target/dashboard/dist")
-            );
-        }
-    }
+        .for_each(|(name, build)| build.assert_runtime(&repo, name));
 }
 
 #[rstest]
@@ -187,16 +185,7 @@ fn command_parses_in_stack(#[case] startup: Startup) {
             assert_eq!(cli.config, None, "{image}: an image has no config mount");
         }
         Startup::Stack(stack) => {
-            let compose = Compose::read(&repo, stack);
-            let service = compose
-                .services
-                .get("litellm")
-                .expect("stack needs litellm service");
-            let command = service
-                .command
-                .as_ref()
-                .expect("stack must provide command");
-            let cli = parse_command(command);
+            let (service, cli) = Compose::read(&repo, stack).proxy_command();
             if let Some(path) = cli.config {
                 service.config_mount(&path);
             }
@@ -210,8 +199,30 @@ fn command_parses_in_stack(#[case] startup: Startup) {
 #[case::tracing_stack(ConfigInput::Stack(Stack::Tracing))]
 fn config_loads_in_stack(#[case] input: ConfigInput) {
     let repo = Repository::open();
-    let (path, variables) = input.resolve(&repo);
-    config::assert_loads(&path, variables);
+    let (path, config_loader, count) = input.prepare(&repo);
+    let loaded = load_file(&config_loader, &path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(
+        loaded.model_list.len(),
+        count,
+        "{}: lost deployments",
+        path.display()
+    );
+}
+
+#[rstest]
+#[case::hardened_stack(Stack::Hardened)]
+#[case::tracing_stack(Stack::Tracing)]
+fn missing_key_stops_load(#[case] stack: Stack) {
+    let repo = Repository::open();
+    let (path, mut config_loader, _count) = ConfigInput::Stack(stack).prepare(&repo);
+    config_loader.lookup.variables.remove("OPENAI_API_KEY");
+    let error = load_file(&config_loader, &path).unwrap_err();
+    assert!(
+        error.to_string().contains("OPENAI_API_KEY"),
+        "{}: {error}",
+        path.display()
+    );
 }
 
 #[test]

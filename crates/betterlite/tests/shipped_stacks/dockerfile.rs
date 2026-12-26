@@ -44,6 +44,7 @@ impl Dockerfile {
             .instructions
             .iter()
             .rev()
+            .take_while(|line| line.name != "FROM")
             .find(|line| line.name == instruction)
             .unwrap_or_else(|| panic!("{}: missing {instruction}", self.path.display()));
         serde_json::from_str(&line.arguments).unwrap_or_else(|error| {
@@ -83,13 +84,10 @@ struct Stage<'source> {
 }
 
 impl Instruction {
-    fn source_paths(&self, path: &Path) -> Vec<&str> {
-        let words = self.arguments.split_whitespace().collect::<Vec<_>>();
-        if words.iter().any(|word| word.starts_with("--from")) {
-            return Vec::new();
-        }
+    pub(super) fn source_paths(&self, path: &Path) -> Vec<&str> {
+        let words = self.arguments.split_whitespace();
         let mut paths = words
-            .into_iter()
+            .clone()
             .skip_while(|word| word.starts_with("--"))
             .collect::<Vec<_>>();
         assert!(
@@ -99,6 +97,12 @@ impl Instruction {
             self.name,
             self.arguments
         );
+        if words
+            .take_while(|word| word.starts_with("--"))
+            .any(|flag| flag.starts_with("--from="))
+        {
+            return Vec::new();
+        }
         assert!(
             paths.len() >= 2,
             "{}: invalid {}: {}",

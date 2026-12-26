@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::iter::once;
 use std::mem;
+use std::path::Path;
 
 use betterlite::proxy_cli::args::Cli;
 use clap::Parser as _;
@@ -8,9 +9,9 @@ use serde::Deserialize;
 
 use super::dockerfile::Dockerfile;
 use super::inputs::Stack;
-use super::repository::Repository;
+use super::repository::{Repository, normalize};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(super) struct Compose {
     pub(super) services: BTreeMap<String, Service>,
 }
@@ -67,23 +68,27 @@ pub(super) struct Targets {
 
 impl Compose {
     pub(super) fn read(repo: &Repository, stack: Stack) -> Self {
-        stack
-            .files()
+        let (first, overlays) = stack.files().split_first().unwrap();
+        overlays
             .iter()
-            .fold(Self::default(), |mut base, file| {
-                base.merge(repo.yaml(file));
+            .flat_map(|file| repo.yaml::<Self>(file).services)
+            .fold(repo.yaml::<Self>(first), |mut base, (name, service)| {
+                base.services.entry(name).or_default().merge(service);
                 base
             })
     }
 
-    pub(super) fn merge(&mut self, overlay: Self) {
-        for (name, service) in overlay.services {
-            if let Some(base) = self.services.get_mut(&name) {
-                base.merge(service);
-            } else {
-                self.services.insert(name, service);
-            }
-        }
+    pub(super) fn proxy_command(mut self) -> (Service, Cli) {
+        let service = self
+            .services
+            .remove("litellm")
+            .expect("stack needs litellm service");
+        let command = service
+            .command
+            .as_deref()
+            .expect("stack must provide command");
+        let cli = parse_command(command);
+        (service, cli)
     }
 }
 
@@ -93,7 +98,7 @@ impl Service {
             .bind_mounts()
             .into_iter()
             .map(|(source, _destination)| repo.packaging.join(source))
-            .filter(|path| !path.is_file())
+            .filter(|path| !path.is_file() || !normalize(path).starts_with(&repo.packaging))
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "missing bind mounts: {missing:?}");
     }
@@ -106,7 +111,11 @@ impl Service {
             return;
         };
         let test = healthcheck.test.text();
-        assert!(test.contains("/health/liveliness"), "healthcheck: {test}");
+        assert!(
+            test.split([' ', '\t', '\n', '\'', '"', '?', ';'])
+                .any(|word| word.ends_with("/health/liveliness")),
+            "healthcheck: {test}"
+        );
         let port = self.port(repo).to_string();
         assert!(
             test.split(|character: char| !character.is_ascii_digit())
@@ -131,8 +140,9 @@ impl Service {
         self.command = overlay.command.or_else(|| self.command.take());
         self.healthcheck = overlay.healthcheck.or_else(|| self.healthcheck.take());
         self.environment.extend(overlay.environment);
-        let mut volumes = mem::take(&mut self.volumes)
+        let volumes = mem::take(&mut self.volumes)
             .into_iter()
+            .chain(overlay.volumes)
             .map(|volume| {
                 let destination = volume
                     .split(':')
@@ -142,14 +152,6 @@ impl Service {
                 (destination, volume)
             })
             .collect::<BTreeMap<_, _>>();
-        volumes.extend(overlay.volumes.into_iter().map(|volume| {
-            let destination = volume
-                .split(':')
-                .nth(1)
-                .expect("volume needs container path")
-                .to_owned();
-            (destination, volume)
-        }));
         self.volumes = volumes.into_values().collect();
     }
 
@@ -194,9 +196,46 @@ impl Build {
         self.additional_contexts.extend(overlay.additional_contexts);
     }
 
-    pub(super) fn dockerfile(&self, repo: &Repository) -> Dockerfile {
-        let context = repo.packaging.join(self.context.as_deref().unwrap_or("."));
-        Dockerfile::read(&context.join(self.dockerfile.as_deref().unwrap_or("Dockerfile")))
+    fn dockerfile(&self, repo: &Repository) -> Dockerfile {
+        let directory = self.context.as_deref().unwrap_or(".");
+        let file = self.dockerfile.as_deref().unwrap_or("Dockerfile");
+        assert!(
+            Path::new(directory).is_relative(),
+            "absolute context: {directory}"
+        );
+        assert!(Path::new(file).is_relative(), "absolute Dockerfile: {file}");
+        let context = repo.packaging.join(directory);
+        assert_eq!(
+            context
+                .canonicalize()
+                .unwrap_or_else(|error| panic!("{}: {error}", context.display())),
+            repo.root,
+            "{file}: build.context"
+        );
+        Dockerfile::read(&context.join(file))
+    }
+
+    pub(super) fn assert_runtime(&self, repo: &Repository, name: &str) {
+        let dockerfile = self.dockerfile(repo);
+        assert_eq!(
+            dockerfile.selected_stage(self.target.as_deref()),
+            "runtime",
+            "{name}"
+        );
+        if dockerfile.copies_from("dashboard") {
+            let dashboard = self
+                .additional_contexts
+                .get("dashboard")
+                .expect("missing dashboard context");
+            assert!(
+                Path::new(dashboard).is_relative(),
+                "absolute dashboard: {dashboard}"
+            );
+            assert_eq!(
+                normalize(&repo.packaging.join(dashboard)),
+                repo.root.join("target/dashboard/dist")
+            );
+        }
     }
 }
 

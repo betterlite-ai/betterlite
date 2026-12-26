@@ -13,4 +13,12 @@ deviations:
       variable cannot silently leave credentials empty, as B189 and
       docs/compatibility.md specify. Operators supply these variables in .env.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5772-L5788
+  - what: >-
+      The tracing stack requires the operator to set OPENAI_API_KEY before startup.
+      LiteLLM can start without the key and defer failure until a model call.
+    why: >-
+      The tracing config reads os.environ/OPENAI_API_KEY. The empty Compose
+      fallback counts as unset under B189, so the native loader reports the
+      missing key at startup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
 kept_bugs: []
