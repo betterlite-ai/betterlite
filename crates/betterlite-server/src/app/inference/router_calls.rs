@@ -27,6 +27,7 @@ use self::error::RouterCallsError;
 use self::executors::passthrough;
 use self::ports::call_ports;
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
+use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::google_agents::GoogleAgents;
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::google_sdk_call::executors::genai_executors;
@@ -61,6 +62,7 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
     executors.push(rerank_executor(state)?);
+    executors.extend(vector_store_executors(state)?);
     let assembled = completion_parts(state)?;
     assemble(state, assembled, executors, sdk_call)
 }
