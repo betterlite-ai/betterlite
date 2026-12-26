@@ -415,6 +415,30 @@ fn enforced_param_missing_is_a_400() {
     assert_eq!(failure.param.as_deref(), Some("api_key"));
 }
 
+const SPEECH_KEY: &str = r#"{"api_key":"hashed-route-key"}"#;
+const SPEECH_BODY: &str = r#"{"model":"g","input":"hello","voice":"alloy"}"#;
+
+// a handler-level route's preparation writes the key's facts into the metadata and keeps the body's own fields
+#[test]
+fn speech_keeps_body_and_key_hash() {
+    let server = state("");
+    let mut call = caller(&server, &auth_for(key(SPEECH_KEY)), &[], None);
+    call.uri = Uri::from_static("/v1/audio/speech");
+    let preparation = ServerPreparation {
+        server: Arc::clone(&server),
+    };
+    let data = preparation
+        .prepare(&call, SPEECH_BODY.as_bytes())
+        .expect("the route data prepares");
+    assert_eq!(text(&data, "input"), Some("hello"));
+    assert_eq!(text(&data, "voice"), Some("alloy"));
+    let metadata = object(&data, "metadata");
+    assert_eq!(
+        text(metadata, "user_api_key_hash"),
+        Some("hashed-route-key")
+    );
+}
+
 #[derive(Debug)]
 enum Expect {
     Applied(&'static str),

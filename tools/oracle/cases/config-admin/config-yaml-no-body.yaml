@@ -1,0 +1,19 @@
+# GET /config/yaml declares a required ConfigYAML body, so the same admin call without a body fails FastAPI's body
+# validation instead of reaching the mock.
+name: config-admin-config-yaml-no-body
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /config/yaml
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

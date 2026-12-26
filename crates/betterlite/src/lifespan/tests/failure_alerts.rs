@@ -8,11 +8,13 @@ use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -21,6 +23,7 @@ use super::fakes::RecordingStartup;
 use super::{Harness, LogBuffer, capture_logs};
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::initialize::CliModelConfig;
@@ -210,10 +213,10 @@ impl StartupSteps for ReportingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        db: &'run DatabaseHandle,
-        cfg: &'run Config,
+        scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
     ) -> StepUnit<'run> {
-        self.inner.roi_scheduled_sync(db, cfg)
+        self.inner.roi_scheduled_sync(scheduler, roi)
     }
 
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {

@@ -1,0 +1,22 @@
+# GET /get/config/callbacks lists the configured success callback with its environment variables. The master key is a
+# full proxy admin, so LANGFUSE_PUBLIC_KEY comes back masked, not as the REDACTED placeholder a viewer sees.
+name: config-admin-get-callbacks-admin
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    success_callback: ["langfuse"]
+env:
+  LANGFUSE_PUBLIC_KEY: pk-lf-oracle-public
+request:
+  method: GET
+  path: /get/config/callbacks
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

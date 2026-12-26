@@ -7,6 +7,7 @@ use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
 use betterlite_server_mcp::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
+use betterlite_server_mcp::search_tool_routes::state::PortFuture;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use tokio::sync::Mutex;
 
@@ -112,8 +113,10 @@ async fn general_settings(overlay: &Mutex<OverlayState>) -> SettingsStore {
 
 // B10013's port stands for reload_search_tools_from_db, which logs its own failures, so a completed load is a refresh that succeeded
 impl RouterSearchRefresh for DbObjectSync {
-    async fn refresh(&self) -> Result<(), SearchRefreshError> {
-        self.reload_search_tools_from_db().await;
-        Ok(())
+    fn refresh(&self) -> PortFuture<'_, (), SearchRefreshError> {
+        Box::pin(async move {
+            self.reload_search_tools_from_db().await;
+            Ok(())
+        })
     }
 }
