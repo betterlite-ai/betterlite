@@ -176,10 +176,10 @@ async fn create(state: Arc<ServerState>, body: &'static str) -> Response {
 }
 
 // the create answered and the provider got one chat request, whose messages come back once the database is gone
-async fn sent_messages<Message: DeserializeOwned>(
-    seeded: Seeded,
-    response: Response,
-) -> Vec<Message> {
+async fn sent_messages<Message>(seeded: Seeded, response: Response) -> Vec<Message>
+where
+    Message: DeserializeOwned,
+{
     let status = response.status();
     let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body:?}");

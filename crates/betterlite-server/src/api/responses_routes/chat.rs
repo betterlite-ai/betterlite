@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream_items::{
@@ -180,15 +181,12 @@ impl CompletionClient for Provider {
         fields.retain(|name, _value| !is_litellm_owned_kwarg(name));
 
         // Replayed assistant messages keep their role and repaired tool calls in the instance attributes.
-        if let Some(messages) = fields.get_mut("messages")
-            && let Some(entries) = messages.as_array_mut()
-        {
-            for message in entries {
-                if message.get("role").is_none()
-                    && let Some(attrs) = message.pointer_mut("/__object__/attrs")
-                {
-                    *message = without_nulls(attrs.take());
-                }
+        let messages = fields.get_mut("messages").and_then(JsonValue::as_array_mut);
+        for message in messages.into_iter().flatten() {
+            if message.get("role").is_none()
+                && let Some(attrs) = message.pointer_mut("/__object__/attrs")
+            {
+                *message = without_nulls(attrs.take());
             }
         }
         let request: ChatRequest = serde_json::to_vec(&fields)
