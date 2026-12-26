@@ -10,7 +10,6 @@ use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_rotation::Settings;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
@@ -69,9 +68,9 @@ pub(super) fn install(collabs: &Collaborators) {
     }
 }
 
-// What one rotation cycle reads: the writer store, the shared spend lock and the scheduled regenerator.
+// The rotation cycle and its regenerator use the same routed stores.
 pub(super) struct RotationTick<'run> {
-    store: &'run PostgresStore,
+    stores: &'run RoutedStores,
     pub(super) lock: &'run PodLockManager<RedisLockCache>,
     regenerator: ScheduledRegenerator,
     settings: Settings,
@@ -92,7 +91,7 @@ pub(super) fn rotation_tick<'run>(
         tasks,
     };
     RotationTick {
-        store: stores.writer.as_ref(),
+        stores,
         lock: server.shared.model_sync.spend_lock.as_ref(),
         regenerator,
         settings: server.key_rotation.settings.clone(),
@@ -105,7 +104,9 @@ impl RotationTick<'_> {
     // One rotation cycle: the due keys and their regenerations, over the production store.
     #[cfg_attr(test, mutants::skip)]
     pub(super) async fn run(&self) {
-        let due = PostgresRotationStore { store: self.store };
+        let due = PostgresRotationStore {
+            stores: self.stores,
+        };
         let clock = SystemRotationClock;
         let manager = KeyRotationManager {
             due_keys: &due,

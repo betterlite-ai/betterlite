@@ -37,7 +37,7 @@ impl ProviderEndpointListing {
         Self {
             client: shared.client.clone(),
             credentials: SelfHostedCredentials::from_config(config),
-            ollama_catalog: ollama_catalog(&shared.bundled_catalog),
+            ollama_catalog: ollama_catalog(&shared.model_cost.load().catalog),
         }
     }
 

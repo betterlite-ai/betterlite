@@ -1,4 +1,6 @@
-use betterlite_db::database_replica::availability::Availability;
+use std::sync::Arc;
+
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::NaiveDate;
@@ -151,8 +153,7 @@ impl Database {
 
     fn reads(&self) -> PgAutoRouterReads {
         PgAutoRouterReads {
-            store: PostgresStore::clone(&self.store),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore::clone(&self.store))),
         }
     }
 
@@ -507,8 +508,7 @@ async fn the_latest_session_reads_the_newest_row_under_the_key() {
 #[tokio::test]
 async fn a_store_without_a_pool_reports_the_database_failure() {
     let reads = PgAutoRouterReads {
-        store: PostgresStore { pool: None },
-        availability: Availability::default(),
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })),
     };
     let window =
         BenchmarkWindow::resolve(Some("2024-01-01"), Some("2024-01-01"), day(1, 5)).unwrap();

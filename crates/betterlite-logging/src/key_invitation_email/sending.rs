@@ -78,7 +78,7 @@ where
         ) else {
             return Ok(event.user_email.clone());
         };
-        let client = database.session().await?;
+        let client = database.read_target().session().await?;
         let users = UserRepository {
             db: Some(&client),
             writer_db: None,
@@ -111,7 +111,7 @@ where
             let invitation_link = construct_user_invitation_link(
                 event.user_id.as_deref(),
                 base_url,
-                self.database,
+                self.database.map(|stores| stores.writer.as_ref()),
                 self.invitation_creator,
             )
             .await;
@@ -132,13 +132,13 @@ where
     }
 
     async fn team_name(&self, team_id: Option<&str>) -> Result<String, KeyInvitationEmailError> {
-        let (Some(team), Some(store)) = (team_id, self.database) else {
+        let (Some(team), Some(stores)) = (team_id, self.database) else {
             return Ok(DEFAULT_TEAM_NAME.to_owned());
         };
         let teams = TeamRepository {
             database: TeamDatabase {
-                db: store,
-                writer_db: store,
+                db: stores.read_target(),
+                writer_db: &stores.writer,
             },
             use_writer: false,
         };

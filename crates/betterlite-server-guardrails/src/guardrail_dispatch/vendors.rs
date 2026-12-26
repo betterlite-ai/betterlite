@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::callback::LiveCallback;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
@@ -10,6 +11,7 @@ use super::{
 };
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
 use betterlite_guardrails::presidio_runtime::{
@@ -100,6 +102,23 @@ impl ClassPorts {
         QostodianNexus => qostodian_nexus,
         Singulr => singulr,
         ZscalerAiGuard => zscaler_ai_guard,
+    }
+    // a held class and a legacy callback built over these ports share the process's pre-call token, stream parts and clock
+    #[must_use]
+    pub fn live_callback(
+        &self,
+        live: LiveGuardrail,
+        base: GuardrailBase,
+        scoping: CallbackScoping,
+    ) -> LiveCallback {
+        LiveCallback {
+            live: Arc::new(live),
+            base: Arc::new(base),
+            token: self.token.clone(),
+            scoping,
+            stream_parts: Arc::clone(&self.stream_parts),
+            clock: Arc::clone(&self.clock),
+        }
     }
     // Tokio hands off the server worker before a constructor reads files, and a current-thread runtime builds in place.
     fn off_executor<F, T>(&self, construct: F) -> T

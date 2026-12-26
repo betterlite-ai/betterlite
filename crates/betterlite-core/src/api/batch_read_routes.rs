@@ -78,17 +78,27 @@ pub fn plan(
         header,
         query,
     } = providers;
-    // `provider or header or query` answers the query as given when no source is truthy, so an empty query still requests
-    let requested = [path, header]
+    let (requested, provider) = provider_choice([path, header], query);
+    BatchReadPlan::Provider {
+        requested,
+        provider,
+    }
+}
+
+// `first or ... or last` answers the last source as given when no earlier one is truthy, so an empty last source still requests; openai serves an empty request
+#[must_use]
+pub fn provider_choice<const SOURCES: usize>(
+    truthy: [Option<String>; SOURCES],
+    last: Option<String>,
+) -> (Option<String>, String) {
+    let requested = truthy
         .into_iter()
         .flatten()
         .find(|name| !name.is_empty())
-        .or(query);
-    BatchReadPlan::Provider {
-        provider: requested
-            .clone()
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
-        requested,
-    }
+        .or(last);
+    let provider = requested
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
+    (requested, provider)
 }
