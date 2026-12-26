@@ -4,13 +4,11 @@ use std::time::Instant;
 use axum::http::Request;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_redact::secret::Redactor;
-use tokio::sync::OnceCell;
 
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
-use crate::routes::chat::{
-    CallContext, ChatRouteState, ErrorLayer, PreparedChat, Stepped, execute_chat,
-};
+use crate::routes::chat::prompt_execution::chat_state;
+use crate::routes::chat::{CallContext, PreparedChat, Stepped, execute_chat};
 use crate::routes::tests::state_for;
 use crate::routes::tests::xai_failure::{assert_posted, hooked, rejecting, step_state, xai_config};
 
@@ -20,15 +18,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
     let upstream = rejecting();
     let config = xai_config(&format!("http://{}/v1", upstream.address));
     let server = state_for(&config);
-    let route = ChatRouteState {
-        executor: Arc::clone(&server.executor),
-        counter: Arc::clone(&server.chat_calls().unwrap().counter),
-        calls: server.chat_calls().unwrap(),
-        include_call_id: false,
-        errors: Arc::new(ErrorLayer::new(Redactor::clone(&server.redactor)).unwrap()),
-        step: Arc::new(OnceCell::new()),
-        cache: Arc::new(OnceCell::new()),
-    };
+    let route = chat_state(&server).unwrap();
     let logging = step_state();
     let (parts, ()) = Request::new(()).into_parts();
     let body = br#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#;
@@ -39,6 +29,7 @@ async fn chat_failure_posts_on_the_pre_call_state() {
         stepped: Some(Stepped {
             hooked: hooked(&server, CallType::Acompletion, &logging),
             exit: SuccessExit::for_server(&server).unwrap(),
+            failure: Arc::new(FailureExit::for_server(&server).unwrap()),
             server: Arc::clone(&server),
             parts,
             client_model: None,
