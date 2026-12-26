@@ -32,6 +32,7 @@ use indexmap::IndexMap;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
+use super::success_log::Recorder;
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
 use crate::api::anthropic_messages_routes::hooks::{
@@ -41,6 +42,8 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings, MessagesStreams,
 };
+use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::success_logging::tests::recording::record_successes;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::keepalive_interval::DeploymentLookup;
 use crate::management_effects::wrapper::default_management_auth;
@@ -49,12 +52,17 @@ use crate::messages_call::{CallFailure, Context, MessagesCallError, MessagesCall
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::routes::tests::executor_and_shared;
 use crate::shared_stream::call::{SharedCall, SharedSource, StreamAbort};
 use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
+use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
+use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
+use betterlite_vertex::gemini_response::logging::transform;
 
 pub(crate) const CALL_ID: &str = "call_fixed";
 pub(crate) const ROUTE_TYPE: &str = "anthropic_messages";
@@ -522,6 +530,7 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
 pub(crate) struct FakeHooks {
     during: DuringReply,
     pub(crate) events: Events,
+    pub(crate) reject_success: Mutex<bool>,
     pub(crate) override_body: Mutex<Option<JsonMap>>,
     pub(crate) response_headers: Mutex<Option<HeaderMap>>,
     pub(crate) failures: Mutex<Vec<JsonMap>>,
@@ -537,6 +546,7 @@ impl FakeHooks {
         Arc::new(Self {
             during,
             events,
+            reject_success: Mutex::new(false),
             override_body: Mutex::new(None),
             response_headers: Mutex::new(None),
             failures: Mutex::new(Vec::new()),
@@ -586,6 +596,12 @@ impl MessagesHooks for FakeHooks {
     }
 
     async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
+        if *self.reject_success.lock().unwrap() {
+            return Err(HookError::Http {
+                status: 403,
+                detail: JsonValue::String("refused by the hook".to_owned()),
+            });
+        }
         let replacement = self
             .override_body
             .lock()
@@ -638,6 +654,8 @@ impl MessagesHooks for FakeHooks {
 }
 
 pub(crate) struct Harness {
+    pub(super) server: Arc<ServerState>,
+    pub(super) recorder: Arc<Recorder>,
     pub(crate) services: Arc<MessagesRouteServices>,
     pub(crate) dispatch: Arc<FakeDispatch>,
     pub(crate) pre_call: Arc<FakePreCall>,
@@ -655,6 +673,20 @@ impl MessagesStreams for SharedStreamGenerator<UserAPIKeyAuth, StreamPassThrough
     ) -> BoxStream<'static, Result<Emitted, StreamAbort>> {
         self.messages_stream(call, client_model)
     }
+}
+
+fn recording_server() -> Arc<ServerState> {
+    let loaded = auth_config();
+    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
+    shared.stream_assembler = Arc::new(LoggedStreamAssembler {
+        chat: ChatStreamAssembler,
+        gemini: transform,
+    });
+    Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
 }
 
 pub(crate) fn harness_with(
@@ -677,7 +709,11 @@ pub(crate) fn harness_with(
         mock: MockTestingParams::default(),
         user_model,
     };
+    let server = recording_server();
+    let recorder = Arc::new(Recorder::default());
+    record_successes(&server, &recorder);
     let parts = MessagesRouteParts {
+        success: SuccessExit::for_server(&server).unwrap(),
         pre_call: pre_call_port,
         streams: Arc::new(SharedStreamGenerator::<
             UserAPIKeyAuth,
@@ -689,6 +725,8 @@ pub(crate) fn harness_with(
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
+        server,
+        recorder,
         services,
         dispatch,
         pre_call,
