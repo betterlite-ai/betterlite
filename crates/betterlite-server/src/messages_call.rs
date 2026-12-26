@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 
@@ -13,6 +14,7 @@ pub mod batch;
 pub mod cached;
 pub mod outcome;
 pub mod plan;
+mod router_call;
 pub mod standalone;
 pub mod steps;
 mod stream_cache;
@@ -21,6 +23,7 @@ mod tests;
 
 use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, plan_messages_route, route_input};
+use router_call::{call_router, routing_missing};
 use steps::{CallStepError, shared_steps};
 
 const OVERRIDE_KEYS: [&str; 8] = [
@@ -64,10 +67,12 @@ impl MessagesCallSteps {
         }
     }
 
+    // logging is the pre-call state the route shares with the provider call, so an xAI failure posts on it
     pub async fn call(
         &self,
         source: JsonMap,
         is_proxy_admin: bool,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         // the steps and the route input read only the request, so a read-through retry reuses them
         let mut data = shared_steps(self.route_type, &source, self.mock.allowed)?;
@@ -81,7 +86,7 @@ impl MessagesCallSteps {
             merge_overrides(&mut data);
         }
         let plan = plan_messages_route(&input, self.routing.as_deref());
-        let first = match self.run_plan(data.clone(), &input, plan).await {
+        let first = match self.run_plan(data.clone(), &input, plan, logging).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
@@ -100,7 +105,7 @@ impl MessagesCallSteps {
         if retryable && read_through.attempt_model(model_name).await {
             // the read-through has changed the router's models, so the plan is read again
             let retry = plan_messages_route(&input, self.routing.as_deref());
-            self.run_plan(data, &input, retry).await
+            self.run_plan(data, &input, retry, logging).await
         } else {
             Err(first)
         }
@@ -111,6 +116,7 @@ impl MessagesCallSteps {
         data: JsonMap,
         input: &MessagesRouteInput,
         plan: MessagesRoute,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
     ) -> Result<MessagesOutcome, MessagesCallError> {
         match plan {
             MessagesRoute::Router {
@@ -118,12 +124,12 @@ impl MessagesCallSteps {
             } => {
                 // router.py L7157-L7173: the Router's agent methods only default the provider and call the SDK function
                 if input.skips_model_routing.0 {
-                    return self.dispatch.dispatch(data).await;
+                    return self.dispatch.dispatch(data, logging.cloned()).await;
                 }
                 let routing = self.routing.as_deref().ok_or_else(routing_missing)?;
-                call_router(routing, data, input, specific_deployment).await
+                call_router(routing, data, input, specific_deployment, logging).await
             }
-            MessagesRoute::Direct => self.dispatch.dispatch(data).await,
+            MessagesRoute::Direct => self.dispatch.dispatch(data, logging.cloned()).await,
             MessagesRoute::A2aAgent => self.call_a2a(data, input).await,
             MessagesRoute::UserConfig => Err(MessagesCallError::UserConfig),
             MessagesRoute::Blocked => Err(MessagesCallError::Blocked),
@@ -157,20 +163,13 @@ impl MessagesCallSteps {
     }
 }
 
-async fn call_router(
-    routing: &dyn MessagesRouting,
-    mut data: JsonMap,
-    input: &MessagesRouteInput,
-    specific_deployment: bool,
-) -> Result<MessagesOutcome, MessagesCallError> {
-    if !input.has_api_key_or_base.0
-        && !input.has_override.0
-        && let Some(team_id) = input.team_id.as_deref()
-        && let Some(mapped) = routing.map_team_model(input.model.as_deref(), team_id)
-    {
-        data.insert("model".to_owned(), JsonValue::String(mapped));
+// route_request's team branch: the team's own name for the model, unless the call brings its own key, base or router overrides
+#[must_use]
+pub fn team_model(routing: &dyn MessagesRouting, input: &MessagesRouteInput) -> Option<String> {
+    if input.has_api_key_or_base.0 || input.has_override.0 {
+        return None;
     }
-    routing.route_call(data, specific_deployment).await
+    routing.map_team_model(input.model.as_deref(), input.team_id.as_deref()?)
 }
 
 pub fn merge_overrides(data: &mut JsonMap) {
@@ -184,19 +183,6 @@ pub fn merge_overrides(data: &mut JsonMap) {
             data.insert(key.to_owned(), value.clone());
         }
     }
-}
-
-fn routing_missing() -> MessagesCallError {
-    MessagesCallError::Call(Box::new(CallFailure {
-        status: None,
-        message: "the route chose the router, but the request carries no routing port".to_owned(),
-        error_type: None,
-        param: None,
-        headers: BTreeMap::new(),
-        timeout: None,
-        cooldown: None,
-        provider_headers: None,
-    }))
 }
 
 #[derive(Debug, Clone, PartialEq)]

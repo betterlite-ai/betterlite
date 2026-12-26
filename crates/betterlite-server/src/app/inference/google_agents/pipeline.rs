@@ -63,6 +63,7 @@ pub(super) async fn failed(
         redactor: &state.executor.redactor,
         notices: &state.proxy_diagnostics.notices,
         timing: state.config.sections.detailed_timing,
+        logging: None,
     };
     let answer = handle_llm_api_exception(failure, call, &state.shared.proxy_logging).await;
     let include_call_id = state
@@ -154,7 +155,7 @@ async fn call_steps(
 ) -> Result<MessagesOutcome, LlmApiFailure> {
     let route_type = <&'static str>::from(operation.route_type());
     let routed = steps
-        .call(data.clone(), auth_is_proxy_admin(key))
+        .call(data.clone(), auth_is_proxy_admin(key), None)
         .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
     let proxy_logging = &agents.state.shared.proxy_logging;
     let call_type = HookCallType::Unlisted(route_type);

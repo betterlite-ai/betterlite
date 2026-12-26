@@ -6,6 +6,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::files::records::BinaryContent;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -68,6 +69,7 @@ pub struct FileContentStream<'deps, Dispatch> {
     pub resolution: &'deps ResolutionContext<'deps>,
     pub clock: fn() -> DateTime<FixedOffset>,
     pub call_ids: fn() -> Uuid,
+    pub secrets: LiveSecrets,
 }
 
 // The streamed answer: the B1080 wrapper, the provider's headers and the exit the stream left

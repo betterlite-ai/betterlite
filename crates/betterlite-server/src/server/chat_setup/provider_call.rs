@@ -1,6 +1,7 @@
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::{
     ControlOptions, InvalidControlOption, parse_control_options,
 };
@@ -19,6 +20,7 @@ use betterlite_provider::bedrock_dispatch::gateway::service_failure;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
+use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -26,7 +28,7 @@ use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -40,8 +42,12 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
+    // the request's pre-call LoggingState, which an xAI failure posts on; None where no route state reaches the call
+    pub(crate) logging: Option<&'runtime Mutex<LoggingState>>,
     // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
     pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
+    // litellm.openai_system_messages_first as this call reads it; an embedding has no messages to reorder
+    pub(crate) system_messages_first: bool,
 }
 
 impl Runtimes<'_> {
@@ -54,6 +60,7 @@ impl Runtimes<'_> {
         inputs.self_hosted = self.self_hosted.cloned();
         inputs.subscription = self.subscription.cloned();
         inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
+        inputs.openai_system_messages_first = self.system_messages_first;
         inputs
     }
 }
@@ -138,10 +145,12 @@ async fn provider_chat(
     let upstream = provider
         .execute(client, &prepared, &inputs)
         .await
-        .map_err(chat_error)?;
+        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
     let upstream_time = started.elapsed();
     let upstream_headers = upstream.headers().clone();
-    let result = provider.decode(&prepared, upstream).map_err(chat_error)?;
+    let result = provider
+        .decode(&prepared, upstream)
+        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
     let completed = completed_vertex(result, request.model.as_deref())?;
     Ok((completed, upstream_headers, upstream_time))
 }
@@ -229,6 +238,18 @@ pub(crate) enum CallError<Route> {
     },
     #[error("the provider answered a different operation than the one sent")]
     Mismatched,
+}
+
+// _complete_xai's except block: a failed send or decode posts on the request's state before the error goes back
+pub(crate) fn posted_error(
+    prepared: &PreparedRequest,
+    error: OperationError,
+    logging: Option<&Mutex<LoggingState>>,
+) -> CallError<ChatError> {
+    if let Some(state) = logging {
+        prepared.post_failure(&error, state);
+    }
+    chat_error(error)
 }
 
 pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {

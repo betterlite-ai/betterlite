@@ -3,7 +3,7 @@ use std::str::from_utf8;
 mod urls;
 use super::{admin, state::LoginState};
 use crate::routes::tests::{empty_config, router, state_for};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
+use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::shared_config;
 use axum::{
     Router,
@@ -15,18 +15,16 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_redis_fixture::server::RedisFixture;
 use std::sync::Arc;
 use tokio::task::JoinSet;
-use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 #[tokio::test]
 async fn admin_shares_audit_spawner() {
     let server = state_for(&shared_config());
-    AuditSinkSlot::install(&server, &TaskTracker::new()).await;
-    let parts = AuditSinkSlot::parts(&server);
+    let parts = &server.audit_sink.parts;
     let login = LoginState::build(&server).unwrap();
     let effects = admin::effects(&login).unwrap();
     assert!(Arc::ptr_eq(&effects.audit_spawner, &parts.spawner));
-    assert!(effects.store.is_some());
+    assert!(effects.stores.is_some());
     assert!(effects.audit.is_none());
 }
 
@@ -56,6 +54,7 @@ async fn public_login_paths(#[case] path: &str, #[case] status: u16, #[case] par
 }
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use clap::Parser as _;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -78,29 +77,42 @@ struct Claims {
     key: String,
     user_role: String,
 }
+struct PersistedKey {
+    team_id: String,
+    models: Vec<String>,
+    // the column is a double precision, read as its text so the test never handles money as a float
+    max_budget: Option<String>,
+}
 
 #[tokio::test]
 async fn password_login_routes_database() {
-    let (fixture, application) = login_database().await;
-    let response = application
-        .clone()
-        .oneshot(
-            Request::post("/v2/login")
-                .header("host", "proxy.example")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
+    let (fixture, state) = login_database("").await;
+    let application = router(state, Router::new(), Router::new());
+    let claims = admin_login(application.clone()).await;
     assert_return_redirect(application).await;
-    let claims = session_claims(response).await;
-    assert_persisted_key(&fixture, &claims.key).await;
+    let persisted = persisted_key(&fixture, &claims.key).await;
+    assert_eq!(persisted.team_id, "litellm-dashboard");
+    assert!(persisted.models.is_empty());
     fixture.close_async().await.unwrap();
 }
 
-async fn login_database() -> (PostgresFixture, Router) {
+// login_utils reads litellm.max_ui_session_budget on every login, so a stored budget caps the next session key
+#[tokio::test]
+async fn db_override_max_ui_session_budget() {
+    let (fixture, state) = login_database("litellm_settings:\n  max_ui_session_budget: 3\n").await;
+    let overrides = Arc::clone(&state.shared.config_sync.runtime_overrides);
+    let application = router(state, Router::new(), Router::new());
+    let configured = admin_login(application.clone()).await;
+    let startup = persisted_key(&fixture, &configured.key).await;
+    assert_eq!(startup.max_budget.as_deref(), Some("3"));
+    overrides.set("max_ui_session_budget", JsonValue::from(7_i32));
+    let overridden = admin_login(application).await;
+    let stored = persisted_key(&fixture, &overridden.key).await;
+    assert_eq!(stored.max_budget.as_deref(), Some("7"));
+    fixture.close_async().await.unwrap();
+}
+
+async fn login_database(litellm_settings: &str) -> (PostgresFixture, Arc<ServerState>) {
     let configured = Environment::parse_from(["login-routes-tests"])
         .url
         .map(SecretString::from);
@@ -111,7 +123,7 @@ async fn login_database() -> (PostgresFixture, Router) {
         .unwrap();
     // the literal config URL must count as configured without DATABASE_URL in the environment
     let yaml = format!(
-        "general_settings:\n  master_key: master\n  database_url: '{}'\n  password_policy_check_breached_passwords: false\n  control_plane_url: https://cp.example\n",
+        "general_settings:\n  master_key: master\n  database_url: '{}'\n  password_policy_check_breached_passwords: false\n  control_plane_url: https://cp.example\n{litellm_settings}",
         fixture.options.url.expose_secret()
     );
     let config = ConfigLoader {
@@ -119,8 +131,22 @@ async fn login_database() -> (PostgresFixture, Router) {
     }
     .load(&yaml)
     .unwrap();
-    let application = router(state_for(&config), Router::new(), Router::new());
-    (fixture, application)
+    (fixture, state_for(&config))
+}
+
+async fn admin_login(application: Router) -> Claims {
+    let response = application
+        .oneshot(
+            Request::post("/v2/login")
+                .header("host", "proxy.example")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"username":"admin","password":"password"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    session_claims(response).await
 }
 
 async fn assert_return_redirect(application: Router) {
@@ -155,7 +181,7 @@ async fn session_claims(response: Response) -> Claims {
     claims
 }
 
-async fn assert_persisted_key(fixture: &PostgresFixture, key: &str) {
+async fn persisted_key(fixture: &PostgresFixture, key: &str) -> PersistedKey {
     let hashed = hash_token(key);
     let (client, connection) =
         tokio_postgres::connect(fixture.options.url.expose_secret(), tokio_postgres::NoTls)
@@ -167,15 +193,19 @@ async fn assert_persisted_key(fixture: &PostgresFixture, key: &str) {
     });
     let row = client
         .query_one(
-            "SELECT team_id, models FROM \"LiteLLM_VerificationToken\" WHERE token=$1",
+            "SELECT team_id, models, max_budget::text FROM \"LiteLLM_VerificationToken\" WHERE token=$1",
             &[&hashed],
         )
         .await
         .unwrap();
-    assert_eq!(row.get::<_, String>(0), "litellm-dashboard");
-    assert!(row.get::<_, Vec<String>>(1).is_empty());
+    let persisted = PersistedKey {
+        team_id: row.get(0),
+        models: row.get(1),
+        max_budget: row.get(2),
+    };
     drop(client);
     driver.shutdown().await;
+    persisted
 }
 
 #[test]

@@ -1,15 +1,17 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use betterlite_config::sections::routing_budgets::Settings;
 use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage};
 use betterlite_router::static_eligibility::optional::OptionalPreCallCheck;
 
 use crate::routing::routing_budgets::Slot;
+use crate::routing::routing_budgets::observer::ProviderBudgetGauge;
+use crate::state::ServerState;
 
 // RouterBudgetLimiting as the router holds it: the slot startup or a later list fills, and its place in litellm.callbacks
 pub(crate) struct RouterBudgets {
     slot: Arc<Slot>,
+    gauge: ProviderBudgetGauge,
     affinity_after_listed: bool,
     // add_optional_pre_call_checks registers in list order, so the list that adds the check says whether it filters ahead of prompt caching
     before_prompt_caching: AtomicBool,
@@ -17,15 +19,16 @@ pub(crate) struct RouterBudgets {
 
 impl RouterBudgets {
     // Router.__init__ reads the config's list, and the slot is the one startup and a later list fill
-    pub(super) const fn new(
-        slot: Arc<Slot>,
-        settings: Settings,
-        affinity_after_listed: bool,
-    ) -> Self {
+    pub(super) fn new(state: &Arc<ServerState>, affinity_after_listed: bool) -> Self {
         Self {
-            slot,
+            slot: Arc::clone(&state.routing_budgets),
+            gauge: ProviderBudgetGauge {
+                state: Arc::downgrade(state),
+            },
             affinity_after_listed,
-            before_prompt_caching: AtomicBool::new(settings.before_prompt_caching),
+            before_prompt_caching: AtomicBool::new(
+                state.config.sections.routing_budgets.before_prompt_caching,
+            ),
         }
     }
 
@@ -40,7 +43,7 @@ impl RouterBudgets {
             BudgetPosition::AfterAffinity
         };
         Some(BudgetStage {
-            filter: installed.filter(None),
+            filter: installed.filter(Some(&self.gauge)),
             position,
         })
     }

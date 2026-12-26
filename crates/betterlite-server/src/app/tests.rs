@@ -23,6 +23,7 @@ use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
+use crate::app::callbacks::hooks::HookError;
 use crate::app::inference::router_calls::router_calls;
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
 use crate::proxy_logging::startup::PROXY_HOOKS;
@@ -34,7 +35,7 @@ use crate::server::{ServerError, application as build_application};
 use crate::state::{ServerState, logging_wiring};
 
 #[must_use]
-fn master_key_config() -> Config {
+pub(crate) fn master_key_config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -103,7 +104,7 @@ pub(crate) async fn started_state(config: &Config) -> Arc<ServerState> {
 async fn application_state(config: &Config) -> Result<Arc<ServerState>, ServerError> {
     let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
-        Arc::clone(&chat.bundled_catalog),
+        Arc::clone(&chat.model_cost),
         chat.client.clone(),
         BTreeMap::new(),
     )?;
@@ -178,14 +179,15 @@ async fn start_without_the_builtin_hooks_names_the_missing_hook() {
 #[tokio::test]
 async fn start_stops_on_a_configured_hook_name_naming_it() {
     let state = started_state(&loaded(
-        "litellm_settings:\n  callbacks: [dynamic_rate_limiter]\n",
+        "litellm_settings:\n  callbacks: [vector_store_pre_call_hook]\n",
     ))
     .await;
     let error = start(&state).await.unwrap_err();
-    let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
+    let ServerError::Hooks(HookError::Registry(RegistryError::UnavailableAdapter { name })) = error
+    else {
         panic!("the hook name has no built arm: {error}");
     };
-    assert_eq!(name, "dynamic_rate_limiter");
+    assert_eq!(name, "vector_store_pre_call_hook");
 }
 
 #[tokio::test]

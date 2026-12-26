@@ -1,0 +1,58 @@
+# Ready settings pass the in-process /v1/models check with the master key, then GitHub answers the repository and its closed pulls, so the write admin gets the public settings back.
+kind: http_scenario
+name: roi-connections-test-write-admin-200
+config: |-
+  model_list:
+    - model_name: roi-estimator
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: oracle-master
+env:
+  SSL_CERT_FILE: "{{upstream_ca}}"
+setup:
+  users:
+    - user_id: roi-admin
+  keys:
+    - token: sk-roi-admin
+      user_id: roi-admin
+      role: proxy_admin
+steps:
+  - name: ready settings on the mock GitHub
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: "{{upstream_https}}"
+        github_token: ghp-oracle-token
+        repos: [acme/api]
+        estimator_model: roi-estimator
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: test the connections
+    request:
+      method: POST
+      path: /roi-calculator/connections/test
+      headers:
+        authorization: Bearer sk-roi-admin
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {full_name: acme/api, private: true}
+      - status: 200
+        headers:
+          content-type: application/json
+        body: []
+    compare:
+      headers: [content-type]
+      upstream_headers: [accept, authorization]
+      ignore: []
+      body: whole

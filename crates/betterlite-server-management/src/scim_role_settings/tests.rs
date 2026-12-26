@@ -1,10 +1,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::scim_role_settings::{Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -291,10 +293,10 @@ async fn database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-fn store(pool: &Pool) -> PostgresStore {
-    PostgresStore {
+fn store(pool: &Pool) -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    }
+    }))
 }
 
 async fn close(fixture: PostgresFixture, pool: Pool) {
@@ -413,7 +415,7 @@ async fn scim_role_settings_recompute_uses_the_configured_default_role() {
 
 #[tokio::test]
 async fn scim_role_settings_recompute_of_no_users_is_a_no_op() {
-    let missing = PostgresStore { pool: None };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let loaded = settings("litellm_settings:\n  scim_admin_group: SCIM Admins\n");
     recompute_scim_member_roles(&missing, &[], &loaded)
         .await
@@ -422,7 +424,7 @@ async fn scim_role_settings_recompute_of_no_users_is_a_no_op() {
 
 #[tokio::test]
 async fn scim_role_settings_recompute_without_a_database_reports_the_failure() {
-    let missing = PostgresStore { pool: None };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let loaded = settings("litellm_settings:\n  scim_admin_group: SCIM Admins\n");
     let ids = ["u-member"].map(str::to_owned);
     let error = recompute_scim_member_roles(&missing, &ids, &loaded)
@@ -434,7 +436,7 @@ async fn scim_role_settings_recompute_without_a_database_reports_the_failure() {
 
 #[tokio::test]
 async fn scim_role_settings_groups_without_a_database_report_the_team_failure() {
-    let missing = PostgresStore { pool: None };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let ids = ["t-admin"].map(str::to_owned);
     let error = scim_groups_from_team_ids(&missing, &ids)
         .await

@@ -1328,6 +1328,7 @@ name = "betterlite-backend"
 version = "0.1.0"
 dependencies = [
  "betterlite",
+ "betterlite-config",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2079,6 +2080,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "betterlite",
+ "betterlite-config",
+ "betterlite-db",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2088,8 +2091,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -4450,6 +4455,7 @@ dependencies = [
  "aws-types",
  "betterlite-a2a",
  "betterlite-anthropic",
+ "betterlite-auth",
  "betterlite-azure",
  "betterlite-bedrock",
  "betterlite-cache",
@@ -4476,6 +4482,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
+ "betterlite-router-ports",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
@@ -4502,6 +4509,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "serde_with",
  "sha2 0.11.1",
  "temp-env",
@@ -4631,6 +4639,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-test-ports",
  "crc16",
  "futures-util",
@@ -5005,6 +5014,7 @@ dependencies = [
  "betterlite-prometheus",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-proxy",
  "betterlite-pyhost",
  "betterlite-rag",
  "betterlite-rate-limit",
@@ -5033,6 +5043,7 @@ dependencies = [
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
+ "betterlite-websearch",
  "bytes",
  "chrono",
  "clap",
@@ -5041,6 +5052,7 @@ dependencies = [
  "fancy-regex 0.19.2",
  "form_urlencoded",
  "futures-util",
+ "getrandom 0.4.3",
  "hex",
  "http 1.5.0",
  "http-body 1.1.0",
@@ -5606,6 +5618,7 @@ dependencies = [
  "opentelemetry-http",
  "opentelemetry_sdk",
  "quick-xml",
+ "rand 0.10.3",
  "redis",
  "regex",
  "rstest",

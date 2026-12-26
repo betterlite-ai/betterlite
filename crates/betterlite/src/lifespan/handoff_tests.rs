@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod handoff_cleanup_scheduler_slot;
+mod handoff_roi_slot;
+
 use std::fs;
 
 use crate::lifespan::error::LifespanError;

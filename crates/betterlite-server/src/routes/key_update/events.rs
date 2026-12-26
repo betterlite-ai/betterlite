@@ -28,11 +28,10 @@ use betterlite_server_management::ui_session_cleanup::ports::{DeletedKeyHook, De
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::key_create::effects::GeneratedDelivery;
 use crate::routes::user_management::mailer::InviteMailer;
 use crate::state::ServerState;
-use crate::state::audit_sink;
+use crate::state::shared::routed_stores;
 
 pub(in crate::routes) struct KeyEventDispatch {
     pub(in crate::routes) audit: KeyEventAudit,
@@ -45,21 +44,22 @@ pub(in crate::routes) struct KeyEventDispatch {
 }
 
 pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatch {
-    let database = cli_writer_store(state);
+    let stores = routed_stores(state);
     let deadline = state.config.sections.database_failures.deadline_seconds;
-    let teams = database.as_deref().map_or_else(empty_team_lookup, |store| {
-        team_lookup(store, deadline, TaskTracker::new())
+    let teams = stores.as_ref().map_or_else(empty_team_lookup, |routed| {
+        team_lookup(routed, deadline, TaskTracker::new())
     });
     let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(InviteMailer {
         server: Arc::clone(state),
-        store: database,
+        stores,
     });
+    let parts = &state.audit_sink.parts;
     KeyEventDispatch {
-        audit: audit_sink::Slot::parts(state).key_audit(),
+        audit: parts.key_audit(),
         settings: state.config.sections.key_event_sinks.clone(),
         alerting: state.config.sections.user_delete.alerting.clone(),
         mailer,
-        tasks: Arc::clone(&state.audit_sink.tasks),
+        tasks: Arc::clone(&parts.tasks),
         secrets: Arc::clone(&state.shared.secrets),
         teams,
     }

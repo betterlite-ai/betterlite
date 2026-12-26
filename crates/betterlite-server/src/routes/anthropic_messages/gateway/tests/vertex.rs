@@ -1,6 +1,6 @@
 use super::{
-    GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector, MESSAGE, STREAM, answer_of,
-    clock, failure_of, load, no_interceptors, object, text_of,
+    GatewayMessagesConfig, GatewayMessagesDispatch, MESSAGE, STREAM, answer_of, clock, failure_of,
+    gateway_selector, load, no_interceptors, object, text_of,
 };
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::routes::tests::state_for;
@@ -102,7 +102,7 @@ async fn read_request(reader: &mut BufReader<TcpStream>) -> VertexMessagesReques
 #[test]
 fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
     assert!(
-        GatewaySelector::new()
+        gateway_selector()
             .select(
                 "bedrock",
                 "converse/anthropic.claude-3-5-sonnet-20240620-v1:0"
@@ -110,7 +110,7 @@ fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
             .is_none()
     );
     assert!(
-        GatewaySelector::new()
+        gateway_selector()
             .select("vertex_ai", "gemini-2.0-flash")
             .is_none()
     );
@@ -118,7 +118,7 @@ fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
 
 #[test]
 fn the_selector_routes_vertex_claude_to_the_native_adapter() {
-    let selector = GatewaySelector::new();
+    let selector = gateway_selector();
     let vertex = selector.select("vertex_ai", "claude-3-5-sonnet@20240620");
     assert!(matches!(vertex, Some(GatewayMessagesConfig::VertexAi)));
     let bedrock = selector.select("bedrock", "anthropic.claude-3-haiku-20240307-v1:0");
@@ -130,27 +130,7 @@ fn the_selector_routes_vertex_claude_to_the_native_adapter() {
 
 #[test]
 fn the_selector_keeps_unbuilt_claude_providers_model_gated() {
-    assert!(
-        GatewaySelector::new()
-            .select("azure_ai", "gpt-4o")
-            .is_none()
-    );
-}
-
-#[rstest::rstest]
-#[case::meta("meta", "anthropic_messages_meta")]
-#[case::prism("prism", "anthropic_messages_prism")]
-#[case::cortecs("cortecs", "anthropic_messages_cortecs")]
-#[case::sail("sail", "anthropic_messages_sail")]
-fn the_selector_names_each_registered_json_messages_provider(
-    #[case] provider: &str,
-    #[case] entry: &str,
-) {
-    let selector = GatewaySelector::new();
-    assert!(matches!(
-        selector.select(provider, "claude-3-haiku"),
-        Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
-    ));
+    assert!(gateway_selector().select("azure_ai", "gpt-4o").is_none());
 }
 
 #[tokio::test]
@@ -169,7 +149,7 @@ async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     let data = object(
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(500_u16));
     assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
     assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
@@ -183,7 +163,7 @@ async fn a_vertex_claude_transform_error_keeps_its_bad_request_status() {
         dispatch
             .dispatch(object(
                 r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"extreme"}"#,
-            ))
+            ),None,)
             .await,
     );
     assert_eq!(failure.status, Some(400_u16));
@@ -212,7 +192,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
         dispatch
             .dispatch(object(
                 r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"litellm_call_id":"00000000-0000-0000-0000-000000000001","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
-            ))
+            ),None,)
             .await
             .unwrap(),
     );
@@ -220,7 +200,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     let outcome = dispatch
         .dispatch(object(
             r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true,"litellm_call_id":"00000000-0000-0000-0000-000000000002","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
-        ))
+        ),None,)
         .await
         .unwrap();
     assert_native_stream(outcome).await;

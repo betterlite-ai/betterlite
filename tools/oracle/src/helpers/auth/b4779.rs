@@ -169,7 +169,7 @@ fn agent_grants(
         AgentAccessGroups {
             reads: world.clone(),
         },
-        teams,
+        Arc::new(teams),
         case.database.then_some(world.clone()),
         world,
     ))

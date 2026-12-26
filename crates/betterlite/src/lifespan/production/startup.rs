@@ -5,26 +5,37 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
+use betterlite_models::reload::CatalogService;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
+use betterlite_server::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::coord_redis_boot::settings::{
     CoordinationGeneralSettings, CoordinationRedisSettings,
 };
+use betterlite_server_ops::periodic_reloads::sources::JitterFactory as _;
+use futures_util::future::OptionFuture;
 use jiff::tz::TimeZoneDatabase;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::ProductionStartup;
+use super::model_cost::{CostMapSeed, seed_cost_map};
+use super::roi::register_roi_refresh;
 use super::{RngSeedFailure, config_json};
 use crate::background_jobs::{
     BackgroundJobInputs, ModelInfoRefresh, ModelInfoRefreshInputs, RegisteredJobs,
     register_background_jobs, register_model_info_refresh,
 };
-use crate::job_scheduler::{JobFn, SystemClock as JobSystemClock, env::JobDefaults};
+use crate::job_scheduler::{
+    JobFn, ProxyScheduler, SystemClock as JobSystemClock, env::JobDefaults,
+};
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
@@ -36,8 +47,8 @@ use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
 use crate::startup_checks::jwt::init_jwt_auth;
-use crate::startup_checks::stores::agents::RegistryAgents;
 use crate::verbose_levels::LevelPlan;
+use betterlite_server_ops::periodic_reloads::sources::CatalogJitter;
 
 fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
     Box::pin(async move {
@@ -81,6 +92,27 @@ impl StartupSteps for ProductionStartup {
         let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
         runtime.tasks = tasks;
         runtime.health_cancel = health_cancel;
+    }
+    fn seed_cost_map<'run>(
+        &'run self,
+        service: &'run Arc<CatalogService>,
+        fetch: &'run Arc<HttpFetch>,
+    ) -> StepUnit<'run> {
+        Box::pin(async move {
+            let jitter = CatalogJitter::try_new()
+                .map_err(|error| StepError::new("seed_cost_map", error))?
+                .create();
+            let seed = CostMapSeed {
+                service: Arc::clone(service),
+                client: Arc::clone(fetch),
+                sleeper: Arc::new(TokioSleep),
+                jitter,
+                tasks: self.tasks(),
+                cancel: self.health_cancel(),
+            };
+            seed_cost_map(seed).await;
+            Ok::<(), StepError>(())
+        })
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings> {
         CoordinationRedisSettings::from_config(&config_json(&config.document.values))
@@ -145,7 +177,7 @@ impl StartupSteps for ProductionStartup {
     ) -> StepFuture<'run, JwtHandler> {
         Box::pin(async move {
             let settings = &cfg.sections.jwt_settings;
-            let lookup = Arc::new(RegistryAgents { registry: agents });
+            let lookup = Arc::new(RegistryJwtAgents { registry: agents });
             Ok(init_jwt_auth(settings, lookup, JwtHandler::default()))
         })
     }
@@ -244,12 +276,20 @@ impl StartupSteps for ProductionStartup {
                 general_settings,
                 refresh: refresh_job,
             };
-            register_model_info_refresh(scheduler, inputs)
+            let mut held = OptionFuture::from(scheduler.map(AsyncMutex::lock)).await;
+            register_model_info_refresh(held.as_deref_mut(), inputs)
                 .map_err(|error| StepError::new("model_info_refresh", error))
         })
     }
-    fn roi_scheduled_sync<'run>(&'run self, _db: Db<'run>, _cfg: &'run Config) -> StepUnit<'run> {
-        Box::pin(async { Ok::<(), StepError>(()) })
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
+    ) -> StepUnit<'run> {
+        Box::pin(async move {
+            register_roi_refresh(&mut *scheduler.lock().await, roi)
+                .map_err(|error| StepError::new("roi_scheduled_sync", error))
+        })
     }
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
         Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })

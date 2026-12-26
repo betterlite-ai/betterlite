@@ -55,6 +55,7 @@ fn deployment(api_base: &str, legacy: LegacyInputs) -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
         anthropic: None,
         regional: None,
@@ -62,6 +63,7 @@ fn deployment(api_base: &str, legacy: LegacyInputs) -> Deployment {
         subscription: None,
         model_id: None,
         legacy: Some(legacy),
+        aws_environment: None,
     }
 }
 

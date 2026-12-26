@@ -124,9 +124,10 @@ pub(crate) async fn observe_write(backend: &PostgresBulk<'_>) {
     use betterlite_db::budget_permission_rows::JsonData;
     let session = backend
         .users
-        .store
+        .stores
         .as_ref()
         .unwrap()
+        .writer
         .session()
         .await
         .unwrap();

@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::Json;
@@ -9,7 +10,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_error::envelope::DetailBody;
-use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -18,7 +19,8 @@ use serde_json::{Map, Value};
 
 use super::fields::catalog;
 use super::fields::{CacheSettingsField, REDIS_TYPE_DESCRIPTIONS, RedisTypeDescriptions};
-use super::stored::{CacheConfigStore, StoredSettingsError, stored_settings};
+use super::overlay::overlay_environment;
+use super::stored::{CacheConfigStore, stored_settings};
 use super::view::{effective_values, fill_field_values};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
@@ -27,7 +29,7 @@ use betterlite_server_base::error_body::unauthenticated;
 pub struct CacheSettingsReadState {
     store: Option<Arc<dyn CacheConfigStore>>,
     cipher: Arc<DbCipher>,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    secrets: LiveSecrets,
 }
 
 impl CacheSettingsReadState {
@@ -35,12 +37,12 @@ impl CacheSettingsReadState {
     pub fn new(
         store: Option<Arc<dyn CacheConfigStore>>,
         cipher: CipherSettings,
-        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+        secrets: LiveSecrets,
     ) -> Self {
         Self {
             store,
             cipher: stored_cipher(cipher),
-            environment,
+            secrets,
         }
     }
 }
@@ -73,7 +75,11 @@ async fn get_cache_settings(
         },
         None => Map::new(),
     };
-    let current_values = effective_values(&stored, state.environment.as_ref());
+    let overlaid = match overlay_environment(&stored, &state.secrets).await {
+        Ok(overlaid) => overlaid,
+        Err(error) => return fetch_failure(&error),
+    };
+    let current_values = effective_values(&overlaid);
     let mut fields = catalog();
     fill_field_values(&mut fields, &current_values);
     (
@@ -87,7 +93,8 @@ async fn get_cache_settings(
         .into_response()
 }
 
-fn fetch_failure(error: &StoredSettingsError) -> Response {
+// LiteLLM's one except clause answers every failure of the read, the stored row's and get_secret's, as this 500
+fn fetch_failure(error: &dyn Display) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(DetailBody {

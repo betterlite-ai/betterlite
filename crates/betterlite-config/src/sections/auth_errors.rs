@@ -2,8 +2,11 @@ use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 
 mod tests;
+
+const KEY_IDENTITY_PATH: &str = "litellm_settings.log_auth_failure_key_identity";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -44,4 +47,12 @@ impl Section for Raw {
                 .unwrap_or_default(),
         })
     }
+}
+
+// a stored litellm_settings row holds the bool the config file does; the file resolves no os.environ/ reference here
+pub fn parse_key_identity(value: &JsonValue) -> Result<bool, ConfigError> {
+    bool::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+        path: KEY_IDENTITY_PATH.to_owned(),
+        value: false,
+    })
 }

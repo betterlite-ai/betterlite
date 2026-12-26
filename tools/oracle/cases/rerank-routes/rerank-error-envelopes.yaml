@@ -33,6 +33,24 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
+  - name: an-unlisted-model-is-not-found
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-unlisted-model
+      body:
+        model: unlisted-rerank-model
+        query: q
+        documents: [a, b]
+    upstream: []
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
   - name: an-empty-body-is-an-internal-error
     request:
       method: POST

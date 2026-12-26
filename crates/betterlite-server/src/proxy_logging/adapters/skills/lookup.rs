@@ -3,8 +3,7 @@ use crate::server::chat_setup::vertex_embedding::media_clock;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::skills::wiring::lookup::{SkillLookup, SkillRow};
 use betterlite_core::skills::store::{HostedSkillStore, SkillIdSource};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,12 +25,8 @@ pub struct SkillsLookup {
 }
 impl SkillsLookup {
     #[must_use]
-    pub fn new(database: Option<Arc<PostgresStore>>) -> Self {
-        let repository = OwnedSkillRepository {
-            database,
-            replica_availability: Availability::default(),
-            lookup_timeout: SKILL_LOOKUP_TIMEOUT,
-        };
+    pub fn new(stores: Option<RoutedStores>) -> Self {
+        let repository = OwnedSkillRepository::new(stores);
         let ids: SkillIdSource = Arc::new(|| Uuid::new_v4().to_string());
         let store = HostedSkillStore::new(repository, ids, media_clock())
             .inspect_err(|error| {

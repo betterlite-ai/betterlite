@@ -48,6 +48,7 @@ betterlite-policy = { path = "../betterlite-policy" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-provider = { path = "../betterlite-provider" }
+betterlite-proxy = { path = "../betterlite-proxy" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-rag = { path = "../betterlite-rag" }
 betterlite-rate-limit = { path = "../betterlite-rate-limit" }
@@ -73,6 +74,7 @@ betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
+betterlite-websearch = { path = "../betterlite-websearch" }
 bytes = "1.12.1"
 chrono = { workspace = true, features = ["clock"] }
 cookie = "0.18.3"
@@ -139,6 +141,7 @@ betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
+getrandom = "0.4.3"
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"

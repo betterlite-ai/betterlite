@@ -811,7 +811,7 @@ async fn postgres_adapter_disconnected() {
     let (mut users, checker) =
         fixtures::single::effects(PostgresStore { pool: None }, tasks.clone());
     let patch = Row::new();
-    users.store = None;
+    users.stores = None;
     let disconnected = PostgresBulk {
         users: &users,
         checker: &checker,

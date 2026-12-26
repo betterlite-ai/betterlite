@@ -164,8 +164,7 @@ pub(super) async fn ui_settings_step<'run>(
     cfg: &'run Config,
 ) -> StepResult<SettingsStore> {
     let repository = DatabaseUiSettingsRepository {
-        store: db.store.as_ref(),
-        availability: db.availability.as_ref(),
+        client: db.client(),
     };
     let mut settings = general_settings_store(cfg);
     sync_ui_settings(Some(&repository), Store(&mut settings)).await;

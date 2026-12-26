@@ -14,6 +14,7 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use deadpool_postgres::{Manager, Pool};
@@ -48,21 +49,21 @@ fn query(start_index: u64, count: u64, filter: Option<&str>) -> ScimListQuery {
     }
 }
 
-fn routes(store: Option<Arc<PostgresStore>>) -> Router {
+fn routes(stores: Option<RoutedStores>) -> Router {
     use axum::routing::get;
 
     let users = Router::new()
         .route("/scim/v2/Users", get(directory_read))
         .route("/scim/v2/Users/{user_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store: store.clone(),
+            stores: stores.clone(),
             directory: Directory::Users,
         });
     let groups = Router::new()
         .route("/scim/v2/Groups", get(directory_read))
         .route("/scim/v2/Groups/{group_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store,
+            stores,
             directory: Directory::Groups,
         });
     users.merge(groups)
@@ -209,10 +210,10 @@ async fn null_alias_database() -> (PostgresFixture, Pool) {
     provision(vec![format!("{TABLES}{ROWS}{NULL_ALIAS_ROWS}")]).await
 }
 
-fn store(pool: &Pool) -> PostgresStore {
-    PostgresStore {
+fn store(pool: &Pool) -> RoutedStores {
+    RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    }
+    }))
 }
 
 async fn close(fixture: PostgresFixture, pool: Pool) {
@@ -261,7 +262,7 @@ async fn response_json(response: Response) -> JsonData {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn every_user(store: &PostgresStore, filter: &str) -> Vec<String> {
+async fn every_user(store: &RoutedStores, filter: &str) -> Vec<String> {
     let page = list_users(store, &query(1, 100, Some(filter)))
         .await
         .unwrap();
@@ -269,7 +270,7 @@ async fn every_user(store: &PostgresStore, filter: &str) -> Vec<String> {
     user_ids(&page)
 }
 
-async fn every_group(store: &PostgresStore, filter: &str) -> Vec<String> {
+async fn every_group(store: &RoutedStores, filter: &str) -> Vec<String> {
     let page = list_groups(store, &query(1, 100, Some(filter)))
         .await
         .unwrap();
@@ -785,7 +786,7 @@ async fn scim_directory_reads_missing_resources_are_not_found() {
 
 #[tokio::test]
 async fn scim_directory_reads_every_read_without_a_database_is_a_server_error() {
-    let missing = PostgresStore { pool: None };
+    let missing = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let list = query(1, 10, None);
     let users = list_users(&missing, &list).await.err().unwrap();
     assert!(matches!(
@@ -814,7 +815,7 @@ async fn scim_directory_reads_every_read_without_a_database_is_a_server_error() 
 #[tokio::test]
 async fn scim_directory_reads_database_query_errors_keep_the_database_error() {
     let (fixture, pool) = provision(Vec::new()).await;
-    let error = super::rows::users_page(&store(&pool), &UserPredicate::Unfiltered, 0, 10)
+    let error = super::rows::users_page(&store(&pool).writer, &UserPredicate::Unfiltered, 0, 10)
         .await
         .err()
         .unwrap();

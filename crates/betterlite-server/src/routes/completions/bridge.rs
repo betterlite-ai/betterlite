@@ -8,7 +8,7 @@ use betterlite_core::operation::text_completion::{
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
-use betterlite_openai::chat::{ChatRequest, execution::ChatError, response::ChatResponse};
+use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
@@ -17,7 +17,6 @@ use betterlite_openai::text_completion_execution::{
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
-use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -26,13 +25,14 @@ use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
+use super::error::chat_call_failure;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
-use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat};
+use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
 
-const MISMATCHED: &str = "the provider answered a different operation";
+pub(super) const MISMATCHED: &str = "the provider answered a different operation";
 
 pub(super) async fn text_answer(
     calls: &CompletionCalls,
@@ -95,23 +95,18 @@ pub(super) async fn chat_bridge(
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
-        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
-    {
-        let model = &call.deployment.litellm_model;
-        let slug = model.split('/').next().unwrap_or("hosted_platform");
-        let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
-        return Err(failure);
-    }
     let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
+    let content = &calls.state.config.sections.openai_chat_content;
     let runtimes = Runtimes {
         anthropic: Some(calls.anthropic()?),
         regional: Some(regional),
         self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
         subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
+        logging: call.logging,
         legacy: Some(&calls.state.shared.legacy_providers),
+        system_messages_first: content.openai_system_messages_first,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
@@ -120,7 +115,8 @@ pub(super) async fn chat_bridge(
     }
     let executor = &calls.state.executor;
     let answered = answer_chat(executor, &chat, &call.deployment, control, runtimes).await;
-    let (result, headers, time) = answered.map_err(|error| chat_call_failure(error, calls))?;
+    let (result, headers, time) =
+        answered.map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     let answer = if let OperationResult::Anthropic(AnthropicResult::Reply(reply)) = result {
         anthropic_converted(reply, headers, time)?
     } else {
@@ -154,7 +150,8 @@ async fn streamed_answer(
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
-    let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
+    let (result, headers) =
+        answered.map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     answered_stream(calls, call, result, headers, started.elapsed())
 }
 
@@ -246,7 +243,13 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let transport = execution.text_transport(&call.deployment, call.request, streamed);
+    let agent_hosts = &calls
+        .state
+        .config
+        .sections
+        .compatible_provider_settings
+        .agent_hosts;
+    let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;
     let sent = execution.send(CompletionSend {
@@ -273,24 +276,5 @@ pub(super) fn bridge_failure(failure: CompletionFailure) -> TextCompletionFailur
         error_type: failure.error_type,
         param: failure.param,
         message: failure.message,
-    }
-}
-
-pub(super) fn chat_call_failure(
-    error: CallError<ChatError>,
-    calls: &CompletionCalls,
-) -> TextCompletionFailure {
-    match error {
-        CallError::Route(route) => {
-            let failure = route.failure(&calls.state.executor.redactor);
-            TextCompletionFailure {
-                status: failure.status,
-                error_type: Some(failure.error_type),
-                param: failure.param,
-                message: route.to_string(),
-            }
-        }
-        CallError::Operation { source } => TextCompletionFailure::internal(&source.to_string()),
-        CallError::Mismatched => TextCompletionFailure::internal(MISMATCHED),
     }
 }

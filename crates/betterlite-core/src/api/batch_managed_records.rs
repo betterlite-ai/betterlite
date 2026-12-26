@@ -161,7 +161,7 @@ where
         }
     }
 
-    async fn ensure(&self, files: &BatchFileIds) -> BatchFileIds {
+    pub async fn ensure(&self, files: &BatchFileIds) -> BatchFileIds {
         let resolved = self.resolve_input(files).await;
         // the managed-files hook is absent in this build, so the source returns right after its two lookups
         self.resolve_output(&resolved).await

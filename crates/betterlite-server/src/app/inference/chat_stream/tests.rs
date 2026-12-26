@@ -36,8 +36,8 @@ use tower::ServiceExt as _;
 
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
-use super::snapshot::ChunkLog;
-use super::{ProxySlotRelease, chunk_log, guardrail_headers, hidden_params, stream_caller};
+use super::snapshot::{ChunkLog, chunk_log};
+use super::{ProxySlotRelease, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -55,25 +55,25 @@ use crate::stream_chunks::StreamItem;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, SlotRelease};
 
-pub(super) const FIRST: &str = concat!(
+pub(crate) const FIRST: &str = concat!(
     r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
     r#""choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":null}]}"#,
     "\n\n"
 );
-pub(super) const LAST: &str = concat!(
+pub(crate) const LAST: &str = concat!(
     r#"data: {"id":"c2","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
     r#""choices":[{"index":0,"delta":{"content":"bye"},"finish_reason":"stop"}]}"#,
     "\n\n"
 );
-pub(super) const DONE: &str = "data: [DONE]\n\n";
+pub(crate) const DONE: &str = "data: [DONE]\n\n";
 
-pub(super) fn config(upstream: &str, extra: &str) -> String {
+pub(crate) fn config(upstream: &str, extra: &str) -> String {
     format!(
         "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n{extra}"
     )
 }
 
-pub(super) async fn booted(yaml: &str) -> (Router, Arc<ServerState>) {
+pub(crate) async fn booted(yaml: &str) -> (Router, Arc<ServerState>) {
     let environment = BTreeMap::new();
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -290,6 +290,7 @@ fn items_over(
             request_data: JsonObject::new(),
             tracker: tracker.clone(),
             cache: None,
+            failure: None,
         },
     };
     upstream_items(source, state.executor.deployments.first().unwrap())

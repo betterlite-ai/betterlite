@@ -139,6 +139,7 @@ async fn success_response(
         call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
+        cache_key: None,
     };
     let mut response_headers = success_headers(
         sections.detailed_timing,

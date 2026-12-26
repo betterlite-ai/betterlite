@@ -90,8 +90,9 @@ async fn rendered(answer: TextStreamResult) -> Response {
         started: Instant::now(),
         include_call_id: false,
         stepped: None,
+        exit: None,
     };
-    render(answer, &deployment(), &call).await
+    render(answer, &deployment(), &call, None).await
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,7 +243,9 @@ fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
             legacy: None,
+            system_messages_first: false,
         },
     }
 }

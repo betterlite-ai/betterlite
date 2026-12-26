@@ -28,11 +28,12 @@ use betterlite_sdk::silent_experiment::SilentExperiments;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use tokio::runtime::Handle;
 
-use super::RouterPortError;
 use super::inputs::Inputs;
 use super::source::CheckedSource;
+use super::{RouterPortError, RouterSeam};
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::routing::router_core::RouterServices;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
@@ -57,28 +58,29 @@ struct SourcePorts {
 
 fn base_adapters(
     state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
     runtime: &RoutingRuntime,
     inputs: &Inputs,
 ) -> Result<Base, RouterPortError> {
-    let router_handle = Arc::clone(&state.shared.router);
+    let router_handle = Arc::clone(&seam.router);
     let source: Arc<dyn RouterSource> = router_handle;
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
         // the selection reads the router through its optional checks, reconciled before each pick
         source: Arc::new(CheckedSource {
-            handle: Arc::clone(&state.shared.router),
+            handle: Arc::clone(&seam.router),
             services: Arc::clone(&inputs.router_services),
             state: Arc::downgrade(state),
             runtime: Handle::current(),
         }),
-        config: Arc::new(inputs.routing_config(state, runtime)?),
+        config: Arc::new(inputs.routing_config(seam.config, runtime)?),
     });
     let fallbacks: Arc<dyn FallbackRuns> = Arc::new(FallbacksAdapter {
         source: Arc::clone(&source),
-        config: Arc::new(inputs.fallbacks_config(state)),
+        config: Arc::new(inputs.fallbacks_config(state, seam.config)),
     });
     let clients: Arc<dyn DeploymentClients> = Arc::new(ClientsAdapter {
         source: Arc::clone(&source),
-        config: Arc::new(Inputs::clients_config(state)),
+        config: Arc::new(Inputs::clients_config(seam.config)),
     });
     let scheduler: Arc<dyn Schedulers> = Arc::new(SchedulerAdapter {
         source: Arc::clone(&source),
@@ -176,19 +178,21 @@ fn parts_from(
 
 pub(super) fn parts(
     state: &Arc<ServerState>,
-    runtime: &RoutingRuntime,
+    seam: &RouterSeam<'_>,
     async_target: Arc<dyn CallTarget>,
     sync_target: Arc<dyn CallTarget>,
     summary: &Arc<RouterSummary>,
-) -> Result<RouterCompletionParts, RouterPortError> {
-    let inputs = Inputs::load(state)?;
-    let base = base_adapters(state, runtime, &inputs)?;
+) -> Result<(RouterCompletionParts, Arc<RouterServices>), RouterPortError> {
+    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
+    let inputs = Inputs::load(state, seam)?;
+    let base = base_adapters(state, seam, runtime, &inputs)?;
     let ports = source_ports(state, &base, &inputs, runtime, summary);
-    Ok(parts_from(base, ports, async_target, sync_target))
+    let built = parts_from(base, ports, async_target, sync_target);
+    Ok((built, inputs.router_services))
 }
 
 // resolve_mantle_region's globals: the proxy's Mantle settings over the environment's AWS regions
-fn attempt_mantle(state: &ServerState) -> MantleGlobals {
+pub(crate) fn attempt_mantle(state: &ServerState) -> MantleGlobals {
     let sections = &state.config.sections;
     let endpoints = &sections.bedrock_aws_endpoints;
     let regions = RegionInputs {

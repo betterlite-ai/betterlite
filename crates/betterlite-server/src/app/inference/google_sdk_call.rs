@@ -60,6 +60,7 @@ const NAMED_ARGUMENTS: [&str; 9] = [
 pub struct GoogleSdkCall {
     // B10197's countTokens translator reads the same session
     pub session: GenaiSession,
+    // the router seam's: the adapter finds the picked row among that router's own deployments, never config.yaml's
     pub executor: Arc<ChatExecutor>,
 }
 
@@ -67,6 +68,7 @@ impl GoogleSdkCall {
     pub fn new(
         state: &Arc<ServerState>,
         environment: &BTreeMap<String, String>,
+        executor: Arc<ChatExecutor>,
     ) -> Result<Self, RedactionError> {
         let sections = &state.config.sections;
         let session = GenaiSession::new(SessionParts {
@@ -75,16 +77,13 @@ impl GoogleSdkCall {
             vertex: sections.vertex_credential_sources.clone(),
             schema: sections.vertex_schema_shaping.clone(),
             request_timeout: sections.routing_timeouts.global,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            catalog: Arc::clone(&state.shared.model_cost.load().catalog),
             clients: NativeClients::new(state.shared.client.clone(), user_agent(environment)),
             clock: Arc::new(SystemClock),
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             aws: Arc::new(state.shared.aws_credentials.clone()),
         });
-        Ok(Self {
-            session,
-            executor: Arc::clone(&state.executor),
-        })
+        Ok(Self { session, executor })
     }
 
     pub async fn call(

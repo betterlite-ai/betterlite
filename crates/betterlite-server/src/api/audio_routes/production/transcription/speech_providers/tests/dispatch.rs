@@ -113,11 +113,13 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
         .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let dependencies = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        environment,
+        environment.clone(),
     )
     .unwrap();
+    // the Watsonx transcription reads its names from the live map, which the test state leaves empty
+    *dependencies.live_secrets.environment.try_lock().unwrap() = environment;
     Arc::new(ServerState::new(
         &config,
         Arc::new(executor),
@@ -131,6 +133,7 @@ async fn executor_only_rejects_unavailable_providers() {
     let calls = ProductionCalls {
         executor: Arc::clone(&state.executor),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let speech = calls
         .speech(SpeechCallInput {
@@ -167,6 +170,7 @@ async fn an_unknown_model_names_the_model_param() {
     let calls = ProductionCalls {
         executor: server_state("https://upstream.invalid", "openai/tts-1"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let speech = calls
         .speech(SpeechCallInput {
@@ -193,6 +197,7 @@ async fn vertex_speech_propagates_missing_credentials() {
     let operations = ProductionCalls {
         executor: server_state("https://upstream.invalid", "vertex_ai/text-to-speech"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -216,6 +221,7 @@ async fn vertex_transcription_propagates_missing_credentials() {
     let operations = ProductionCalls {
         executor: server_state("https://upstream.invalid", "vertex_ai/gemini-2.0-flash"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -260,6 +266,7 @@ async fn speech_providers_live_speech(
     let operations = ProductionCalls {
         executor: server_state(&base, model),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -349,6 +356,7 @@ async fn speech_providers_live_transcription(
     let operations = ProductionCalls {
         executor: server_state(&base, model),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","language":"en","user":"default_user_id"}"#)
@@ -426,6 +434,7 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject = serde_json::from_str(
         r#"{"model":"model","language":"en","prompt":"hello","response_format":"verbose_json","timestamp_granularities":["word"],"temperature":1,"project_id":"project-fixture","space_id":"space-fixture","user":"default_user_id"}"#,
@@ -513,6 +522,7 @@ async fn watsonx_audio_redirect_is_not_followed() {
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -548,6 +558,7 @@ async fn watsonx_transcription_route_forwards_only_space() {
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","space_id":"space-fixture"}"#).unwrap();
@@ -591,6 +602,7 @@ async fn watsonx_transcription_route_preserves_provider_error_mapping() {
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model"}"#).unwrap();
     let upload = ProcessedAudioFile {

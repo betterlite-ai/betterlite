@@ -5,6 +5,7 @@ use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 use betterlite_config::sections::legacy_guardrails;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -12,6 +13,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_initializers::lakera::LakeraArgs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::lakera::{LegacyLakeraModeration, LegacyLakeraModerationParams};
 use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
@@ -66,6 +68,12 @@ impl VendorHook for LegacyLakeraVendor {
     fn class_name(&self) -> &'static str {
         "lakeraAI_Moderation"
     }
+    fn moderation_check(&self) -> Option<&'static str> {
+        Some(match self.hooks.moderation.moderation_check {
+            ModerationCheck::PreCall => "pre_call",
+            ModerationCheck::InParallel => "in_parallel",
+        })
+    }
     fn overrides(&self) -> HookOverrides {
         let mut hooks = HookOverrides::default();
         hooks.request.pre_call = true;
@@ -96,7 +104,7 @@ impl VendorHook for LegacyLakeraVendor {
         ))
     }
 }
-pub fn build(
+pub async fn build(
     ports: &ClassPorts,
     args: &LakeraArgs,
     base: &GuardrailBase,
@@ -107,11 +115,14 @@ pub fn build(
         api_base: args.api_base.clone(),
         api_key: args.api_key.clone(),
     };
-    let moderation = LegacyLakeraModeration::with_environment(
+    let moderation = LegacyLakeraModeration::with_secrets(
         params,
+        &ports.secrets,
         &*ports.environment,
         ports.client.client.clone(),
-    );
+    )
+    .await
+    .map_err(BuiltinBuildError::from)?;
     let vendor = LegacyLakeraVendor::new(
         moderation,
         base.clone(),

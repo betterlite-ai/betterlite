@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
 use betterlite_server::state::shared::SharedCli;
@@ -17,6 +18,7 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
+use super::scheduler::{Handover, SharedScheduler, hand_over};
 use super::shared::{self, Shared};
 use super::spend::{SpendInstall, install_spend_runtime};
 use super::{
@@ -24,8 +26,8 @@ use super::{
 };
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::guardrail_classes::mcp_ports::{McpFill, fill};
 use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
@@ -126,6 +128,14 @@ impl Booting<'_, '_> {
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
+        let mcp_reads = McpFill {
+            registry: &mcp,
+            database: database.as_ref(),
+            auth_cache: &shared.auth_cache,
+            config: &self.runner.inputs.config,
+            tasks: &first.tasks,
+        };
+        fill(&first.mcp_reads, mcp_reads);
         let booted = Booted {
             loaded,
             redis,
@@ -150,8 +160,7 @@ impl Booting<'_, '_> {
     ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
-            &self.runner.inputs.environment,
-            &resolved.chat.client,
+            resolved,
             &loaded.values,
             self.opened.as_ref().map(|open| &open.handle),
         )
@@ -215,7 +224,12 @@ impl Booting<'_, '_> {
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
         let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
-        let (model_info, scheduler) = runtime(self.runner, database).await?;
+        let handover = Handover {
+            overlay: &assembled.config_sync.overlay,
+            cleanup: &loaded.values.cleanup_scheduler,
+        };
+        let (model_info, scheduler) =
+            runtime(self.runner, database, &handover, &shared.roi).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
             model_info,
@@ -244,12 +258,15 @@ fn startup_warnings(
 async fn runtime(
     runner: &Runner<'_>,
     database: Option<&DatabaseHandle>,
-) -> Result<(Option<ModelInfoRefresh>, Option<ProxyScheduler>), LifespanError> {
+    handover: &Handover<'_>,
+    roi: &Arc<RoiSlot>,
+) -> Result<(Option<ModelInfoRefresh>, Option<SharedScheduler>), LifespanError> {
     let (startup, config) = (runner.inputs.startup.as_ref(), &runner.inputs.config);
     let mut scheduler = None;
     let general_settings = if let Some(handle) = database {
-        let jobs = startup.background_jobs().await?;
-        scheduler = jobs.map(|registered| registered.scheduler);
+        if let Some(registered) = startup.background_jobs().await? {
+            scheduler = Some(hand_over(registered, handover).await?);
+        }
         startup.default_team_budgets(handle, config).await?;
         startup.ui_settings(handle, config).await?
     } else {
@@ -264,7 +281,7 @@ async fn runtime(
             config,
             env,
             refresh: configured_refresh,
-            scheduler: scheduler.as_mut(),
+            scheduler: scheduler.as_deref(),
             general_settings,
         })
         .await?;
@@ -272,8 +289,9 @@ async fn runtime(
         ModelInfoRefresh::Disabled => None,
         other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
     };
-    if let Some(handle) = database {
-        startup.roi_scheduled_sync(handle, config).await?;
+    // register_jobs runs only with a database, so a scheduler here meets both of LiteLLM's conditions
+    if let Some(live) = scheduler.as_deref() {
+        startup.roi_scheduled_sync(live, Arc::clone(roi)).await?;
     }
     Ok((model_info, scheduler))
 }

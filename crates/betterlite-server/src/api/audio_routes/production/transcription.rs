@@ -47,6 +47,7 @@ pub(super) async fn transcription(
     deployment: &ChatDeployment,
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
+    let snapshot = state.shared.model_cost.load();
     let providers = SpeechProviderSettings::load(&routing.environment);
     let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
@@ -61,8 +62,8 @@ pub(super) async fn transcription(
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &state.config.sections.transcription_call,
-        resolution: routing.context(state),
-        bundled: state.shared.bundled_catalog.as_ref(),
+        resolution: routing.context(&snapshot.catalog),
+        bundled: snapshot.catalog.as_ref(),
         files: &files,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
@@ -98,6 +99,7 @@ pub(super) fn served(
         additional_headers: reply.provider_headers.additional_headers,
         model_id: deployment.model_id.clone(),
         api_base: deployment.api_base.clone(),
+        cache_key: None,
     })
 }
 

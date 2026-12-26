@@ -30,6 +30,7 @@ fn deployment(legacy: Option<LegacyInputs>) -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
         legacy,
         anthropic: None,
@@ -37,6 +38,7 @@ fn deployment(legacy: Option<LegacyInputs>) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("handler-id")),
+        aws_environment: None,
     }
 }
 

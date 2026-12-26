@@ -28,6 +28,7 @@ use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_setup::RequestMap;
 use chrono::Utc;
 use rstest::rstest;
@@ -65,7 +66,7 @@ fn text(value: &str) -> KeyValue {
 fn kwargs_put_the_group_in_metadata_and_keep_the_deployment_model() {
     let body =
         data(r#"{"model":"cached-group","messages":[],"metadata":{"user_api_key":"hashed"}}"#);
-    let kwargs = call_kwargs(&deployment(), &body, "messages", true).unwrap();
+    let kwargs = call_kwargs(&deployment(), &body, Some("messages"), true).unwrap();
     assert_eq!(kwargs.get("model"), Some(&text("openai/up")));
     assert_eq!(kwargs.get("caching"), Some(&KeyValue::Bool(true)));
     let Some(KeyValue::Object(metadata)) = kwargs.get("metadata") else {
@@ -84,14 +85,14 @@ fn kwargs_let_the_client_caching_win(
     #[case] router: bool,
     #[case] expected: bool,
 ) {
-    let kwargs = call_kwargs(&deployment(), &data(body), "messages", router).unwrap();
+    let kwargs = call_kwargs(&deployment(), &data(body), Some("messages"), router).unwrap();
     assert_eq!(kwargs.get("caching"), Some(&KeyValue::Bool(expected)));
 }
 
 #[test]
 fn kwargs_keep_the_router_order_for_the_key() {
     let body = data(r#"{"model":"cached-group","temperature":0.5,"messages":[],"stream":true}"#);
-    let kwargs = call_kwargs(&deployment(), &body, "messages", false).unwrap();
+    let kwargs = call_kwargs(&deployment(), &body, Some("messages"), false).unwrap();
     let names: Vec<&str> = kwargs.keys().map(String::as_str).collect();
     // the route holds the request in serde_json's Map and that map sorts its keys, so the request's own fields come in name order (docs/deviations/B9560.yaml)
     assert_eq!(
@@ -380,7 +381,11 @@ fn keyed(key: &str) -> EnvelopeRequest {
 
 #[tokio::test]
 async fn slot_facade_reads_back_what_it_wrote_through_the_held_cache() {
-    let facade = slot_facade(&memory_cache()).unwrap();
+    let facade = slot_facade(
+        &memory_cache(),
+        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .unwrap();
     let stored = chat_dict("cached");
     facade
         .async_add_cache(None, &mut keyed("slot-key"), &stored)
@@ -391,7 +396,11 @@ async fn slot_facade_reads_back_what_it_wrote_through_the_held_cache() {
 
 #[tokio::test]
 async fn slot_facade_misses_a_key_it_never_wrote() {
-    let facade = slot_facade(&memory_cache()).unwrap();
+    let facade = slot_facade(
+        &memory_cache(),
+        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+    )
+    .unwrap();
     assert_eq!(
         facade
             .async_get_cache(None, &mut keyed("never-written"))

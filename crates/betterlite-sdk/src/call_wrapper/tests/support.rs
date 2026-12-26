@@ -514,6 +514,7 @@ pub(crate) fn result_label(result: &SuccessResult) -> &'static str {
         SuccessResult::Chat(_) => "chat",
         SuccessResult::Embeddings(_) => "embeddings",
         SuccessResult::Chunk(_) => "chunk",
+        SuccessResult::Typed(_) => "typed",
         SuccessResult::Other(_) => "other",
     }
 }

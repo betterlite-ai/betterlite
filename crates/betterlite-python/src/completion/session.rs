@@ -182,9 +182,10 @@ impl SessionCore {
     }
     pub(crate) async fn call(
         &self,
-        wire: CallWire,
+        mut wire: CallWire,
         acompletion: bool,
     ) -> Result<OutcomeParts, CallError> {
+        deployments::prepare_fallbacks(&mut wire);
         let settings = wire.settings.into_settings(self.medium_thinking_budget);
         let globals = global_credentials(&settings);
         let deployments = deployments::all(self, &wire.arguments, &settings, &globals);

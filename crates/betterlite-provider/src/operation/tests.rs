@@ -43,6 +43,7 @@ fn deployment() -> Deployment {
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
         legacy: None,
         anthropic: None,
@@ -50,6 +51,7 @@ fn deployment() -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 

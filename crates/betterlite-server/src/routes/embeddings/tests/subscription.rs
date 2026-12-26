@@ -81,7 +81,9 @@ fn embedding_router(executor: &Arc<ChatExecutor>, state: &ServerState) -> Router
             self_hosted: None,
             subscription: Some(&state.subscription_runtime),
             azure: &Arc::new(Composition::default()),
+            logging: None,
             legacy: None,
+            system_messages_first: false,
         },
     )
 }
@@ -119,7 +121,7 @@ fn embedding_app(root: &Path) -> Router {
     let executor =
         chat_executor(&config, &environment, StdRng::seed_from_u64(5)).expect("executor");
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )
