@@ -78,7 +78,6 @@ scope:
     - tools/oracle/src/helpers/server/b3343/**
     - tools/oracle/cases/self-hosted-compatible/media/video.yaml
     - tools/oracle/cases/self-hosted-compatible/media/video-unsafe.yaml
-    - tools/oracle/cases/http/aggregator-media/edenai-video.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L33-L119
@@ -115,8 +114,6 @@ dod:
   - text: The branch adds HTTP oracle cases for these routes.
     proof: [new-cases, oracle]
   - text: "B040's hosted_vllm video request serializes its form fields as LiteLLM does, and the unsafe image reference is rejected with no media fetch or upstream call."
-    proof: [oracle]
-  - text: "Eden AI video create, status, list and content keep input_reference and reported usage, and failed status, list and content stay HTTP errors."
     proof: [oracle]
 checks:
   optional: []
@@ -158,9 +155,9 @@ oracle_cases:
   - tools/oracle/cases/api/video-create-routes/video-route-auth.yaml
   - tools/oracle/cases/self-hosted-compatible/media/video.yaml
   - tools/oracle/cases/self-hosted-compatible/media/video-unsafe.yaml
-  - tools/oracle/cases/http/aggregator-media/edenai-video.yaml
 deviations: []
 out_of_scope:
+  - "The Eden AI video HTTP case (tools/oracle/cases/http/aggregator-media/edenai-video.yaml): B5838, which replaces the Eden AI video selector the case needs (12-26, it closed a B5838, B046, B3343 cycle)."
   - "video_content, video_remix (endpoints.py 308-514) and their HTTP cases, including the /videos/{video_id}/content cases B3339 left for later: B3344."
   - "video_create_character and video_get_character (endpoints.py 516-723) and encode_character_id_in_response: B3345."
   - "video_edit and video_extension (endpoints.py 725-923): B6360."
