@@ -174,9 +174,10 @@ impl DeploymentCallbacks {
             return;
         };
         if self.leg == AttemptLeg::Sync {
-            if !matches!(self.name(), "retrieve_batch" | "aretrieve_batch")
-                && let Err(error) = self.counters.increment_successes_for_minute(id)
-            {
+            if matches!(self.name(), "retrieve_batch" | "aretrieve_batch") {
+                return;
+            }
+            if let Err(error) = self.counters.increment_successes_for_minute(id) {
                 tracing::debug!(%error, "failed to count the successful deployment attempt");
             }
             return;

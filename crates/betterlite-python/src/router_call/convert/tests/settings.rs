@@ -761,6 +761,7 @@ fn settings_cooldown_options_reject_wrong_types_by_name() {
         ),
     ]);
     assert_unknown_setting(r#"{"disable_cooldowns":true,"other":2}"#, "other");
+    assert_unknown_setting(r#"{"other":2,"disable_cooldowns":0}"#, "other");
     assert!(
         invalid_settings(r#"{"allowed_fails_policy":{"Unknown":1}}"#)
             .to_string()

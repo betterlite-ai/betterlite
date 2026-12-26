@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::{
+    RateLimitDetails, ResponseDetails, TimeoutDetails, TimeoutStatus,
+};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -19,8 +22,10 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
+use serde_json::Number;
 
 use super::support::{CONFIG, caches, load, router};
+use crate::completion_ports::error_classes::context;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
 use crate::router_caches::reads::CooldownReads;
@@ -57,16 +62,7 @@ fn keys(id: &str) -> UsageKeys {
 
 fn limited() -> CallError {
     let details = RateLimitDetails {
-        context: ErrorContext {
-            message: "provider busy".to_owned(),
-            model: Some("gpt-4o".to_owned()),
-            provider: Some("openai".to_owned()),
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        },
+        context: context("provider busy".to_owned(), Some("gpt-4o"), Some("openai")),
         category: RateLimitCategory::VendorRateLimit,
         dimension: None,
         headers: BTreeMap::new(),
@@ -361,4 +357,85 @@ async fn attempts_cost_poll_skips_cooldown_but_still_counts_rpm() {
     assert_eq!(callbacks.counters.failures_for_minute(FIRST), 0);
     assert_eq!(callbacks.counters.read(&keys(FIRST).rpm), Some(1));
     assert!(cooling(&callbacks).await.is_empty());
+}
+
+struct Advancing(AtomicBool);
+
+impl WrapperClock for Advancing {
+    fn now(&self) -> DateTime<FixedOffset> {
+        if self.0.swap(true, Ordering::Relaxed) {
+            Fixed.now()
+        } else {
+            DateTime::parse_from_rfc3339("2026-03-03T08:12:59+02:00").unwrap()
+        }
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[rstest]
+#[case::caller_limit_reached(11, true, 0)]
+#[case::before_caller_limit(12, true, 1)]
+#[case::router_limit(11, false, 1)]
+#[tokio::test]
+async fn attempts_measure_the_timeout_and_count_in_the_ending_minute(
+    #[case] limit: u32,
+    #[case] client_side: bool,
+    #[case] failures: i64,
+) {
+    let mut callbacks = target(AttemptLeg::Async);
+    let details = TimeoutDetails {
+        context: context("deadline".to_owned(), None, None),
+        original_status: TimeoutStatus::default(),
+    };
+    let failure = CallError::from(ErrorClass::Timeout(Box::new(details)));
+    callbacks.inner = Arc::new(Provider {
+        answer: CallOutcome::Response(Json::Null),
+        failure: failure.clone(),
+        name: "acompletion",
+    });
+    callbacks.clock = Arc::new(Advancing(AtomicBool::new(false)));
+    let mut params = request(FIRST);
+    params.insert("client_side_timeout".to_owned(), Json::Bool(client_side));
+    params.insert("timeout".to_owned(), Json::Number(Number::from(limit)));
+    assert_eq!(callbacks.call(params, None).await, Err(failure));
+    assert_eq!(callbacks.counters.failures_for_minute(FIRST), failures);
+    assert_eq!(callbacks.counters.read(&keys(FIRST).rpm), Some(1));
+}
+
+#[tokio::test]
+async fn attempts_failed_counter_write_preserves_the_provider_error() {
+    let mut callbacks = target(AttemptLeg::Async);
+    let oversized = "a".repeat(2_000);
+    let loaded = load(&CONFIG.replace(FIRST, &oversized));
+    callbacks.source = Arc::new(router(&loaded));
+    let mut params = request(&oversized);
+    params.insert("fail".to_owned(), Json::Bool(true));
+    assert_eq!(callbacks.call(params, None).await, Err(limited()));
+    assert_eq!(callbacks.counters.failures_for_minute(&oversized), 0);
+}
+
+#[tokio::test]
+async fn attempts_deployment_duration_overrides_the_header() {
+    let mut callbacks = target(AttemptLeg::Async);
+    let loaded = load(&CONFIG.replace("id: dep-1", "id: dep-1, cooldown_time: 19"));
+    callbacks.source = Arc::new(router(&loaded));
+    let mut failure = limited();
+    let headers = [("retry-after".to_owned(), "8".to_owned())];
+    failure.response_headers = Some(Box::new(headers.into_iter().collect()));
+    callbacks.inner = Arc::new(Provider {
+        answer: CallOutcome::Response(Json::Null),
+        failure: failure.clone(),
+        name: "acompletion",
+    });
+    assert_eq!(callbacks.call(request(FIRST), None).await, Err(failure));
+    let reads = CooldownReads {
+        service: callbacks.cooldowns,
+    };
+    assert_eq!(
+        reads.min_cooldown(&[FIRST.to_owned()]).to_bits(),
+        19.0_f64.to_bits()
+    );
 }
