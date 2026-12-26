@@ -15,7 +15,7 @@ use serde_json::Number;
 use tracing::Level;
 
 use super::observer::list_callback;
-use super::{candidate, installed_at, shutdown};
+use super::{candidate, install_local, installed_at, shutdown};
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routing::routing_budgets::logger::CALLBACK_NAME;
 use crate::state::ServerState;
@@ -179,6 +179,18 @@ async fn missing_id_or_invalid_period_cannot_start_the_limiter() {
     state.routing_budgets.registered(&invalid);
     shutdown(&tasks).await;
     assert!(state.routing_budgets.current().is_none());
+}
+
+#[tokio::test]
+async fn registration_uses_the_current_servers_tracker() {
+    let (state, first) = installed_at("").await;
+    let current = install_local(&state).await;
+    state.shared.router.budgets.registered(&budgeted("live"));
+    assert!(first.is_empty());
+    assert_eq!(current.len(), 1);
+    shutdown(&first).await;
+    shutdown(&current).await;
+    assert!(state.routing_budgets.current().is_some());
 }
 
 #[tokio::test]

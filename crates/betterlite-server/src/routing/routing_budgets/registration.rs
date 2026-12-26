@@ -16,7 +16,12 @@ use super::{Installed, Providers, Runtime, Slot, fill, period_inputs};
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
-pub(super) struct Owner {
+// Router clients need to publish catalog changes without taking ownership of server resources.
+pub(super) trait Registration: Send + Sync {
+    fn registered(&self, id: &str, spec: &DeploymentSpec);
+}
+
+struct Owner {
     state: Weak<ServerState>,
     tasks: TaskTracker,
     clock: Clock,
@@ -78,12 +83,13 @@ impl Slot {
     }
 
     pub(super) fn attach(&self, state: &Arc<ServerState>, tasks: &TaskTracker, clock: Clock) {
-        self.owner.store(Some(Arc::new(Owner {
+        let owner = Arc::new(Owner {
             state: Arc::downgrade(state),
             tasks: tasks.clone(),
             clock,
             runtime: Handle::current(),
-        })));
+        });
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = Some(owner);
     }
 
     pub(super) fn begin(&self) -> bool {
@@ -119,33 +125,33 @@ impl Slot {
         let Some(id) = spec.id() else {
             return;
         };
-        let Some(owner) = self.owner.load_full() else {
-            return;
-        };
-        let Some(state) = owner.state.upgrade() else {
-            return;
-        };
-        let limits = read_limits(&state, spec);
+        let owner = self
+            .owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(handler) = owner {
+            handler.registered(id, spec);
+        }
+    }
+
+    // Only the first complete registration starts the installer. Later edits join its pending batch.
+    fn sync_or_queue(&self, id: &str, limits: DeploymentLimits) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(installed) = self.active.load_full() {
             drop(pending);
             installed.runtime.sync_deployment(&limits);
-            return;
+            return false;
         }
         if let Some(edits) = pending.as_mut() {
             edits.insert(id.to_owned(), limits);
-            return;
+            return false;
         }
         if limits.max_budget.is_none() || limits.period.is_none() {
-            return;
+            return false;
         }
         *pending = Some(Changes::from([(id.to_owned(), limits)]));
-        drop(pending);
-        let tasks = owner.tasks.clone();
-        let clock = Arc::clone(&owner.clock);
-        let _install = owner
-            .tasks
-            .spawn_on(install_live(state, tasks, clock), &owner.runtime);
+        true
     }
 
     pub fn released(&self, model_id: &str) {
@@ -165,6 +171,20 @@ impl Slot {
         drop(pending);
         if let Some(active) = installed {
             active.runtime.unregister_deployment(model_id);
+        }
+    }
+}
+
+impl Registration for Owner {
+    fn registered(&self, id: &str, spec: &DeploymentSpec) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let limits = read_limits(&state, spec);
+        let start_install = state.routing_budgets.sync_or_queue(id, limits);
+        if start_install {
+            let install = install_live(state, self.tasks.clone(), Arc::clone(&self.clock));
+            let _task = self.tasks.spawn_on(install, &self.runtime);
         }
     }
 }
