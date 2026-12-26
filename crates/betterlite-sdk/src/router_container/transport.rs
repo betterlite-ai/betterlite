@@ -1,9 +1,11 @@
+use std::future::{Future, ready};
 use std::time::Duration;
 
 use betterlite_core::api::container_collection_http::{
     CollectionReply, CollectionRequest, CollectionTransport,
 };
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::containers::container_file_http::request::SslVerify;
 
 use betterlite_http::proxy::ProxiedClient;
@@ -78,7 +80,7 @@ pub async fn execute(
 }
 
 // The shared handler traits require both client types even on the async-only gateway.
-pub enum NoBlockingClient {}
+pub struct NoBlockingClient;
 
 impl ClientSource for AsyncTransport {
     type Blocking = NoBlockingClient;
@@ -95,12 +97,12 @@ impl ClientSource for AsyncTransport {
 
 impl BlockingClient for NoBlockingClient {
     fn send(&self, _request: &ContainerHttpRequest) -> Result<ContainerHttpReply, TransferError> {
-        match *self {}
+        Err(TransferError::Transport(TransportError::Closed))
     }
 }
 
 impl CollectionTransport for NoBlockingClient {
-    async fn send(&self, _request: &CollectionRequest) -> CollectionReply {
-        match *self {}
+    fn send(&self, _request: &CollectionRequest) -> impl Future<Output = CollectionReply> + Send {
+        ready(Err(TransferError::Transport(TransportError::Closed)))
     }
 }

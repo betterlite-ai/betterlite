@@ -11,6 +11,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::openai_credentials::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::container_collection_http::{CollectionRequest, CollectionTransport};
 use betterlite_core::api::container_create_list::{ContainerCreateCall, ContainerListCall};
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
 use betterlite_core::api::container_router_calls::plan::{ContainerIdDecoder, DecodedContainerId};
@@ -18,13 +19,17 @@ use betterlite_core::api::container_router_calls::types::{
     ContainerCallArgs, ContainerCallError, ContainerCalls as _, ContainerReply, ContainerRouteType,
     ContainerRouterError, ContainerSdkError,
 };
+use betterlite_core::api::response_id_codecs::container::build_container_id;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
-use betterlite_openai::containers::container_file_http::transport::ClientSource as _;
+use betterlite_openai::containers::container_file_http::transport::{
+    BlockingClient, ClientSource as _, ContainerHttpRequest, ContainerMethod, TransferError,
+};
 use betterlite_openai::containers::costs::ContainerCosts as _;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
@@ -39,7 +44,7 @@ use super::args::request_map as sdk_request;
 use super::client::ContainerClient;
 use super::sdk::ContainerSdk;
 use super::stack::{Configs, NoCosts, SessionClock, SessionCosts};
-use super::transport::AsyncTransport;
+use super::transport::{AsyncTransport, NoBlockingClient};
 use super::upload::put_upload;
 use super::{DirectContainer, GenericDispatch, RouterContainer, container_executors};
 use crate::call_setup::RequestMap;
@@ -641,6 +646,33 @@ fn executor_transport_is_async_only() {
     assert!(Arc::ptr_eq(&source.client.policy, &client.client.policy));
 }
 
+#[tokio::test]
+async fn executor_blocking_sends_are_closed() {
+    let request = ContainerHttpRequest {
+        method: ContainerMethod::Get,
+        url: String::from("https://example.test/containers"),
+        headers: BTreeMap::new(),
+        query: Vec::new(),
+        file: None,
+    };
+    assert!(matches!(
+        BlockingClient::send(&NoBlockingClient, &request),
+        Err(TransferError::Transport(TransportError::Closed))
+    ));
+    let collection = CollectionRequest {
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        query: request.query,
+        body: None,
+        timeout: None,
+    };
+    assert!(matches!(
+        CollectionTransport::send(&NoBlockingClient, &collection).await,
+        Err(TransferError::Transport(TransportError::Closed))
+    ));
+}
+
 fn live_sdk() -> Arc<dyn ContainerSdk> {
     Arc::new(ContainerClient {
         configs: Configs::new(
@@ -789,7 +821,7 @@ async fn executor_sdk_provider_replies(#[case] route: ContainerRouteType, #[case
         .unwrap();
     match reply {
         GenericOutcome::Json(Json::Object(value)) => {
-            assert_eq!(value["object"], Json::Text(expected.to_owned()))
+            assert_eq!(value["object"], Json::Text(expected.to_owned()));
         }
         GenericOutcome::Bytes(bytes) => {
             assert_eq!(expected, "bytes");
@@ -849,19 +881,33 @@ async fn executor_sdk_preserves_provider_failure() {
     ));
 }
 
+#[rstest]
+#[case::azure("azure", String::from("native"))]
+#[case::azure_text("azure_text", String::from("native"))]
+#[case::managed("openai", build_container_id(Some("azure"), None, "native"))]
 #[tokio::test]
-async fn direct_upload_needs_a_configured_provider() {
-    let mut args = call_args(
-        r#"{"container_id":"native","custom_llm_provider":"azure","api_base":"http://127.0.0.1:1"}"#,
+async fn direct_upload_needs_a_configured_provider(
+    #[case] provider: &str,
+    #[case] container_id: String,
+) {
+    let mut args = call_args(r#"{"api_base":"http://127.0.0.1:1"}"#);
+    args.fields
+        .insert("container_id".to_owned(), JsonValue::String(container_id));
+    args.fields.insert(
+        "custom_llm_provider".to_owned(),
+        JsonValue::String(provider.to_owned()),
     );
     args.file = Some(upload());
     let error = DirectContainer { sdk: live_sdk() }
         .call(ContainerRouteType::UploadFile, args)
         .await
         .unwrap_err();
-    assert!(matches!(
-        &error,
-        ContainerCallError::Sdk(ContainerSdkError::Class(_))
-    ));
-    assert!(error.to_string().contains("custom_llm_provider"));
+    let ContainerCallError::Sdk(ContainerSdkError::Class(ErrorClass::BadRequest(details))) = error
+    else {
+        panic!("expected a bad request for an unconfigured container provider");
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.model.as_deref(), Some(""));
+    assert_eq!(details.provider.as_deref(), Some("azure"));
+    assert!(details.message.contains("custom_llm_provider"));
 }

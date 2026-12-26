@@ -41,7 +41,10 @@ pub struct ContainerClient {
 
 type Reply = Result<JsonValue, ContainerSdkError>;
 
-fn encode<T: Serialize>(value: &T) -> Reply {
+fn encode<T>(value: &T) -> Reply
+where
+    T: Serialize,
+{
     serde_json::to_value(value).map_err(|_error| ContainerSdkError::Argument {
         key: String::from("reply"),
         expected: "a JSON value",

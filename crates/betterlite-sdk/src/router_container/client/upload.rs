@@ -7,6 +7,7 @@ use betterlite_core::api::container_file_upload::execution::{
 use betterlite_core::containers::container_request_parameters::ContainerProviderConfig;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::container_contracts::config::BaseContainerConfig;
+use betterlite_openai::api::container_contracts::error::BaseLlmException;
 use betterlite_openai::api::container_contracts::records::ContainerFileObject;
 use betterlite_openai::containers::container_file_http::request::ParamValue;
 use betterlite_openai::containers::container_file_http::{
@@ -15,25 +16,24 @@ use betterlite_openai::containers::container_file_http::{
 use betterlite_openai::openai_base_config::Object;
 
 use super::super::keys::{CONTAINER_ID, CUSTOM_LLM_PROVIDER};
-use super::super::stack::NoPreCall;
+use super::super::stack::{Configs, NoPreCall};
 use super::ContainerClient;
 
-impl ContainerClient {
-    fn upload_config(
-        &self,
-        kind: ContainerProviderConfig,
-    ) -> Result<&dyn BaseContainerConfig, ContainerFileHttpError> {
-        let provider = match kind {
-            ContainerProviderConfig::OpenAi => ProviderId::Openai,
-            ContainerProviderConfig::Azure => ProviderId::Azure,
-        };
-        self.configs
-            .container_config(provider)
-            .ok_or(ContainerFileHttpError::ParamType {
-                field: CUSTOM_LLM_PROVIDER,
-                expected: "a configured container provider",
-            })
-    }
+fn upload_config(
+    configs: &Configs,
+    kind: ContainerProviderConfig,
+) -> Result<&dyn BaseContainerConfig, ContainerFileHttpError> {
+    let provider = match kind {
+        ContainerProviderConfig::OpenAi => ProviderId::Openai,
+        ContainerProviderConfig::Azure => ProviderId::Azure,
+    };
+    configs.container_config(provider).ok_or_else(|| {
+        ContainerFileHttpError::Provider(BaseLlmException {
+            status_code: 400,
+            message: format!("No container configuration for {CUSTOM_LLM_PROVIDER} '{provider}'"),
+            headers: BTreeMap::new(),
+        })
+    })
 }
 
 impl AsyncUploadExecutor for ContainerClient {
@@ -43,7 +43,7 @@ impl AsyncUploadExecutor for ContainerClient {
         &self,
         call: &ContainerFileUploadCall<'_>,
     ) -> Result<ContainerFileObject, Self::Failure> {
-        let config = self.upload_config(call.provider_config)?;
+        let config = upload_config(&self.configs, call.provider_config)?;
         let params: Object = serde_json::to_value(call.litellm_params)
             .and_then(serde_json::from_value)
             .map_err(|source| ContainerFileHttpError::Json { source })?;

@@ -70,10 +70,8 @@ impl ContainerConfigLookup for Configs {
 pub struct SessionCosts<Fee>(pub Fee);
 
 impl<Fee> Debug for SessionCosts<Fee> {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SessionCosts")
-            .finish_non_exhaustive()
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionCosts").finish_non_exhaustive()
     }
 }
 
