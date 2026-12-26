@@ -44,7 +44,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
 
-use super::creation::{Creator, Creators, HostedVllm};
+use super::creation::{Creator, HostedVllm};
 use super::{
     bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient, services,
 };
@@ -405,10 +405,10 @@ fn hosted(server: &ServerState) -> Creator {
 #[tokio::test]
 async fn hosted_vllm_is_picked_by_its_tag() {
     let server = configured("cinema");
-    let creators = Creators {
-        openai: Creator::OpenAi(caller(&server).unwrap().providers.clone()),
-        hosted: hosted(&server),
+    let Creator::Hosted(host) = hosted(&server) else {
+        panic!("expected hosted")
     };
+    let creators = host.providers(0, &Params::new());
     let tag = VideoConfigTag::HostedVllm(Some("omni".to_owned()));
     assert!(matches!(
         creators.video_config(&tag),
@@ -494,4 +494,92 @@ async fn hosted_vllm_refuses_a_private_reference() {
     let options = Params::from([("image_reference".to_owned(), Json::Object(reference))]);
     let refused = creator.transform_video_create_request("omni", "a cat", &options, context);
     assert!(matches!(refused, Err(Failure::Hosted(_))));
+}
+
+mod media_providers {
+    use super::{
+        Creator, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse, VideoConfigTag,
+        VideoEnvironment, VideoLogging, VideoRequestContext, configured, hosted,
+    };
+    use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
+    use betterlite_core::api::videos_http_transport::video_config::VideoHttpConfig as _;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::fal(
+        VideoConfigTag::FalAi,
+        "Key private",
+        "https://queue.fal.run",
+        "fal-ai/demo",
+        "prompt",
+        br#"{"request_id":"abc"}"#,
+        "/fal-ai/demo/requests/abc"
+    )]
+    #[case::runway(
+        VideoConfigTag::RunwayMl,
+        "Bearer private",
+        "https://api.dev.runwayml.com/v1",
+        "text_to_video",
+        "promptText",
+        br#"{"id":"abc","status":"PENDING"}"#,
+        "/tasks/abc"
+    )]
+    #[tokio::test]
+    async fn queued_job(
+        #[case] tag: VideoConfigTag,
+        #[case] key: &str,
+        #[case] base: &str,
+        #[case] endpoint: &str,
+        #[case] field: &str,
+        #[case] body: &[u8],
+        #[case] content: &str,
+    ) {
+        let Creator::Hosted(host) = hosted(&configured("cinema")) else {
+            panic!("expected hosted")
+        };
+        let params = Params::from([("api_key".to_owned(), Json::Text("private".to_owned()))]);
+        let creators = host.providers(123, &params);
+        let (provider, _source) = creators.video_config(&tag).unwrap();
+        assert!(!provider.use_multipart_form_data());
+        let model = "fal-ai/demo";
+        let url = provider.get_complete_url(model, None, &params).unwrap();
+        assert_eq!(url, base);
+        let headers = provider.validate_environment(VideoEnvironment {
+            headers: &Headers::new(),
+            model,
+            api_key: None,
+            litellm_params: Some(&params),
+        });
+        assert_eq!(headers.get("Authorization").unwrap(), key);
+        let context = VideoRequestContext {
+            api_base: &url,
+            litellm_params: &params,
+            headers: &headers,
+        };
+        let (data, files, destination) = provider
+            .transform_video_create_request(model, "river", &Params::new(), context)
+            .unwrap();
+        assert!(files.is_empty());
+        assert_eq!(destination, format!("{base}/{endpoint}"));
+        assert_eq!(data.get(field), Some(&Json::Text("river".to_owned())));
+        let raw = UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: body.to_vec(),
+        };
+        let reply = HttpReply {
+            raw_response: &raw,
+            logging_obj: &mut VideoLogging::default(),
+            custom_llm_provider: None,
+        };
+        let video = provider
+            .transform_video_create_response(model, reply, Some(&data))
+            .unwrap();
+        assert_eq!(video.status, "queued");
+        let (download, query) = provider
+            .transform_video_content_request(&video.id, None, context)
+            .unwrap();
+        assert_eq!(download, format!("{base}{content}"));
+        assert!(query.is_empty());
+    }
 }

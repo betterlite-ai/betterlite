@@ -214,7 +214,16 @@ impl Direct for Calls {
             timeout: None,
             kwargs: input.kwargs,
         };
-        match Box::pin(self.caller.avideo_content(call, None, &mut logging)).await {
+        let caller = VideoContentCaller {
+            providers: self
+                .hosted
+                .clone()
+                .providers(self.now.timestamp(), &call.kwargs),
+            handler: ContentTransportHandler,
+            redactor: self.caller.redactor.clone(),
+            request_timeout: self.caller.request_timeout,
+        };
+        match Box::pin(caller.avideo_content(call, None, &mut logging)).await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })

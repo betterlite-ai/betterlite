@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
+use super::queue::Queue;
+use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
+use betterlite_models::decisions::Json;
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, VideoObject};
 use betterlite_core::api::video_selection::VideoConfigTag;
@@ -32,11 +35,14 @@ pub(super) struct HostedVllm {
 pub(super) enum Creator {
     OpenAi(OpenAi),
     Hosted(HostedVllm),
+    Queued(Box<Queue>),
 }
 
 pub(super) struct Creators {
     pub(super) openai: Creator,
     pub(super) hosted: Creator,
+    pub(super) fal: Creator,
+    pub(super) runway: Creator,
 }
 
 impl VideoGenerationProviders for Creators {
@@ -47,11 +53,9 @@ impl VideoGenerationProviders for Creators {
         match tag {
             VideoConfigTag::OpenAi => Some((&self.openai, &self.openai)),
             VideoConfigTag::HostedVllm(_) => Some((&self.hosted, &self.hosted)),
-            VideoConfigTag::Azure
-            | VideoConfigTag::Gemini
-            | VideoConfigTag::VertexAi
-            | VideoConfigTag::RunwayMl
-            | VideoConfigTag::FalAi => None,
+            VideoConfigTag::RunwayMl => Some((&self.runway, &self.runway)),
+            VideoConfigTag::FalAi => Some((&self.fal, &self.fal)),
+            VideoConfigTag::Azure | VideoConfigTag::Gemini | VideoConfigTag::VertexAi => None,
         }
     }
 }
@@ -61,6 +65,7 @@ impl Creator {
         match self {
             Self::OpenAi(openai) => openai,
             Self::Hosted(hosted) => &hosted.openai,
+            Self::Queued(queue) => &queue.openai,
         }
     }
 }
@@ -110,7 +115,19 @@ impl VideoGenerationConfig for Creator {
         _model: &str,
         _drop_params: bool,
     ) -> Params {
-        openai_video_params(options)
+        let mut params = openai_video_params(options);
+        if matches!(self, Self::Queued(_))
+            && let Some(reference) = &options.input_reference
+        {
+            let value = match reference {
+                SuppliedMedia::Text(text) => Json::Text(text.clone()),
+                SuppliedMedia::Bytes(_) | SuppliedMedia::File(_) | SuppliedMedia::List(_) => {
+                    Json::Null
+                }
+            };
+            params.insert("input_reference".to_owned(), value);
+        }
+        params
     }
 }
 
@@ -120,6 +137,7 @@ impl VideoHttpConfig for Creator {
     fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
         match self {
             Self::OpenAi(openai) => openai.validate_environment(request),
+            Self::Queued(queue) => queue.headers(request.headers).unwrap_or_default(),
             // the hosted config sets Authorization over the headers it was handed
             Self::Hosted(hosted) => videos::validate_environment(
                 request.headers.clone().into_iter().collect(),
@@ -139,6 +157,7 @@ impl VideoHttpConfig for Creator {
         litellm_params: &Params,
     ) -> Result<String, Failure> {
         match self {
+            Self::Queued(queue) => queue.base(api_base),
             Self::OpenAi(openai) => openai.get_complete_url(model, api_base, litellm_params),
             Self::Hosted(hosted) => {
                 videos::get_complete_url(api_base, &hosted.environment).map_err(Failure::Hosted)
@@ -147,7 +166,7 @@ impl VideoHttpConfig for Creator {
     }
 
     fn use_multipart_form_data(&self) -> bool {
-        self.openai().use_multipart_form_data()
+        !matches!(self, Self::Queued(_))
     }
 
     fn transform_video_create_request(
@@ -161,6 +180,7 @@ impl VideoHttpConfig for Creator {
             Self::OpenAi(openai) => {
                 openai.transform_video_create_request(model, prompt, optional_params, context)
             }
+            Self::Queued(queue) => queue.create(model, prompt, optional_params, context.api_base),
             Self::Hosted(hosted) => hosted.create_request(model, prompt, optional_params, context),
         }
     }
@@ -172,6 +192,9 @@ impl VideoHttpConfig for Creator {
         reply: VideoReply<'_>,
         request_data: Option<&Params>,
     ) -> Result<VideoObject, Failure> {
+        if let Self::Queued(queue) = self {
+            return queue.created(model, reply, request_data);
+        }
         self.openai()
             .transform_video_create_response(model, reply, request_data)
     }
@@ -183,6 +206,9 @@ impl VideoHttpConfig for Creator {
         variant: Option<&str>,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), Failure> {
+        if let Self::Queued(queue) = self {
+            return queue.content(video_id, variant, context.api_base);
+        }
         self.openai()
             .transform_video_content_request(video_id, variant, context)
     }
@@ -193,7 +219,22 @@ impl VideoHttpConfig for Creator {
         raw_response: &UpstreamResponse,
         logging_obj: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
+        if matches!(self, Self::Queued(_)) {
+            return Err(Failure::Operation);
+        }
         self.openai()
             .transform_video_content_response(raw_response, logging_obj)
+    }
+
+    // ast-grep-ignore: no-long-names
+    async fn async_transform_video_content_response(
+        &self,
+        raw: &UpstreamResponse,
+        log: &mut VideoLogging,
+    ) -> Result<Vec<u8>, Failure> {
+        if let Self::Queued(queue) = self {
+            return queue.download(raw).await;
+        }
+        self.transform_video_content_response(raw, log)
     }
 }

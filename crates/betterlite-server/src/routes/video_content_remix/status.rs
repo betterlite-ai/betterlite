@@ -5,7 +5,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_selection::{
-    VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
+    error::VideoSelectionError, get_provider_video_config,
 };
 use betterlite_core::api::video_status_call::error::VideoStatusCallError;
 use betterlite_core::api::video_status_call::providers::VideoStatusProviders;
@@ -35,8 +35,10 @@ use betterlite_openai::videos::segment::path_url;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde::Deserialize;
 
+use super::creation::{Creator, Creators};
 use super::openai::OpenAi;
 use super::sdk::{Calls, NoBlockingClient, rejected};
+use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 
 // AsyncHTTPHandler over the gateway's pooled client
 pub(super) struct PooledStatus(ProxiedClient);
@@ -72,18 +74,24 @@ impl ClientFactories for OpenAi {
     }
 }
 
-impl VideoStatusProviders for OpenAi {
-    type Factories = Self;
+impl VideoStatusProviders for Creators {
+    type Factories = OpenAi;
 
     fn video_config(
         &self,
         provider: ProviderId,
-    ) -> Result<Option<&StatusConfig<'_, Self>>, VideoSelectionError> {
-        let tag = get_provider_video_config(None, provider)?;
-        if tag == Some(VideoConfigTag::OpenAi) {
-            return Ok(Some(self));
+    ) -> Result<Option<&StatusConfig<'_, OpenAi>>, VideoSelectionError> {
+        let Some(tag) = get_provider_video_config(None, provider)? else {
+            return Ok(None);
+        };
+        let Some((config, _source)) = VideoGenerationProviders::video_config(self, &tag) else {
+            return Ok(None);
+        };
+        match config {
+            Creator::OpenAi(provider) => Ok(Some(provider)),
+            Creator::Queued(queue) => Ok(Some(queue.as_ref())),
+            Creator::Hosted(_) => Ok(None),
         }
-        Ok(None)
     }
 }
 
@@ -202,7 +210,10 @@ fn status_call<'call>(
     let redactor =
         Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| rejected(error.to_string()))?;
     let caller = VideoStatusCaller {
-        providers: factories.clone(),
+        providers: calls
+            .hosted
+            .clone()
+            .providers(calls.now.timestamp(), &request.kwargs),
         handler: VideoStatusHandler {
             factories,
             logging: env,
@@ -214,4 +225,4 @@ fn status_call<'call>(
     Ok((caller, request))
 }
 
-type StatusCaller<'call> = VideoStatusCaller<OpenAi, VideoStatusHandler<'call, OpenAi>>;
+type StatusCaller<'call> = VideoStatusCaller<Creators, VideoStatusHandler<'call, OpenAi>>;
