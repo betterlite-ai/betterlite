@@ -11,8 +11,6 @@ use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConf
 use betterlite_logging::payload::emit::{EmitSettings, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 use thiserror::Error;
@@ -23,8 +21,6 @@ use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub(super) enum StateError {
-    #[error(transparent)]
-    Redaction(#[from] RedactionError),
     #[error(transparent)]
     Normalizer(#[from] NormalizeError),
     #[error(transparent)]
@@ -41,7 +37,7 @@ pub(super) fn payload_config(state: &ServerState) -> Result<PayloadBuilderConfig
             request_correlation_in_logs: false,
             log_client_error_tracebacks: config.sections.auth_errors.log_client_error_tracebacks,
         },
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
+        redactor: Arc::clone(&state.redactor),
         normalizer: Arc::new(Normalizer::new()?),
         truncator: Base64Truncator::new(
             usize::try_from(config.sections.prompt_affinity.maximum_base64_length).unwrap_or(0),

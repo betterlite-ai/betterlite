@@ -1,14 +1,14 @@
 id: B131
 milestone: M8 platform
 title: Gateway and control plane split deployment
-status: todo
+status: done
 depends_on: [B4471, B710, B711, B712, B9550]
 file: tasks/B131-gateway-launch.yaml
 covers:
   - "gateway/launch.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4710

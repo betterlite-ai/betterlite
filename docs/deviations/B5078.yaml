@@ -1,0 +1,9 @@
+task: B5078
+deviations:
+  - what: Python copies `num_retries` and `max_retries` from the native error without adding any retries.
+    why: LiteLLM sets these counts in the retry loop. In betterlite that loop runs in Rust.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7863-L7871
+  - what: The fastest response helper also accepts a list of model names.
+    why: The Python Router supports a list and joins it into the comma-separated string that LiteLLM and the native bridge expect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4306-L4318
+kept_bugs: []

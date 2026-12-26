@@ -8,7 +8,7 @@ use betterlite_core::operation::text_completion::{
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
-use betterlite_openai::chat::{ChatRequest, execution::ChatError, response::ChatResponse};
+use betterlite_openai::chat::{ChatRequest, response::ChatResponse};
 use betterlite_openai::completion_chat_bridge::answer::text_completion_response;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
@@ -25,13 +25,14 @@ use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
+use super::error::chat_call_failure;
 use super::options::chat_input;
 pub(super) use super::streaming::chunks::{ChatChunks, ChunkUsage};
 use super::streaming::chunks::{chat_stream_answer, frames_answer};
 use super::streaming::{self, StreamRoute, StreamUsage, provider_stream};
-use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat};
+use crate::server::chat_setup::provider_call::{Runtimes, answer_chat};
 
-const MISMATCHED: &str = "the provider answered a different operation";
+pub(super) const MISMATCHED: &str = "the provider answered a different operation";
 
 pub(super) async fn text_answer(
     calls: &CompletionCalls,
@@ -103,6 +104,7 @@ pub(super) async fn chat_bridge(
         self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
         subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
+        logging: call.logging,
         legacy: Some(&calls.state.shared.legacy_providers),
         system_messages_first: content.openai_system_messages_first,
     };
@@ -113,7 +115,8 @@ pub(super) async fn chat_bridge(
     }
     let executor = &calls.state.executor;
     let answered = answer_chat(executor, &chat, &call.deployment, control, runtimes).await;
-    let (result, headers, time) = answered.map_err(|error| chat_call_failure(error, calls))?;
+    let (result, headers, time) =
+        answered.map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     let answer = if let OperationResult::Anthropic(AnthropicResult::Reply(reply)) = result {
         anthropic_converted(reply, headers, time)?
     } else {
@@ -147,7 +150,8 @@ async fn streamed_answer(
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
-    let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
+    let (result, headers) =
+        answered.map_err(|error| chat_call_failure(error, calls, &call.deployment))?;
     answered_stream(calls, call, result, headers, started.elapsed())
 }
 
@@ -272,24 +276,5 @@ pub(super) fn bridge_failure(failure: CompletionFailure) -> TextCompletionFailur
         error_type: failure.error_type,
         param: failure.param,
         message: failure.message,
-    }
-}
-
-pub(super) fn chat_call_failure(
-    error: CallError<ChatError>,
-    calls: &CompletionCalls,
-) -> TextCompletionFailure {
-    match error {
-        CallError::Route(route) => {
-            let failure = route.failure(&calls.state.executor.redactor);
-            TextCompletionFailure {
-                status: failure.status,
-                error_type: Some(failure.error_type),
-                param: failure.param,
-                message: route.to_string(),
-            }
-        }
-        CallError::Operation { source } => TextCompletionFailure::internal(&source.to_string()),
-        CallError::Mismatched => TextCompletionFailure::internal(MISMATCHED),
     }
 }

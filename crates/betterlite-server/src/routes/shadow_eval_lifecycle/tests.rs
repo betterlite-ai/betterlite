@@ -159,6 +159,15 @@ async fn store_from_state_builds_a_store_from_the_configured_url() {
     assert!(store_from_state(&state).is_some());
 }
 
+#[test]
+fn the_lifecycle_state_holds_the_server_catalog() {
+    let server = state_for(&configured_config(BTreeMap::new()));
+    assert!(Arc::ptr_eq(
+        &judge_resolution(&lifecycle_state(&server)).catalog,
+        &server.shared.model_cost.load().catalog
+    ));
+}
+
 #[rstest]
 #[case::api_key("ANTHROPIC_API_KEY", "sk-ant-key", Some("sk-ant-key"), None)]
 #[case::auth_token("ANTHROPIC_AUTH_TOKEN", "sk-ant-token", None, Some("sk-ant-token"))]

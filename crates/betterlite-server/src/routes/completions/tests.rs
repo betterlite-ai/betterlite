@@ -38,9 +38,11 @@ mod anthropic;
 mod call_hooks;
 mod hosted;
 mod model_cost;
+mod reasoned;
 mod regional;
 mod self_hosted;
 mod success_log;
+mod xai_failure_logging;
 
 const ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 

@@ -333,6 +333,7 @@ pub(super) fn base_inputs(
         tag_cache,
         agents: Arc::new(AgentRegistry::default()),
         tokenizer: tokenizer(),
+        catalog: BundledCatalog::default().get(),
         failure_counters: counters,
         responses_cache: responses_cache(),
         master_key: false,

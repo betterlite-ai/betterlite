@@ -243,6 +243,7 @@ async fn a_failing_middle_record_keeps_the_batch_going() {
 async fn db_override_turn_off_message_logging_replay() {
     let server = state_for(&empty_config());
     let payload = build::payload_config(&server).unwrap();
+    assert!(Arc::ptr_eq(&payload.redactor, &server.redactor));
     assert!(!payload.privacy.current().turn_off_message_logging);
     server
         .shared

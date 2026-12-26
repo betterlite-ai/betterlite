@@ -2,14 +2,23 @@ use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::operation::text_completion::TextCompletionFailure;
+use betterlite_core::xai_mistral::NativeError;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::text_completion_request::CompletionRequestError;
+use betterlite_provider::provider::Provider;
 
 use crate::pre_call::failure::PreCallError;
 use crate::routes::chat::call_hooks::failure::{clause_step_exception, exception, failure_call_id};
 use crate::routes::chat::headers::failure_headers;
+use crate::server::chat_setup::provider_call::CallError;
 use crate::server::{ErrorBody, ErrorObject};
+
+use super::CompletionCalls;
+use super::bridge::MISMATCHED;
 
 pub(super) struct FailureAnswer {
     pub(super) status: u16,
@@ -33,6 +42,7 @@ pub(super) fn failure_answer(error: DispatchError) -> FailureAnswer {
             param,
             message,
         },
+        DispatchError::Native { status, source } => native_answer(status, &source),
         DispatchError::MissingDeployment { model_id } => FailureAnswer {
             status: 400,
             error_type: Some(String::from("invalid_request_error")),
@@ -56,6 +66,16 @@ pub(super) fn failure_answer(error: DispatchError) -> FailureAnswer {
             param: None,
             message: String::from("the completion call could not be dispatched"),
         },
+    }
+}
+
+// the answer Rejected gave a native failure: its status, the OpenAI type for it, no param
+fn native_answer(status: u16, source: &NativeError) -> FailureAnswer {
+    FailureAnswer {
+        status,
+        error_type: Some(openai_error_type_for(status).to_owned()),
+        param: None,
+        message: source.to_string(),
     }
 }
 
@@ -130,4 +150,25 @@ pub(super) fn render(
         Json(body),
     )
         .into_response()
+}
+
+pub(super) fn chat_call_failure(
+    error: CallError<ChatError>,
+    calls: &CompletionCalls,
+    deployment: &ChatDeployment,
+) -> TextCompletionFailure {
+    match error {
+        CallError::Route(route) => {
+            let error_body = Provider::error_body(deployment);
+            let failure = route.failure(&calls.state.executor.redactor, error_body);
+            TextCompletionFailure {
+                status: failure.status,
+                error_type: Some(failure.error_type),
+                param: failure.param,
+                message: route.to_string(),
+            }
+        }
+        CallError::Operation { source } => TextCompletionFailure::internal(&source.to_string()),
+        CallError::Mismatched => TextCompletionFailure::internal(MISMATCHED),
+    }
 }

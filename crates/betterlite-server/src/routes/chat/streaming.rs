@@ -1,6 +1,6 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -14,6 +14,7 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -89,14 +90,18 @@ impl ChatCalls {
         })
     }
 
-    // every runtime a call through this port reaches
-    const fn runtimes(&self) -> Runtimes<'_> {
+    // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
+    const fn runtimes<'call>(
+        &'call self,
+        logging: Option<&'call Mutex<LoggingState>>,
+    ) -> Runtimes<'call> {
         Runtimes {
             anthropic: Some(&self.anthropic),
             regional: Some(&self.regional),
             self_hosted: Some(&self.self_hosted),
             subscription: Some(&self.subscription),
             azure: &self.azure,
+            logging,
             legacy: Some(&self.legacy),
             system_messages_first: self.system_messages_first,
         }
@@ -119,7 +124,7 @@ impl ChatCall for ChatCalls {
             call.request,
             &call.deployment,
             control,
-            self.runtimes(),
+            self.runtimes(call.logging),
         )
         .await
         .map_err(chat_failure)?;
@@ -166,7 +171,7 @@ impl ChatCall for ChatCalls {
             control,
             StreamRoute {
                 usage: StreamUsage::Chat,
-                runtimes: self.runtimes(),
+                runtimes: self.runtimes(call.logging),
             },
         )
         .await

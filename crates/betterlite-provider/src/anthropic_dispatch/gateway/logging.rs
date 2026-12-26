@@ -71,7 +71,7 @@ fn init(model: &str, call_id: &str, now: DateTime<FixedOffset>) -> LoggingInit {
     }
 }
 
-fn env<'env>(
+pub(crate) fn env<'env>(
     redactor: &'env Redactor,
     sink: &'env dyn LogSink,
     now: DateTime<FixedOffset>,
