@@ -4,16 +4,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use betterlite_config::types::Config;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_ops::coord_redis_boot::attach::{
     ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
     attach_usage_redis as attach_to_caches,
 };
-use betterlite_server_ops::coord_redis_boot::env_refs::{CoordSecretLookup, ResolveContext};
 use betterlite_server_ops::coord_redis_boot::init::{
     AdminPing, init_env_fallback, init_from_config,
 };
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
+use betterlite_server_ops::coord_redis_boot::settings::{
+    CoordinationLitellmSettings, CoordinationRedisSettings,
+};
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use serde_json::Number;
 use thiserror::Error;
@@ -21,7 +23,7 @@ use thiserror::Error;
 use super::config_json;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::StepError;
-use crate::lifespan::ports::{Env, StepResult, UsageRedisInputs};
+use crate::lifespan::ports::{StepResult, UsageRedisInputs};
 use crate::lifespan::startup::redis::redis_wiring;
 use crate::startup_checks::database_steps;
 #[derive(Default)]
@@ -50,20 +52,16 @@ pub(super) async fn attach_usage_redis(
             .map_err(|error| StepError::new("select_usage_redis", error))?;
     let wiring = redis_wiring(inputs.config, Arc::clone(inputs.factory))
         .map_err(|error| StepError::new("select_usage_redis", error))?;
-    let owned = Arc::new(inputs.lookup.clone());
-    let secrets: &dyn CoordSecretLookup = &owned;
-    let context = ResolveContext {
-        secrets,
-        env: inputs.env,
-    };
     let probe = MissingTargetsProbe::default();
     let attach = UsageAttach {
         caches: usage_caches(inputs.targets, &probe),
         default_redis_ttl: Number::from(inputs.config.sections.redis_cache.default_ttl).as_f64(),
     };
     let initial =
-        select_initial_cache(&settings, &context, &wiring, &attach, inputs.previous).await?;
-    let selected = select_persisted_cache(inputs, &context, &wiring, &attach, initial).await?;
+        select_initial_cache(&settings, inputs.secrets, &wiring, &attach, inputs.previous).await?;
+    let litellm_settings = &settings.litellm_settings;
+    let selected =
+        select_persisted_cache(inputs, litellm_settings, &wiring, &attach, initial).await?;
     if inputs.targets.is_none() && probe.attached.load(Ordering::SeqCst) {
         return Err(StepError::new("select_usage_redis", MissingCacheTargets));
     }
@@ -71,13 +69,13 @@ pub(super) async fn attach_usage_redis(
 }
 async fn select_initial_cache(
     settings: &CoordinationRedisSettings,
-    context: &ResolveContext<'_>,
+    secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
     previous: Option<&Arc<RedisCache>>,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     let enable_auth = settings.litellm_settings.enable_redis_auth_cache == Some(true);
-    let configured = init_from_config(settings, context, wiring, attach)
+    let configured = init_from_config(settings, secrets, wiring, attach)
         .await
         .map_err(|error| StepError::new("select_usage_redis", error))?;
     if let Some(redis) = configured {
@@ -87,7 +85,7 @@ async fn select_initial_cache(
         let fallback = init_env_fallback(
             &settings.litellm_settings,
             wiring,
-            context.env,
+            secrets,
             &AdminPing,
             attach,
         )
@@ -99,7 +97,7 @@ async fn select_initial_cache(
 }
 async fn select_persisted_cache(
     inputs: UsageRedisInputs<'_>,
-    context: &ResolveContext<'_>,
+    litellm_settings: &CoordinationLitellmSettings,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
     current: Option<Arc<RedisCache>>,
@@ -109,8 +107,8 @@ async fn select_persisted_cache(
     };
     let persisted = database_steps::select_usage_redis(
         Some(DatabaseHandle::client(handle)),
-        inputs.config,
-        context,
+        litellm_settings,
+        inputs.secrets,
         wiring,
         attach,
     )
@@ -141,11 +139,11 @@ fn usage_caches<'caches>(
 pub(super) async fn build_buffer(
     usage_redis: Option<&Arc<RedisCache>>,
     cfg: &Config,
-    env: &Env,
+    secrets: &LiveSecrets,
     factory: Arc<LiveClientFactory>,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     let wiring =
         redis_wiring(cfg, factory).map_err(|error| StepError::new("build_buffer_redis", error))?;
-    let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
+    let built = database_steps::build_buffer_redis(cfg, usage_redis, secrets, &wiring).await;
     built.map_err(|error| StepError::new("build_buffer_redis", error))
 }

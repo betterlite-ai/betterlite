@@ -16,6 +16,7 @@ use betterlite_logging::prometheus_exporter::{
 use betterlite_logging::prometheus_helpers::bounded_series_tracker::SeriesLimits;
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_logging::prometheus_rate_limits::RemainingModelGroupUsage;
+use betterlite_models::source::CatalogStore;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server_ops::prometheus_hooks::budget::BudgetLookupPort;
 use betterlite_server_ops::prometheus_hooks::gauges::budget_gauges;
@@ -31,6 +32,8 @@ pub struct PrometheusPorts {
     pub registry: Arc<CollectorRegistry>,
     pub router: Arc<LiveRouterPorts>,
     pub budget: Arc<dyn BudgetLookups>,
+    // the one live cost map, Shared.model_cost in production
+    pub model_cost: Arc<CatalogStore>,
 }
 
 // the config values PrometheusLogger reads; no section reads the label switches, so they keep the schema defaults
@@ -103,6 +106,7 @@ fn build(catalog: &CallbackLoggers) -> Result<PrometheusHooks, PrometheusExporte
     let hook_ports = PrometheusHookPorts {
         router_usage: Some(router_usage),
         requested_models: Some(requested),
+        model_cost: Arc::clone(&ports.model_cost),
     };
     Ok(PrometheusHooks::new(
         collectors, settings, hook_ports, budget, port,

@@ -26,7 +26,6 @@ use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
-use tokio::sync::OnceCell;
 
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::rewrites::resolve_call_id;
@@ -59,11 +58,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     router = router.route("/openai/deployments/{model}/completions", post(completions));
     router.with_state(CompletionState {
         state: Arc::clone(state),
-        execution: Arc::new(CompletionExecutor {
-            client: executor.client.clone(),
-            bundled_catalog: Arc::clone(&executor.bundled_catalog),
-            catalog: OnceCell::new(),
-        }),
+        execution: Arc::new(CompletionExecutor::new(
+            executor.client.clone(),
+            Arc::clone(&executor.model_cost),
+        )),
         dispatch: Arc::new(Dispatch::new(
             executor.deployments.clone(),
             Arc::new(NoRules),
@@ -120,7 +118,7 @@ impl TextCompletionCall for CompletionCalls {
     }
 
     async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        self.execution.endpoint(deployment).await
+        self.execution.endpoint(deployment)
     }
 
     async fn stream(
@@ -203,7 +201,7 @@ async fn execute(
     let include = call.include_call_id;
     let asked_model = request.model.clone();
     let streaming = request.stream == Some(true);
-    let endpoint = state.execution.endpoint(deployment).await;
+    let endpoint = state.execution.endpoint(deployment);
     let operation = dispatch_operation(state, request, deployment, call.id);
     let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
     let mut result = match outcome {

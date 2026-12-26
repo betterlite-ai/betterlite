@@ -6,6 +6,7 @@ use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, ExpansionContext};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
@@ -92,7 +93,7 @@ impl ListingSources<'_> {
     }
 }
 
-// The UserAPIKeyAuth fields get_available_models_for_user reads, taken from the key's serde form.
+// The UserAPIKeyAuth fields the listings read, taken from the key's serde form: the grants, the alias maps and the router settings.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct KeyModelFields {
@@ -100,6 +101,10 @@ pub struct KeyModelFields {
     pub team_models: Vec<JsonData>,
     pub team_id: Option<String>,
     pub agent_id: Option<String>,
+    pub user_id: Option<String>,
+    pub aliases: Option<Json>,
+    pub team_model_aliases: Option<Json>,
+    pub router_settings: Option<Json>,
 }
 
 impl KeyModelFields {

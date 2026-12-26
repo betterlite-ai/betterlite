@@ -14,6 +14,7 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
@@ -232,7 +233,7 @@ fn listing_has_no_deployment_rows() {
     let slot = Slot::new(
         &config,
         &shared(
-            BundledCatalog::default().get(),
+            Arc::new(CatalogStore::bundled()),
             transport(),
             BTreeMap::new(),
         )
@@ -249,7 +250,7 @@ fn listing_has_no_deployment_rows() {
         .expect("a wildcard without deployment rows always lists");
     assert!(
         expanded.is_empty(),
-        "the slot hands the listing no deployment rows, so a row's provider wildcard is never expanded"
+        "with no router installed the slot hands the listing no deployment rows, so a row's provider wildcard is never expanded"
     );
 }
 

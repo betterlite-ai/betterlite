@@ -123,7 +123,7 @@ impl Client {
         Ok(Self {
             calls: Arc::new(calls),
             metadata,
-            tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
             runtime: Arc::new(Runtime {
@@ -173,11 +173,12 @@ impl Client {
             },
             litellm_params: params,
         };
+        let snapshot = self.tables.model_cost.load();
         Ok(ChatDeployment::resolve_with(
             &entry,
             &self.defaults,
             None,
-            &self.tables.context(),
+            &self.tables.context(&snapshot),
         )?)
     }
 
@@ -239,7 +240,7 @@ fn direct_executor(server: &ChatExecutor) -> Result<ChatExecutor, SetupError> {
         mock_embedding: server.mock_embedding,
         vertex_dispatch_settings: server.vertex_dispatch_settings.clone(),
         vertex_chat: server.vertex_chat.as_ref().map(Arc::clone),
-        bundled_catalog: Arc::clone(&server.bundled_catalog),
+        model_cost: Arc::clone(&server.model_cost),
         catalog: server.catalog.clone(),
         random: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
         clock: server.clock,

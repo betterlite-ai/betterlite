@@ -6,23 +6,26 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_config::sections::key_rotation::Settings;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
+use betterlite_server_management::jobs::interval::{
+    Registration, ScheduledJob, register, spawn_interval_job,
+};
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_regenerate::ports::Regenerated;
 use betterlite_server_management::key_rotation::INTERNAL_JOBS_SERVICE_ACCOUNT;
 use betterlite_server_management::key_rotation::manager::KeyRotationManager;
-use betterlite_server_management::key_rotation::ports::{
-    KeyRegenerator, RotationLock, SystemRotationClock,
-};
+use betterlite_server_management::key_rotation::ports::{KeyRegenerator, SystemRotationClock};
 use betterlite_server_management::key_rotation::postgres::PostgresRotationStore;
-use betterlite_server_management::key_rotation::registration::{
-    Registration, register, spawn_rotation,
-};
+use betterlite_server_management::key_rotation::registration::ROTATION_NAMES;
 use jiff::tz::TimeZoneDatabase;
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::run;
@@ -32,8 +35,14 @@ use crate::state::ServerState;
 // proxy_server's KEY ROTATION block: true registers the job, a missing database or a bad interval registers nothing.
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn install(collabs: &Collaborators) {
-    let settings = collabs.server.key_rotation.settings.clone();
-    match register(&settings, collabs.database.is_some()) {
+    let settings = &collabs.server.key_rotation.settings;
+    let job = ScheduledJob {
+        names: &ROTATION_NAMES,
+        enabled: settings.enabled,
+        interval_seconds: settings.check_interval_seconds,
+        has_database: collabs.database.is_some(),
+    };
+    match register(&job) {
         Registration::Ready => {}
         Registration::Disabled | Registration::MissingDatabase | Registration::Failed(_) => {
             return;
@@ -42,57 +51,75 @@ pub(super) fn install(collabs: &Collaborators) {
     let Some(stores) = collabs.database.clone() else {
         return;
     };
-    let installed = collabs.server.spend_runtime.runtime.get().map(Arc::clone);
-    let (tasks, shutdown) = installed.as_ref().map_or_else(
-        || (TaskTracker::new(), CancellationToken::new()),
-        |running| (running.tasks.clone(), running.shutdown_signal.clone()),
-    );
+    let (tasks, shutdown) = wiring::job_tasks(collabs.server.as_ref());
     let job_tasks = tasks.clone();
     let server = Arc::clone(&collabs.server);
-    let job = move || {
+    let tick = move || {
         let job_server = Arc::clone(&server);
-        rotation_once(job_server, stores.clone(), job_tasks.clone())
+        let job_stores = stores.clone();
+        let tick_tasks = job_tasks.clone();
+        async move {
+            rotation_tick(&job_server, &job_stores, tick_tasks)
+                .run()
+                .await;
+        }
     };
-    if spawn_rotation(job, settings.check_interval_seconds, &tasks, &shutdown).is_none() {
+    if spawn_interval_job(tick, settings.check_interval_seconds, &tasks, &shutdown).is_none() {
         tracing::warn!("the key rotation job could not be scheduled");
     }
 }
 
-// One rotation cycle: the due keys and their regenerations, over the production store.
+// What one rotation cycle reads: the writer store, the shared spend lock and the scheduled regenerator.
+pub(super) struct RotationTick<'run> {
+    store: &'run PostgresStore,
+    pub(super) lock: &'run PodLockManager<RedisLockCache>,
+    regenerator: ScheduledRegenerator,
+    settings: Settings,
+    reset: BudgetResetSettings,
+    database: TimeZoneDatabase,
+}
+
+// LiteLLM reuses the spend writer's one pod lock manager, so the cycle locks with the server's shared spend lock.
 #[cfg_attr(test, mutants::skip)]
-pub(super) async fn rotation_once(
-    server: Arc<ServerState>,
-    stores: RoutedStores,
+pub(super) fn rotation_tick<'run>(
+    server: &'run Arc<ServerState>,
+    stores: &'run RoutedStores,
     tasks: TaskTracker,
-) {
-    let job_settings = server.key_rotation.settings.clone();
-    let reset = server.config.sections.budget_reset.clone();
-    let database = TimeZoneDatabase::from_env();
-    let due = PostgresRotationStore {
-        store: &stores.writer,
-    };
-    let installed = server.spend_runtime.runtime.get().map(Arc::clone);
-    let lock: Option<&dyn RotationLock> = installed
-        .as_ref()
-        .map(|running| -> &dyn RotationLock { running.leases.as_ref() });
+) -> RotationTick<'run> {
     let regenerator = ScheduledRegenerator {
-        server: Arc::clone(&server),
+        server: Arc::clone(server),
         stores: stores.clone(),
         tasks,
     };
-    let clock = SystemRotationClock;
-    let manager = KeyRotationManager {
-        due_keys: &due,
-        deprecated: &due,
-        schedule: &due,
-        lock,
-        regenerator: &regenerator,
-        clock: &clock,
-        settings: &job_settings,
-        reset: &reset,
-        database: &database,
-    };
-    manager.process_rotations().await;
+    RotationTick {
+        store: stores.writer.as_ref(),
+        lock: server.shared.model_sync.spend_lock.as_ref(),
+        regenerator,
+        settings: server.key_rotation.settings.clone(),
+        reset: server.config.sections.budget_reset.clone(),
+        database: TimeZoneDatabase::from_env(),
+    }
+}
+
+impl RotationTick<'_> {
+    // One rotation cycle: the due keys and their regenerations, over the production store.
+    #[cfg_attr(test, mutants::skip)]
+    pub(super) async fn run(&self) {
+        let due = PostgresRotationStore { store: self.store };
+        let clock = SystemRotationClock;
+        let manager = KeyRotationManager {
+            due_keys: &due,
+            deprecated: &due,
+            schedule: &due,
+            lock: Some(self.lock),
+            regenerator: &self.regenerator,
+            clock: &clock,
+            settings: &self.settings,
+            reset: &self.reset,
+            database: &self.database,
+        };
+        manager.process_rotations().await;
+    }
 }
 
 // regenerate_key_fn as _rotate_key calls it, with the internal jobs principal as the caller.

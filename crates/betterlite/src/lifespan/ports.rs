@@ -6,13 +6,16 @@ use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHan
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_models::reload::{BundledSource, CatalogService};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -78,8 +81,7 @@ pub type StepUnit<'run> = StepFuture<'run, ()>;
 pub struct UsageRedisInputs<'run> {
     pub db: Option<Db<'run>>,
     pub config: &'run Config,
-    pub env: &'run Env,
-    pub lookup: &'run SecretLookup,
+    pub secrets: &'run LiveSecrets,
     pub previous: Option<&'run Arc<RedisCache>>,
     pub targets: Option<&'run CacheAttachTargets>,
     pub factory: &'run Arc<LiveClientFactory>,
@@ -174,6 +176,15 @@ pub trait StartupSteps: Send + Sync {
         SpendRuntimeSlot::default()
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
+    // the bundled map with a Local provenance and no fetch; ProductionStartup runs LiteLLM's import-time load instead
+    fn seed_cost_map<'run>(
+        &'run self,
+        service: &'run Arc<CatalogService>,
+        _fetch: &'run Arc<HttpFetch>,
+    ) -> StepUnit<'run> {
+        let _seeded = service.adopt_bundled(BundledSource::Local, (service.clock)());
+        Box::pin(future::ready(Ok(())))
+    }
     fn start_audit<'run>(
         &'run self,
         inputs: AuditInputs<'run>,
@@ -217,7 +228,7 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn jwt_auth<'run>(

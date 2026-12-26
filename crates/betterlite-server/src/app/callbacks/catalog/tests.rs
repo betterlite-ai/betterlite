@@ -43,6 +43,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{
     PromptAsyncCompileRequest, PromptIgnoreFlags, PromptManagementClient,
 };
+use betterlite_models::source::CatalogStore;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::input_sequence_length::sequence_length_bucket;
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
@@ -212,6 +213,7 @@ fn unwired_prometheus(lookup: &BTreeMap<String, String>) -> PrometheusPorts {
             counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
         }),
         budget: Arc::new(NoDatabase),
+        model_cost: Arc::new(CatalogStore::bundled()),
     }
 }
 
@@ -451,7 +453,7 @@ fn lifespan(source: &str) -> (Config, Shared) {
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -159,8 +159,7 @@ impl Booting<'_, '_> {
     ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
-            &self.runner.inputs.environment,
-            &resolved.chat.client,
+            resolved,
             &loaded.values,
             self.opened.as_ref().map(|open| &open.handle),
         )
@@ -189,6 +188,7 @@ impl Booting<'_, '_> {
             runner: self.runner,
             selecting: &selecting,
             redis: &redis,
+            overrides: &assembled.config_sync.runtime_overrides,
         };
         install_spend_runtime(&install)
             .await

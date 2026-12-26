@@ -110,6 +110,7 @@ fn apply_router_model(deps: &VertexRouteDeps, request: &mut Request, route: &mut
     let Some(lookup) = deps.deployment_lookup.as_deref() else {
         return;
     };
+    let snapshot = deps.resolution.model_cost.load();
     let resolved = resolve_vertex_router_model(
         VertexModelRequest {
             model_id: &model_id,
@@ -119,7 +120,7 @@ fn apply_router_model(deps: &VertexRouteDeps, request: &mut Request, route: &mut
             location: route.location.clone(),
         },
         Some(lookup),
-        &deps.resolution.context(),
+        &deps.resolution.context(&snapshot),
     );
     store_model_info(request, resolved.deployment_model_info.as_ref());
     let ResolvedVertexModel {

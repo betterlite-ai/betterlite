@@ -14,6 +14,7 @@ use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::pillar_runtime::Settings;
 use betterlite_http::proxy::base_builder;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -285,7 +286,9 @@ async fn uses_injected_catalog() {
         UnknownFields::Reject,
     )
     .unwrap();
-    let scanner = guard("pre_call", "monitor", &mock.base).with_catalog(Arc::new(catalog));
+    let snapshot = CatalogSnapshot::from(Arc::new(catalog));
+    let store = CatalogStore::from(Arc::new(snapshot));
+    let scanner = guard("pre_call", "monitor", &mock.base).with_catalog(Arc::new(store));
     let mut data =
         serde_json::from_str(&REQUEST.replace("openai/gpt-4o", "project-model")).unwrap();
     scanner

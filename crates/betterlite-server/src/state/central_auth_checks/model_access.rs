@@ -2,13 +2,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::auth_model_patterns::pattern::{
-    CatalogProviderInference, IdentifiedModel, ProviderInference,
-};
 use betterlite_auth::auth_model_patterns::view::{
     Deployment, DeploymentView, ModelAccessView, ModelGroupAlias,
 };
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
@@ -84,17 +80,6 @@ impl ModelAccessView for RouterDeployments {
     }
 }
 
-// can_key_call_model's provider inference over the bundled catalog, the same adapter B10249's key model rule carries
-#[derive(Debug)]
-pub(super) struct BundledProvider(pub(super) Arc<ModelCatalog>);
-impl ProviderInference for BundledProvider {
-    fn identify(&self, model: &str) -> Option<IdentifiedModel> {
-        CatalogProviderInference {
-            catalog: Some(&self.0),
-        }
-        .identify(model)
-    }
-}
 pub(super) fn text(info: &JsonObject, field: &str) -> Option<String> {
     match info.get(field) {
         Some(Json::Text(value)) => Some(value.clone()),

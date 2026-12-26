@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
@@ -9,19 +10,22 @@ use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::Slot;
+use crate::routes::tests::snapshot_over;
 use crate::server::shared_state::shared;
 
 const CATALOG: &str = r#"{"ollama/llama3": {"litellm_provider": "ollama"}}"#;
@@ -57,13 +61,11 @@ fn slot(source: &str, environment: &BTreeMap<String, String>, catalog: &str) -> 
     }
     .load(source)
     .expect("the config");
-    let parsed_catalog =
-        ModelCatalog::parse(catalog.as_bytes(), UnknownFields::Warn).expect("the catalog");
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client");
-    let shared =
-        shared(Arc::new(parsed_catalog), client, environment.clone()).expect("the shared state");
+    let model_cost = Arc::new(CatalogStore::from(snapshot_over(catalog)));
+    let shared = shared(model_cost, client, environment.clone()).expect("the shared state");
     Slot::new(&config, &shared)
 }
 
@@ -260,4 +262,163 @@ async fn other_provider() {
     {
         panic!("the openai listing asked an endpoint");
     }
+}
+
+#[tokio::test]
+async fn auth_model_lists_follows_a_swapped_cost_map() {
+    let first = r#"{"first-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#;
+    let slot = slot("model_list: []\n", &BTreeMap::new(), first);
+    let before = slot
+        .providers
+        .valid_models(Some("openai"), None)
+        .expect("openai is a known provider");
+    assert_eq!(before, ["first-listed-model"]);
+    slot.sets.model_cost.store(snapshot_over(
+        r#"{"second-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#,
+    ));
+    let after = slot
+        .providers
+        .valid_models(Some("openai"), None)
+        .expect("openai is a known provider");
+    assert!(
+        after.contains(&"second-listed-model".to_owned()),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&"first-listed-model".to_owned()),
+        "{after:?}"
+    );
+}
+
+// Holds the shared cache on a blocking thread until a runtime task sends the release, ten seconds at most.
+fn hold_cache(held: &Slot, locked: oneshot::Sender<()>, release: &Receiver<()>) -> bool {
+    let cache = held
+        .providers
+        .cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    locked.send(()).expect("the test waits for the lock");
+    let released = release.recv_timeout(Duration::from_secs(10)).is_ok();
+    drop(cache);
+    released
+}
+
+// A listing that finds the cache held hands its worker's core on, so the only worker still runs the task that frees it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_listing_waiting_on_the_cache_leaves_the_worker_free() {
+    let catalog = r#"{"first-listed-model": {"litellm_provider": "openai", "mode": "chat"}}"#;
+    let listing = Arc::new(slot("model_list: []\n", &BTreeMap::new(), catalog));
+    let (locked_tx, locked) = oneshot::channel();
+    let (release_tx, release_rx) = sync_channel(1);
+    let mut holder = JoinSet::new();
+    let held = Arc::clone(&listing);
+    holder.spawn_blocking(move || hold_cache(&held, locked_tx, &release_rx));
+    locked.await.expect("the cache is held");
+    let mut listings = JoinSet::new();
+    let waiting = Arc::clone(&listing);
+    listings.spawn(async move { waiting.providers.valid_models(Some("openai"), None) });
+    let mut releases = JoinSet::new();
+    releases.spawn(async move { release_tx.try_send(()).is_ok() });
+    let freed = holder.join_next().await.expect("the holder task");
+    assert!(
+        freed.expect("the holder"),
+        "the release task waited behind the listing on the only worker"
+    );
+    let models = listings.join_next().await.expect("the listing task");
+    let names = models
+        .expect("the listing")
+        .expect("openai is a known provider");
+    assert_eq!(names, ["first-listed-model"]);
+    let sent = releases.join_next().await.expect("the release task");
+    assert!(sent.expect("the release"));
+}
+
+const TAGS_REPLY: Reply = Reply {
+    status: 200,
+    body: TAGS,
+};
+const PRIVATE_REPLY: Reply = Reply {
+    status: 200,
+    body: r#"{"models":[{"name":"vicuna"}]}"#,
+};
+
+// Two ollama/* deployments on two servers: the first with its own base and no key, the second under /private with a key.
+fn two_servers(first: &str, second: &str) -> String {
+    format!(
+        "{CHECKED}model_list:\n  - model_name: 'ollama/*'\n    litellm_params: {{model: 'ollama/*', api_base: '{first}'}}\n    model_info: {{id: first-tags}}\n  - model_name: 'ollama/*'\n    litellm_params: {{model: 'ollama/*', api_base: '{second}/private', api_key: sk-explicit}}\n    model_info: {{id: private-tags}}\n"
+    )
+}
+
+// The slot once start installed the router from the same config; the loaded Config drops here, not across the listing's awaits.
+fn routed(source: &str) -> Slot {
+    let environment = env_map(&[("OLLAMA_API_KEY", "sk-ambient")]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .expect("the config");
+    let built = slot(source, &environment, CATALOG);
+    let installed = built
+        .router
+        .install_from_config(&config, false, RouterConstruction::default());
+    assert!(installed.expect("the router builds"));
+    built
+}
+
+// One listing over both servers: the routed slot, the joined list and the request heads, the first server's first.
+async fn rows_listed() -> (Slot, Vec<String>, Vec<String>) {
+    let (first, first_base) = loopback().await;
+    let (second, second_base) = loopback().await;
+    let listing = routed(&two_servers(&first_base, &second_base));
+    let mut mocks = JoinSet::new();
+    mocks.spawn(serve_once(first, TAGS_REPLY));
+    mocks.spawn(serve_once(second, PRIVATE_REPLY));
+    let groups = IndexMap::new();
+    let models = listing
+        .authorized_models(&request(&groups))
+        .expect("the listing");
+    let mut heads = Vec::new();
+    while let Some(joined) = mocks.join_next().await {
+        heads.push(joined.expect("the mock server").to_lowercase());
+    }
+    heads.sort();
+    (listing, models, heads)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_ask_each_server_with_its_own_base_and_key() {
+    let (_slot, models, heads) = rows_listed().await;
+    assert_eq!(models, ["ollama/llama3", "ollama/qwen", "ollama/vicuna"]);
+    assert!(heads[0].starts_with("get /api/tags "), "{heads:?}");
+    assert!(!heads[0].contains("authorization:"), "{heads:?}");
+    assert!(heads[1].starts_with("get /private/api/tags "), "{heads:?}");
+    assert!(
+        heads[1].contains("authorization: bearer sk-explicit"),
+        "{heads:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_reuse_each_server_list_inside_the_ttl() {
+    let (routed, kept, _heads) = rows_listed().await;
+    // both servers are closed now, so only the kept answers still list the private server's model
+    let groups = IndexMap::new();
+    let again = routed
+        .authorized_models(&request(&groups))
+        .expect("the second listing");
+    assert_eq!(again, kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_without_a_router_expand_once_from_the_environment() {
+    let (ambient, ambient_base) = loopback().await;
+    let (row, row_base) = loopback().await;
+    let environment = env_map(&[("OLLAMA_API_BASE", ambient_base.as_str())]);
+    let slot = slot(&two_servers(&row_base, &row_base), &environment, CATALOG);
+    let groups = IndexMap::new();
+    let (models, wire) = listed(ambient, TAGS_REPLY, &slot, Call::Authorized(&groups)).await;
+    assert_eq!(models, ["ollama/llama3", "ollama/qwen"]);
+    assert!(wire.starts_with("GET /api/tags "), "{wire}");
+    let reached = timeout(Duration::from_millis(200), row.accept()).await;
+    assert!(reached.is_err(), "a deployment row's server was asked");
 }

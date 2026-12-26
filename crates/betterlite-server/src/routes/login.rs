@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 mod admin;
 mod handler;
-mod redis;
 mod session;
 mod state;
 mod tests;

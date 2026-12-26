@@ -10,12 +10,12 @@ use betterlite_auth::dev_auth_mode::AuthModeFlags;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use secrecy::SecretString;
@@ -104,7 +104,8 @@ pub struct VertexRouteDeps {
 // get_llm_provider's inputs, owned here because the resolution context borrows them for one call
 #[derive(Clone, Default)]
 pub struct VertexResolution {
-    pub catalog: Arc<ModelCatalog>,
+    // the one live cost map, Shared.model_cost once B8608 mounts the routes
+    pub model_cost: Arc<CatalogStore>,
     pub known_model_names: BTreeSet<String>,
     pub custom_providers: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
@@ -114,10 +115,14 @@ pub struct VertexResolution {
 }
 
 impl VertexResolution {
+    // the caller loads the snapshot once per request, so one resolution never pairs two maps
     #[must_use]
-    pub(crate) fn context(&self) -> ResolutionContext<'_> {
+    pub(crate) fn context<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,

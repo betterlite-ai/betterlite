@@ -83,7 +83,10 @@ impl<'call> RouteEditProviders<'call> {
                 credentials: azure,
                 kept,
             },
-            stability: StabilityEdits { calls },
+            stability: StabilityEdits {
+                calls,
+                catalog: resolution.catalog,
+            },
             bedrock: BedrockEdits { calls, resolution },
             hosted_vllm: HostedVllmEdits { calls, kept },
             recraft: RecraftEdits { calls },
@@ -184,7 +187,8 @@ pub(super) async fn edit(
     let setup = &calls.generation;
     let (entry, azure) = setup.entry(&calls.executor.deployments, deployment).unzip();
     let call = edit_call(deployment, prompt, &files, options, entry)?;
-    let context = setup.context(calls.executor.bundled_catalog.as_ref());
+    let snapshot = calls.executor.model_cost.load();
+    let context = setup.context(&snapshot.catalog);
     let kept = Mutex::new(None);
     let providers = RouteEditProviders::new(calls, deployment, azure, &context, &kept);
     let edits = ImageEdits {

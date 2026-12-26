@@ -16,7 +16,7 @@ use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::source::CatalogStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::READ_SPEND_TABLES;
 use betterlite_server_management::key_info::spend::{
@@ -32,6 +32,7 @@ use tokio_util::task::TaskTracker;
 
 use super::super::error::BudgetServicesError;
 use super::{CatalogBedrock, ProductionBudget, build, counter_cache};
+use crate::routes::tests::snapshot_over;
 use crate::routing::routing_value_store::wall_clock;
 
 #[derive(Parser)]
@@ -59,20 +60,14 @@ fn auth_cache() -> Arc<AuthCache<DualCache<LocalMemoryOps>>> {
     ))
 }
 
-fn bundled_catalog() -> Arc<ModelCatalog> {
-    let mut bundled = BundledCatalog::default();
-    bundled.get()
-}
-
 fn production_budget(
     db: Option<Arc<PostgresStore>>,
-    catalog: Arc<ModelCatalog>,
     reservations_enabled: bool,
 ) -> ProductionBudget {
     ProductionBudget {
         db,
         auth_cache: auth_cache(),
-        catalog,
+        model_cost: Arc::new(CatalogStore::bundled()),
         tasks: TaskTracker::new(),
         reservations_enabled,
         spend_counter_cache: counter_cache(wall_clock()).unwrap(),
@@ -101,7 +96,7 @@ INSERT INTO "LiteLLM_VerificationToken" (token, spend) VALUES ('token-1', 8.0);"
 #[test]
 fn production_budget_keeps_the_given_counter_cache() {
     let given = counter_cache(wall_clock()).unwrap();
-    let mut inputs = production_budget(None, bundled_catalog(), false);
+    let mut inputs = production_budget(None, false);
     inputs.spend_counter_cache = Arc::clone(&given);
     let budget = build(inputs).unwrap();
     assert!(Arc::ptr_eq(&budget.spend_counter_cache, &given));
@@ -109,7 +104,7 @@ fn production_budget_keeps_the_given_counter_cache() {
 
 #[test]
 fn production_budget_counter_cache_is_memory_only_with_lite_llm_ttl() {
-    let budget = build(production_budget(None, bundled_catalog(), false)).unwrap();
+    let budget = build(production_budget(None, false)).unwrap();
     let cache = &budget.spend_counter_cache;
     assert!(cache.redis_cache.read().unwrap().is_none());
     assert_eq!(*cache.default_in_memory_ttl.read().unwrap(), Some(60.0_f64));
@@ -118,7 +113,7 @@ fn production_budget_counter_cache_is_memory_only_with_lite_llm_ttl() {
 
 #[tokio::test]
 async fn production_budget_without_database_and_reservations_disabled_builds() {
-    let budget = build(production_budget(None, bundled_catalog(), false)).unwrap();
+    let budget = build(production_budget(None, false)).unwrap();
     let counters = budget
         .services
         .spend_counters()
@@ -148,7 +143,7 @@ async fn production_budget_without_database_and_reservations_disabled_builds() {
 
 #[tokio::test]
 async fn production_budget_without_database_and_reservations_enabled_builds() {
-    let budget = build(production_budget(None, bundled_catalog(), true)).unwrap();
+    let budget = build(production_budget(None, true)).unwrap();
     let counters = budget
         .services
         .spend_counters()
@@ -204,7 +199,7 @@ async fn production_budget_with_database_builds_settlement() {
     let store = Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     });
-    let budget = build(production_budget(Some(store), bundled_catalog(), true)).unwrap();
+    let budget = build(production_budget(Some(store), true)).unwrap();
     let counters = budget
         .services
         .spend_counters()
@@ -258,7 +253,7 @@ async fn production_budget_window_spend_returns_fallback_without_database() {
 #[test]
 fn production_budget_catalog_bedrock_prices_bedrock_entry_and_splits_vendor() {
     let catalog = CatalogBedrock {
-        catalog: bundled_catalog(),
+        model_cost: Arc::new(CatalogStore::bundled()),
     };
     let model = "us.anthropic.claude-opus-4-8";
     let base = catalog.base_model(model);
@@ -277,7 +272,7 @@ fn production_budget_catalog_bedrock_prices_bedrock_entry_and_splits_vendor() {
 #[test]
 fn production_budget_catalog_bedrock_rejects_non_bedrock_catalog_entries() {
     let catalog = CatalogBedrock {
-        catalog: bundled_catalog(),
+        model_cost: Arc::new(CatalogStore::bundled()),
     };
     assert_eq!(catalog.base_model("azure/gpt-4.1"), "azure/gpt-4.1");
     assert!(!catalog.prices_as_bedrock("azure/gpt-4.1"));
@@ -292,4 +287,22 @@ fn production_budget_catalog_bedrock_rejects_non_bedrock_catalog_entries() {
         vec!["gpt-image-1.5".to_owned()]
     );
     assert!(!catalog.prices_as_bedrock("missing-model"));
+}
+
+#[test]
+fn production_budget_follows_a_swapped_cost_map() {
+    let catalog = CatalogBedrock {
+        model_cost: Arc::new(CatalogStore::bundled()),
+    };
+    let model = "us.swapped-vendor.budget-model";
+    let base = catalog.base_model(model);
+    assert!(!catalog.prices_as_bedrock(&base));
+    catalog.model_cost.store(snapshot_over(&format!(
+        r#"{{"{base}": {{"litellm_provider": "bedrock"}}}}"#
+    )));
+    assert!(catalog.prices_as_bedrock(&base));
+    assert_eq!(
+        budget_model_candidates(model, &catalog),
+        vec![model.to_owned(), base, "budget-model".to_owned()]
+    );
 }

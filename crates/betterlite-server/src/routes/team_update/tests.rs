@@ -31,7 +31,7 @@ use super::update_team_handler;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{snapshot_over, state_for};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
@@ -48,6 +48,33 @@ fn update_team_route_audits_through_the_shared_pipeline() {
     let parts = AuditSinkSlot::parts(&state);
     assert!(Arc::ptr_eq(audit, &parts.sink));
     assert!(Arc::ptr_eq(&route.audit_spawner, &parts.spawner));
+}
+
+#[test]
+fn team_update_follows_a_swapped_cost_map() {
+    let state = state_for(&shared_config());
+    let route = TeamUpdateRouteState::build(&state);
+    assert!(Arc::ptr_eq(&route.model_cost, &state.shared.model_cost));
+    let only_new = "a-model-only-the-new-map-lists";
+    assert!(
+        !route
+            .model_cost
+            .load()
+            .catalog
+            .entries
+            .contains_key(only_new)
+    );
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"a-model-only-the-new-map-lists": {"litellm_provider": "anthropic"}}"#,
+    ));
+    assert!(
+        route
+            .model_cost
+            .load()
+            .catalog
+            .entries
+            .contains_key(only_new)
+    );
 }
 
 const PROXY_ADMIN: &str = r#"{"user_id":"admin","user_role":"proxy_admin"}"#;

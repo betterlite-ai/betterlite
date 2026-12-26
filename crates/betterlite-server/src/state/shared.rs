@@ -48,8 +48,8 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
+use betterlite_models::source::CatalogStore;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
@@ -64,11 +64,14 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::sso::settings::Generation;
 use betterlite_server_management::sso_settings_routes::state::SharedRuntimeEnvironment;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
+use betterlite_server_ops::server_registries::PassThroughState;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
@@ -121,6 +124,14 @@ pub struct SharedModelSync {
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
 }
 
+// the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
+#[derive(Clone)]
+pub struct SharedConfigSync {
+    pub pass_through: Arc<PassThroughState>,
+    pub config_overlay: Arc<dyn ConfigOverlayPort>,
+    pub runtime_overrides: Arc<RuntimeOverrides>,
+}
+
 // B063's SSO settings generation and its keyed and public routers, built once before the routes mount; the settings routes publish a new generation and edit the environment
 pub struct SharedSso {
     pub settings: watch::Sender<Arc<Generation>>,
@@ -143,7 +154,8 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
-    pub bundled_catalog: Arc<ModelCatalog>,
+    // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
+    pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
     pub http: ProxiedClient,
     pub aws_credentials: AwsCredentialChain,
@@ -160,6 +172,7 @@ pub struct Shared {
     pub routed_db: Option<RoutedStores>,
     pub redis: SharedRedis,
     pub model_sync: SharedModelSync,
+    pub config_sync: SharedConfigSync,
     pub cli: SharedCli,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,

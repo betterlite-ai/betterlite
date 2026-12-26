@@ -10,6 +10,7 @@ use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
@@ -127,15 +128,24 @@ pub(super) fn environment_map(pairs: &[(&str, &str)]) -> Env {
         .collect()
 }
 
+pub(super) fn live_environment(env: Env) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
+}
+
 pub(super) fn database_environment(fixture: &PostgresFixture) -> Env {
     environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())])
 }
 
 pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
-    let lookup = pairs
+    let mut lookup = pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<String, String>>();
+    // ProductionStartup seeds the cost map at start, so a case reads the bundled map instead of reaching GitHub
+    lookup.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
     ConfigLoader { lookup }.load(source).unwrap()
 }
 
@@ -463,10 +473,7 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
     let clock: CacheClock = Arc::new(|| 0.0_f64);
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
-        secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        secrets: live_environment(BTreeMap::new()),
         wiring: Arc::new(wiring),
         router: Arc::new(RouterHandle::default()),
         enable_redis_auth_cache: false,
@@ -710,8 +717,6 @@ fn noop_job_handles() -> BackgroundJobHandles {
         spend_logs_monitor: Some(start),
         periodic_reload: Arc::clone(&tick),
         fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
     }
 }

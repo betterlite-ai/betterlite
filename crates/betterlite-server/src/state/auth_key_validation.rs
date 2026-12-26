@@ -15,6 +15,7 @@ use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use num_traits::ToPrimitive as _;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
@@ -37,6 +38,9 @@ pub struct Slot {
     pub(crate) global_alert_emails: Option<BTreeMap<String, JsonData>>,
     pub(crate) alert_fraction: Money,
     pub(crate) throttle_pct: Option<f64>,
+    // a stored litellm_settings row replaces the startup throttle from the next request, read through the config file's parse
+    pub(crate) overrides: Arc<RuntimeOverrides>,
+    pub(crate) environment: BTreeMap<String, String>,
     pub(crate) db_cache_expiry: i64,
     defaults: Option<DefaultUserParams>,
     pub(crate) users: Mutex<Installed>,
@@ -64,6 +68,8 @@ impl Slot {
             global_alert_emails: alerts.default_alert_emails.clone(),
             alert_fraction: Money::from_f64(alerts.alert_fraction),
             throttle_pct: config.sections.budget_primitives.throttle_pct,
+            overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+            environment: shared.environment.clone(),
             db_cache_expiry: config
                 .sections
                 .auth_prefetch

@@ -1,0 +1,15 @@
+# One unblocked deployment keeps its model listed; only a name whose every deployment is blocked is hidden.
+name: models-blocked-partial-stays-listed
+config: |
+  model_list:
+    - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}, model_info: {blocked: true}}
+    - {model_name: oracle-shared, litellm_params: {model: azure/oracle-second}}
+    - {model_name: oracle-azure, litellm_params: {model: azure/oracle-azure}}
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

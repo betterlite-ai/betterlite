@@ -208,7 +208,7 @@ fn responses_provider<'env>(
 #[tokio::test]
 async fn native_responses_use_xai_settings() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -251,7 +251,7 @@ async fn native_responses_use_xai_settings() {
 #[tokio::test]
 async fn native_responses_use_the_xai_base_and_key() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -297,7 +297,7 @@ async fn xai_responses_require_an_api_key() {
     .load("{}")
     .unwrap();
     let client = proxied_client();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -315,7 +315,7 @@ async fn xai_responses_require_an_api_key() {
 #[test]
 fn xai_responses_map_search_tools() {
     let (env, config, client) = xai_responses_fixture();
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let lookup = ResponsesConfigs {
         environment: &env,
         subscription: &runtime,
@@ -832,7 +832,7 @@ async fn oauth_selects_cached_tokens_only_without_a_key(#[case] key: &str, #[cas
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let target = xai_chat_target(
         &dispatch,
         "id",
@@ -907,7 +907,7 @@ async fn oauth_keeps_a_configured_key_over_the_login() {
         Arc::new(NoRules),
         Arc::new(RecordingLog::new(Trace::default())),
     );
-    let runtime = SubscriptionRuntime::new(&config, &client);
+    let runtime = SubscriptionRuntime::new(&config, &client, Arc::default());
     let target = xai_chat_target(
         &dispatch,
         "id",

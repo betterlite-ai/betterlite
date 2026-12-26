@@ -1,16 +1,11 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::ExposeSecret as _;
-use tokio::sync::Mutex as AsyncMutex;
 
-use super::support::{environment, no_environment, params, wiring};
+use super::support::{environment, live_environment, no_environment, params, wiring};
 use crate::coord_redis_boot::build::{
     build_from_env, build_from_live_environment, build_usage_redis, env_family,
     env_has_redis_target, usage_family,
@@ -147,7 +142,7 @@ async fn build_usage_redis_builds_a_plain_client() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let block = params(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
-    let cache = build_usage_redis(&block, &wiring(), &no_environment())
+    let cache = build_usage_redis(&block, &wiring(), &live_environment(no_environment()))
         .await
         .expect("the plain client builds");
     assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
@@ -160,9 +155,13 @@ async fn build_usage_redis_builds_a_cluster_client() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let text = format!(r#"{{"startup_nodes": [{{"host": "127.0.0.1", "port": {port}}}]}}"#);
-    let cache = build_usage_redis(&params(&text), &wiring(), &no_environment())
-        .await
-        .expect("the cluster client builds");
+    let cache = build_usage_redis(
+        &params(&text),
+        &wiring(),
+        &live_environment(no_environment()),
+    )
+    .await
+    .expect("the cluster client builds");
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
     assert_eq!(
         cache.transport.settings.startup_nodes,
@@ -179,7 +178,7 @@ async fn build_usage_redis_takes_the_cluster_from_the_environment() {
     let port = refused.address.port();
     let block = params(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
     let env = environment(&[("REDIS_CLUSTER_NODES", &environment_nodes(port))]);
-    let cache = build_usage_redis(&block, &wiring(), &env)
+    let cache = build_usage_redis(&block, &wiring(), &live_environment(env))
         .await
         .expect("the cluster client builds from the environment nodes");
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
@@ -199,9 +198,13 @@ async fn build_usage_redis_reads_the_namespace_and_flush_size() {
     let text = format!(
         r#"{{"host": "127.0.0.1", "port": {port}, "namespace": "coordination", "redis_flush_size": 50}}"#
     );
-    let cache = build_usage_redis(&params(&text), &wiring(), &no_environment())
-        .await
-        .expect("the cache-level options stay out of the client settings");
+    let cache = build_usage_redis(
+        &params(&text),
+        &wiring(),
+        &live_environment(no_environment()),
+    )
+    .await
+    .expect("the cache-level options stay out of the client settings");
     assert_eq!(cache.namespace.as_deref(), Some("coordination"));
     assert_eq!(cache.transport.settings.host.as_deref(), Some("127.0.0.1"));
 }
@@ -211,10 +214,14 @@ async fn build_usage_redis_rejects_an_unknown_option() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let text = format!(r#"{{"host": "127.0.0.1", "port": {port}, "bogus_option": 1}}"#);
-    let error = build_usage_redis(&params(&text), &wiring(), &no_environment())
-        .await
-        .err()
-        .expect("a plain client has no such option");
+    let error = build_usage_redis(
+        &params(&text),
+        &wiring(),
+        &live_environment(no_environment()),
+    )
+    .await
+    .err()
+    .expect("a plain client has no such option");
     assert!(matches!(error, CoordRedisError::Build(_)));
 }
 
@@ -225,7 +232,7 @@ async fn build_usage_redis_drops_null_parameters() {
     let block = params(&format!(
         r#"{{"host": "127.0.0.1", "port": {port}, "unsupported_option": null}}"#
     ));
-    let cache = build_usage_redis(&block, &wiring(), &no_environment())
+    let cache = build_usage_redis(&block, &wiring(), &live_environment(no_environment()))
         .await
         .expect("a null parameter never reaches the Redis client");
     assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
@@ -332,7 +339,7 @@ async fn build_usage_redis_keeps_the_cache_default_timeout_over_the_environment(
     let port = refused.address.port();
     let block = params(&format!(r#"{{"host": "127.0.0.1", "port": {port}}}"#));
     let env = environment(&[("REDIS_SOCKET_TIMEOUT", "2.5")]);
-    let cache = build_usage_redis(&block, &wiring(), &env)
+    let cache = build_usage_redis(&block, &wiring(), &live_environment(env))
         .await
         .expect("the block client builds");
     assert_eq!(cache.transport.settings.socket_timeout, Some(5.0_f64));
@@ -345,9 +352,13 @@ async fn build_usage_redis_keeps_the_credentials_secret() {
     let text = format!(
         r#"{{"host": "127.0.0.1", "port": {port}, "password": "s3cr3t", "sentinel_password": "sentinel"}}"#
     );
-    let cache = build_usage_redis(&params(&text), &wiring(), &no_environment())
-        .await
-        .expect("the cache builds with its credentials");
+    let cache = build_usage_redis(
+        &params(&text),
+        &wiring(),
+        &live_environment(no_environment()),
+    )
+    .await
+    .expect("the cache builds with its credentials");
     let password = cache
         .transport
         .settings
@@ -399,18 +410,11 @@ fn env_family_reads_the_environment_on_its_own() {
     );
 }
 
-fn live_environment() -> LiveSecrets {
-    LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::new(AsyncMutex::new(no_environment())),
-    }
-}
-
 #[tokio::test]
 async fn build_from_live_environment_reads_a_late_redis_host() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
-    let secrets = live_environment();
+    let secrets = live_environment(no_environment());
     let handed = secrets.clone();
     secrets.environment.lock().await.extend(environment(&[
         ("REDIS_HOST", "127.0.0.1"),
@@ -426,7 +430,7 @@ async fn build_from_live_environment_reads_a_late_redis_host() {
 
 #[tokio::test]
 async fn build_from_live_environment_without_a_target_returns_none() {
-    let cache = build_from_live_environment(&wiring(), &live_environment())
+    let cache = build_from_live_environment(&wiring(), &live_environment(no_environment()))
         .await
         .expect("no target is not an error");
     assert!(cache.is_none());

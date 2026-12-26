@@ -47,8 +47,6 @@ pub(super) fn build_failure(error: CoordRedisError) -> CacheReinitError {
         | CoordRedisError::Settings { .. }
         | CoordRedisError::Overrides { .. }
         | CoordRedisError::Secrets(_)
-        | CoordRedisError::LookupTask { .. }
-        | CoordRedisError::LookupMissing
         | CoordRedisError::Environment(_)) => {
             RedisCacheError::Settings(RedisSettingsError::UnknownOption {
                 name: other.to_string(),

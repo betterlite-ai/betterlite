@@ -10,11 +10,12 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -27,7 +28,6 @@ use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 // Which entry point asked, because main.py's sync and async moderation read the model differently.
@@ -40,6 +40,8 @@ pub(crate) enum Entry {
 pub(crate) struct TextSession {
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) catalog: Arc<ModelCatalog>,
+    // the SDK has no proxy reload, so its executors read a store seeded once from the bundled map
+    pub(crate) model_cost: Arc<CatalogStore>,
     pub(crate) known_model_names: BTreeSet<String>,
     pub(crate) custom_providers: BTreeSet<String>,
     pub(crate) registry: JSONProviderRegistry,
@@ -58,7 +60,8 @@ impl TextSession {
             serde_json::from_str(text).map_err(|source| ConvertError::Json { source })?;
         let environment = wire.environment.unwrap_or_else(process_environment);
         let client = outbound_client(&environment)?;
-        let catalog = BundledCatalog::default().get();
+        let model_cost = Arc::new(CatalogStore::bundled());
+        let catalog = Arc::clone(&model_cost.load().catalog);
         let completion = CompletionCatalog::new(&catalog);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let providers = compatible_provider_settings::Raw::default()
@@ -66,15 +69,12 @@ impl TextSession {
             .map_err(|source| SessionError::Config {
                 source: Box::new(source),
             })?;
-        let executor = CompletionExecutor {
-            client: client.clone(),
-            bundled_catalog: Arc::clone(&catalog),
-            catalog: OnceCell::new(),
-        };
+        let executor = CompletionExecutor::new(client.clone(), Arc::clone(&model_cost));
         Ok(Self {
             defaults: openai_defaults(&environment),
             environment,
             catalog,
+            model_cost,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
@@ -189,7 +189,7 @@ impl TextSession {
             mock_chat,
             mock_embedding,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            bundled_catalog: Arc::clone(&self.catalog),
+            model_cost: Arc::clone(&self.model_cost),
         })
     }
 }

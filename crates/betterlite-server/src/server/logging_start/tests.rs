@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_logging::callback_config::{CallbackVars, FeatureFlags};
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -221,8 +222,9 @@ async fn start_logging_reads_the_handler_settings_from_the_config() {
         wiring.success.excluded_fields,
         vec!["messages".to_owned(), "response".to_owned()]
     );
-    assert!(wiring.success.privacy.turn_off_message_logging);
-    assert!(!wiring.success.privacy.redact_user_api_key_info);
+    let privacy = wiring.success.privacy.current();
+    assert!(privacy.turn_off_message_logging);
+    assert!(!privacy.redact_user_api_key_info);
     let known = wiring.success.known_callback.as_ref();
     assert!(known("langfuse"));
     assert!(!known("my_custom_callback"));
@@ -230,8 +232,43 @@ async fn start_logging_reads_the_handler_settings_from_the_config() {
 }
 
 #[tokio::test]
+async fn db_override_turn_off_message_logging_payload() {
+    let state = state_for(&loaded(""));
+    let wiring = start_logging(
+        &state,
+        Arc::new(RwLock::new(CallbackRegistry::new(16))),
+        Arc::new(ChatStreamAssembler),
+    )
+    .expect("the logging parts start");
+    let handler = wiring.success.as_ref();
+    assert!(
+        !SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging
+    );
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    overrides.set("turn_off_message_logging", JsonValue::Bool(true));
+    assert!(
+        SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging,
+        "the next success event redacts its messages"
+    );
+    overrides.set(
+        "turn_off_message_logging",
+        JsonValue::String("yes".to_owned()),
+    );
+    assert!(
+        !SuccessHandler::from(handler)
+            .privacy
+            .turn_off_message_logging,
+        "a stored value that does not parse keeps the startup flag"
+    );
+}
+
+#[tokio::test]
 async fn registry_is_the_started_registry() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let started = Arc::clone(&outputs.callbacks);
     let booted = boot("{}", outputs).await.unwrap();
     let wiring = Slot::wiring(&booted.state).unwrap();
@@ -242,7 +279,7 @@ async fn registry_is_the_started_registry() {
 
 #[tokio::test]
 async fn registry_keeps_start_entries() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let counter = Arc::new(SuccessCounter::default());
     let prompt = CallbackIdentity {
         class_name: PROMPT_CLASS.to_owned(),
@@ -275,7 +312,7 @@ async fn registry_keeps_start_entries() {
 
 #[tokio::test]
 async fn registry_reaches_later_loggers() {
-    let booted = boot("{}", StartupOutputs::in_memory().unwrap())
+    let booted = boot("{}", StartupOutputs::in_memory(&Arc::default()).unwrap())
         .await
         .unwrap();
     let counter = Arc::new(SuccessCounter::default());
@@ -309,7 +346,7 @@ async fn registry_reaches_later_loggers() {
 
 #[tokio::test]
 async fn registry_resolves_after_application() {
-    let booted = boot("{}", StartupOutputs::in_memory().unwrap())
+    let booted = boot("{}", StartupOutputs::in_memory(&Arc::default()).unwrap())
         .await
         .unwrap();
     let resolved = booted
@@ -325,7 +362,7 @@ async fn registry_resolves_after_application() {
             FLAGS,
         );
     assert!(matches!(resolved, Ok(Registration::Registered)));
-    let fresh = StartupOutputs::in_memory().unwrap();
+    let fresh = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let unresolved = fresh.callbacks.write().unwrap().register_configured(
         "prometheus",
         &CallbackVars::new(),
@@ -341,9 +378,12 @@ async fn registry_resolves_after_application() {
 
 #[tokio::test]
 async fn registry_starts_the_legacy_plan() {
-    let booted = boot(LEGACY_PROMETHEUS, StartupOutputs::in_memory().unwrap())
-        .await
-        .unwrap();
+    let booted = boot(
+        LEGACY_PROMETHEUS,
+        StartupOutputs::in_memory(&Arc::default()).unwrap(),
+    )
+    .await
+    .unwrap();
     let (classes, loggers) = handler_view(&booted.state);
     assert_eq!(listed(&classes, "prometheus"), 1);
     assert_eq!(position(&classes, LIMITER), Some(0));
@@ -354,9 +394,12 @@ async fn registry_starts_the_legacy_plan() {
 
 #[tokio::test]
 async fn registry_skips_a_started_legacy_name() {
-    let booted = boot(STARTED_PROMETHEUS, StartupOutputs::in_memory().unwrap())
-        .await
-        .unwrap();
+    let booted = boot(
+        STARTED_PROMETHEUS,
+        StartupOutputs::in_memory(&Arc::default()).unwrap(),
+    )
+    .await
+    .unwrap();
     let (classes, loggers) = handler_view(&booted.state);
     assert_eq!(listed(&classes, "prometheus"), 1);
     assert_eq!(listed(&loggers, PROMETHEUS_LOGGER), 1);
@@ -365,13 +408,21 @@ async fn registry_skips_a_started_legacy_name() {
 
 #[tokio::test]
 async fn registry_routes_legacy_hooks() {
-    let booted = boot(LEGACY_HOOK, StartupOutputs::in_memory().unwrap())
-        .await
-        .unwrap();
+    let booted = boot(
+        LEGACY_HOOK,
+        StartupOutputs::in_memory(&Arc::default()).unwrap(),
+    )
+    .await
+    .unwrap();
     let (classes, _loggers) = handler_view(&booted.state);
     assert_eq!(listed(&classes, "lakera_prompt_injection"), 0);
     booted.stop().await;
-    let Err(error) = boot(LEGACY_INTERCEPTION, StartupOutputs::in_memory().unwrap()).await else {
+    let Err(error) = boot(
+        LEGACY_INTERCEPTION,
+        StartupOutputs::in_memory(&Arc::default()).unwrap(),
+    )
+    .await
+    else {
         panic!("an SDK interception in a legacy guardrail must stop startup");
     };
     assert!(matches!(
@@ -383,9 +434,12 @@ async fn registry_routes_legacy_hooks() {
 
 #[tokio::test]
 async fn registry_starts_a_legacy_name_built_as_none() {
-    let booted = boot(LEGACY_UNBUILT, StartupOutputs::in_memory().unwrap())
-        .await
-        .unwrap();
+    let booted = boot(
+        LEGACY_UNBUILT,
+        StartupOutputs::in_memory(&Arc::default()).unwrap(),
+    )
+    .await
+    .unwrap();
     let (classes, _loggers) = handler_view(&booted.state);
     assert_eq!(listed(&classes, "my_webhook"), 0);
     assert_eq!(position(&classes, LIMITER), Some(0));

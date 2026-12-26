@@ -15,6 +15,7 @@ use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
@@ -252,7 +253,13 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
     let clock: Clock = Arc::new(|| 1_000.0_f64);
     let environment: Arc<dyn EnvironmentLookup + Send + Sync> =
         Arc::new(BTreeMap::<String, String>::new());
-    let parts = ProxyLoggingParts::new(environment, client, Arc::clone(&clock), TaskTracker::new());
+    let parts = ProxyLoggingParts::new(
+        environment,
+        client,
+        Arc::clone(&clock),
+        TaskTracker::new(),
+        Arc::new(CatalogStore::bundled()),
+    );
     let logging = Arc::new(ProxyLogging::new(
         Arc::new(memory_auth_cache(clock)?),
         false,

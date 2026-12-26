@@ -16,6 +16,7 @@ use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
@@ -289,8 +290,8 @@ fn prepare_route<'route>(
 }
 
 async fn selected(config: &Config, model: &str) -> DeploymentSpec {
-    let state = RoutingState::new(config);
-    selected_via(&state, model, None).await
+    let state = RoutingState::new(config, Arc::new(CatalogStore::bundled()));
+    selected_via(&state.services(), model, None).await
 }
 
 // one route through the given services, with the request arguments the caller carries

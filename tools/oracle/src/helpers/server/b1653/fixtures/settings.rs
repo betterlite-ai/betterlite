@@ -1,10 +1,7 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use betterlite_server_ops::coord_redis_boot::env_refs::{EnvironmentSecrets, ResolveContext};
 use betterlite_server_ops::coordination_redis_routes::settings::{
     CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
 };
@@ -22,7 +19,7 @@ use betterlite_server_ops::coordination_redis_settings::validate::{self, Validat
 // The route's settings port over B1652's helpers, with the case's saved block and environment standing in for the proxy's.
 pub(crate) struct CaseSettings {
     pub(crate) current: Option<JsonValue>,
-    pub(crate) environment: Arc<BTreeMap<String, String>>,
+    pub(crate) secrets: LiveSecrets,
 }
 
 #[async_trait]
@@ -48,12 +45,7 @@ impl CoordinationSettings for CaseSettings {
         &self,
         settings: &JsonValue,
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
-        let secrets = EnvironmentSecrets;
-        let context = ResolveContext {
-            secrets: &secrets,
-            env: self.environment.as_ref(),
-        };
-        match validate::validated_params(settings, &context).await {
+        match validate::validated_params(settings, &self.secrets).await {
             Ok(params) => Ok(params),
             Err(ValidationError::InvalidFields(fields)) => {
                 Err(ValidationFailure::InvalidFields(fields.0))
@@ -81,21 +73,24 @@ impl CoordinationSettings for CaseSettings {
         scrub_credentials(message, settings)
     }
 
-    fn source(
+    async fn source(
         &self,
         settings: Option<&JsonValue>,
         cache_is_redis: bool,
-        environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str> {
+        secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure> {
         let backend = if cache_is_redis {
             CacheBackendKind::Redis
         } else {
             CacheBackendKind::Other
         };
-        coordination_redis_source(settings, backend, environment).map(|source| match source {
+        let source = coordination_redis_source(settings, backend, secrets)
+            .await
+            .map_err(|error| SettingsFailure::Secret(error.to_string()))?;
+        Ok(source.map(|found| match found {
             CoordinationRedisSource::CoordinationRedis => "coordination_redis",
             CoordinationRedisSource::CacheBackend => "cache_backend",
             CoordinationRedisSource::Environment => "environment",
-        })
+        }))
     }
 }

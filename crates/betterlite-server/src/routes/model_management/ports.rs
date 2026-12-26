@@ -4,10 +4,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::complete_list::{ListingRequest, get_complete_model_list};
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::wildcard::{
-    DeploymentLookup, ExpansionContext, WildcardError,
-};
+use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, ExpansionContext};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::model_management::public_model_groups;
+use betterlite_router::deployment_model_info::configured::get_configured_strings;
+use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
+use betterlite_router::deployment_model_info::listing::get_model_listing_info;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -28,8 +30,9 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use indexmap::IndexMap;
 
 use super::access::RouteAccess;
-use super::state::{RouteState, internal_to_public_names};
+use super::state::{RouteState, team_public_names};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
@@ -39,15 +42,20 @@ pub(crate) struct RoutePorts<'state> {
 
 #[async_trait]
 impl GroupInfoPorts for RoutePorts<'_> {
+    // _get_model_group_info reads litellm.public_model_groups per request
     fn public_model_groups(&self) -> Option<Vec<String>> {
-        self.state.public_model_groups.clone()
+        self.state.overrides.current(
+            "public_model_groups",
+            &self.state.public_model_groups,
+            |value| public_model_groups(Some(value)),
+        )
     }
 
     fn internal_to_public(&self) -> BTreeMap<String, String> {
-        self.router
-            .as_deref()
-            .map(internal_to_public_names)
-            .unwrap_or_default()
+        team_public_names(
+            self.router.as_deref(),
+            self.state.use_team_public_model_name,
+        )
     }
 
     fn router_model_names(&self) -> Result<Vec<String>, DependencyError> {
@@ -98,7 +106,9 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let listing = self.router.as_ref().map(|router| RouterListing {
             router: router.as_ref(),
         });
-        let access = RouteAccess { state: self.state };
+        let access = RouteAccess {
+            stores: self.state.stores.as_ref(),
+        };
         let sources = ListingSources {
             router: listing
                 .as_ref()
@@ -151,13 +161,14 @@ impl GroupInfoPorts for RoutePorts<'_> {
     }
 }
 
-// model_deprecations: collect_model_deprecations over the router's deployments and the bundled catalog.
+// model_deprecations: collect_model_deprecations over the router's deployments and the map loaded for this request.
 impl DeprecationSource for RoutePorts<'_> {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
+        let model_cost = self.state.model_cost.load();
         let Some(router) = self.router.as_ref() else {
             return collect_model_deprecations(
                 &[],
-                self.state.catalog.as_ref(),
+                model_cost.catalog.as_ref(),
                 &SystemClock,
                 warn_within_days,
                 None,
@@ -168,7 +179,7 @@ impl DeprecationSource for RoutePorts<'_> {
             snapshot.models.iter().map(Deployment::from_spec).collect();
         collect_model_deprecations(
             &deployments,
-            self.state.catalog.as_ref(),
+            model_cost.catalog.as_ref(),
             &SystemClock,
             warn_within_days,
             None,
@@ -176,37 +187,13 @@ impl DeprecationSource for RoutePorts<'_> {
     }
 }
 
-// B302's router facts over the catalog snapshot, as get_complete_model_list and the listings read them.
-struct RouterListing<'router> {
-    router: &'router ProxyRouter,
-}
-
-impl DeploymentLookup for RouterListing<'_> {
-    fn model_rows(
-        &self,
-        model: &str,
-        team_id: Option<&str>,
-    ) -> Result<Vec<ModelParameters>, WildcardError> {
-        let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
-        let specs = queries
-            .lookup
-            .get_model_list(Some(model), team_id)
-            .map_err(|_error| WildcardError::Lookup)?;
-        let mut rows = Vec::with_capacity(specs.len());
-        for spec in &specs {
-            rows.push(ModelParameters::parse(&spec.litellm_params)?);
-        }
-        Ok(rows)
-    }
-}
-
 impl ListingRouter for RouterListing<'_> {
+    // Router.get_model_names with no team: a team-scoped deployment lists through its internal name in a grant only
     fn model_names(&self) -> Vec<String> {
         let snapshot = self.router.catalog_snapshot();
         let queries = self.router.catalog_queries(&snapshot);
-        match queries.lookup.get_model_list(None, None) {
-            Ok(specs) => specs.into_iter().map(|spec| spec.model_name).collect(),
+        match queries.lookup.get_model_names(None) {
+            Ok(names) => names,
             Err(error) => {
                 tracing::debug!(%error, "the router's model names could not be read");
                 Vec::new()
@@ -237,12 +224,33 @@ impl ListingRouter for RouterListing<'_> {
             .map(|(_alias, target)| target)
     }
 
-    // /model/info reads these two; the model group routes never ask for them.
-    fn listing_info(&self, _model: &str) -> Option<DeploymentListingInfo> {
-        None
+    // Router.get_model_listing_info: the cost map keys and the widest limits behind one listed name
+    fn listing_info(&self, model: &str) -> Option<DeploymentListingInfo> {
+        let catalog = self.router.catalog_snapshot();
+        let snapshot = CatalogSnapshot { catalog: &catalog };
+        match get_model_listing_info(&snapshot, &self.router.discovery, model) {
+            Ok(info) => info.map(|found| DeploymentListingInfo {
+                cost_map_keys: found.cost_map_keys,
+                max_input_tokens: found.max_input_tokens,
+                max_output_tokens: found.max_output_tokens,
+            }),
+            Err(error) => {
+                tracing::debug!(%error, "the router's listing info could not be read");
+                None
+            }
+        }
     }
 
-    fn configured_mode(&self, _model: &str) -> Option<String> {
-        None
+    // Router.get_configured_mode: the first deployment's own non-blank mode
+    fn configured_mode(&self, model: &str) -> Option<String> {
+        let snapshot = self.router.catalog_snapshot();
+        let queries = self.router.catalog_queries(&snapshot);
+        match get_configured_strings(&queries.lookup, model) {
+            Ok(configured) => configured.mode,
+            Err(error) => {
+                tracing::debug!(%error, "the router's configured mode could not be read");
+                None
+            }
+        }
     }
 }

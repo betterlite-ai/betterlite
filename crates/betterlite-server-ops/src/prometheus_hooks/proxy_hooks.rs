@@ -181,8 +181,9 @@ fn proxy_api_provider(
         standard_logging,
         model,
     };
+    let snapshot = hooks.provider.model_cost.load();
     let context = ResolutionContext {
-        catalog: hooks.provider.catalog.as_ref(),
+        catalog: &snapshot.catalog,
         known_model_names: &hooks.provider.known_model_names,
         custom_providers: &hooks.provider.custom_providers,
         environment: &hooks.provider.environment,

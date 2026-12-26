@@ -38,6 +38,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
@@ -81,8 +82,9 @@ impl ProxyLoggingParts {
         client: ProxiedClient,
         clock: Clock,
         tasks: TaskTracker,
+        model_cost: Arc<CatalogStore>,
     ) -> Self {
-        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks);
+        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks, model_cost);
         // LiteLLM's __init__ leaves alerting None until a config sets it
         runtime.alerting = None;
         Self {

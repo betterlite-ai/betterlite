@@ -11,7 +11,7 @@ use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
 use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::state::shared::SharedCli;
 use betterlite_server_management::pre_call::rewrites::CliOverrides;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -31,13 +31,13 @@ use super::doubles::recording_targets;
 use super::support::{
     buffer_default_config, buffer_disabled_config, buffer_enabled_config, capture_logs,
     config_with_general, config_with_general_document, config_with_litellm, detached_startup,
-    empty_handle, environment_map, gateway_cache, load_config, no_agents, redis_factory,
-    refused_port, refused_redis_environment, secret_lookup, setup_inputs,
+    empty_handle, environment_map, gateway_cache, live_environment, load_config, no_agents,
+    redis_factory, refused_port, refused_redis_environment, secret_lookup, setup_inputs,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig};
-use crate::lifespan::ports::{Env, StartupSteps as _, UsageRedisInputs};
+use crate::lifespan::ports::{StartupSteps as _, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
@@ -370,8 +370,7 @@ async fn password_migration_and_agent_grant_errors_without_a_database() {
 
 async fn select_usage_redis_rejects_malformed_config(
     startup: &ProductionStartup,
-    env: &Env,
-    lookup: &SecretLookup,
+    secrets: &LiveSecrets,
 ) {
     let mut malformed = load_config("", &[]);
     config_with_litellm(
@@ -385,8 +384,7 @@ async fn select_usage_redis_rejects_malformed_config(
         .select_usage_redis(UsageRedisInputs {
             db: None,
             config: &malformed,
-            env,
-            lookup,
+            secrets,
             previous: None,
             targets: None,
             factory: &redis_factory(),
@@ -401,15 +399,13 @@ async fn select_usage_redis_rejects_malformed_config(
 async fn the_usage_redis_is_none_without_redis_config() {
     let startup = detached_startup();
     let empty = load_config("", &[]);
-    let env = environment_map(&[]);
-    let lookup = secret_lookup();
+    let secrets = live_environment(environment_map(&[]));
     assert!(
         startup
             .select_usage_redis(UsageRedisInputs {
                 db: None,
                 config: &empty,
-                env: &env,
-                lookup: &lookup,
+                secrets: &secrets,
                 previous: None,
                 targets: None,
                 factory: &redis_factory(),
@@ -418,15 +414,14 @@ async fn the_usage_redis_is_none_without_redis_config() {
             .unwrap()
             .is_none()
     );
-    select_usage_redis_rejects_malformed_config(&startup, &env, &lookup).await;
+    select_usage_redis_rejects_malformed_config(&startup, &secrets).await;
     let handle = empty_handle();
     assert!(
         startup
             .select_usage_redis(UsageRedisInputs {
                 db: Some(&handle),
                 config: &empty,
-                env: &env,
-                lookup: &lookup,
+                secrets: &secrets,
                 previous: None,
                 targets: None,
                 factory: &redis_factory(),
@@ -440,15 +435,14 @@ async fn the_usage_redis_is_none_without_redis_config() {
 async fn select_usage_redis_requires_targets_for_previous_cache(
     startup: &ProductionStartup,
     previous: &Arc<RedisCache>,
-    env: &Env,
+    secrets: &LiveSecrets,
 ) {
     let empty = load_config("", &[]);
     let missing = startup
         .select_usage_redis(UsageRedisInputs {
             db: None,
             config: &empty,
-            env,
-            lookup: &secret_lookup(),
+            secrets,
             previous: Some(previous),
             targets: None,
             factory: &redis_factory(),
@@ -468,9 +462,9 @@ async fn select_usage_redis_requires_targets_for_previous_cache(
 async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
     let startup = detached_startup();
     let refused = refused_port();
-    let env = refused_redis_environment(refused.address.port());
+    let secrets = live_environment(refused_redis_environment(refused.address.port()));
     let previous = startup
-        .build_buffer_redis(None, &buffer_enabled_config(), &env, &redis_factory())
+        .build_buffer_redis(None, &buffer_enabled_config(), &secrets, &redis_factory())
         .await
         .unwrap()
         .expect("the buffer flag builds a Redis client");
@@ -487,8 +481,7 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
         .select_usage_redis(UsageRedisInputs {
             db: None,
             config: &config,
-            env: &env,
-            lookup: &secret_lookup(),
+            secrets: &secrets,
             previous: Some(&previous),
             targets: Some(targets.as_ref()),
             factory: &redis_factory(),
@@ -499,16 +492,16 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
     assert!(Arc::ptr_eq(&selected, &previous));
     let attached = ["spend_counter", "cli_sso", "auth", "config"];
     assert_eq!(log.entries(), attached);
-    select_usage_redis_requires_targets_for_previous_cache(&startup, &previous, &env).await;
+    select_usage_redis_requires_targets_for_previous_cache(&startup, &previous, &secrets).await;
 }
 
 async fn build_buffer_redis_reuses_and_skips(
     startup: &ProductionStartup,
     built: &Arc<RedisCache>,
     enabled: &Config,
-    env: &Env,
+    secrets: &LiveSecrets,
 ) {
-    let malformed_env = environment_map(&[("REDIS_CLUSTER_NODES", "not json")]);
+    let malformed_env = live_environment(environment_map(&[("REDIS_CLUSTER_NODES", "not json")]));
     let shared_buffer = startup
         .build_buffer_redis(Some(built), enabled, &malformed_env, &redis_factory())
         .await
@@ -516,17 +509,22 @@ async fn build_buffer_redis_reuses_and_skips(
         .expect("the usage cache is reused");
     assert!(Arc::ptr_eq(&shared_buffer, built));
     let disabled = startup
-        .build_buffer_redis(None, &buffer_disabled_config(), env, &redis_factory())
+        .build_buffer_redis(None, &buffer_disabled_config(), secrets, &redis_factory())
         .await
         .unwrap();
     assert!(disabled.is_none());
     let defaulted = startup
-        .build_buffer_redis(None, &buffer_default_config(), env, &redis_factory())
+        .build_buffer_redis(None, &buffer_default_config(), secrets, &redis_factory())
         .await
         .unwrap();
     assert!(defaulted.is_none());
     let no_target = startup
-        .build_buffer_redis(None, enabled, &environment_map(&[]), &redis_factory())
+        .build_buffer_redis(
+            None,
+            enabled,
+            &live_environment(environment_map(&[])),
+            &redis_factory(),
+        )
         .await
         .unwrap();
     assert!(no_target.is_none());
@@ -535,7 +533,7 @@ async fn build_buffer_redis_reuses_and_skips(
 async fn build_buffer_redis_rejects_malformed_input(
     startup: &ProductionStartup,
     enabled: &Config,
-    env: &Env,
+    secrets: &LiveSecrets,
 ) {
     let mut malformed = buffer_disabled_config();
     config_with_litellm(
@@ -546,12 +544,12 @@ async fn build_buffer_redis_rejects_malformed_input(
         )]),
     );
     let error = startup
-        .build_buffer_redis(None, &malformed, env, &redis_factory())
+        .build_buffer_redis(None, &malformed, secrets, &redis_factory())
         .await
         .err()
         .expect("the malformed document is rejected");
     assert_eq!(error.step, "build_buffer_redis");
-    let malformed_env = environment_map(&[("REDIS_CLUSTER_NODES", "not json")]);
+    let malformed_env = live_environment(environment_map(&[("REDIS_CLUSTER_NODES", "not json")]));
     let env_error = startup
         .build_buffer_redis(None, enabled, &malformed_env, &redis_factory())
         .await
@@ -565,17 +563,17 @@ async fn build_buffer_redis_uses_a_usage_cache_and_reads_the_flag() {
     let startup = detached_startup();
     let refused = refused_port();
     let port = refused.address.port();
-    let env = refused_redis_environment(port);
+    let secrets = live_environment(refused_redis_environment(port));
     let enabled = buffer_enabled_config();
     let built = startup
-        .build_buffer_redis(None, &enabled, &env, &redis_factory())
+        .build_buffer_redis(None, &enabled, &secrets, &redis_factory())
         .await
         .unwrap()
         .expect("the enabled flag builds a buffer client");
     assert_eq!(built.default_ttl, 120);
     assert_eq!(built.transport.settings.port, Some(i64::from(port)));
-    build_buffer_redis_reuses_and_skips(&startup, &built, &enabled, &env).await;
-    build_buffer_redis_rejects_malformed_input(&startup, &enabled, &env).await;
+    build_buffer_redis_reuses_and_skips(&startup, &built, &enabled, &secrets).await;
+    build_buffer_redis_rejects_malformed_input(&startup, &enabled, &secrets).await;
 }
 
 #[tokio::test]

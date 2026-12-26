@@ -12,20 +12,19 @@ use betterlite_server_management::model_listing::access::{
 use betterlite_server_management::team_fields::tables::team_table;
 use serde::Deserialize;
 
-use super::state::RouteState;
 use crate::agent_rows::listing::get_all_agents_from_db;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::model_team_scope::reads::TeamScopeReads as _;
 
 // The team, membership, access group and agent ceiling reads get_available_models_for_user makes.
 pub(crate) struct RouteAccess<'state> {
-    pub(crate) state: &'state RouteState,
+    pub(crate) stores: Option<&'state RoutedStores>,
 }
 
 impl RouteAccess<'_> {
     // _get_models_from_access_groups: every listed group's models, an unreadable group skipped.
     async fn models_for_groups(&self, group_ids: &[String]) -> Vec<String> {
-        let Some(stores) = self.state.stores.as_ref() else {
+        let Some(stores) = self.stores else {
             return Vec::new();
         };
         let Ok(session) = stores.writer.session().await else {
@@ -46,7 +45,7 @@ impl RouteAccess<'_> {
 #[async_trait]
 impl AccessLookups for RouteAccess<'_> {
     async fn team(&self, team_id: &str) -> Result<Option<TeamListing>, TeamMissing> {
-        let Some(client) = self.state.stores.as_ref().map(RoutedStores::client) else {
+        let Some(client) = self.stores.map(RoutedStores::client) else {
             return Ok(None);
         };
         let table = team_table(Some(client)).map_err(|_error| TeamMissing {
@@ -86,7 +85,7 @@ impl AccessLookups for RouteAccess<'_> {
             });
         };
         let reads = PostgresScopeReads {
-            client: self.state.stores.as_ref().map(RoutedStores::client),
+            client: self.stores.map(RoutedStores::client),
         };
         let teams = reads
             .user_teams(&user_id)
@@ -128,7 +127,7 @@ impl AccessLookups for RouteAccess<'_> {
             .as_deref()
             .or_else(|| team.map(|listed| listed.team_id.as_str()));
         let token = fields.token.as_deref();
-        let Some(stores) = self.state.stores.as_ref() else {
+        let Some(stores) = self.stores else {
             return Vec::new();
         };
         let Ok(session) = stores.writer.session().await else {
@@ -149,7 +148,7 @@ impl AccessLookups for RouteAccess<'_> {
 
     // resolve_agent_access_group_ceiling: None when the agent has no groups, else their union.
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
-        let stores = self.state.stores.as_ref()?;
+        let stores = self.stores?;
         let agents = get_all_agents_from_db(&stores.writer).await.ok()?;
         let agent = agents
             .into_iter()

@@ -61,9 +61,10 @@ impl ImageEditProvider for FalEdits<'_> {
         model: &str,
         policy: &OptionalParamsPolicy,
     ) -> Result<ImageParams, ImageEditError> {
+        let snapshot = self.calls.executor.model_cost.load();
         let mapper = FalOptions {
             config: for_model(model),
-            catalog: &self.calls.executor.bundled_catalog,
+            catalog: &snapshot.catalog,
         };
         optional_params_image_edit(&mapper, model, options, policy)
     }

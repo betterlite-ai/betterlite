@@ -6,9 +6,9 @@ use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelGroupAlias};
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
@@ -32,7 +32,8 @@ pub(crate) struct TeamUpdateRouteState {
     pub(super) budget: Option<Arc<dyn BudgetStore>>,
     pub(super) access: Option<TeamAccess>,
     pub(super) global_model_aliases: BTreeMap<String, String>,
-    pub(super) catalog: Arc<ModelCatalog>,
+    // an organization move infers providers over the map this store holds when the request arrives
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) router_configured: bool,
     pub(super) member_defaults: MemberDefaults,
     pub(super) invalidation: Option<Arc<AuthInvalidation>>,
@@ -73,7 +74,7 @@ impl TeamUpdateRouteState {
             budget,
             access,
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             router_configured: !state.executor.deployments.is_empty(),
             member_defaults: member_defaults(state),
             invalidation: Slot::composed(&state.auth_key_lookup)

@@ -1,0 +1,14 @@
+# scope=expand with the master key lists every router model and, when asked, the access groups.
+name: models-scope-expand-admin
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}, model_info: {access_groups: [oracle-group]}}
+    - {model_name: oracle-azure, litellm_params: {model: azure/oracle-azure}}
+env: {}
+request:
+  method: GET
+  path: /v1/models?scope=expand&include_model_access_groups=true
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,14 @@
+# model_info drops a fully blocked model from the caller's list before validate_model_access, so it answers 404.
+name: models-blocked-retrieve-not-found
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: oracle-paused, litellm_params: {model: azure/oracle-paused}, model_info: {blocked: true}}
+env: {}
+request:
+  method: GET
+  path: /v1/models/oracle-paused
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

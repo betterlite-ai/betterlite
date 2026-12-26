@@ -2,8 +2,8 @@ use super::super::bedrock::aws_optional_params;
 use super::super::bedrock_stream::RouteView;
 use super::super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use super::{
-    BEDROCK_BLOCK_RESPONSE, applied_guardrails, assert_vendor, bedrock_guardrail, choice_content,
-    first_message_content, fixture_server, live, prompt_request,
+    BEDROCK_BLOCK_RESPONSE, applied_guardrails, assert_vendor, bedrock_guardrail, bedrock_json,
+    choice_content, first_message_content, fixture_server, live, prompt_request,
 };
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
@@ -19,10 +19,14 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
+use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -304,4 +308,42 @@ async fn builtin_bedrock_skips_a_session_text_already_scanned() {
         .await
         .unwrap();
     assert_eq!(server.requests(), 1);
+}
+
+const PRICED_SCAN: &str = r#"{"action":"NONE","outputs":[],"usage":{"topicPolicyUnits":2}}"#;
+const SWAPPED_PRICES: &str = r#"{"bedrock/guardrails": {"guardrail_cost_per_unit": {"topicPolicyUnits": 0.5}, "litellm_provider": "bedrock", "mode": "guardrail"}}"#;
+
+fn logged_cost(data: &Object) -> Decimal {
+    let logged = serde_json::to_value(data).unwrap();
+    let cost = &logged["metadata"]["standard_logging_guardrail_information"][0]["guardrail_cost"];
+    cost.to_string().parse().unwrap()
+}
+
+// a scan prices its guardrail units over the map the class ports' store holds when that scan runs
+#[tokio::test]
+async fn bedrock_runtime_follows_a_swapped_cost_map() {
+    let server = fixture_server(PRICED_SCAN).await;
+    let inputs = ports();
+    let store = Arc::clone(&inputs.model_cost);
+    let (held, classes) = runtime(inputs);
+    let params = bedrock_json("pre_call", r#""default_on":true,"#, &server.base);
+    install(&held, "bedrock-priced", &params).await;
+    let guardrail = GuardrailClasses::new(held, classes)
+        .live("bedrock-priced")
+        .await
+        .unwrap();
+    let mut before = prompt_request("first prompt");
+    guardrail
+        .pre_call(&caller(), &mut before, "completion")
+        .await
+        .expect("the first scan passes");
+    assert_eq!(logged_cost(&before), Decimal::ZERO);
+    let catalog = ModelCatalog::parse(SWAPPED_PRICES.as_bytes(), UnknownFields::Reject).unwrap();
+    store.store(Arc::new(CatalogSnapshot::from(Arc::new(catalog))));
+    let mut after = prompt_request("second prompt");
+    guardrail
+        .pre_call(&caller(), &mut after, "completion")
+        .await
+        .expect("the second scan passes");
+    assert_eq!(logged_cost(&after), Decimal::ONE);
 }

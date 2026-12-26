@@ -89,7 +89,7 @@ fn payload(privacy: Settings) -> PayloadBuilderConfig {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
         normalizer: Arc::new(Normalizer::new().unwrap()),
         truncator: Base64Truncator::new(4_096).unwrap(),
-        privacy,
+        privacy: Arc::new(privacy),
     }
 }
 
@@ -137,7 +137,7 @@ async fn wiring_builds_one_success_handler_over_its_parts() {
     assert_eq!(service.len(), 1);
     assert_eq!(service[0].class_name, "datadog");
     assert_eq!(success.excluded_fields, ["messages".to_owned()]);
-    assert_eq!(success.privacy, PRIVACY);
+    assert_eq!(success.privacy.current(), PRIVACY);
     assert!((success.known_callback)("langfuse"));
     assert!(!(success.known_callback)("custom_callback"));
     wiring.pipeline.stop().await;

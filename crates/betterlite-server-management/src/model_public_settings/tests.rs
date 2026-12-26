@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -13,8 +14,8 @@ use indexmap::IndexMap;
 use super::error::UpdateError;
 use super::request::UsefulLinkValue;
 use super::service::{
-    Caller, Memory, ModelPublicSettings, PUBLIC_MODEL_GROUPS, PUBLIC_MODEL_GROUPS_LINKS,
-    PublicGroupsResponse, UsefulLinksResponse,
+    Caller, ModelPublicSettings, PUBLIC_MODEL_GROUPS, PUBLIC_MODEL_GROUPS_LINKS,
+    PublicGroupsResponse, PublicSettingsCell, UsefulLinksResponse,
 };
 use super::store::{DatabaseSettingsStore, DisconnectedStore, SettingsStore, StoreError};
 
@@ -23,6 +24,8 @@ struct MemoryStore {
     value: Mutex<Option<JsonData>>,
     reads: AtomicUsize,
     writes: AtomicUsize,
+    // the module attributes the update sets after its save, as the proxy's override store keeps them
+    cell: Mutex<BTreeMap<&'static str, JsonValue>>,
 }
 
 impl MemoryStore {
@@ -32,7 +35,12 @@ impl MemoryStore {
             value: Mutex::new(Some(value)),
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
+            cell: Mutex::default(),
         }
+    }
+
+    fn cell(&self, key: &str) -> Option<JsonValue> {
+        self.cell.lock().expect("cell lock").get(key).cloned()
     }
 
     fn reads(&self) -> usize {
@@ -69,6 +77,12 @@ impl SettingsStore for MemoryStore {
     }
 }
 
+impl PublicSettingsCell for MemoryStore {
+    fn set(&self, key: &'static str, value: JsonValue) {
+        self.cell.lock().expect("cell lock").insert(key, value);
+    }
+}
+
 fn admin() -> Caller {
     Caller {
         user_role: Some(String::from("proxy_admin")),
@@ -79,7 +93,7 @@ fn admin() -> Caller {
 fn service(store: &Arc<MemoryStore>, store_model_in_db: bool) -> ModelPublicSettings {
     ModelPublicSettings::new(
         Arc::<MemoryStore>::clone(store),
-        Memory::default(),
+        Arc::<MemoryStore>::clone(store),
         store_model_in_db,
     )
 }
@@ -146,14 +160,9 @@ async fn public_groups_update() {
             updated_by: Some(String::from("admin-user")),
         }
     );
-    let memory = settings
-        .memory
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
     assert_eq!(
-        memory.public_model_groups,
-        Some(strings(&["gpt-4o", "claude-3"])),
+        store.cell(PUBLIC_MODEL_GROUPS),
+        Some(serde_json::to_value(strings(&["gpt-4o", "claude-3"])).unwrap()),
         "LiteLLM sets the in-memory value after the save"
     );
     let section = store.stored_section();
@@ -214,13 +223,9 @@ async fn useful_links_update() {
             updated_by: Some(String::from("admin-user")),
         }
     );
-    let memory = settings
-        .memory
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
     assert_eq!(
-        memory.useful_links, links,
+        store.cell(PUBLIC_MODEL_GROUPS_LINKS),
+        Some(serde_json::to_value(&links).unwrap()),
         "LiteLLM sets litellm.public_model_groups_links after the save"
     );
     assert_stored_useful_links(&store);
@@ -351,13 +356,14 @@ async fn config_persistence() {
         section.get(PUBLIC_MODEL_GROUPS_LINKS),
         Some(JsonData::Object(_))
     ));
-    let memory = settings
-        .memory
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    assert_eq!(memory.public_model_groups, Some(strings(&["gpt-4o"])));
-    assert_eq!(memory.useful_links, links);
+    assert_eq!(
+        store.cell(PUBLIC_MODEL_GROUPS),
+        Some(serde_json::to_value(strings(&["gpt-4o"])).unwrap())
+    );
+    assert_eq!(
+        store.cell(PUBLIC_MODEL_GROUPS_LINKS),
+        Some(serde_json::to_value(&links).unwrap())
+    );
     assert_eq!(store.writes(), 2);
 }
 

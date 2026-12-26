@@ -108,7 +108,7 @@ impl RouterGuardCompletion {
                         .map(|assembled| assembled.completion)
                         .map_err(Arc::new),
                 },
-                tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             }),
             sdk: SdkJudge(sdk),
         }
@@ -206,8 +206,9 @@ async fn judge_call(
 ) -> Result<JudgeCompletionResponse, CallFault> {
     let (messages, params) = judge_arguments(request).map_err(CallFault::Body)?;
     let current = guard.judge.router.handle.get();
+    let snapshot = guard.judge.tables.model_cost.load();
     let context = current.as_ref().map_or_else(
-        || guard.judge.tables.context(),
+        || guard.judge.tables.context(&snapshot),
         |router| router.lookup.resolution(),
     );
     // a provider cache answers for one resolution context, and the router behind this one can change between calls

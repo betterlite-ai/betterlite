@@ -614,7 +614,7 @@ fn oauth_setup(address: SocketAddr, token_dir: &Path) -> (Arc<ProxiedClient>, De
     ]);
     let (config, client, catalog) = shared_environment(env.clone());
     let runtime = SelfHostedRuntime::new(&config, env, &client, &catalog).unwrap();
-    let subscription = SubscriptionRuntime::new(&config, &client);
+    let subscription = SubscriptionRuntime::new(&config, &client, Arc::default());
     let mut deployment = listed("xai/grok");
     deployment.api_key = None;
     deployment.self_hosted = Some(Arc::new(runtime));

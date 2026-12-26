@@ -70,7 +70,7 @@ mod model_group_write;
 mod model_info_shared;
 mod model_info_v1;
 mod model_info_v2;
-mod model_management;
+pub(crate) mod model_management;
 mod model_patch;
 mod model_prompt_preview;
 pub(crate) mod model_public_settings;
@@ -197,7 +197,7 @@ macro_rules! stub_router {
             .merge(cursor_responses_compat::routes($state))
             .merge(debug_report::routes($state))
             .merge(image::routes($state))
-            .merge(key_delete::http::mount(key_delete::deps::build($state)))
+            .merge(key_delete::routes($state))
             .merge(key_regenerate::routes($state))
             .merge(management_v1::routes($state))
             .merge(model_block::routes($state))
@@ -295,7 +295,7 @@ pub(crate) fn router(
         ))
         .layer(Extension(state));
     let application = base_application()
-        .merge(model_routes(&router_state.config.model_list))
+        .merge(model_routes())
         .merge(chat)
         .merge(embeddings)
         .merge(stub_router!(&router_state))

@@ -6,7 +6,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::cooldown_state::health::DeploymentHealthCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::model_info_v1::error::{ModelInfoError, ROUTER_MISSING};
@@ -15,6 +14,7 @@ use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::proxy_router::handle::RouterHandle;
+use crate::routing::cooldown_state::listing_health::HealthStates;
 use crate::state::ServerState;
 use crate::utility_routes::listing::ListingFilters;
 
@@ -23,9 +23,8 @@ pub(super) struct World {
     pub(super) routers: Arc<RouterHandle>,
     pub(super) infer_model_from_keys: bool,
     pub(super) health: HealthSettings,
-    // the routing Runtime's health cache and whether an allowed_fails_policy hides nothing, as the router reads them
-    pub(super) health_states: Option<Arc<DeploymentHealthCache>>,
-    pub(super) allowed_fails_policy: bool,
+    // the routing Runtime's health cache and allowed_fails_policy flag, absent without a routing Runtime
+    pub(super) health_states: Option<HealthStates>,
     pub(super) filters: ListingFilters,
     pub(super) store: Option<Arc<PostgresStore>>,
     pub(super) availability: Availability,
@@ -39,15 +38,7 @@ impl World {
             routers: Arc::clone(&state.shared.router),
             infer_model_from_keys: settings.infer_model_from_keys,
             health: config.sections.model_visibility,
-            health_states: state
-                .token_limits
-                .as_ref()
-                .map(|runtime| Arc::clone(&runtime.health)),
-            allowed_fails_policy: config
-                .sections
-                .cooldown_decisions
-                .allowed_fails_policy
-                .is_some(),
+            health_states: HealthStates::new(state),
             filters: ListingFilters::new(
                 Arc::new(CallbackCapabilities::default()),
                 &config.sections.deployment_catalog.model_group_alias,

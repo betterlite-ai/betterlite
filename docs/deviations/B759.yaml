@@ -12,9 +12,6 @@ deviations:
   - what: With check_provider_endpoint enabled a listing returns no provider-endpoint models, because the server's ModelListing answers with an empty list where LiteLLM calls the provider's model-list endpoint.
     why: provider endpoint catalogues belong to the available-models owner; no production ModelListing has been built yet, and the static catalog path still answers.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7835-L7920
-  - what: The server's listing expands wildcards without deployment rows (Slot::authorized_models passes no DeploymentLookup), so a wildcard whose provider pattern lives in a deployment's litellm_params is not expanded from that row, where LiteLLM asks llm_router.get_model_list for it.
-    why: B302 owns the router's team-scoped model rows and the server state has no router seam yet; the listing accepts a DeploymentLookup and the server hands it none until that owner supplies one.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L380-L410
   - what: A deployment row's litellm_params are validated only for a text model and the forty CredentialLiteLLMParams fields, where LiteLLM's pydantic validation covers every LiteLLM_Params field; a row with another field of the wrong type is expanded here and kept unchanged there.
     why: LiteLLM_Params declares hundreds of request fields owned by other tasks, and the listing reads only the model and the fields hydration may fill.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L346-L352

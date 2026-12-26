@@ -19,6 +19,7 @@ use betterlite_server::spend::runtime::parts::{SpendFlushParts, SpendRuntimePart
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server::state::cost_service::{CostInputs, SlotError, build_cost_service};
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 use super::Runner;
 use super::redis::{RedisSelection, Selecting};
@@ -44,6 +45,8 @@ pub(super) struct SpendInstall<'run> {
     pub(super) runner: &'run Runner<'run>,
     pub(super) selecting: &'run Selecting<'run>,
     pub(super) redis: &'run RedisSelection,
+    // the stored litellm_settings the cost adjustments read, the one store the server's cost service reads too
+    pub(super) overrides: &'run Arc<RuntimeOverrides>,
 }
 
 // DBSpendUpdateWriter's one set of queues at update_values' position; with a database the flush parts every commit reads
@@ -79,10 +82,12 @@ fn runtime_parts(inputs: &SpendInstall<'_>) -> Result<SpendRuntimeParts, SpendIn
     let runner = inputs.runner;
     let (config, environment) = (&runner.inputs.config, &runner.inputs.environment);
     let chat = inputs.selecting.chat;
+    let model_cost = chat.model_cost.load();
     let cost_inputs = CostInputs {
         environment,
-        bundled_catalog: &chat.bundled_catalog,
+        bundled_catalog: &model_cost.catalog,
         http: &chat.client,
+        overrides: inputs.overrides,
     };
     let pricing = build_cost_service(config, cost_inputs, runner.inputs.startup.timezones())
         .map_err(Box::new)?;

@@ -1,16 +1,24 @@
 #![cfg(test)]
 
 use super::token_attempt;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, snapshot_over, state_for};
 use crate::state::audit_sink::Slot;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::cooldown_decisions::failure::Seconds;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::io_token_reservations::error::IoPreCallError;
+use betterlite_router::model_rate_limits::error::ModelRateLimitError;
+use betterlite_router::router_core::services::RouteServices as _;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+use betterlite_tokenizer::reservation::RequestBody;
 use rust_decimal::Decimal;
+use serde_json::Number;
 use std::collections::BTreeMap;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
@@ -31,7 +39,8 @@ async fn server_drains_shared_counters() {
     Slot::install(&state, &tasks).await;
     let runtime = state.token_limits.as_ref().unwrap();
     let client = Arc::new(state.shared.client.clone());
-    let counter = runtime_counter(&config, &client, &state.shared.bundled_catalog).unwrap();
+    let counter =
+        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
     drop(token_attempt(&state, Arc::new(counter)).unwrap());
     let (release, pending) = oneshot::channel();
     runtime.refunds.spawn(pending);
@@ -64,6 +73,50 @@ async fn abandoned_startup_retires() {
     advance(Duration::from_secs(1)).await;
     yield_now().await;
     assert!(tasks.is_empty());
+}
+
+// gpt-4o with an output limit between the bundled map's max_output_tokens and the swapped map's
+fn otpm_deployment() -> DeploymentSpec {
+    let mut params = JsonObject::new();
+    params.insert(String::from("model"), Json::Text(String::from("gpt-4o")));
+    params.insert(String::from("otpm"), Json::Number(Number::from(1000_i64)));
+    let mut info = JsonObject::new();
+    info.insert(String::from("id"), Json::Text(String::from("dep-swap")));
+    DeploymentSpec::new(
+        String::from("g"),
+        params,
+        info,
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn io_token_limits_follows_a_swapped_cost_map() {
+    let mut config = empty_config();
+    config.sections.model_rate_limits.enforce_model_rate_limits = true;
+    let state = state_for(&config);
+    let client = Arc::new(state.shared.client.clone());
+    let counter =
+        runtime_counter(&config, &client, &state.shared.model_cost.load().catalog).unwrap();
+    let attempt = token_attempt(&state, Arc::new(counter)).unwrap();
+    let check = attempt.model_rate_limits().unwrap();
+    let deployment = otpm_deployment();
+    let refused = check
+        .async_pre_call_check(&deployment, &mut RequestBody::new())
+        .await;
+    assert!(matches!(
+        refused,
+        Err(ModelRateLimitError::IoToken(IoPreCallError::RateLimit(_)))
+    ));
+    state.shared.model_cost.store(snapshot_over(
+        r#"{"gpt-4o": {"litellm_provider": "openai", "max_output_tokens": 512}}"#,
+    ));
+    check
+        .async_pre_call_check(&deployment, &mut RequestBody::new())
+        .await
+        .expect("the swapped map's 512 output tokens fit the limit");
 }
 
 #[tokio::test]

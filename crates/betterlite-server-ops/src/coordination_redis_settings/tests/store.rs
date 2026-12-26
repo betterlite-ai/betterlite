@@ -12,7 +12,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::{Config, NoTls};
 
-use super::support::{environment, object};
+use super::support::{live_environment, object};
 use crate::coordination_redis_settings::source::{
     CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
 };
@@ -136,8 +136,10 @@ async fn an_empty_saved_block_suppresses_the_file_block_but_not_the_source() {
         coordination_redis_source(
             current.as_ref(),
             CacheBackendKind::Other,
-            &environment(&[("REDIS_HOST", "env-host")]),
-        ),
+            &live_environment(&[("REDIS_HOST", "env-host")]),
+        )
+        .await
+        .unwrap(),
         Some(CoordinationRedisSource::Environment),
     );
 }
