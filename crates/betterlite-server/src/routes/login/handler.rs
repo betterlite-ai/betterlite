@@ -119,9 +119,10 @@ async fn respond(
 ) -> Result<Response, RouteError> {
     let _installed = Slot::install(&state.server).await;
     let effects = admin::effects(state)?;
-    let rows = state.database.as_ref().map(|stores| PostgresLoginRows {
-        store: stores.writer.as_ref(),
-    });
+    let rows = state
+        .database
+        .as_ref()
+        .map(|stores| PostgresLoginRows { stores });
     let reader = rows.as_ref().map(|row| -> &dyn LoginRows { row });
     let auth = service(state, &effects, reader);
     let (remote, throttle) = login_runtime(state, &context.network).await?;

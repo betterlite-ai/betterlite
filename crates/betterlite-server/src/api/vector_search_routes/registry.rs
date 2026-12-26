@@ -83,7 +83,7 @@ impl Stores {
         let users = user_lookup(db.as_ref(), &cache, settings, tasks).ok_or(RegistryError::Access)?;
         let mut teams = empty_team_lookup();
         if let Some(stores) = &db {
-            teams = team_lookup(&stores.writer, settings.deadline_seconds, tasks.clone());
+            teams = team_lookup(stores, settings.deadline_seconds, tasks.clone());
             if let Some(database) = &mut teams.database {
                 let reader: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, false));
                 let writer: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(stores, settings, tasks, true));
@@ -99,7 +99,7 @@ impl Stores {
                 settings: studio::settings(&state.config, &state.shared.environment),
                 local: LocalTimeContext { zone: TimeZone::UTC },
             },
-            database: db.map(|stores| PostgresVectorDatabase::new(stores.writer)),
+            database: db.map(|stores| PostgresVectorDatabase { stores }),
             credentials: Arc::clone(&credentials),
             next_id: state.executor.next_id,
             deadline: Duration::try_from_secs_f64(state.config.sections.database_failures.deadline_seconds).unwrap_or(Duration::MAX),
@@ -202,7 +202,7 @@ impl ManagedVectorStoreRows for Stores {
             .database
             .as_ref()
             .ok_or_else(|| failure(DbError::NoDbConnected))?;
-        let client = db.client().reader.session().await.map_err(|error| {
+        let client = db.stores.read_target().session().await.map_err(|error| {
             if let DbError::Pool { source } = error {
                 failure(DbError::Pool { source })
             } else {

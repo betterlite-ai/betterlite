@@ -49,7 +49,7 @@ fn states(
         guardrails: LiveGuardrails {
             runtime: Arc::clone(&routes.runtime),
         },
-        database: database.map(|handle| Aliases(Arc::clone(&handle.client.store))),
+        database: database.map(|handle| Aliases(Arc::clone(&handle.client.stores.writer))),
         router: Some(Models(Arc::clone(&shared.router))),
     };
     let crud = PolicyCrudState {
