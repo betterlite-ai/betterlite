@@ -61,6 +61,8 @@ async fn page(
     let call = GenericRequest {
         call_type: String::from(LIST),
         args,
+        logging: None,
+        caller: None,
     };
     match executor.call(call).await {
         Ok(GenericOutcome::Json(Json::Object(fields))) => Some(fields),

@@ -1,0 +1,8 @@
+task: B10415
+deviations:
+  - what: A presidio proxy callback whose logging_only ends up true, from litellm_settings.presidio_logging_only, its callback args or a legacy guardrail item's logging_only, stops startup with "presidio with logging_only cannot start as a proxy callback"; LiteLLM starts it, leaves the live request alone and masks only the copy its logging hook sees.
+    why: The betterlite logging pipeline runs the logging hooks of held guardrails only, never a proxy callback's, so the callback would leave the PII in every log while the config says it masks it. A presidio guardrail with mode logging_only masks the logged copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L206-L210
+  - what: A presidio proxy callback built without logging_only runs no logging hook after a successful call, so the logged copy keeps whatever PII the model's response holds; LiteLLM's success handler also runs the callback's async_logging_hook, which masks the logged request and response.
+    why: The betterlite logging pipeline runs the logging hooks of held guardrails only, never a proxy callback's. The live request is still masked before the model gets it, which is what the callback is configured for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3402-L3424

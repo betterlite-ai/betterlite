@@ -86,6 +86,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: Some(String::from("dep-compatible")),
+        aws_environment: None,
     }
 }
 

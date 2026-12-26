@@ -50,16 +50,7 @@ pub struct SharedBudgetLookups {
 impl SharedBudgetLookups {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let settings = ResolverSettings {
-            registry: config.sections.end_user_registry.clone(),
-            cache: config.sections.auth_cache,
-            deadline_seconds: config.sections.database_failures.deadline_seconds,
-            defaults: config
-                .sections
-                .auth_user_lookup
-                .default_internal_user_params
-                .clone(),
-        };
+        let settings = ResolverSettings::new(config);
         let tasks = &shared.http.tracker;
         let routed = shared_stores(shared);
         let orgs = OrgLookup {
