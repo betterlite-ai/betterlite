@@ -475,7 +475,7 @@ use betterlite_core::routes::CallType;
 use betterlite_http_fixture::request::Request as StorageRequest;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt as _};
 
 fn typed_upload() -> Request<Body> {
     let parts = Upload::note("assistants")
@@ -518,7 +518,9 @@ async fn team_upload(
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
         .await
         .unwrap();
-    let reply = create(State(state), None, caller, Request::from_parts(parts, body)).await;
+    let reply = create(State(state), None, caller, Request::from_parts(parts, body))
+        .boxed()
+        .await;
     if reply.status().is_success() {
         assert_eq!(reply.headers().get("x-litellm-model-region").unwrap(), "eu");
     } else {
@@ -903,16 +905,18 @@ fn recording_server() -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
     install_hooks_service(&server.shared.proxy_logging, service);
     (server, hooks)
 }
-async fn empty_service(
-    _call: &Call<'_>,
-    checked: Checked<'_>,
-    provider: &str,
-    model: Option<&str>,
+fn empty_service<'request>(
+    _call: &'request Call<'_>,
+    checked: Checked<'request>,
+    provider: &'request str,
+    model: Option<&'request str>,
     expiry: Option<ExpiresAfter>,
-) -> Result<Option<FileObject>, Failure> {
-    assert_eq!(checked.file.data, b"hello");
-    assert_eq!(provider, "openai");
-    assert_eq!(model, None);
-    assert_eq!(expiry.unwrap().seconds, 60);
-    Ok(None)
+) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
+    Box::pin(async move {
+        assert_eq!(checked.file.data, b"hello");
+        assert_eq!(provider, "openai");
+        assert_eq!(model, None);
+        assert_eq!(expiry.unwrap().seconds, 60);
+        Ok(None)
+    })
 }

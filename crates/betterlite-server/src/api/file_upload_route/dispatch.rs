@@ -37,11 +37,11 @@ use betterlite_logging::azure_storage_logging::{
     chain::UnwiredChainFactory, filename::RandomIds, transport::PooledTransport,
 };
 use betterlite_logging::datadog_logging::clock::SystemClock;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::CatalogTables;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::files::records::{ExpiresAfter, FileObject, FileUpload};
 use chrono::Utc;
+use futures_util::future::BoxFuture;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -82,25 +82,26 @@ impl Call<'_> {
         })
     }
 
-    pub(super) async fn dispatch(
-        &self,
-        checked: Checked<'_>,
-        provider: &str,
-        model: Option<&str>,
+    pub(super) fn dispatch<'request>(
+        &'request self,
+        checked: Checked<'request>,
+        provider: &'request str,
+        model: Option<&'request str>,
         expires: Option<ExpiresAfter>,
-    ) -> Result<Option<FileObject>, Failure> {
-        let upload = self.upload(checked.purpose, checked.file, expires);
-        let request = self.request(&checked.params, provider, model, upload);
-        self.route(request).await
+    ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
+        Box::pin(async move {
+            let upload = self.upload(checked.purpose, checked.file, expires);
+            let request = self.request(&checked.params, provider, model, upload);
+            self.route(request).await
+        })
     }
     async fn route(
         &self,
         request: RouteRequest<'_, (), ()>,
     ) -> Result<Option<FileObject>, Failure> {
-        let shared = &self.server.shared;
+        let (shared, sections) = (&self.server.shared, &self.server.config.sections);
         let tables = CatalogTables::new(Arc::clone(&shared.bundled_catalog));
         let context = tables.context();
-        let sections = &self.server.config.sections;
         let write = FileWrite {
             providers: Providers(shared.client.clone()),
             settings: ResourceSdkSettings::from(&sections.resource_sdk_settings),
@@ -112,14 +113,13 @@ impl Call<'_> {
         let access = ModelAccess::new(self.server);
         let catalog = access.catalog.current();
         let balancer = Balance(self, &write);
+        let getter = &write.providers;
         let deps = RouteDeps {
             router: catalog.as_deref(),
             balancer: Some(&balancer),
             grants: &access.grants,
             probe: ExecutedProbe {
-                probe: &HttpFilesApiProbe {
-                    getter: &write.providers,
-                },
+                probe: &HttpFilesApiProbe { getter },
                 context: &context,
             },
             expansion: &ExpansionContext {
@@ -137,13 +137,13 @@ impl Call<'_> {
             RoutedFile::Provider(file) => file,
         }))
     }
-    fn request<'a>(
-        &'a self,
-        params: &'a FileCreationParams,
-        provider: &'a str,
-        model: Option<&'a str>,
+    fn request<'request>(
+        &'request self,
+        params: &'request FileCreationParams,
+        provider: &'request str,
+        model: Option<&'request str>,
         upload: UploadInput<(), ()>,
-    ) -> RouteRequest<'a, (), ()> {
+    ) -> RouteRequest<'request, (), ()> {
         let team_id = team_id(self.key);
         RouteRequest {
             upload,

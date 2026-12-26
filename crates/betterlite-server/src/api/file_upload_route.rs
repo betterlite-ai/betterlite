@@ -26,8 +26,8 @@ use betterlite_core::api::file_upload_route::validation::{
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_openai::files::records::{ExpiresAfter, FileObject, FileUpload};
 use betterlite_openai::openai_base_config::Object;
-use std::fmt::Display;
-use std::sync::Arc;
+use futures_util::future::BoxFuture;
+use std::{fmt::Display, sync::Arc};
 
 pub(crate) async fn create(
     State(server): State<Arc<ServerState>>,
@@ -77,23 +77,23 @@ struct Call<'call> {
     guards: Option<&'call Arc<dyn BatchPort>>,
 }
 
-impl Call<'_> {
-    async fn run<Dispatch>(
+type Dispatch<'call> = for<'request> fn(
+    &'request Call<'call>,
+    validation::Checked<'request>,
+    &'request str,
+    Option<&'request str>,
+    Option<ExpiresAfter>,
+)
+    -> BoxFuture<'request, Result<Option<FileObject>, Failure>>;
+
+impl<'call> Call<'call> {
+    async fn run(
         &mut self,
         form: &Form<'_>,
         parts: &Parts,
         path: Option<&str>,
-        dispatch: Dispatch,
-    ) -> Result<Response, Failure>
-    where
-        Dispatch: AsyncFnOnce(
-            &Self,
-            validation::Checked<'_>,
-            &str,
-            Option<&str>,
-            Option<ExpiresAfter>,
-        ) -> Result<Option<FileObject>, Failure>,
-    {
+        dispatch: Dispatch<'call>,
+    ) -> Result<Response, Failure> {
         let (mut checked, provider) = form.prepare(self, parts, path)?;
         if form.passthrough {
             self.passthrough(form.purpose, &checked.params)?;
@@ -124,7 +124,7 @@ impl Call<'_> {
         let expires = expiry::enforce(enforced, client)?;
         tracing::debug!("create_file expires_after: {expires:?}");
         let pending = dispatch(self, checked, &provider, model.as_deref(), expires);
-        let created = Box::pin(pending).await?;
+        let created = pending.await?;
         self.success(created, scan.report.as_ref()).await
     }
     async fn balance(&self, file: FileUpload) -> Result<(FileUpload, Option<String>), Failure> {
