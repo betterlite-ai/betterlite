@@ -27,6 +27,10 @@ scope:
     - crates/betterlite-config/src/sections/mcp_gateway_env/tests.rs
     - crates/betterlite-config/src/sections/assistant_keepalive.rs
     - crates/betterlite-config/src/sections/assistant_keepalive/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/processing.rs
+    - crates/betterlite-router-ports/src/proxy_router/parts.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-server-ops/src/pass_through_lifecycle/handler/tests/support.rs
     - docs/deviations/B10639.yaml
   lint_tables: false
 references:
