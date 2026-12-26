@@ -217,18 +217,25 @@ model_list:
     assert_eq!(rows[0].discoverable, expected);
 }
 
-#[rstest]
-#[case::paused("true", true)]
-#[case::active("false", false)]
-#[case::unset("", false)]
-fn model_info_blocked_reads_the_environment(#[case] value: &str, #[case] expected: bool) {
+#[test]
+fn model_info_blocked_reads_the_environment() {
     let source = "
 model_list:
-  - model_name: first
-    model_info: {blocked: os.environ/PAUSED}
+  - model_name: chat
+    model_info: {id: first, blocked: os.environ/PAUSE_FIRST}
+  - model_name: chat
+    model_info: {id: second, blocked: os.environ/PAUSE_SECOND}
+  - model_name: other
+    model_info: {blocked: os.environ/PAUSE_OTHER}
 ";
-    let rows = deployments(source, &[("PAUSED", value)]).unwrap();
-    assert_eq!(rows[0].blocked, expected);
+    let environment = [
+        ("PAUSE_FIRST", "true"),
+        ("PAUSE_SECOND", "false"),
+        ("PAUSE_OTHER", ""),
+    ];
+    let rows = deployments(source, &environment).unwrap();
+    let paused: Vec<_> = rows.iter().map(|row| row.blocked).collect();
+    assert_eq!(paused, [true, false, false]);
 }
 
 #[rstest]
