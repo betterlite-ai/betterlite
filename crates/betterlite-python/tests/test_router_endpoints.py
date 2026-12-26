@@ -59,14 +59,7 @@ def router_for(base: str, model: str) -> RouterEndpoints:
 
 def functions(owner: SessionLike) -> dict[str, FunctionType]:
     members: list[tuple[str, SessionLike]] = inspect.getmembers_static(owner)
-    result: dict[str, FunctionType] = {}
-    for name, value in members:
-        match value:
-            case FunctionType():
-                result[name] = value
-            case object():
-                continue
-    return result
+    return {name: value for name, value in members if inspect.isfunction(value)}
 
 
 def test_names_and_modes() -> None:
@@ -261,11 +254,11 @@ def test_calls_response_stream() -> None:
 
 
 def test_calls_hidden_params() -> None:
-    raw = json.dumps({
+    fields: dict[str, JsonValue] = {
         "id": "cntr_1", "object": "container", "created_at": 1, "status": "active",
         "_hidden_params": {"model_id": "east"},
-    })
-    result = answer_from("acreate_container", raw)
+    }
+    result = answer_from("acreate_container", json.dumps(fields))
     match result:
         case ContainerObject():
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2159
