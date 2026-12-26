@@ -422,10 +422,11 @@ async fn client_expiry(#[case] text: &str, #[case] expected: &str) {
     assert!(wire.contains("name=\"expires_after[anchor]\"\r\n\r\ncreated_at\r\n"));
 }
 
-async fn auth_failure(key: Option<&str>) {
+#[tokio::test]
+async fn auth_missing() {
     let (app, hooks) = gateway("");
     let mut call = Upload::note("assistants");
-    call.auth = key;
+    call.auth = None;
     let (_, body) = call.send(app, 401).await;
     assert_eq!(body.pointer("/error/type").unwrap(), "auth_error");
     assert_eq!(body.pointer("/error/param").unwrap(), "None");
@@ -434,13 +435,16 @@ async fn auth_failure(key: Option<&str>) {
 }
 
 #[tokio::test]
-async fn auth_missing() {
-    auth_failure(None).await;
-}
-
-#[tokio::test]
 async fn auth_invalid() {
-    auth_failure(Some("Bearer sk-wrong")).await;
+    let (app, hooks) = gateway("");
+    let mut call = Upload::note("assistants");
+    call.auth = Some("Bearer sk-wrong");
+    let (_, body) = call.send(app, 400).await;
+    assert_eq!(body.pointer("/error/message").unwrap(), "No connected db.");
+    assert_eq!(body.pointer("/error/type").unwrap(), "no_db_connection");
+    assert!(body.pointer("/error/param").unwrap().is_null());
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
+    assert_eq!(hooks.calls().pre_calls, 0);
 }
 
 #[rstest]
@@ -816,12 +820,26 @@ async fn file_size_boundaries() {
         .reject("  max_batch_file_size_mb: 1", 413, Some("file"))
         .await;
     assert!(batch.contains("max_batch_file_size_mb"));
-    let (limited, hooks) = gateway("");
+    // Let authentication buffer this request so the upload form's own 16 MiB limit runs.
+    assert_multipart_limit("  max_request_size_mb: 18", "file").await;
+}
+
+#[tokio::test]
+async fn auth_limits_body_before_upload() {
+    assert_multipart_limit("", "body").await;
+}
+
+async fn assert_multipart_limit(settings: &str, parameter: &str) {
+    let (limited, hooks) = gateway(settings);
     let (_, answer) = Upload::batch(&vec![b'a'; 0x0100_0001])
         .send(limited, 413)
         .await;
     assert_eq!(answer.pointer("/error/code").unwrap(), "request_too_large");
-    assert_eq!(answer.pointer("/error/param").unwrap(), "file");
+    assert_eq!(
+        answer.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(answer.pointer("/error/param").unwrap(), parameter);
     assert_eq!(hooks.calls().pre_calls, 0);
 }
 
