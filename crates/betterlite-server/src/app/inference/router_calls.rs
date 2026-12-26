@@ -4,6 +4,7 @@ pub mod batch_cancel;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod classifier;
+mod containers;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
@@ -27,10 +28,13 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_container::container_executors;
+use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
 use self::batch_calls::batch_calls;
+use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
 use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
@@ -49,7 +53,7 @@ use crate::app::inference::router_completion::{
 };
 use crate::state::ServerState;
 
-// The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
+// The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
@@ -57,6 +61,7 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
+    pub containers: Arc<dyn ContainerSdk>,
     // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
     pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
@@ -111,9 +116,10 @@ fn assemble(
         summary,
     } = assembled;
     let ports = call_ports(state, seam, &completion)?;
-    // built once: RouterCalls hands the client out, and its two executors lead the call type list
+    let containers = container_sdk(state);
+    let mut listed = container_executors(&containers);
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    let mut listed = decisions_executors(&decisions);
+    listed.extend(decisions_executors(&decisions));
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
@@ -128,6 +134,7 @@ fn assemble(
     Ok(RouterCalls {
         batch: Arc::new(batch),
         completion: Arc::new(completion),
+        containers,
         agents: Arc::new(agents),
         decisions,
         genai,

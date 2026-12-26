@@ -106,7 +106,7 @@ impl VertexDeploymentLookup for PassthroughLookup {
         let request = self.request(model, &facts);
         let route = RouteContext {
             request: &request,
-            services: &self.state.routing,
+            services: &self.state.routing.services(),
             limits: &RouterTokenLimits {
                 source: Arc::clone(&source),
             },

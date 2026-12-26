@@ -249,3 +249,29 @@ fn entry_unavailable_is_internal() {
         "module 'litellm' has no attribute 'aretrieve_container_file'"
     );
 }
+
+#[tokio::test]
+async fn entry_direct_with_null_api_key() {
+    let direct = recorder("direct", false);
+    let fields = r#"{"api_key":null}"#;
+    run(request(fields, None, None, &direct)).await.unwrap();
+    assert_eq!(
+        *direct.calls.lock().unwrap(),
+        vec![(ContainerRouteType::Retrieve, args(fields))]
+    );
+}
+
+#[tokio::test]
+async fn entry_missing_model_on_file_content() {
+    let direct = recorder("direct", false);
+    let mut call = request("{}", None, None, &direct);
+    call.route = ContainerRouteType::RetrieveFileContent;
+    let ContainerEntryError::NotFound(error) = run(call).await.unwrap_err() else {
+        panic!("expected model-not-found");
+    };
+    assert!(error.detail.error.starts_with(
+        "/containers/{container_id}/files/{file_id}/content: Invalid model name passed in model=."
+    ));
+    assert!(error.retryable_with_model_read_through);
+    assert!(direct.calls.lock().unwrap().is_empty());
+}
