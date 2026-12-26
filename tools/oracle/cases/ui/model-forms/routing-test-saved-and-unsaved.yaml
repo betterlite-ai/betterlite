@@ -1,0 +1,43 @@
+name: auto-router-preview-routing-test-saved-and-unsaved
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+    - model_name: saved-router
+      model_info: {id: saved-id}
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [strong], MEDIUM: [strong], COMPLEX: [strong], REASONING: [strong]}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        router_name: draft
+        default_model: fast
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+        saved_model_id: saved-id
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        router_name: draft
+        default_model: fast
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare: *exact

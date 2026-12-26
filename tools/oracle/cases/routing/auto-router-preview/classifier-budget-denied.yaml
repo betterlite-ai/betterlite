@@ -1,0 +1,39 @@
+kind: http_scenario
+name: auto-router-preview-classifier-budget-denied
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+setup:
+  users: [{user_id: preview-owner}]
+  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}]
+steps:
+  - name: issue-exhausted-key
+    request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key: sk-exhausted-preview, user_id: preview-owner, max_budget: 0}
+  - name: deny-classifier-before-provider-call
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-exhausted-preview, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    compare:
+      body: whole
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: Budget denial wording differs.}

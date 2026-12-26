@@ -1,0 +1,45 @@
+kind: http_scenario
+name: auto-router-preview-classifier-billed-to-caller
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-judge}
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+setup:
+  users: [{user_id: preview-owner}]
+  keys: [{token: sk-owner, user_id: preview-owner, role: proxy_admin}]
+steps:
+  - name: classify-once-under-the-virtual-key
+    request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-owner, content-type: application/json}
+      body:
+        prompt: what is 2+2
+        complexity_router_config:
+          classifier_type: llm
+          classifier_llm_config: {model: judge}
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: chatcmpl-preview-judge
+          object: chat.completion
+          created: 1700000000
+          model: gpt-4o-mini
+          choices:
+            - index: 0
+              message: {role: assistant, content: '{"tier":"COMPLEX"}'}
+              finish_reason: stop
+          usage: {prompt_tokens: 100, completion_tokens: 5, total_tokens: 105}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]

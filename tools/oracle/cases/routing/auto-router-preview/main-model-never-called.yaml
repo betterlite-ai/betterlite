@@ -1,0 +1,24 @@
+name: auto-router-preview-main-model-never-called
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: fast
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: sk-fast}
+    - model_name: strong
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: sk-strong}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /auto_router/test_routing
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        messages: [{role: user, content: what is 2+2}]
+        system: You are a calculator.
+        tools: []
+        complexity_router_config:
+          classifier_type: heuristic
+          tiers: {SIMPLE: [fast], MEDIUM: [fast], COMPLEX: [strong], REASONING: [strong]}
+          keyword_tier_rules: [{keywords: ["2+2"], tier: COMPLEX}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
