@@ -1,5 +1,11 @@
 task: B046
-deviations: []
+deviations:
+  - what: A Runway video input_reference upload or list returns HTTP 400 naming input_reference before dispatch.
+    why: LiteLLM puts the non-text reference into promptImage, where an uploaded file cannot be serialized as JSON. Rejecting invalid input prevents an internal error or an unintended text-only generation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/runwayml/videos/transformation.py#L168-L170
+  - what: Fal video requests with a non-text input_reference return HTTP 400 naming the field.
+    why: The provider requires a public URL. The gateway reports invalid client input directly before LiteLLM's mapper would raise a ValueError.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fal_ai/videos/transformation.py#L308-L310
 kept_bugs:
   - what: A black_forest_labs deployment's own api_key and api_base are ignored for image generation; the key comes from BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and the base from BFL_API_BASE, else https://api.bfl.ai.
     why: LiteLLM hands the BFL handler litellm_params_dict, built from the call's kwargs without the named api_key and api_base, so a working BFL setup sets its key and base through those variables and a deployment value never reached BFL.

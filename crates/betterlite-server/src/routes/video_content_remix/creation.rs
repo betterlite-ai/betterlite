@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use super::queue::Queue;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
+use betterlite_core::api::fal::video_results::error::VideoResultsError;
+use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
@@ -13,8 +15,8 @@ use betterlite_core::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource,
 };
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
-    VideoRequestContext,
+    ErrorFacts, Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
+    VideoReply, VideoRequestContext,
 };
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
@@ -117,15 +119,9 @@ impl VideoGenerationConfig for Creator {
     ) -> Params {
         let mut params = openai_video_params(options);
         if matches!(self, Self::Queued(_))
-            && let Some(reference) = &options.input_reference
+            && let Some(SuppliedMedia::Text(text)) = &options.input_reference
         {
-            let value = match reference {
-                SuppliedMedia::Text(text) => Json::Text(text.clone()),
-                SuppliedMedia::Bytes(_) | SuppliedMedia::File(_) | SuppliedMedia::List(_) => {
-                    Json::Null
-                }
-            };
-            params.insert("input_reference".to_owned(), value);
+            params.insert("input_reference".to_owned(), Json::Text(text.clone()));
         }
         params
     }
@@ -237,5 +233,22 @@ impl VideoHttpConfig for Creator {
             return queue.download(raw).await;
         }
         self.transform_video_content_response(raw, log)
+    }
+    fn error_facts(&self, error: &Failure) -> ErrorFacts {
+        let mut facts = self.openai().error_facts(error);
+        if let Failure::Result(VideoResultsError::Upstream(reply)) = error {
+            facts.status_code = Some(reply.status_code);
+            facts.headers.extend(reply.headers.clone());
+        } else if let Failure::Result(VideoResultsError::ArtifactStatus { status }) = error {
+            facts.status_code = Some(*status);
+        } else if let Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(reply)) = error {
+            facts.status_code = Some(reply.status_code);
+            for (name, value) in &reply.headers {
+                if let Json::Text(text) = value {
+                    facts.headers.insert(name.clone(), text.clone());
+                }
+            }
+        }
+        facts
     }
 }

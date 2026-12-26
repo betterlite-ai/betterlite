@@ -12,7 +12,7 @@ use betterlite_core::api::runway::video_lifecycle::{
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_status_transport::config::{VideoErrorClasses, VideoStatusConfig};
 use betterlite_core::api::video_status_transport::error::{
-    BaseLlmException, ProviderFailure, check_response, provider_failure,
+    BaseLlmException, ProviderFailure, provider_failure,
 };
 use betterlite_core::api::video_status_transport::openai::error_class;
 use betterlite_core::api::video_status_transport::records::{
@@ -88,7 +88,7 @@ impl VideoStatusConfig for Queue {
     ) -> Result<VideoObject, ProviderFailure> {
         let provider = reply.custom_llm_provider;
         let raw = reply.raw_response;
-        check_response(raw)?;
+        // Both task APIs use the status body even when the GET itself failed.;
         let video = match &self.job {
             Job::Runway => retrieve_response(&raw.body, provider).map_err(provider_failure)?,
             Job::Fal(probe) => {

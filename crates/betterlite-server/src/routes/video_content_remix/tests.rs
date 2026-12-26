@@ -748,4 +748,146 @@ mod media_providers {
             b"video"
         );
     }
+    use super::VideoRouterError;
+    use betterlite_core::api::video_router_calls::types::VideoUpload;
+    use betterlite_error::error::ErrorClass;
+
+    #[rstest]
+    #[case::fal("fal_ai", "fal_ai/fal-ai/demo")]
+    #[case::runway("runwayml", "runwayml/gen4_turbo")]
+    #[tokio::test]
+    async fn queued_upload(#[case] provider: &str, #[case] model: &str) {
+        let mut call = task(provider, "http://127.0.0.1:9");
+        call.fields.remove("video_id");
+        call.fields
+            .insert("model".to_owned(), JsonValue::from(model));
+        call.fields
+            .insert("prompt".to_owned(), JsonValue::from("a bird"));
+        call.uploads.push(VideoUpload {
+            field: "input_reference".to_owned(),
+            filename: "bird.png".to_owned(),
+            content_type: Some("image/png".to_owned()),
+            bytes: b"image".to_vec(),
+        });
+        let Err(VideoRouterError::Mapped { class, message }) =
+            job("cinema").await.direct.call(Job::Generation, call).await
+        else {
+            panic!("expected invalid reference")
+        };
+        assert_eq!(class.metadata().status_code, 400);
+        assert!(matches!(class, ErrorClass::BadRequest(_)));
+        assert!(message.contains("input_reference"));
+    }
+
+    #[rstest]
+    #[case::fal("fal_ai", "failed")]
+    #[case::runway("runwayml", "queued")]
+    #[tokio::test]
+    async fn status_error_body(#[case] provider: &str, #[case] expected: &str) {
+        let queue = serve_each(vec![
+            reply("404 Not Found", &[], r#"{"detail":"missing"}"#),
+            reply("502 Bad Gateway", &[], "not JSON"),
+        ])
+        .unwrap();
+        let base = format!("http://{}", queue.address);
+        let video = job("cinema")
+            .await
+            .direct
+            .call(Job::Status, task(provider, &base))
+            .await
+            .unwrap();
+        assert_eq!(video.get("status").unwrap(), expected);
+        if provider == "fal_ai" {
+            assert_eq!(video.pointer("/error/code").unwrap(), "fal_error");
+        } else {
+            assert_eq!(video.get("id").unwrap(), "");
+        }
+        let Err(VideoRouterError::Mapped { class, .. }) = job("cinema")
+            .await
+            .direct
+            .call(Job::Status, task(provider, &base))
+            .await
+        else {
+            panic!("expected status decoding failure")
+        };
+        assert_eq!(class.metadata().status_code, 500);
+        assert_eq!(queue.finish().unwrap().len(), 2);
+    }
+
+    #[rstest]
+    #[case::fal_result("fal_ai", false, "404 Not Found", 404)]
+    #[case::fal_artifact("fal_ai", true, "403 Forbidden", 403)]
+    #[case::runway_artifact("runwayml", true, "404 Not Found", 404)]
+    #[case::runway_denied("runwayml", true, "403 Forbidden", 403)]
+    #[tokio::test]
+    async fn content_failure(
+        #[case] provider: &str,
+        #[case] artifact: bool,
+        #[case] status: &str,
+        #[case] code: u16,
+    ) {
+        let failed = reply(
+            status,
+            &[("x-request-id", "failed-get")],
+            r#"{"detail":"missing"}"#,
+        );
+        let origin = serve(failed, Duration::ZERO).unwrap();
+        let url = format!("http://{}/movie", origin.address);
+        let queue = artifact.then(|| {
+            let body = format!(r#"{{"output":["{url}"],"video":{{"url":"{url}"}}}}"#);
+            serve(reply("200 OK", &[], &body), Duration::ZERO).unwrap()
+        });
+        let address = queue
+            .as_ref()
+            .map_or(origin.address, |server| server.address);
+        let call = task(provider, &format!("http://{address}"));
+        let Err(VideoRouterError::Mapped { class, .. }) =
+            job("cinema").await.direct.content(call.fields).await
+        else {
+            panic!("expected a mapped content error")
+        };
+        assert_eq!(class.metadata().status_code, code);
+        if code == 404 {
+            assert!(matches!(class, ErrorClass::NotFound(_)));
+        } else if provider == "fal_ai" {
+            assert!(matches!(class, ErrorClass::PermissionDenied(_)));
+        } else {
+            assert!(matches!(class, ErrorClass::Api(_)));
+        }
+        if let Some(server) = queue {
+            assert!(server.finish().unwrap().line.starts_with("GET "));
+        }
+        assert!(origin.finish().unwrap().line.starts_with("GET "));
+    }
+    use betterlite_core::api::fal::video_prepare::error::get_error_class as fal_failure;
+    use betterlite_core::api::fal::video_results::error::VideoResultsError;
+    use betterlite_core::api::runway::video_create::error::get_error_class as runway_failure;
+    use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn content_error_headers() {
+        let Creator::Hosted(host) = hosted(&configured("cinema")) else {
+            panic!("expected hosted")
+        };
+        let creators = Creators::for_call(host, 0, &Params::new());
+        let headers = BTreeMap::from([("x-request-id".to_owned(), "original".to_owned())]);
+        let result = Failure::Result(VideoResultsError::Upstream(fal_failure(
+            "missing", 404, &headers,
+        )));
+        let artifact = Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(runway_failure(
+            "denied", 403, &headers,
+        )));
+        for facts in [
+            creators.fal.error_facts(&result),
+            creators.runway.error_facts(&artifact),
+        ] {
+            assert_eq!(facts.headers.get("x-request-id").unwrap(), "original");
+        }
+        let missing = creators
+            .fal
+            .error_facts(&Failure::Result(VideoResultsError::MissingVideoUrl));
+        assert_eq!(missing.status_code, None);
+        assert!(missing.headers.is_empty());
+    }
 }
