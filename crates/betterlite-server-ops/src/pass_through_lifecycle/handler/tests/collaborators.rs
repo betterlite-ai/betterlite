@@ -369,6 +369,7 @@ pub(super) struct RecordingFactory {
     objects: Mutex<Vec<Arc<PassThroughLoggingObject>>>,
     empty_slot: Mutex<bool>,
     dispatch: Arc<RecordingDispatch>,
+    redactor: Redactor,
 }
 
 impl RecordingFactory {
@@ -377,6 +378,7 @@ impl RecordingFactory {
             objects: Mutex::new(Vec::new()),
             empty_slot: Mutex::new(false),
             dispatch: RecordingDispatch::new(),
+            redactor: Redactor::new(16).unwrap(),
         })
     }
 
@@ -402,7 +404,7 @@ impl LoggingObjectFactory for RecordingFactory {
         &self,
         spec: &LoggingObjectSpec<'_>,
     ) -> Result<Arc<PassThroughLoggingObject>, PassThroughError> {
-        let logging = stream_logging_object(spec, Arc::clone(&self.dispatch))?;
+        let logging = stream_logging_object(spec, Arc::clone(&self.dispatch), &self.redactor)?;
         if *self
             .empty_slot
             .lock()
@@ -451,19 +453,17 @@ fn logging_init(spec: &LoggingObjectSpec<'_>) -> LoggingInit {
 fn stream_logging_object(
     spec: &LoggingObjectSpec<'_>,
     dispatch: Arc<RecordingDispatch>,
+    redactor: &Redactor,
 ) -> Result<StreamLoggingObject, PassThroughError> {
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let redactor = Redactor::new(16).map_err(|source| PassThroughError::Logging {
-        source: LoggingFailure::Redactor { source },
-    })?;
     let logging = LoggingState::new(
         logging_init(spec),
         setup,
-        &redactor,
+        redactor,
         || "generated-trace".to_owned(),
         || Duration::ZERO,
     )

@@ -225,6 +225,9 @@ fn failed_route(error: DispatchError, redactor: &Redactor) -> EmbeddingRoute {
         DispatchError::Rejected { message, .. } => {
             EmbeddingRoute::internal(redactor.redact_internal_details(&message))
         }
+        DispatchError::Native { source, .. } => {
+            EmbeddingRoute::internal(redactor.redact_internal_details(&source.to_string()))
+        }
         DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
         | DispatchError::MismatchedOperation { .. } => EmbeddingRoute::internal(

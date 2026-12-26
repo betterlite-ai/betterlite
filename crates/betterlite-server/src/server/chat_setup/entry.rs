@@ -6,7 +6,7 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::anthropic_credentials::Settings as Credentials;
 use betterlite_config::sections::deployment_request_params::{self, DeploymentRequestParams};
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
-use betterlite_config::sections::provider_resolution;
+use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -38,11 +38,12 @@ pub(crate) struct EntryInputs<'inputs> {
     pub(crate) credentials: &'inputs Credentials,
 }
 
-// the entry's custom_llm_provider, drop policy and request params, which the config sections keep by model_list index
+// the config sections keep these settings by model_list index
 pub(crate) struct EntrySections {
     pub(crate) custom_llm_provider: Option<String>,
     pub(crate) drop_policy: DeploymentDropPolicy,
     pub(crate) request_params: DeploymentRequestParams,
+    pub(crate) use_xai_oauth: bool,
 }
 
 #[derive(Debug, Error)]
@@ -88,6 +89,7 @@ impl EntrySections {
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
+            use_xai_oauth: sections.xai_oauth_settings.deployments.get(index) == Some(&true),
         }
     }
 
@@ -102,6 +104,7 @@ impl EntrySections {
         let (identity, _) = provider_resolution::Raw::parse(&document)?;
         let (drops, _) = drop_params::Raw::parse(&document)?;
         let (parameters, _) = deployment_request_params::Raw::parse(&document)?;
+        let (oauth, _) = xai_oauth_settings::Raw::parse(&document)?;
         let custom_llm_provider = identity
             .convert(environment)?
             .deployments
@@ -117,6 +120,7 @@ impl EntrySections {
             custom_llm_provider: custom_llm_provider.flatten(),
             drop_policy: drop_policies.first().cloned().unwrap_or_default(),
             request_params: request_params.unwrap_or_default(),
+            use_xai_oauth: oauth.convert(environment)?.deployments.first() == Some(&true),
         })
     }
 }
@@ -150,6 +154,7 @@ pub(crate) fn resolve_entry(
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
         apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
     }
+    chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
 }
 
