@@ -527,7 +527,7 @@ async fn reservation_handoff(
 ) {
     let store = cache();
     let config = empty_config();
-    let (executor, mut shared) = executor_and_shared(&config);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
     shared.budget = Arc::new(services(&store, true));
     let state = Arc::new(ServerState::new(
         &config,
@@ -568,7 +568,7 @@ async fn reservation_handoff(
 async fn cancelled_upgrade() {
     let store = cache();
     let config = empty_config();
-    let (executor, mut shared) = executor_and_shared(&config);
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new());
     shared.budget = Arc::new(services(&store, true));
     let state = Arc::new(ServerState::new(
         &config,

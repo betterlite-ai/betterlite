@@ -94,7 +94,7 @@ impl Provider {
         let config = &server.config;
         let sections = &config.sections;
         let configs = ProviderRealtimeConfigs::new(ProviderRealtimeSettings {
-            catalog: Arc::clone(&shared.bundled_catalog),
+            catalog: Arc::clone(&shared.model_cost.load().catalog),
             limits: ApiLimits::default(),
             studio: sections.studio_identity.clone(),
             vertex: sections.vertex_credential_sources.clone(),
@@ -164,7 +164,7 @@ impl Provider {
     ) -> Result<RealtimeConnection<RealtimeProviderConfig>, RealtimeConnectError<VertexTokenError>>
     {
         let resolution = ResolutionContext {
-            catalog: &server.shared.bundled_catalog,
+            catalog: &server.shared.model_cost.load().catalog,
             known_model_names: &self.known,
             custom_providers: &BTreeSet::new(),
             environment: &self.dispatch.environment,
