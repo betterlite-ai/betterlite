@@ -1,5 +1,7 @@
 mod audio;
-mod tests;
+pub(crate) mod moderation;
+mod rerank;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
 use crate::proxy_logging::state::route_hooks::{pre_call_hook, update_request_status};
 use crate::routes::chat::call_hooks::{header_texts, overlay};
+use crate::state::ServerState;
 
 // the ProxyLogging steps a LiteLLM handler calls itself when it never runs base_process_llm_request
 pub(crate) struct HandlerHooks {
@@ -29,6 +32,13 @@ pub(crate) struct HandlerHooks {
 }
 
 impl HandlerHooks {
+    pub(crate) fn from_server(state: &ServerState) -> Arc<Self> {
+        Arc::new(Self {
+            logging: Arc::clone(&state.shared.proxy_logging),
+            tasks: state.shared.http.tracker.clone(),
+        })
+    }
+
     // data = await pre_call_hook(...): a refusal leaves the data as it was, which the failure hook then sees
     pub(crate) async fn pre_call(
         &self,
@@ -84,4 +94,19 @@ impl HandlerHooks {
         };
         let _replacement = Box::pin(hook_step(&self.logging, step, None)).await;
     }
+}
+
+// Limiter callbacks and built-in hooks encode ProxyRateLimitError as two kinds of proxy 429, even without headers.
+pub(crate) fn handler_error(mut error: ProxyHookError) -> ProxyHookError {
+    if let ProxyHookError::Proxy(exception) = &mut error
+        && exception.code == "429"
+        && matches!(
+            exception.error_type.as_str(),
+            "rate_limit_error" | "throttling_error"
+        )
+    {
+        exception.error_type = String::from("throttling_error");
+        exception.headers.clear();
+    }
+    error
 }
