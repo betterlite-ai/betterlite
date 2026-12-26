@@ -282,7 +282,23 @@ fn transcription_default_model(
     );
 }
 
-struct Block;
+#[tokio::test]
+async fn explicit_transcription_reaches_the_provider() {
+    let gateway = Gateway::start(None, None).await;
+    timeout(
+        LIMIT,
+        gateway.relay(
+            "/realtime?intent=transcription&model=realtime-a&guardrails=+,+&other=x",
+            &[KEY],
+            None,
+            "model=realtime-a&intent=transcription",
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+struct Block(&'static str);
 #[async_trait]
 impl PreCall<UserAPIKeyAuth> for Block {
     async fn pre_call(
@@ -295,7 +311,11 @@ impl PreCall<UserAPIKeyAuth> for Block {
         assert!(input.request.headers.contains_key("authorization"));
         assert_eq!(input.model, Some("realtime-a"));
         let original = input.request.extensions.get::<OriginalUri>().unwrap();
-        assert_eq!(original.0.path(), "/realtime");
+        assert_eq!(original.0.path(), self.0);
+        assert_eq!(
+            original.0.query(),
+            Some("model=realtime-a&guardrails=+first,+,second+")
+        );
         let body = &input
             .request
             .extensions
@@ -317,16 +337,15 @@ impl PreCall<UserAPIKeyAuth> for Block {
         })
     }
 }
+#[rstest]
+#[case::v1("/v1/realtime")]
+#[case::bare("/realtime")]
+#[case::openai("/openai/v1/realtime")]
 #[tokio::test]
-async fn precall_guardrail_1011() {
-    let mut gateway = Gateway::start(Some(Arc::new(Block)), None).await;
-    let (mut client, response) = gateway
-        .connect(
-            "/realtime?model=realtime-a&guardrails=+first,+,second+",
-            &[KEY],
-        )
-        .await
-        .unwrap();
+async fn precall_guardrail_1011(#[case] path: &'static str) {
+    let mut gateway = Gateway::start(Some(Arc::new(Block(path))), None).await;
+    let url = format!("{path}?model=realtime-a&guardrails=+first,+,second+");
+    let (mut client, response) = gateway.connect(&url, &[KEY]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     assert_eq!(
         timeout(LIMIT, client.next())
@@ -431,7 +450,7 @@ async fn slot_release() {
         serde_json::from_str(r#"{"models":["realtime-a"],"max_parallel_requests":1}"#).unwrap(),
     ))
     .unwrap();
-    let mut gateway = Gateway::start(None, Some(key)).await;
+    let gateway = Gateway::start(None, Some(key)).await;
     let (mut client, _response) = gateway.connect(URL, &[KEY]).await.unwrap();
     let (stream, _peer) = timeout(LIMIT, gateway.provider.accept())
         .await
@@ -443,9 +462,9 @@ async fn slot_release() {
         timeout(LIMIT, upstream.next()).await.unwrap(),
         Some(Ok(Message::Close(_)))
     ));
-    let (_other, answer) = gateway.connect(URL, &[KEY]).await.unwrap();
-    assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);
-    gateway.tasks.shutdown().await;
+    timeout(LIMIT, gateway.relay(URL, &[KEY], None, "model=realtime-a"))
+        .await
+        .unwrap();
 }
 
 #[rstest]
