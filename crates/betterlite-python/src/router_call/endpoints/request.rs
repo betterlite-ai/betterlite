@@ -101,10 +101,11 @@ fn input(args: &mut RequestMap) -> Result<Json, ConvertError> {
 }
 
 fn chat(args: &mut RequestMap) -> Result<Routed, ConvertError> {
-    let models = convert(&args.shift_remove("models")).map_err(|_| ConvertError::Field {
-        field: "models",
-        expected: "a list of strings",
-    })?;
+    let models =
+        convert(&args.shift_remove("models")).map_err(|_invalid_models| ConvertError::Field {
+            field: "models",
+            expected: "a list of strings",
+        })?;
     let Some(messages @ Json::List(_)) = args.shift_remove("messages") else {
         return Err(ConvertError::Field {
             field: "messages",

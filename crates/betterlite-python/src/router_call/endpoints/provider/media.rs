@@ -22,7 +22,6 @@ use betterlite_openai::image_generation::request::{
 };
 use betterlite_openai::{embedding, moderation_execution};
 use betterlite_sdk::call_setup::RequestMap;
-use chrono::Utc;
 
 #[async_trait]
 impl EmbeddingCall for Calls {
@@ -30,7 +29,7 @@ impl EmbeddingCall for Calls {
         &self,
         call: EmbeddingCallInput<'_>,
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let result = embedding::send(&self.0, &call.deployment, call.request).await?;
+        let result = embedding::send(&self.0.executor, &call.deployment, call.request).await?;
         Ok(EmbeddingResult {
             response: result.response,
             upstream_time: result.upstream_time,
@@ -45,9 +44,9 @@ impl ModerationCall for Calls {
         &self,
         call: ModerationCallInput<'_>,
     ) -> Result<ModerationResult, ModerationFailure> {
-        let result = moderation_execution::send(&self.0, &call.deployment, call.request)
+        let result = moderation_execution::send(&self.0.executor, &call.deployment, call.request)
             .await
-            .map_err(|error| route_error(&error, &self.0.redactor))?;
+            .map_err(|error| route_error(&error, &self.0.executor.redactor))?;
         Ok(ModerationResult {
             response: result.response,
             upstream_time: result.upstream_time,
@@ -92,13 +91,13 @@ impl ImageGenerationCall for Calls {
             timeout: deployment.timeout,
             headers: None,
             delegate_async: true,
-            now_seconds: Utc::now().timestamp(),
+            now_seconds: self.1.now().timestamp(),
         };
         let failure = |error: ImageGenerationFailure| {
             ImageRouteFailure::plain(error.status().unwrap_or(500), None, &error.to_string())
         };
         let prepared = begin_image_generation(input, &mut Silent).map_err(failure)?;
-        let sent = send_image_generation(&prepared, &self.0.client).await;
+        let sent = send_image_generation(&prepared, &self.0.executor.client).await;
         let result = finish_image_generation(&prepared, sent, &mut Silent).map_err(failure)?;
         let body = convert(&result.reply)
             .map_err(|error| ImageRouteFailure::plain(500, None, &error.to_string()))?;

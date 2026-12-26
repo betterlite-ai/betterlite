@@ -22,7 +22,9 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
-use betterlite_sdk::router_single_calls::{BatchAnswers, BlockingCall as Sync, RouterSingleCalls};
+use betterlite_sdk::router_single_calls::{
+    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
+};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
@@ -73,7 +75,8 @@ pub(super) struct Services {
 }
 
 #[pyclass(frozen, module = "betterlite._native")]
-struct NativeRouterEndpoints {
+struct NativeRouterEndpoints(Endpoints);
+struct Endpoints {
     single: Arc<RouterSingleCalls>,
     batch: Arc<RouterBatchCalls>,
     factory: Arc<RouterCallTypes>,
@@ -92,19 +95,19 @@ impl NativeRouterEndpoints {
 
     fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
         py.detach(|| {
-            let parsed = self.parse(call_type, request)?;
-            get_runtime().block_on(self.run(parsed))
+            let parsed = self.0.parse(call_type, request)?;
+            get_runtime().block_on(self.0.run(parsed))
         })
     }
 
-    fn acall<'py>(
+    fn acall(
         slf: Py<Self>,
-        py: Python<'py>,
+        py: Python<'_>,
         call_type: String,
         request: String,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    ) -> PyResult<Bound<'_, PyAny>> {
         future_into_py(py, async move {
-            let endpoints = slf.get();
+            let endpoints = &slf.get().0;
             let parsed = endpoints.parse(&call_type, &request)?;
             endpoints.run(parsed).await
         })
@@ -112,7 +115,7 @@ impl NativeRouterEndpoints {
 }
 
 #[cfg_attr(test, mutants::skip)]
-impl NativeRouterEndpoints {
+impl Endpoints {
     fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
         let parsed = Request::parse(name, text)?;
         // Before retries can turn a missing executor into a generic provider error.
@@ -124,63 +127,50 @@ impl NativeRouterEndpoints {
 
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
-        let (model, operation) = match call {
-            Call::Embedding(model, input) => {
-                return self.sync(&model, Sync::Embedding(input), args).await;
-            }
-            Call::Image(model, text) => {
-                return self.sync(&model, Sync::ImageGeneration(&text), args).await;
-            }
-            Call::Text(model, text) => {
-                return self.sync(&model, Sync::TextCompletion(&text), args).await;
-            }
-            Call::Aembedding(model, input) => (model, Embedding(input)),
-            Call::Aimage(model, ref prompt) => (model, ImageGeneration(prompt)),
-            Call::Atext(model, ref prompt) => (model, TextCompletion(prompt)),
-            Call::Rerank(model) => (model, Rerank),
-            Call::Transcribe(model, file) => (model, Transcription(file)),
-            Call::Speech(model, ref input, ref voice) => (
-                model,
-                Speech {
-                    input,
+        let send = async |model: &str, operation: AsyncCall<'_>, fields| {
+            let single = &self.single;
+            let scope = AttemptScope::default();
+            let result = single.async_call(model, operation, fields, &scope).await;
+            Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
+        };
+        match call {
+            Call::Embedding(model, input) => self.sync(&model, Sync::Embedding(input), args).await,
+            Call::Image(model, text) => self.sync(&model, Sync::ImageGeneration(&text), args).await,
+            Call::Text(model, text) => self.sync(&model, Sync::TextCompletion(&text), args).await,
+            Call::Aembedding(model, input) => send(&model, Embedding(input), args).await,
+            Call::Aimage(model, prompt) => send(&model, ImageGeneration(&prompt), args).await,
+            Call::Atext(model, prompt) => send(&model, TextCompletion(&prompt), args).await,
+            Call::Rerank(model) => send(&model, Rerank, args).await,
+            Call::Transcribe(model, file) => send(&model, Transcription(file), args).await,
+            Call::Speech(model, input, voice) => {
+                let speech = Speech {
+                    input: &input,
                     voice: voice.as_deref(),
-                },
-            ),
-            Call::Adapter(model, ref id) => (model, AdapterCompletion(id)),
+                };
+                send(&model, speech, args).await
+            }
+            Call::Adapter(model, id) => send(&model, AdapterCompletion(&id), args).await,
             Call::Routed(other) => {
                 let outcome = self.route(other, args).await?;
-                return Python::attach(|py| generic_answer(py, outcome));
+                Python::attach(|py| generic_answer(py, outcome))
             }
-        };
-        let scope = AttemptScope::default();
-        let result = self
-            .single
-            .async_call(&model, operation, args, &scope)
-            .await;
-        Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
+        }
     }
 
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
+        let batch = &self.batch;
         let mut outcome = match call {
             Routed::Chat(models, messages) => {
-                let answers = self
-                    .single
-                    .abatch_completion(&models, messages, &args)
-                    .await?;
+                let single = &self.single;
+                let answers = single.abatch_completion(&models, messages, &args).await?;
                 GenericOutcome::Json(batch_json(answers)?)
             }
-            Routed::Batch(kind, model) => self.batch.batch_call(kind, &model, args).await?,
-            Routed::Vector(model) => {
-                self.batch
-                    .avector_store_create(model.as_deref(), args)
-                    .await?
-            }
+            Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
+            Routed::Vector(model) => batch.avector_store_create(model.as_deref(), args).await?,
             Routed::Retrieve(model) => {
-                GenericOutcome::Json(self.batch.aretrieve_batch(model.as_deref(), args).await?)
+                GenericOutcome::Json(batch.aretrieve_batch(model.as_deref(), args).await?)
             }
-            Routed::List(model) => {
-                GenericOutcome::Json(self.batch.alist_batches(&model, &args).await?)
-            }
+            Routed::List(model) => GenericOutcome::Json(batch.alist_batches(&model, &args).await?),
             Routed::Factory(kind) => self.factory.call(kind.as_str(), args).await?,
         };
         if let GenericOutcome::Http(reply) = outcome {

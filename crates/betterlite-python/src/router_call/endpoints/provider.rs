@@ -2,12 +2,12 @@ mod media;
 pub(super) mod relay;
 mod resources;
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -22,7 +22,8 @@ use betterlite_core::operation::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
-use betterlite_openai::chat::{MockSettings, deployment::ChatDeployment, execution::ChatExecutor};
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::chat::{MockSettings, execution::ChatExecutor};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_sdk::call_setup::RequestMap;
@@ -32,7 +33,6 @@ use betterlite_sdk::router_call_contract::{
 };
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
-use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
 use chrono::Utc;
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -43,21 +43,12 @@ use uuid::Uuid;
 use crate::completion::setup::{openai_defaults, redactor};
 
 use self::Input::{Embed, Moderate};
-use self::Operation::{Image, Sdk};
-
-#[derive(Clone, Copy)]
-enum Operation {
-    Sdk(&'static str),
-    Input(Input),
-    Image,
-}
-#[derive(Clone, Copy)]
 enum Input {
     Embed,
     Moderate,
 }
-struct Provider(Operation, ProxiedClient);
-struct Calls(ChatExecutor);
+struct Provider(Arc<Calls>);
+struct Calls(DirectEmbeddingExecutor, Arc<dyn WrapperClock>);
 struct Attempt {
     model_id: String,
     dispatch: Arc<Dispatch>,
@@ -78,17 +69,10 @@ struct Target {
 pub(in crate::router_call) fn entries(
     client: &ProxiedClient,
     clock: Arc<dyn WrapperClock>,
-) -> Vec<(String, Executor)> {
-    let routes = [
-        ("embedding", Operation::Input(Embed)),
-        ("aembedding", Operation::Input(Embed)),
-        ("image_generation", Image),
-        ("aimage_generation", Image),
-        ("moderation", Operation::Input(Moderate)),
-        ("aretrieve_batch", Sdk("aretrieve_batch")),
-        ("avector_store_search", Sdk("asearch")),
-        ("vector_store_search", Sdk("search")),
-    ];
+    env: BTreeMap<String, String>,
+) -> Result<Vec<(String, Executor)>, GenericError> {
+    let calls = Calls(direct(client, openai_defaults(&env))?, Arc::clone(&clock));
+    let executor: Executor = Arc::new(Provider(Arc::new(calls)));
     let sdk = RouterCallType::ALL
         .iter()
         .copied()
@@ -100,33 +84,47 @@ pub(in crate::router_call) fn entries(
                 entry,
                 Entry::TextCompletion | Entry::Responses | Entry::ImageEdit | Entry::ContainerCall
             )
-            .then_some((name, Sdk(name)))
+            .then_some(name)
         });
-    let http: Executor = Arc::new(relay::Http(client.clone(), clock));
-    routes
-        .into_iter()
-        .chain(sdk)
-        .map(|(name, operation)| {
-            let executor: Executor = Arc::new(Provider(operation, client.clone()));
-            (name.to_owned(), executor)
-        })
-        .chain([(ALLM_PASSTHROUGH_ROUTE.to_owned(), http)])
-        .collect()
+    let mut entries = relay::routes(client, clock, env)?;
+    for name in sdk.chain([
+        "embedding",
+        "aembedding",
+        "image_generation",
+        "aimage_generation",
+        "moderation",
+        "aretrieve_batch",
+        "avector_store_search",
+        "vector_store_search",
+    ]) {
+        entries.push((name.to_owned(), Arc::clone(&executor)));
+    }
+    Ok(entries)
 }
 
-fn failed<E: Display>(error: E) -> GenericError {
+fn failed<E>(error: E) -> GenericError
+where
+    E: Display,
+{
     GenericError::from(plain_error(&format!(
         "router endpoint request failed: {error}"
     )))
 }
 
-pub(super) fn convert<T: DeserializeOwned, S: Serialize>(input: &S) -> Result<T, GenericError> {
+pub(super) fn convert<T, S>(input: &S) -> Result<T, GenericError>
+where
+    T: DeserializeOwned,
+    S: Serialize,
+{
     serde_json::to_vec(input)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(failed)
 }
 
-pub(super) fn direct(client: &ProxiedClient) -> Result<DirectEmbeddingExecutor, GenericError> {
+pub(super) fn direct(
+    client: &ProxiedClient,
+    defaults: OpenAiDefaults,
+) -> Result<DirectEmbeddingExecutor, GenericError> {
     let model_cost = Arc::new(CatalogStore::bundled());
     let catalog = Arc::clone(&model_cost.load().catalog);
     let supported = CompletionCatalog::new(&catalog);
@@ -145,13 +143,13 @@ pub(super) fn direct(client: &ProxiedClient) -> Result<DirectEmbeddingExecutor, 
         mock: MockSettings::default(),
         mock_chat,
         mock_embedding,
-        redactor: redactor().map_err(failed)?,
+        redactor: redactor().map_err(|error| GenericError::from(error.class))?,
         model_cost,
     };
     Ok(DirectEmbeddingExecutor {
         executor,
         deployments: Vec::new(),
-        defaults: openai_defaults(&process_environment()),
+        defaults,
         catalog,
     })
 }
@@ -183,9 +181,8 @@ impl Target {
         Ok(target)
     }
 
-    fn prepare(self, client: &ProxiedClient) -> Result<Attempt, GenericError> {
-        let session = direct(client)?;
-        let deployment = self.resolve(&session)?;
+    fn prepare(self, calls: &Arc<Calls>) -> Result<Attempt, GenericError> {
+        let deployment = self.resolve(&calls.0)?;
         let model_id = deployment.model_id.clone();
         let dispatch = Arc::new(Dispatch::new(
             vec![deployment],
@@ -193,8 +190,8 @@ impl Target {
             Arc::new(TracingCallLog),
         ));
         let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
+            now: || SystemTime::from(calls.1.now()),
+            id: calls.0.executor.next_id,
             privacy: false,
             deadline: None,
         });
@@ -202,7 +199,7 @@ impl Target {
             model_id,
             dispatch,
             context,
-            calls: Arc::new(Calls(session.executor)),
+            calls: Arc::clone(calls),
         })
     }
 }
@@ -211,17 +208,30 @@ impl Target {
 impl GenericCallExecutor for Provider {
     async fn call(&self, request: GenericRequest) -> Answer {
         let args = request.args;
-        let target: Target = convert(&args)?;
+        let mut target: Target = convert(&args)?;
         let mut hidden = RequestMap::new();
-        if let Some(id) = target.model_info.as_ref().and_then(|info| info.get("id")) {
-            hidden.insert("model_id".to_owned(), id.clone());
-        }
-        let mut outcome = match self.0 {
-            Sdk(name) => resources::invoke(name, args)?,
-            Image => GenericOutcome::Json(target.prepare(&self.1)?.image(args).await?),
-            Operation::Input(kind) => {
-                GenericOutcome::Json(target.prepare(&self.1)?.execute(kind, args).await?)
+        let id = target
+            .model_info
+            .take()
+            .and_then(|mut info| info.shift_remove("id"));
+        let base = args.get("api_base").cloned().unwrap_or(Json::Null);
+        hidden.insert("api_base".to_owned(), base);
+        hidden.insert("model_id".to_owned(), id.unwrap_or(Json::Null));
+        let headers = Json::Object(RequestMap::new());
+        hidden.insert("additional_headers".to_owned(), headers);
+        let mut outcome = match request.call_type.as_str() {
+            "vector_store_search" => return resources::invoke("search", args),
+            "avector_store_search" => return resources::invoke("asearch", args),
+            "image_generation" | "aimage_generation" => {
+                GenericOutcome::Json(target.prepare(&self.0)?.image(args).await?)
             }
+            "embedding" | "aembedding" => {
+                GenericOutcome::Json(target.prepare(&self.0)?.execute(Embed, args).await?)
+            }
+            "moderation" => {
+                GenericOutcome::Json(target.prepare(&self.0)?.execute(Moderate, args).await?)
+            }
+            name => resources::invoke(name, args)?,
         };
         if let GenericOutcome::Json(Json::Object(fields)) = &mut outcome {
             fields

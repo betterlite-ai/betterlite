@@ -114,21 +114,28 @@ fn endpoint_batches() {
     assert_eq!(item.get("type"), Some(&Json::Text("ValueError".to_owned())));
 }
 
-fn dispatch(name: &str, args: RequestMap) -> Result<Json, GenericError> {
+fn registry() -> GenericExecutors {
     let client = outbound_client(&BTreeMap::new()).unwrap();
-    let registry =
-        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
+    let clock = Arc::new(SystemClock::new());
+    let entries = provider::entries(&client, clock, BTreeMap::new()).unwrap();
+    GenericExecutors::new(entries).unwrap()
+}
+
+fn dispatch(name: &str, args: RequestMap) -> Result<GenericOutcome, GenericError> {
     let request = GenericRequest {
         call_type: name.to_owned(),
         args,
         logging: None,
         caller: None,
     };
-    let result = get_runtime().block_on(registry.executor(name)?.call(request))?;
-    let GenericOutcome::Json(body) = result else {
-        panic!("expected a JSON response")
+    get_runtime().block_on(registry().executor(name)?.call(request))
+}
+
+fn failure(name: &str, args: RequestMap) -> GenericError {
+    let Err(error) = dispatch(name, args) else {
+        panic!("expected endpoint failure")
     };
-    Ok(body)
+    error
 }
 
 const EMBEDDING: &str = r#"{"object":"list","model":"small","data":[{"index":0,"object":"embedding","embedding":[0.1]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#;
@@ -185,21 +192,18 @@ fn endpoint_transport(
     .unwrap();
     let mut fields: RequestMap = serde_json::from_str(args).unwrap();
     fields.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
-    fields.insert(
-        "api_base".to_owned(),
-        Json::Text(format!("http://{}/v1", server.address)),
-    );
+    let base = Json::Text(format!("http://{}/v1", server.address));
+    fields.insert("api_base".to_owned(), base.clone());
     fields.insert(
         "litellm_metadata".to_owned(),
         Json::Text("private".to_owned()),
     );
     let info = serde_json::from_str(r#"{"id":"east"}"#).unwrap();
     fields.insert("model_info".to_owned(), info);
-    let Json::Object(answer) = dispatch(name, fields).unwrap() else {
+    let GenericOutcome::Json(Json::Object(answer)) = dispatch(name, fields).unwrap() else {
         panic!("expected an object")
     };
-    let expected = serde_json::from_str::<Json>(r#"{"model_id":"east"}"#).unwrap();
-    assert_eq!(answer.get("_hidden_params"), Some(&expected));
+    check_hidden(&answer, &base);
     let request = server.finish().unwrap();
     assert!(request.line.starts_with(path), "{}", request.line);
     assert!(request.head.contains("Bearer sk-test"));
@@ -208,13 +212,25 @@ fn endpoint_transport(
     assert!(!request.body.contains("private"));
 }
 
+fn check_hidden(answer: &RequestMap, base: &Json) {
+    let Some(Json::Object(hidden)) = answer.get("_hidden_params") else {
+        panic!("expected hidden params")
+    };
+    assert_eq!(hidden.get("model_id"), Some(&Json::Text("east".to_owned())));
+    assert_eq!(hidden.get("api_base"), Some(base));
+    assert_eq!(
+        hidden.get("additional_headers"),
+        Some(&Json::Object(RequestMap::new()))
+    );
+}
+
 #[rstest]
 #[case::absent("absent")]
 #[case::interaction("get_interaction")]
 #[case::ocr("aocr")]
 #[case::speech("aspeech")]
 fn endpoint_registry_error(#[case] kind: &str) {
-    let error = dispatch(kind, RequestMap::new()).unwrap_err();
+    let error = failure(kind, RequestMap::new());
     assert!(matches!(error, GenericError::UnknownCallType(name) if name == kind));
 }
 
@@ -261,15 +277,12 @@ fn endpoint_register() {
 #[case::alist_container_files("alist_container_files")]
 #[case::aupload_container_file("aupload_container_file")]
 fn endpoint_sdk_registry(#[case] name: &str) {
-    let client = outbound_client(&BTreeMap::new()).unwrap();
-    let registry =
-        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
-    registry.executor(name).unwrap();
+    registry().executor(name).unwrap();
 }
 
 #[test]
 fn endpoint_passthrough() {
-    let invalid = dispatch("allm_passthrough_route", RequestMap::new()).unwrap_err();
+    let invalid = failure("allm_passthrough_route", RequestMap::new());
     assert!(invalid.to_string().contains("model"), "{invalid}");
 }
 
@@ -277,22 +290,13 @@ fn endpoint_passthrough() {
 fn endpoint_relay() {
     let body = "p".repeat(1_usize << 20);
     let server = serve(reply("200 OK", &[], &body), Duration::ZERO).unwrap();
-    let client = outbound_client(&BTreeMap::new()).unwrap();
-    let registry =
-        GenericExecutors::new(provider::entries(&client, Arc::new(SystemClock::new()))).unwrap();
     let name = "allm_passthrough_route";
     let args = format!(
         r#"{{"model":"vllm/my-model","api_base":"http://{}/v1","method":"POST","endpoint":"chat/completions","custom_llm_provider":"vllm","json":{{"stream":true}}}}"#,
         server.address
     );
-    let request = GenericRequest {
-        call_type: name.to_owned(),
-        args: serde_json::from_str(&args).unwrap(),
-        logging: None,
-        caller: None,
-    };
-    let executor = registry.executor(name).unwrap();
-    let GenericOutcome::Http(response) = get_runtime().block_on(executor.call(request)).unwrap()
+    let GenericOutcome::Http(response) =
+        dispatch(name, serde_json::from_str(&args).unwrap()).unwrap()
     else {
         panic!("expected an HTTP reply")
     };
@@ -328,6 +332,6 @@ fn check_stream(mut relay: Relay, full_length: usize) {
 #[test]
 fn endpoint_invalid_target() {
     let args = serde_json::from_str(r#"{"model":true}"#).unwrap();
-    let error = dispatch("embedding", args).unwrap_err();
+    let error = failure("embedding", args);
     assert!(error.to_string().contains("router endpoint request failed"));
 }

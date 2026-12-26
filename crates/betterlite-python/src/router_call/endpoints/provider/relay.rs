@@ -1,6 +1,6 @@
 use super::{
-    Answer, Arc, GenericCallExecutor, GenericError, GenericRequest, Json, ProxiedClient,
-    SystemTime, WrapperClock, async_trait, failed, process_environment,
+    Arc, BTreeMap, Executor, GenericError, Json, ProxiedClient, SystemTime, WrapperClock,
+    async_trait, failed,
 };
 use crate::completion::ports::SystemIds;
 use betterlite_bedrock::{
@@ -16,32 +16,26 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use pyo3::prelude::*;
 use tokio::task::block_in_place;
 
-pub(super) struct Http(pub(super) ProxiedClient, pub(super) Arc<dyn WrapperClock>);
-
-#[async_trait]
-impl GenericCallExecutor for Http {
-    async fn call(&self, request: GenericRequest) -> Answer {
-        let env = process_environment();
-        let secrets = Arc::new(SecretLookup::environment_only());
-        let chain =
-            AwsCredentialChain::from_environment(env.clone(), &self.0, secrets).map_err(failed)?;
-        let aws = BedrockSdkCall::from_environment(&env, chain, SystemTime::now).map_err(failed)?;
-        let ports = PassthroughPorts {
-            aws: Arc::new(aws),
-            counter: CollectedCounter::bundled().ok_or_else(|| failed("missing tokenizer"))?,
-        };
-        let runtime = PassthroughRuntime {
-            correlation: CorrelationSettings::default(),
-            clock: Arc::clone(&self.1),
-            ids: Arc::new(SystemIds),
-        };
-        let routes = passthrough_executors(self.0.clone(), env, ports, None, runtime);
-        let (_, executor) = routes
-            .into_iter()
-            .find(|(name, _)| name == &request.call_type)
-            .ok_or_else(|| GenericError::UnknownCallType(request.call_type.clone()))?;
-        executor.call(request).await
-    }
+pub(super) fn routes(
+    client: &ProxiedClient,
+    clock: Arc<dyn WrapperClock>,
+    env: BTreeMap<String, String>,
+) -> Result<Vec<(String, Executor)>, GenericError> {
+    let secrets = Arc::new(SecretLookup::environment_only());
+    let chain =
+        AwsCredentialChain::from_environment(env.clone(), client, secrets).map_err(failed)?;
+    let aws = BedrockSdkCall::from_environment(&env, chain, SystemTime::now).map_err(failed)?;
+    let ports = PassthroughPorts {
+        aws: Arc::new(aws),
+        counter: CollectedCounter::bundled().ok_or_else(|| failed("missing tokenizer"))?,
+    };
+    let runtime = PassthroughRuntime {
+        correlation: CorrelationSettings::default(),
+        clock,
+        ids: Arc::new(SystemIds),
+    };
+    let routes = passthrough_executors(client.clone(), env, ports, None, runtime);
+    Ok(routes)
 }
 
 pub(in crate::router_call::endpoints) enum Relay {
@@ -68,7 +62,7 @@ impl GenericStream for Relay {
                     if let Err(error) = stream.call_method0(py, "close") {
                         error.write_unraisable(py, Some(stream.bind(py)));
                     }
-                })
+                });
             }),
         }
     }

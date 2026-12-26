@@ -5,18 +5,12 @@ from pydantic import JsonValue, TypeAdapter
 
 from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeError, NativeRouterChatStream, NativeRouterMessagesStream
-from betterlite._router.calls import (
-    ItemFailure,
-    RouterReply,
-    model_response,
-    native_errors,
-    router_error,
-)
+from betterlite._router import calls
 from betterlite._router.endpoint_table import Answer, BoundCall, EndpointTable, endpoint_request
 from betterlite.types.llms.openai.core.aliases import FileTypes
 from betterlite.types.utils import ModelResponse
 
-Item: TypeAlias = ItemFailure | RouterReply
+Item: TypeAlias = calls.ItemFailure | calls.RouterReply
 Answers: TypeAlias = list[ModelResponse | Exception]
 BATCHES: Final[TypeAdapter[list[Item] | list[list[Item]]]] = TypeAdapter(
     list[Item] | list[list[Item]]
@@ -24,13 +18,11 @@ BATCHES: Final[TypeAdapter[list[Item] | list[list[Item]]]] = TypeAdapter(
 
 
 def batch_result(items: list[Item]) -> Answers:
-    answers: Answers = []
-    for item in items:
-        if "error" in item:
-            answers.append(router_error(NativeError(json.dumps(item))))
-        else:
-            answers.append(model_response(item))
-    return answers
+    return [
+        calls.router_error(NativeError(json.dumps(item))) if "error" in item
+        else calls.model_response(item)
+        for item in items
+    ]
 
 
 class RouterEndpoints(EndpointTable):
@@ -104,7 +96,7 @@ class RouterEndpoints(EndpointTable):
         self, models: list[str], messages: JsonValue, **kwargs: CallValue,
     ) -> Answers | list[Answers]:
         kwargs.update(models=models, messages=messages)
-        with native_errors():
+        with calls.native_errors():
             raw = await self.native_endpoints.acall("abatch_completion", endpoint_request(kwargs))
         flat: list[Item] = []
         grouped: list[Answers] = []

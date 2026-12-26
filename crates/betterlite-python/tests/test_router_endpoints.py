@@ -128,6 +128,10 @@ def test_calls_media() -> None:
         match asyncio.run(embeddings.aembedding("public", ["hello"])):
             case EmbeddingResponse() as embedding:
                 assert embedding.model == "text-embedding-3-small"
+                hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
+                assert hidden["api_base"] == base
+                assert hidden["model_id"] == "east"
+                assert "additional_headers" in hidden
             case object():
                 pytest.fail("expected an embedding response")
         match asyncio.run(moderation.amoderation(model="public", input="hello")):
@@ -217,6 +221,7 @@ def test_calls_vector_search() -> None:
         for result in results:
             match result:
                 case dict():
+                    assert set(result) == {"object", "search_query", "data"}
                     assert result["data"] == search_payload()["data"]
                 case object():
                     pytest.fail("expected vector search data")

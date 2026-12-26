@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::compression_interception::cache::system_now;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::chat::deployment::OpenAiDefaults;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
@@ -21,7 +22,7 @@ use pyo3::types::{PyBytes, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
 use crate::completion::ports::{SystemClock, TokioSleeper};
-use crate::completion::setup::outbound_client;
+use crate::completion::setup::{openai_defaults, outbound_client};
 use crate::responses::tool_calls::NativeToolCalls;
 
 use super::assembly::{Assembled, AssemblyInput, assemble};
@@ -45,6 +46,7 @@ pub(crate) struct NativeRouter {
     pub(super) generic: Arc<RouterGeneric>,
     pub(super) endpoints: Services,
     pub(super) client: ProxiedClient,
+    pub(super) defaults: OpenAiDefaults,
     _clock: Arc<dyn WrapperClock>,
     _sleeper: TokioSleeper,
 }
@@ -57,6 +59,7 @@ impl NativeRouter {
         let views = Arc::new(tool_calls.clone());
         drop(tool_calls);
         let parsed = settings::parse_with_environment(settings_json, process_environment())?;
+        let defaults = openai_defaults(&parsed.environment);
         let client = outbound_client(&parsed.environment)
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let wall: Clock = Arc::new(system_now);
@@ -84,6 +87,7 @@ impl NativeRouter {
             _router: assembled.router,
             generic: assembled.generic,
             client,
+            defaults,
             _clock: clock,
             _sleeper: TokioSleeper,
         })

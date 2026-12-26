@@ -18,7 +18,7 @@ use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_types::ports::{Answer, Assistants};
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
-use super::{NativeRouter, NativeRouterEndpoints, Services, provider};
+use super::{Endpoints, NativeRouter, NativeRouterEndpoints, Services, provider};
 
 pub(super) struct AssistantCalls;
 
@@ -76,13 +76,14 @@ impl Services {
             self.entries.clone(),
         )?);
         let client = router.client.clone();
+        let defaults = router.defaults.clone();
         let owners = Owners {
             fallbacks: Arc::clone(&self.fallbacks),
             assistants: Arc::new(AssistantCalls),
             embeddings: Arc::new(VectorAdapter {
                 source: Arc::clone(&self.source),
                 single: Arc::clone(&single),
-                direct: Arc::new(move || provider::direct(&client)),
+                direct: Arc::new(move || provider::direct(&client, defaults.clone())),
             }),
         };
         let factory = call_types(
@@ -92,10 +93,10 @@ impl Services {
             self.entries.clone(),
             owners,
         )?;
-        Ok(NativeRouterEndpoints {
+        Ok(NativeRouterEndpoints(Endpoints {
             single,
             batch,
             factory,
-        })
+        }))
     }
 }
