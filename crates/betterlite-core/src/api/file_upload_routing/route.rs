@@ -98,7 +98,7 @@ pub async fn route_create_file<Catalog, Grants, Providers, Repo, Balancer>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
     Repo: FileContentRepository,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
 {
@@ -147,7 +147,7 @@ async fn provider_upload<Catalog, Grants, Providers, Repo, Balancer>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
     Repo: Sync,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
 {
@@ -206,7 +206,7 @@ async fn model_upload<Catalog, Grants, Providers, RouterError>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
     RouterError: Error + 'static,
 {
     let (principal, model) = (call.principal, call.model);
