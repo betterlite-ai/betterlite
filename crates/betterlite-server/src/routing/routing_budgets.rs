@@ -2,10 +2,12 @@ pub(crate) mod applied;
 pub mod logger;
 pub mod observer;
 mod providers;
+mod registration;
 mod shared;
 pub(crate) mod tests;
 mod view;
 
+use arc_swap::{ArcSwap, ArcSwapOption};
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
 use betterlite_config::sections::budget_windows::Settings as BudgetSettings;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
@@ -37,7 +39,14 @@ use view::{MemorySpend, RedisSpend};
 
 pub type Runtime = RoutingBudgetState<RedisCacheWindow>;
 // empty until startup or a later optional_pre_call_checks list installs the limiter, which then stays
-pub type Slot = OnceCell<Arc<Installed>>;
+#[derive(Default)]
+pub struct Slot {
+    active: ArcSwapOption<Installed>,
+    // The router lends cache and provider references to its callback stage for the entire selection.
+    borrowed: OnceCell<Arc<Installed>>,
+    owner: ArcSwapOption<registration::Owner>,
+    pending: Mutex<Option<registration::Changes>>,
+}
 
 pub struct Installed {
     pub runtime: Arc<Runtime>,
@@ -58,7 +67,7 @@ impl Installed {
         observer: Option<&'call dyn BudgetObserver>,
     ) -> Filter<'call> {
         Filter {
-            windows: &self.runtime.windows,
+            windows: self.runtime.windows.load_full(),
             cache: self.runtime.increments.cache.as_ref(),
             providers: &self.providers,
             observer,
@@ -69,11 +78,11 @@ impl Installed {
 // _get_current_provider_spend and _get_current_provider_budget_reset_at over the windows BudgetLogger spends
 #[must_use]
 pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads>> {
-    let installed = state.routing_budgets.get()?;
+    let installed = state.routing_budgets.current()?;
     let runtime = &installed.runtime;
     let cache = &runtime.increments.cache;
     // the duration text is the window's own label, so the view reads the key the logger writes
-    let provider_budget_config = runtime.windows.provider.as_ref().map(|providers| {
+    let provider_budget_config = runtime.windows.load().provider.as_ref().map(|providers| {
         providers
             .iter()
             .map(|(provider, budget)| {
@@ -115,16 +124,21 @@ pub(crate) fn period_inputs(state: &ServerState) -> (DateTime<Utc>, TimeZoneData
 }
 
 // Router.__init__ appends router_budget_limiting when the config lists it or a provider, tag or deployment budget exists
-pub(crate) async fn install(
+pub async fn install(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
     parser: PeriodParser<'_>,
     clock: Clock,
 ) {
+    state
+        .routing_budgets
+        .attach(state, tasks, Arc::clone(&clock));
     let ids = config_ids(state);
     let sections = &state.config.sections;
     let gated = !sections.routing_budgets.enabled;
-    if let Some(windows) = read_windows(&sections.budget_windows, &ids, parser, gated) {
+    if let Some(windows) = read_windows(&sections.budget_windows, &ids, parser, gated)
+        && state.routing_budgets.begin()
+    {
         fill(state, tasks, windows, clock).await;
     }
 }
@@ -141,25 +155,13 @@ fn config_ids(state: &ServerState) -> Vec<Option<&str>> {
 
 // RouterBudgetLimiting.__init__ over the windows of its moment: seed the provider windows and sync until the server's tasks close; a filled slot keeps its limiter
 async fn fill(state: &Arc<ServerState>, tasks: &TaskTracker, windows: BudgetWindows, clock: Clock) {
-    let filled = state
-        .routing_budgets
-        .get_or_try_init(|| started(state, tasks, windows, clock))
-        .await;
-    if filled.is_err() {
-        tracing::debug!("the router budget limiter has no cache to count spend in");
-    }
-}
-
-async fn started(
-    state: &Arc<ServerState>,
-    tasks: &TaskTracker,
-    windows: BudgetWindows,
-    clock: Clock,
-) -> Result<Arc<Installed>, ()> {
     let Some(runtime) = build(state, windows, clock).await else {
-        return Err(());
+        tracing::debug!("the router budget limiter has no cache to count spend in");
+        state.routing_budgets.finish(None);
+        return;
     };
-    for (provider, budget) in runtime.windows.provider.iter().flatten() {
+    let initial = runtime.windows.load_full();
+    for (provider, budget) in initial.provider.iter().flatten() {
         init_provider_budget_in_cache(
             runtime.increments.cache.as_ref(),
             provider,
@@ -180,10 +182,11 @@ async fn started(
             tracing::warn!(%error, "final budget flush failed");
         }
     });
-    Ok(Arc::new(Installed {
+    let installed = Installed {
         runtime,
         providers: providers(state),
-    }))
+    };
+    state.routing_budgets.finish(Some(Arc::new(installed)));
 }
 
 // _init_provider_budgets, _init_deployment_budgets and _init_tag_budgets over one model_list; a gated read builds nothing without a budget
@@ -231,7 +234,7 @@ async fn build(state: &ServerState, windows: BudgetWindows, clock: Clock) -> Opt
             queue: Arc::default(),
             flush_lock: Arc::default(),
         },
-        windows,
+        windows: ArcSwap::from_pointee(windows),
         sync: Mutex::default(),
         flushes: TaskTracker::new(),
     }))

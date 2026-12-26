@@ -101,18 +101,28 @@ fn deployment_limits(
             .get(index)
             .ok_or(BudgetWindowsError::MissingDeployment { index })?
             .map(str::to_owned);
-        let period = optional(
-            budget.budget_duration.as_deref(),
+        deployments.push(deployment_limit(
+            model_id,
+            budget,
             &format!("model_list.{index}.litellm_params.budget_duration"),
             parser,
-        )?;
-        deployments.push(DeploymentLimits {
-            model_id,
-            max_budget: budget.max_budget,
-            period,
-        });
+        )?);
     }
     Ok(deployments)
+}
+
+pub(super) fn deployment_limit(
+    model_id: Option<String>,
+    budget: &config::DeploymentBudgetConfig,
+    path: &str,
+    parser: PeriodParser<'_>,
+) -> Result<DeploymentLimits, BudgetWindowsError> {
+    let period = optional(budget.budget_duration.as_deref(), path, parser)?;
+    Ok(DeploymentLimits {
+        model_id,
+        max_budget: budget.max_budget,
+        period,
+    })
 }
 
 fn tier_budgets<Budget>(

@@ -13,7 +13,7 @@ pub struct CacheKeys {
     pub deployment_providers: Vec<Option<String>>,
 }
 
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BudgetWindows {
     pub provider: Option<IndexMap<String, ProviderBudget>>,
     pub deployment: Option<IndexMap<String, DeploymentBudget>>,

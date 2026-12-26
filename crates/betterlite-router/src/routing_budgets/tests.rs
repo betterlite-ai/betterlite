@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::subscriber::set_default;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{BudgetExceeded, BudgetObserver, Filter, ProviderLookup};
+use super::{BudgetExceeded, BudgetObserver, Filter, ProviderLookup, WindowSource};
 use crate::budget_windows::budget::{BudgetPeriod, DeploymentLimits, ProviderBudget, TagBudget};
 use crate::budget_windows::service::BudgetWindows;
 use crate::deployment_affinity::tests::support::{ids, pool, text};
@@ -118,7 +119,7 @@ async fn routing_budgets_behaviors(
     });
     let recorded = Recorded::default();
     let policy = Filter {
-        windows: &windows(Some(limit)),
+        windows: Arc::new(windows(Some(limit))),
         cache: &read,
         providers: &ById,
         observer: Some(&recorded),
@@ -193,7 +194,7 @@ impl SpendRedis for Pending {
 #[tokio::test]
 async fn routing_budgets_boundaries() {
     let mut policy = Filter {
-        windows: &windows(None),
+        windows: Arc::new(windows(None)),
         cache: &Pending,
         providers: &ById,
         observer: None,
@@ -220,9 +221,40 @@ async fn routing_budgets_boundaries() {
         "No deployments available - crossed budget"
     );
     let off = BudgetWindows::default();
-    policy.windows = &off;
+    policy.windows = Arc::new(off);
     assert_eq!(
         policy.filter(candidates(), &[]).await.unwrap(),
         candidates()
     );
+}
+
+#[test]
+fn plain_window_source_copies_every_tier_into_the_snapshot() {
+    let mut configured = windows(Some(Decimal::TWO));
+    let source: &dyn WindowSource = &configured;
+    let snapshot = source.snapshot();
+    configured.unregister_deployment_budget("a");
+    assert!(configured.deployment.is_none());
+    assert_eq!(*snapshot, windows(Some(Decimal::TWO)));
+}
+
+#[tokio::test]
+async fn callback_filter_reads_the_live_windows_once_per_call() {
+    let source = ArcSwap::from_pointee(windows(Some(Decimal::ONE)));
+    let spend = Read(SpendRead::Values(BTreeMap::from([(
+        DEPLOYMENT.to_owned(),
+        Some(Decimal::ONE),
+    )])));
+    let stage: Filter<'_, &dyn WindowSource> = Filter {
+        windows: &source,
+        providers: &ById,
+        cache: &spend,
+        observer: None,
+    };
+    let tags = ["paid".to_owned()];
+    let kept = stage.filter(candidates(), &tags).await.unwrap();
+    assert_eq!(ids(&kept.deployments), ["b"]);
+    source.store(Arc::default());
+    let updated = stage.filter(candidates(), &tags).await.unwrap();
+    assert_eq!(updated, candidates());
 }
