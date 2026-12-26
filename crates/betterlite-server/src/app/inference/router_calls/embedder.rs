@@ -12,7 +12,7 @@ use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
 use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use serde::{Deserialize, Serialize};
@@ -135,7 +135,12 @@ impl Embedder for RouterModelEmbedder {
         arguments.insert(String::from(METADATA), Json::Object(request.metadata));
         let answer = self
             .single
-            .async_call(&request.model, AsyncCall::Embedding(input), arguments)
+            .async_call(
+                &request.model,
+                AsyncCall::Embedding(input),
+                arguments,
+                &AttemptScope::default(),
+            )
             .await;
         answer_vectors(answer.map(async_body))
     }

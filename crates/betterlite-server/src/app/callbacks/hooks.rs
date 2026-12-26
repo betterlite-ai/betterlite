@@ -1,5 +1,6 @@
 pub mod batch_redis;
 pub mod names;
+pub mod presidio;
 pub mod rate_limit;
 mod tests;
 
@@ -24,7 +25,7 @@ use names::HookName;
 pub type HookArgs<'args> = Option<&'args BTreeMap<String, GuardrailValue>>;
 // None is a name that registers no proxy hook, such as the cache hook the prompt factory serves
 pub type HookBuild = Result<Option<Arc<dyn ProxyCallback>>, HookError>;
-// a build is a future, since the lakera arm awaits its LAKERA_API_BASE read
+// a build is a future, since the presidio arm awaits the held class's secret reads
 pub type HookBuilder<'build> =
     dyn for<'args> FnMut(HookName, HookArgs<'args>) -> BoxFuture<'args, HookBuild> + Send + 'build;
 type NamedHook = (String, Arc<dyn ProxyCallback>);
@@ -42,6 +43,9 @@ pub enum HookError {
     // its message names lakera_prompt_injection or aporia_prompt_injection, or is CustomGuardrail's own event_hook text
     #[error(transparent)]
     ThirdPartyLegacy(#[from] third_party_legacy::error::BuildError),
+    // its message names presidio
+    #[error(transparent)]
+    Presidio(#[from] presidio::BuildError),
 }
 
 // what start installs: every hook name built over the booted server's state
@@ -103,7 +107,7 @@ async fn path_hooks(
     Ok(hooks)
 }
 
-// each owner swaps its name for a build call: presidio B10415; vector_store_pre_call_hook stays unavailable (B8742)
+// each owner swaps its name for a build call; vector_store_pre_call_hook stays unavailable (B8742)
 pub async fn hook_for(name: HookName, args: HookArgs<'_>, state: &Arc<ServerState>) -> HookBuild {
     let limiters = &state.callback_loggers.limiters;
     let hook: Arc<dyn ProxyCallback> = match name {
@@ -128,7 +132,9 @@ pub async fn hook_for(name: HookName, args: HookArgs<'_>, state: &Arc<ServerStat
         HookName::LakeraPromptInjection => lakera::build(state, args).await?,
         // AporiaGuardrail() is built without params, so the arm never reads its HookArgs
         HookName::AporiaPromptInjection => aporia::build(state)?,
-        HookName::VectorStorePreCallHook | HookName::Presidio => {
+        // callback_settings.presidio, or the callback_args of the legacy item that lists it
+        HookName::Presidio => presidio::build(state, args).await?,
+        HookName::VectorStorePreCallHook => {
             return Err(HookError::from(RegistryError::UnavailableAdapter {
                 name: <&str>::from(name).to_owned(),
             }));

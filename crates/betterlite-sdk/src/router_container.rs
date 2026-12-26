@@ -30,6 +30,7 @@ use self::upload::put_upload;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_completion::types::AttemptScope;
 use crate::router_generic::{MODEL, PASSTHROUGH_ON_NO_DEPLOYMENT, RouterGeneric};
 
 // B6021's _dispatch_generic_call_type, behind a port so the wrapper runs without a router
@@ -49,7 +50,9 @@ impl GenericDispatch for RouterGeneric {
         call_type: &str,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        self.dispatch_generic_call_type(call_type, request).await
+        // no gateway route hands this call a request state yet
+        self.dispatch_generic_call_type(call_type, request, &AttemptScope::default())
+            .await
     }
 }
 

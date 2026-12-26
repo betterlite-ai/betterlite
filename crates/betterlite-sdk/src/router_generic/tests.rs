@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+mod caller_selection;
 mod compaction;
+mod logging_handle;
 mod support;
 
 use std::collections::VecDeque;
@@ -25,6 +27,7 @@ use std::pin::pin;
 use self::support::{
     DEPLOYMENT_MODEL, ExecutorAnswer, FakeExecutor, FakeStream, GROUP, Harness, LiveFacts,
     MessagesAnswer, VIDEO, counts, deployment, harness, json, lock, object, request, text,
+    video_call,
 };
 use super::messages_stream::MessagesStream;
 use super::ports::MessagesAttempt;
@@ -84,7 +87,7 @@ fn executor_args(test_harness: &Harness) -> RequestMap {
 
 fn run_request(test_harness: &Harness) -> RequestMap {
     let runs = lock(&test_harness.fakes.fallbacks.runs);
-    runs[0].request.clone()
+    runs[0].run.request.clone()
 }
 
 fn video_request() -> RequestMap {
@@ -113,6 +116,8 @@ async fn dispatch_anthropic_messages_reaches_the_b312_entry() {
         .generic_call(GenericRequest {
             call_type: String::from(ANTHROPIC_MESSAGES),
             args: anthropic_request(),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -139,6 +144,8 @@ async fn dispatch_other_call_types_take_the_plain_generic_call() {
         .generic_call(GenericRequest {
             call_type: String::from(VIDEO),
             args: video_request(),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -161,6 +168,8 @@ async fn dispatch_an_unknown_call_type_is_unknown() {
             .generic_call(GenericRequest {
                 call_type: String::from("realtime"),
                 args: video_request(),
+                logging: None,
+                caller: None,
             })
             .await,
     );
@@ -190,7 +199,7 @@ async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
     let test_harness = harness();
     let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -212,10 +221,9 @@ async fn generic_fallbacks_with_an_attempt_stores_the_controls() {
     let outcome = test_harness
         .router
         .generic_call_with_fallbacks(
-            VIDEO,
             executor(&test_harness),
             Some(attempt),
-            video_request(),
+            video_call(video_request()),
         )
         .await
         .unwrap();
@@ -243,7 +251,7 @@ async fn generic_fallbacks_returns_the_walk_error_unchanged() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     );
     assert!(cause_message(error).contains("the chain is down"));
@@ -261,7 +269,7 @@ async fn generic_attempt_builds_the_arguments_in_litellm_order() {
     );
     let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -310,7 +318,7 @@ async fn generic_attempt_drops_the_helper_function_key_from_the_arguments() {
     let test_harness = harness();
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     let args = executor_args(&test_harness);
@@ -324,7 +332,7 @@ async fn generic_attempt_omits_the_provider_when_none_is_known() {
     *lock(&test_harness.fakes.providers.provider) = None;
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     let args = executor_args(&test_harness);
@@ -336,7 +344,7 @@ async fn generic_attempt_counts_total_and_success_by_deployment() {
     let test_harness = harness();
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     let used = counts(&test_harness.completion, DEPLOYMENT_MODEL);
@@ -357,7 +365,7 @@ async fn generic_attempt_keeps_an_http_outcome() {
     *lock(&test_harness.fakes.executor.answer) = ExecutorAnswer::Http(204);
     let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     let GenericOutcome::Http(reply) = outcome else {
@@ -382,7 +390,7 @@ async fn generic_attempt_stamps_and_counts_an_executor_error() {
     let failure = failed(call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
@@ -403,7 +411,7 @@ async fn generic_attempt_returns_a_selection_error_without_a_stamp() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     );
     assert!(failed(error).failed_deployment_id.is_none());
@@ -425,7 +433,7 @@ async fn generic_attempt_rejects_a_failed_pre_call_check() {
     let failure = failed(call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     ));
     assert!(failure.cause.to_string().contains("rpm limit"));
@@ -449,7 +457,7 @@ async fn generic_attempt_counts_and_stamps_a_compaction_failure() {
     let failure = failed(call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
@@ -467,7 +475,7 @@ async fn generic_attempt_passes_the_call_type_to_compaction() {
     let test_harness = harness();
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
         .await
         .unwrap();
     let calls = lock(&test_harness.fakes.compaction.calls);
@@ -482,7 +490,7 @@ async fn generic_attempt_rejects_a_non_text_model_as_an_argument() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
             .await,
     );
     assert_eq!(cause_message(error), "the model argument is not a string");
@@ -498,7 +506,7 @@ async fn generic_attempt_rejects_a_non_text_endpoint() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
             .await,
     );
     assert_eq!(
@@ -519,7 +527,7 @@ async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone(#[case] endpoint
     request.insert(String::from(ENDPOINT), endpoint.clone());
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
         .await
         .unwrap();
     let args = executor_args(&test_harness);
@@ -544,7 +552,7 @@ async fn generic_attempt_reads_the_specific_deployment_flag(
     }
     test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
         .await
         .unwrap();
     let specifics = lock(&test_harness.fakes.routing.specifics);
@@ -559,7 +567,7 @@ async fn generic_attempt_rejects_a_non_boolean_specific_deployment() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
             .await,
     );
     assert_eq!(
@@ -582,7 +590,7 @@ async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
     let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+        .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -609,7 +617,7 @@ async fn generic_passthrough_counts_an_executor_error_without_a_stamp() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
             .await,
     );
     assert!(failed(error).failed_deployment_id.is_none());
@@ -624,7 +632,7 @@ async fn generic_passthrough_without_the_flag_returns_the_selection_error() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(video_request()))
             .await,
     );
     assert!(cause_message(error).contains("no deployment"));
@@ -640,7 +648,7 @@ async fn generic_passthrough_rejects_a_non_boolean_flag() {
     let error = call_error(
         test_harness
             .router
-            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
+            .generic_call_with_fallbacks(executor(&test_harness), None, video_call(request))
             .await,
     );
     assert_eq!(

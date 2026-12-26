@@ -1,0 +1,45 @@
+# Every alias answers 401 without a key before the handler runs; a virtual key on GET by id meets the route-match gate, since openai_routes names the collection and the cancel path but not a job id.
+name: fine-tuning-mount-route-auth
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: sk-test
+  finetune_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-upstream
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: tuning-user}]
+    keys:
+      - {token: sk-tuning-virtual, user_id: tuning-user, role: internal_user, models: []}
+steps:
+  - request: {method: GET, path: /fine_tuning/jobs, headers: {}, body: null}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the auth layer words the missing key in betterlite's own text}
+  - request: {method: POST, path: /fine_tuning/jobs, headers: {content-type: application/json}, body: {}}
+    compare: *refused
+  - request: {method: GET, path: /v1/fine_tuning/jobs, headers: {}, body: null}
+    compare: *refused
+  - request: {method: POST, path: /v1/fine_tuning/jobs, headers: {content-type: application/json}, body: {}}
+    compare: *refused
+  - request: {method: GET, path: /fine_tuning/jobs/ft_a, headers: {}, body: null}
+    compare: *refused
+  - request: {method: GET, path: /v1/fine_tuning/jobs/ft_a, headers: {}, body: null}
+    compare: *refused
+  - request: {method: POST, path: /fine_tuning/jobs/ft_a/cancel, headers: {content-type: application/json}, body: {}}
+    compare: *refused
+  - request: {method: POST, path: /v1/fine_tuning/jobs/ft_a/cancel, headers: {content-type: application/json}, body: {}}
+    compare: *refused
+  - request:
+      method: GET
+      path: /v1/fine_tuning/jobs/ft_a?custom_llm_provider=openai
+      headers: {authorization: Bearer sk-tuning-virtual}
+      body: null
+    compare: *refused

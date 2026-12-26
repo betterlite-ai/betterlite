@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod batch_redis;
+mod presidio;
 
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -158,17 +159,6 @@ const LOGGING_ONLY_PRESIDIO: &str = "litellm_settings:\n  guardrails:\n    - pii
 const LEGACY_LOGGERS: &str = "litellm_settings:\n  guardrails:\n    - logs:\n        callbacks: [prometheus, websearch_interception]\n        default_on: true\n";
 const PROMETHEUS_BOTH: &str = "litellm_settings:\n  callbacks: [prometheus]\n  guardrails:\n    - logs:\n        callbacks: [prometheus]\n        default_on: true\n";
 const TWICE_IN_CALLBACKS: &str = "litellm_settings:\n  callbacks: [presidio, pagerduty, presidio]\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        default_on: true\n";
-
-#[tokio::test]
-async fn hook_without_a_builder_stops_startup_naming_it() {
-    let state = state_with("litellm_settings:\n  callbacks: [prometheus, presidio]\n");
-    let Err(HookError::Registry(RegistryError::UnavailableAdapter { name })) =
-        configured_hooks(&state).await
-    else {
-        panic!("the hook name has no builder yet");
-    };
-    assert_eq!(name, "presidio");
-}
 
 // one Lakera build per path: callback_settings for litellm_settings.callbacks, then the default_on item's callback_args
 #[tokio::test]

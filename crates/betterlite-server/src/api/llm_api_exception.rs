@@ -182,13 +182,34 @@ pub(crate) struct HookTarget<'call> {
     pub(crate) logging: Option<Arc<dyn FailureLogging>>,
 }
 
+// A guardrail can carry a status too, so preserve the original hook error before classifying provider failures.
+impl From<&LlmApiFailure> for ProxyHookError {
+    fn from(failure: &LlmApiFailure) -> Self {
+        match failure {
+            LlmApiFailure::Proxy(exception) => Self::Proxy(exception.clone()),
+            LlmApiFailure::Http { status, detail, .. } => Self::Http {
+                status: *status,
+                detail: exception_detail_parts(detail).0,
+            },
+            LlmApiFailure::Other(plain) if let Some(raised) = &plain.hook => (**raised).clone(),
+            LlmApiFailure::Other(plain) if let Some(status) = plain.status => Self::Provider {
+                status,
+                message: plain.message.clone(),
+            },
+            LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
+                Self::Other(failure.to_string())
+            }
+        }
+    }
+}
+
 // post_call_failure_hook may hand back an HTTPException that replaces the caught exception
 pub(crate) async fn replaced(
     failure: LlmApiFailure,
     target: HookTarget<'_>,
     proxy_logging: &ProxyLogging,
 ) -> LlmApiFailure {
-    let raised = hook_error(&failure);
+    let raised = ProxyHookError::from(&failure);
     let hook = HookCall {
         request_data: target.data,
         error: &raised,
@@ -210,27 +231,6 @@ pub(crate) async fn replaced(
             headers: BTreeMap::new(),
         },
         None => failure,
-    }
-}
-
-// the exception the failure callbacks see; a hook's own exception stays as raised, so a guardrail block is still proxy-only, and any other plain failure with a status_code is a provider error
-fn hook_error(failure: &LlmApiFailure) -> ProxyHookError {
-    match failure {
-        LlmApiFailure::Proxy(exception) => ProxyHookError::Proxy(exception.clone()),
-        LlmApiFailure::Http { status, detail, .. } => ProxyHookError::Http {
-            status: *status,
-            detail: exception_detail_parts(detail).0,
-        },
-        LlmApiFailure::Other(plain) if let Some(raised) = &plain.hook => (**raised).clone(),
-        LlmApiFailure::Other(plain) if let Some(status) = plain.status => {
-            ProxyHookError::Provider {
-                status,
-                message: plain.message.clone(),
-            }
-        }
-        LlmApiFailure::Upstream { .. } | LlmApiFailure::Other(_) => {
-            ProxyHookError::Other(failure.to_string())
-        }
     }
 }
 

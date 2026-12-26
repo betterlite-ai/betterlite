@@ -98,8 +98,9 @@ async fn streamed(
         started: call.started,
         include_call_id: call.include_call_id,
         stepped: None,
+        exit: None,
     };
-    streaming::render(answer, deployment, &quiet).await
+    streaming::render(answer, deployment, &quiet, None).await
 }
 
 fn blocked(text: String, model: Option<String>, usage: JsonValue) -> BlockedCompletion {

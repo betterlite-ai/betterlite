@@ -119,7 +119,7 @@ impl MessagesEntry for Upstream {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         call.router
-            .generic_call_with_fallbacks(call.call_type, call.executor, None, call.request)
+            .generic_call_with_fallbacks(call.executor, None, call.request)
             .await
     }
 }

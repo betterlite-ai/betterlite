@@ -1,0 +1,45 @@
+name: native-cache-insights-unsupported-version
+# A nondefault anthropic-version header answers unsupported_provider_headers on both arms, ahead of the endpoint check and before any count request.
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: cache-current
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_key: sk-ant-b9280-current
+        api_base: "{{upstream}}"
+      model_info: {id: b9280-current}
+    - model_name: cache-candidate
+      litellm_params:
+        model: anthropic/claude-sonnet-4-20250514
+        api_key: sk-ant-b9280-candidate
+        api_base: "{{upstream}}"
+      model_info: {id: b9280-candidate}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /cost/predict-cache
+  headers:
+    Authorization: Bearer oracle-master
+    content-type: application/json
+    anthropic-version: "2020-01-01"
+  body:
+    current_deployment_id: b9280-current
+    candidate_deployment_id: b9280-candidate
+    request:
+      model: cache-current
+      max_tokens: 32
+      messages:
+        - role: user
+          content:
+            - type: text
+              text: The reference notes for the cache insight scenarios, sent first on every call.
+              cache_control: {type: ephemeral}
+            - {type: text, text: Answer in one word.}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
