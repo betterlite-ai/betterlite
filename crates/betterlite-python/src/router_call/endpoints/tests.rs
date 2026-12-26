@@ -760,6 +760,7 @@ fn endpoint_text_streams() {
     let AsyncAnswer::Stream(mut source) = runtime.block_on(send).unwrap() else {
         panic!("expected async stream")
     };
+    assert_eq!(source.hidden_params().get("tag"), Some(&Json::Bool(true)));
     assert_eq!(
         runtime.block_on(source.next_chunk()).unwrap(),
         Some(Json::Bool(true))
@@ -894,3 +895,4 @@ fn endpoint_video_decode_error() {
     assert_eq!(payload.status_code, Some(500));
 }
 include!("tests/provider_cases.rs");
+include!("tests/provider_more.rs");

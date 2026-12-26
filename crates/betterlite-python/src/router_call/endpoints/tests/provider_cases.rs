@@ -200,19 +200,49 @@ fn endpoint_vector_mock_responses() {
         arguments(r#"{"vector_store_id":"vs-1","query":"trees","mock_response":[]}"#),
         r#"{"data":[]}"#,
     );
-    assert!(matches!(
-        empty.unwrap(),
-        GenericOutcome::Json(Json::Object(_))
-    ));
+    let GenericOutcome::Json(Json::Object(empty_fields)) = empty.unwrap() else {
+        panic!("expected an empty search")
+    };
+    assert_eq!(
+        empty_fields,
+        RequestMap::from([("data".to_owned(), Json::List(Vec::new()))])
+    );
+    let (empty_text, _text_line, _text_head, _text_body) = call_server(
+        "avector_store_search",
+        arguments(r#"{"vector_store_id":"vs-1","query":"trees","mock_response":""}"#),
+        r#"{"data":[]}"#,
+    );
+    let GenericOutcome::Json(Json::Object(text_fields)) = empty_text.unwrap() else {
+        panic!("expected an empty text search")
+    };
+    assert_eq!(
+        text_fields,
+        RequestMap::from([("data".to_owned(), Json::List(Vec::new()))])
+    );
     let (created_http, _created_line, _created_head, _created_body) = call_server(
         "vector_store_create",
         arguments(r#"{"name":"docs","mock_response":{}}"#),
         r#"{"ok":true}"#,
     );
-    assert!(matches!(
-        created_http.unwrap(),
-        GenericOutcome::Json(Json::Object(_))
-    ));
+    let GenericOutcome::Json(Json::Object(created_fields)) = created_http.unwrap() else {
+        panic!("expected an HTTP create")
+    };
+    assert_eq!(
+        created_fields,
+        RequestMap::from([("ok".to_owned(), Json::Bool(true))])
+    );
+    let (created_text, _create_line, _create_head, _create_body) = call_server(
+        "vector_store_create",
+        arguments(r#"{"name":"docs","mock_response":"anything"}"#),
+        r#"{"ok":true}"#,
+    );
+    let GenericOutcome::Json(Json::Object(create_fields)) = created_text.unwrap() else {
+        panic!("expected an HTTP text create")
+    };
+    assert_eq!(
+        create_fields,
+        RequestMap::from([("ok".to_owned(), Json::Bool(true))])
+    );
 }
 
 #[rstest]
@@ -902,6 +932,7 @@ fn endpoint_video_invalid_headers() {
     ]);
     let (name_message, name_status) = error_info("avideo_status", bad_name);
     assert_eq!(name_status, Some(500), "{name_message}");
+    assert!(name_message.contains("header"), "{name_message}");
     let bad_value = RequestMap::from([
         ("video_id".to_owned(), Json::Text("vid-1".to_owned())),
         (
@@ -919,4 +950,5 @@ fn endpoint_video_invalid_headers() {
     ]);
     let (value_message, value_status) = error_info("avideo_status", bad_value);
     assert_eq!(value_status, Some(500), "{value_message}");
+    assert!(value_message.contains("header"), "{value_message}");
 }
