@@ -1,3 +1,4 @@
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::normalize::class::Class;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_logging::logging_state::LoggingState;
@@ -36,6 +37,29 @@ pub struct CallWindow {
 }
 
 impl FailedCall {
+    #[must_use]
+    pub fn from_attempt(
+        params: &JsonObject,
+        error: &ErrorClass,
+        started: DateTime<FixedOffset>,
+        ended: DateTime<FixedOffset>,
+    ) -> Option<Self> {
+        let deployment_id = model_info_id(params)?.to_owned();
+        let message = class_message(error);
+        let window = CallWindow {
+            started: Some(started),
+            ended: Some(ended),
+        };
+        let status = ErrorStatus::Code(i64::from(error.metadata().status_code));
+        Some(Self {
+            deployment_id,
+            failure: failure_facts(FailureClass::from(error), status, params, &message, window),
+            exception: message,
+            header_retry_after: None,
+            requested_model_group: requested_model_group(params),
+        })
+    }
+
     // Router.deployment_callback_on_failure's reads off model_call_details and the exception
     #[must_use]
     pub fn from_logging(
@@ -145,14 +169,21 @@ fn header_retry_after(exception: &ExceptionFacts, now_unix_millis: i64) -> Optio
     .into_iter()
     .flatten()
     .find(|source| !source.is_empty())?;
-    let seconds = headers
+    let value = headers
         .iter()
         .find(|(name, _value)| name.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_name, value)| parse_retry_after(value.as_bytes()).ok())
+        .map(|(_name, text)| text.as_str());
+    Some(retry_after_delay(value, now_unix_millis))
+}
+
+#[must_use]
+pub fn retry_after_delay(value: Option<&str>, now_unix_millis: i64) -> Seconds {
+    let seconds = value
+        .and_then(|text| parse_retry_after(text.as_bytes()).ok())
         .map_or(-1, |after| after.seconds_until(now_unix_millis));
     // every negative value falls through to the router default, so -1 stands for all of them
     let whole = i32::try_from(seconds.max(-1)).unwrap_or(i32::MAX);
-    Some(Seconds(f64::from(whole)))
+    Seconds(f64::from(whole))
 }
 
 // the typed class when the exception has one, else its class name, read by litellm/exceptions.py's hierarchy

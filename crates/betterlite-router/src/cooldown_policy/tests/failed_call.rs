@@ -1,3 +1,5 @@
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::decisions::Json;
 use chrono::DateTime;
@@ -392,5 +394,70 @@ fn caller_timeout_reads_the_params_and_the_window(
             timeout_seconds,
             elapsed_seconds: None,
         }
+    );
+}
+
+#[test]
+fn from_attempt_reads_the_failure_and_the_call_window() {
+    let params = object(
+        r#"{
+        "metadata": {"model_group":"caller", "model_info":{"id":"spoof"}},
+        "litellm_metadata": {"model_group":"routed", "internal_call_origin":"background_response_cost_poll"},
+        "model_info":{"id":"dep-2"}, "timeout":2, "client_side_timeout":true
+    }"#,
+    );
+    let error = ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
+        "wrapped APIConnectionError".to_owned(),
+        None,
+        "openai",
+    )));
+    let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    let end = DateTime::parse_from_rfc3339("2026-01-01T00:00:03Z").unwrap();
+    let call = FailedCall::from_attempt(&params, &error, start, end).unwrap();
+    assert_eq!(call.deployment_id, "dep-2");
+    assert_eq!(call.requested_model_group.as_deref(), Some("routed"));
+    assert_eq!(call.exception, "wrapped APIConnectionError");
+    assert_eq!(call.header_retry_after, None);
+    assert_eq!(
+        call.failure,
+        FailureFacts {
+            class: FailureClass::NotFound,
+            status: ErrorStatus::Code(404),
+            advisor_orchestration: false,
+            background_response_cost_poll: true,
+            wrapped_exception: Some(FailureClass::ApiConnection),
+            caller_timeout: Some(TimeoutFacts {
+                client_side_timeout: true,
+                timeout_seconds: Some(Seconds(2.0_f64)),
+                elapsed_seconds: Some(Seconds(3.0_f64)),
+            }),
+        }
+    );
+}
+
+#[test]
+fn from_attempt_needs_the_stamped_id_and_defaults_missing_facts() {
+    let error = ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
+        "invalid request".to_owned(),
+        None,
+        "openai",
+    )));
+    let now = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    let forged = object(r#"{"metadata":{"model_info":{"id":"dep-1"}}}"#);
+    assert_eq!(FailedCall::from_attempt(&forged, &error, now, now), None);
+    let params = object(r#"{"model_info":{"id":"dep-1"}}"#);
+    let call = FailedCall::from_attempt(&params, &error, now, now).unwrap();
+    assert_eq!(call.requested_model_group, None);
+    assert_eq!(call.failure.class, FailureClass::BadRequest);
+    assert_eq!(call.failure.status, ErrorStatus::Code(400));
+    assert_eq!(call.failure.wrapped_exception, None);
+    assert!(!call.failure.background_response_cost_poll);
+    assert_eq!(
+        call.failure.caller_timeout,
+        Some(TimeoutFacts {
+            client_side_timeout: false,
+            timeout_seconds: None,
+            elapsed_seconds: Some(Seconds(0.0_f64)),
+        })
     );
 }
