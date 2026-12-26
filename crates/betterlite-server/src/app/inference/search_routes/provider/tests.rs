@@ -24,6 +24,7 @@ const OPTIONS: &str = r#"{
         "__b8630_retry_skipped": [],
         "user_config": {},
         "router_settings_override": {},
+        "model_group_retry_policy": {"docs": {"RateLimitErrorRetries": 1}},
         "context_window_fallbacks": [],
         "content_policy_fallbacks": []
     }"#;
@@ -47,6 +48,7 @@ fn separates_search_options() {
     assert_eq!(request.options.search_domain_filter, Some(Vec::new()));
     assert_eq!(request.options.country.as_deref(), Some("US"));
     assert_eq!(request.extra_headers.get("x-test").unwrap(), "sent");
+    assert!(!request.kwargs.contains_key("model_group_retry_policy"));
     assert_eq!(request.kwargs.len(), 1);
     assert_eq!(
         request.kwargs.get("topic"),

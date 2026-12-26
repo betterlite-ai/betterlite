@@ -127,6 +127,7 @@ fn arguments(attempt: SearchAttempt) -> Result<SearchRequest, RouterError> {
         "specific_deployment",
         "user_config",
         "router_settings_override",
+        "model_group_retry_policy",
         "include_fallback_errors",
         "context_window_fallbacks",
         "content_policy_fallbacks",
