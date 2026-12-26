@@ -19,13 +19,14 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::provider::credentials::Purpose;
-use crate::provider::subscription::failure as failed;
+use crate::provider::subscription::{failure as failed, provider_error};
 use crate::transform_retry::TransformRetry;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_models::params::classification::EMBEDDING_STANDARD_NAMES;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
+use betterlite_openai::chat_choices::endpoint::complete_url;
 use betterlite_openai::mistral_chat::reply;
 use betterlite_openai::mistral_embedding::MistralEmbeddingConfig;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
@@ -42,6 +43,7 @@ use betterlite_prompts::arguments::json::Object as Body;
 use http::Method;
 use serde_json::Number;
 use std::str::FromStr as _;
+use url::Url;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct XaiMistral;
@@ -135,7 +137,14 @@ impl Adapter for XaiMistral {
             return Ok(());
         };
         let resolved = target::resolve_live(deployment, slug, &runtime.secrets).await?;
-        target::apply(deployment, resolved)
+        if let Some(base) = &resolved.api_base {
+            deployment.endpoint = Url::parse(&complete_url(Some(base))).map_err(|_error| {
+                let name = slug.to_ascii_uppercase();
+                provider_error(500, &format!("{name}_API_BASE is not a valid URL"))
+            })?;
+        }
+        resolved.apply(deployment);
+        Ok(())
     }
 
     fn prepare(

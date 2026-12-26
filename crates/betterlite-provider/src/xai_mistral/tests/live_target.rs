@@ -248,3 +248,62 @@ async fn live_model_discovery_skips_chat_credentials() {
     assert_eq!(sent.url.as_str(), "https://api.x.ai/v1/models");
     assert!(asked(&reader).is_empty());
 }
+
+#[tokio::test]
+async fn live_codestral_invalid_manager_text_names_the_base_only() {
+    // The manager treats lowercase true as text, while the environment treats it as a boolean.
+    let reader = manager(&[
+        ("CODESTRAL_API_BASE", "true"),
+        ("CODESTRAL_API_KEY", "private"),
+    ]);
+    let runtime = regional(&config("{}"), &reader, None, BTreeMap::new());
+    let mut call = entry(CODESTRAL, None, &runtime);
+    let Err(OperationError::Provider { response }) =
+        prepare(&mut call, &OperationRequest::Chat(chat(CODESTRAL))).await
+    else {
+        panic!("expected an invalid base")
+    };
+    assert_eq!(response.status, 500);
+    assert_eq!(response.body, b"CODESTRAL_API_BASE is not a valid URL");
+}
+
+#[rstest]
+#[case::xai(XAI, "https://api.x.ai/v1/chat/completions", None)]
+#[case::codestral(CODESTRAL, "https://codestral.mistral.ai/v1/chat/completions", None)]
+#[case::mistral(
+    "mistral/m",
+    "https://old.example/chat/completions",
+    Some("Bearer old")
+)]
+#[tokio::test]
+async fn live_without_regional_runtime_only_mistral_uses_startup(
+    #[case] model: &str,
+    #[case] expected: &str,
+    #[case] bearer: Option<&str>,
+) {
+    let (slug, _) = model.split_once('/').unwrap();
+    let prefix = slug.to_ascii_uppercase();
+    let map = BTreeMap::from([
+        (
+            format!("{prefix}_API_BASE"),
+            "https://old.example".to_owned(),
+        ),
+        (format!("{prefix}_API_KEY"), "old".to_owned()),
+    ]);
+    let (settings, client, models) = shared_environment(map.clone());
+    let startup = SelfHostedRuntime::new(&settings, map, &client, &models).unwrap();
+    let mut call = listed(model);
+    call.self_hosted = Some(Arc::new(startup));
+    call.api_key = None;
+    call.api_base.clear();
+    let sent = prepare(&mut call, &OperationRequest::Chat(chat(model)))
+        .await
+        .unwrap();
+    assert_eq!(sent.url.as_str(), expected);
+    assert_eq!(
+        sent.headers
+            .get(AUTHORIZATION)
+            .map(|value| value.to_str().unwrap()),
+        bearer
+    );
+}

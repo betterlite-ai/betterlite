@@ -52,15 +52,6 @@ pub(super) async fn resolve_live(
     Ok(Resolved { api_base, api_key })
 }
 
-pub(super) fn apply(deployment: &mut Deployment, resolved: Resolved) -> Result<(), OperationError> {
-    if let Some(base) = resolved.api_base.as_deref() {
-        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-        deployment.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
-    }
-    resolved.apply(deployment);
-    Ok(())
-}
-
 pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, OperationError> {
     let mut resolved = target.clone();
     let missing = |base: &str| target.api_base.is_empty().then(|| base.to_owned());
@@ -82,13 +73,11 @@ pub(super) fn resolve(target: &Deployment, slug: &str) -> Result<Deployment, Ope
             missing(base)
         }
     };
-    apply(
-        &mut resolved,
-        Resolved {
-            api_base,
-            api_key: None,
-        },
-    )?;
+    if let Some(base) = api_base {
+        let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+        resolved.endpoint = Url::parse(&url).map_err(|error| failed(error.to_string()))?;
+        resolved.api_base = base;
+    }
     Ok(resolved)
 }
 
