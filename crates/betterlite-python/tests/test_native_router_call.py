@@ -4,7 +4,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
-from typing import ClassVar, Self, TypedDict
+from typing import ClassVar, Required, Self, TypedDict
 
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL
@@ -41,7 +41,7 @@ class Message(TypedDict):
 
 class ChatBody(TypedDict, total=False):
     model: str
-    messages: list[Message]
+    messages: Required[list[Message]]
     stream: bool
 
 
@@ -171,11 +171,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def content_of(messages: list[Message]) -> str:
-    for message in reversed(messages):
-        content = message.get("content")
-        if content is not None:
-            return content
-    return CONTENT
+    return messages[-1]["content"] if messages else CONTENT
 
 
 class Progress:
