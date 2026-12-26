@@ -1,3 +1,4 @@
+mod explicit;
 mod upload;
 
 use std::sync::{Arc, Mutex};
@@ -10,11 +11,6 @@ use betterlite_core::api::container_create_list::{
 };
 use betterlite_core::api::container_file_endpoints::ContainerFileEndpoints;
 use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
-use betterlite_core::api::container_file_list::asynchronous::alist_container_files;
-use betterlite_core::api::container_file_list::{ContainerFileListDeps, ContainerFileListRequest};
-use betterlite_core::api::container_file_upload::{
-    ContainerFileUploadDeps, ContainerFileUploadRequest, aupload_container_file,
-};
 use betterlite_core::api::container_resource_http::ContainerResourceHandler;
 use betterlite_core::api::container_resource_ops::{
     ContainerOperationRequest, ContainerOperations,
@@ -28,9 +24,8 @@ use betterlite_openai::containers::container_file_http::{
 use betterlite_redact::secret::Redactor;
 use serde::Serialize;
 
-use super::keys::{
-    CONTAINER_ID, FILE, LITELLM_CALL_ID, LITELLM_METADATA, MOCK_RESPONSE, OBJECT, TEXT, UPLOAD,
-};
+use self::explicit::ExplicitFile;
+use super::keys::{CONTAINER_ID, LITELLM_METADATA, OBJECT, TEXT};
 use super::sdk::ContainerSdk;
 use super::stack::{Configs, Decoder, NoPreCall, SessionClock, SessionIds, logging_state};
 use super::transport::AsyncTransport;
@@ -161,42 +156,6 @@ fn resource_request(
     })
 }
 
-// The explicit list and upload functions read mock_response and the logging id from kwargs.
-fn file_kwargs(call: &mut ContainerFileCall) {
-    if let Some(mock) = call.mock_response.take() {
-        call.extra.insert(String::from(MOCK_RESPONSE), mock);
-    }
-    if let Some(id) = &call.litellm_call_id {
-        call.extra
-            .insert(String::from(LITELLM_CALL_ID), Json::Text(id.clone()));
-    }
-}
-
-macro_rules! explicit_file_call {
-    ($client:ident, $logging:ident, $call:ident, $deps:ident, $request:ident, $($field:ident: $value:expr),+ $(,)?) => {{
-        file_kwargs(&mut $call);
-        let deps = $deps {
-            logging: &$logging,
-            redactor: &$client.redactor,
-            request_timeout_seconds: $client.timeout_seconds,
-        };
-        let request = $request {
-            container_id: required_id(&$call)?,
-            $($field: $value,)+
-            timeout: $call.timeout.map(|duration| duration.as_secs_f64()),
-            api_key: $call.api_key.clone(),
-            api_base: $call.api_base.as_deref(),
-            api_version: $call.api_version.as_deref(),
-            custom_llm_provider: Some(&$call.custom_llm_provider),
-            extra_headers: $call.extra_headers.as_ref(),
-            extra_query: $call.extra_query.as_ref(),
-            extra_body: None,
-            kwargs: &$call.extra,
-        };
-        (deps, request)
-    }};
-}
-
 #[async_trait]
 impl ContainerSdk for ContainerClient {
     async fn create(&self, call: ContainerCreateCall) -> Reply {
@@ -252,33 +211,11 @@ impl ContainerSdk for ContainerClient {
         Ok(ContainerReply::Json(value))
     }
 
-    async fn list_files(&self, mut call: ContainerFileCall) -> Reply {
-        let logging = self.logging("list_container_files", call.litellm_call_id.as_deref())?;
-        let (deps, request) = explicit_file_call!(
-            self, logging, call, ContainerFileListDeps, ContainerFileListRequest,
-            after: call.after.as_deref(),
-            limit: call.limit,
-            order: call.order.as_deref(),
-        );
-        let page =
-            alist_container_files(&self.transport, &NoPreCall, &self.configs, deps, &request)
-                .await
-                .map_err(|error| ContainerSdkError::Class(error.class))?;
-        encode(&page)
+    async fn list_files(&self, call: ContainerFileCall) -> Reply {
+        ExplicitFile::List.run(self, call).await
     }
 
-    async fn upload_file(&self, mut call: ContainerFileCall) -> Reply {
-        let logging = self.logging("upload_container_file", call.litellm_call_id.as_deref())?;
-        let (deps, request) = explicit_file_call!(
-            self, logging, call, ContainerFileUploadDeps, ContainerFileUploadRequest,
-            file: call.file.as_ref().ok_or_else(|| ContainerSdkError::Argument {
-                key: String::from(FILE),
-                expected: UPLOAD,
-            })?,
-        );
-        let uploaded = aupload_container_file(self, deps, &request)
-            .await
-            .map_err(|error| ContainerSdkError::Class(error.class))?;
-        encode(&uploaded)
+    async fn upload_file(&self, call: ContainerFileCall) -> Reply {
+        ExplicitFile::Upload.run(self, call).await
     }
 }
