@@ -46,7 +46,7 @@ async fn routed(
     let dispatch = Arc::new(FakeDispatch::default());
     let port = Arc::new(routing);
     steps_for(route_type, &dispatch, &port)
-        .call(body(model), false)
+        .call(body(model), false, None)
         .await
         .unwrap();
     let direct = dispatch.calls.lock().unwrap().len();
@@ -100,7 +100,7 @@ async fn a_read_with_a_blocked_model_is_blocked_before_the_sdk() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(fake);
     let result = steps_for("avector_store_file_list", &dispatch, &routing)
-        .call(body(Some(text("vs-group"))), false)
+        .call(body(Some(text("vs-group"))), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::Blocked)));
     assert!(dispatch.calls.lock().unwrap().is_empty());
@@ -134,7 +134,7 @@ async fn a_create_without_a_model_key_is_missing_model() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("avector_store_file_create", &dispatch, &routing)
-        .call(body(None), false)
+        .call(body(None), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::MissingModel)));
 }
@@ -144,7 +144,7 @@ async fn anthropic_messages_without_a_model_key_are_still_missing_model() {
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("anthropic_messages", &dispatch, &routing)
-        .call(body(None), false)
+        .call(body(None), false, None)
         .await;
     assert!(matches!(result, Err(MessagesCallError::MissingModel)));
     assert!(dispatch.calls.lock().unwrap().is_empty());
@@ -160,7 +160,7 @@ async fn anthropic_messages_with_a_null_or_unknown_model_are_still_not_found(
     let dispatch = Arc::new(FakeDispatch::default());
     let routing = Arc::new(routing_with_groups(&["vs-group"]));
     let result = steps_for("anthropic_messages", &dispatch, &routing)
-        .call(body(Some(model)), false)
+        .call(body(Some(model)), false, None)
         .await;
     let Err(error) = result else {
         panic!("a model the router does not serve is refused");

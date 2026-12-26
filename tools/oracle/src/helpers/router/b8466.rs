@@ -101,7 +101,7 @@ impl PromptPorts for HelperPorts {
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &JsonObject,
+        request: &mut JsonObject,
     ) -> Result<DeploymentSpec, NoDeployment> {
         *self.selection.lock().await = json!({
             "model": model,

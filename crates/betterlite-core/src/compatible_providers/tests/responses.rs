@@ -10,9 +10,12 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 fn runtime() -> SubscriptionRuntime {
     let config = ConfigLoader {
@@ -42,9 +45,13 @@ async fn json_responses_uses_descriptor_support_and_credentials(
             String::from("https://mock.test/v1/"),
         ),
     ]);
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    };
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &environment,
+        secrets: &secrets,
         subscription: &subscription,
         copilot_native: false,
         normalize: Ok,
@@ -102,9 +109,13 @@ async fn responses_factory_keeps_names_and_endpoint_eligibility(
     use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
     let environment =
         BTreeMap::from([(String::from("OPENAI_API_KEY"), String::from("openai-key"))]);
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    };
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &environment,
+        secrets: &secrets,
         subscription: &subscription,
         copilot_native: false,
         normalize: Ok,

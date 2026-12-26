@@ -5,18 +5,25 @@ use std::sync::Arc;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
 use crate::cooldown_state::filter::HealthInputs;
+use crate::cost_routing::service::CostRouter;
+use crate::cost_routing::window::WindowCounters;
 use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::generalization_integration::model_generalizations::ModelGeneralizations;
+use crate::latency_observations::LatencyObservations;
 use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::responses_affinity::config::AffinitySettings;
+use crate::router_core::pipeline::pre_routing::PreRoutingHook;
 use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
+use crate::routing_state_store::RoutingStateStore;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use crate::usage_routing::window::UsageWindows;
+use crate::usage_v2_accounting::UsageV2Accounting;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -131,6 +138,30 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
+    // LowestLatencyLoggingHandler's {model_group}_map, which the latency strategy ranks from
+    #[must_use]
+    fn latency(&self) -> Option<&LatencyObservations> {
+        None
+    }
+
+    // LowestTPMLoggingHandler's minute windows in the router cache, which the usage strategy reads
+    #[must_use]
+    fn usage(&self) -> Option<&(dyn UsageWindows + Send + Sync)> {
+        None
+    }
+
+    // LowestTPMLoggingHandler_v2's counters, which the v2 strategy reads and its pre-call check reserves through
+    #[must_use]
+    fn usage_v2(&self) -> Option<&UsageV2Accounting<RoutingStateStore>> {
+        None
+    }
+
+    // LowestCostLoggingHandler's windows and their first-observation order, which the cost strategy ranks from
+    #[must_use]
+    fn cost(&self) -> Option<&CostRouter<WindowCounters<RoutingStateStore>>> {
+        None
+    }
+
     // Router.routing_plugins, which _filter_by_routing_plugin_candidates skips the pool for when empty
     #[must_use]
     fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
@@ -140,6 +171,12 @@ pub trait RouteServices: Send + Sync {
     // Router.scheduler, absent on a router that never queues a priority request
     #[must_use]
     fn request_scheduler(&self) -> Option<&RequestScheduler> {
+        None
+    }
+
+    // Router.async_pre_routing_hook, absent on a router that registered no pre-routing strategy
+    #[must_use]
+    fn pre_routing(&self) -> Option<&dyn PreRoutingHook> {
         None
     }
 }

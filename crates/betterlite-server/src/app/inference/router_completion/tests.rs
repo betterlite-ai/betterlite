@@ -6,6 +6,7 @@ pub(crate) mod check_loggers;
 mod compaction;
 mod cooldown_selection;
 mod runtime_settings;
+mod strategy_seeded_selection;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

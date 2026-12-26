@@ -59,6 +59,7 @@ pub fn startup_services(state: &ServerState) -> Result<RouterServices, StartupSe
         .with_model_rate_limits(model_rate_limits_inputs(state, counter))
         .with_usage_windows(Arc::new(CacheWindows {
             cache: Arc::clone(&state.shared.cache),
+            local_only: true,
         }))
         .with_credentials(Arc::clone(&state.shared.credentials));
     let Some(runtime) = &state.token_limits else {

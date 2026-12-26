@@ -31,13 +31,13 @@ pub trait PromptPorts: Send + Sync {
     type Error: Error + Send + Sync + 'static;
     type Response;
 
-    // Router.async_get_available_deployment
+    // Router.async_get_available_deployment, whose stamp and tier pins land on the kwargs in place
     async fn select_deployment(
         &self,
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &JsonObject,
+        request: &mut JsonObject,
     ) -> Result<DeploymentSpec, Self::Error>;
 
     // Router._update_kwargs_with_deployment

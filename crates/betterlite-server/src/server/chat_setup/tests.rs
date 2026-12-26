@@ -911,3 +911,5 @@ async fn a_deployments_reasoning_effort_reaches_the_upstream_chat_stream() {
     let sent: SentEffort = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
     assert_eq!(sent.reasoning_effort.as_deref(), Some("low"));
 }
+
+mod xai_oauth;

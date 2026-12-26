@@ -149,7 +149,7 @@ impl Provider {
 
     fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
         let core = ResponsesConfigs {
-            environment: &self.server.shared.environment,
+            secrets: &self.server.shared.live_secrets,
             subscription: &self.server.subscription_runtime,
             copilot_native,
             normalize: |data| {

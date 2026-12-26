@@ -16,6 +16,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tokio::sync::OnceCell;
@@ -83,7 +84,8 @@ impl PreCall<UserAPIKeyAuth> for Calls {
                 data,
             });
         }
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default());
+        let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default(), redactor);
         let mut output = Admission(Arc::new(step)).pre_call(input).await?;
         output
             .data

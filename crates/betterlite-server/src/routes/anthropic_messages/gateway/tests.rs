@@ -52,6 +52,7 @@ mod copilot;
 mod json_tail;
 mod stream_cost_tests;
 mod vertex;
+mod xai_failure;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
@@ -244,7 +245,7 @@ async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
         r#", "mock_response":"route dispatch""#,
     );
     assert_eq!(
-        text_of(&answer_of(dispatch.dispatch(data).await.unwrap())),
+        text_of(&answer_of(dispatch.dispatch(data, None).await.unwrap())),
         Some("route dispatch")
     );
 
@@ -280,7 +281,7 @@ async fn the_anthropic_arm_answers_the_upstream_message() {
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(
         body.get("type").and_then(|value| value.as_str()),
         Some("message")
@@ -303,7 +304,7 @@ async fn the_native_request_projects_optional_parameters_to_the_provider() {
         r#", "temperature":0.25,"top_p":0.8,"top_k":7,"stop_sequences":["stop"]"#,
     );
     data.remove("max_tokens");
-    dispatch.dispatch(data).await.unwrap();
+    dispatch.dispatch(data, None).await.unwrap();
     let request = upstream.finish().unwrap();
     assert!(request.body.contains("\"max_tokens\":99"));
     assert!(request.body.contains("\"temperature\":0.25"));
@@ -323,7 +324,8 @@ async fn the_anthropic_arm_relays_the_upstream_stream() {
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), r#","stream":true"#);
-    let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data).await.unwrap() else {
+    let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data, None).await.unwrap()
+    else {
         panic!("the call answered a message");
     };
     let mut frames = Vec::new();
@@ -357,7 +359,7 @@ async fn an_upstream_failure_becomes_the_calls_own_failure() {
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(500_u16));
     assert_eq!(failure.error_type.as_deref(), Some("InternalServerError"));
     let _request = upstream.finish().unwrap();
@@ -372,7 +374,7 @@ async fn a_minimax_deployment_goes_through_the_host_steps() {
     let data = object(&format!(
         r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(
         body.get("type").and_then(|value| value.as_str()),
         Some("message")
@@ -400,7 +402,7 @@ async fn a_raw_host_failure_is_classified_by_the_continuation() {
     let data = object(&format!(
         r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"}}"#
     ));
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(400_u16));
     assert_eq!(failure.error_type.as_deref(), Some("BadRequestError"));
     assert!(failure.message.contains("prompt is too long"));
@@ -421,7 +423,7 @@ async fn a_bedrock_claude_deployment_answers_the_not_built_failure() {
     let data = object(
         r#"{"model":"bedrock/anthropic.claude-3-haiku-20240307-v1:0","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
-    let message = entry_of(error_of(dispatch.dispatch(data).await));
+    let message = entry_of(error_of(dispatch.dispatch(data, None).await));
     assert!(message.contains("anthropic_messages_bedrock"));
 }
 
@@ -430,7 +432,7 @@ async fn an_openai_deployment_without_the_setting_answers_the_responses_failure(
     let state = state_for(&load(""));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request("");
-    let message = entry_of(error_of(dispatch.dispatch(data).await));
+    let message = entry_of(error_of(dispatch.dispatch(data, None).await));
     assert!(message.contains("anthropic_messages_responses"));
 }
 
@@ -444,7 +446,17 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
     ));
     let hooks = SdkHooks::default();
     let message = entry_of(error_of(
-        service::dispatch_with(&dispatch.parts, &[], &hooks, &ExpandingMcp, data).await,
+        service::dispatch_with(
+            &dispatch.parts,
+            service::EntryHooks {
+                interceptors: &[],
+                sdk: &hooks,
+            },
+            &ExpandingMcp,
+            data,
+            None,
+        )
+        .await,
     ));
     assert!(message.contains("anthropic_messages_mcp"));
 }
@@ -457,7 +469,7 @@ async fn a_mock_response_answers_without_a_provider() {
         "http://127.0.0.1:1",
         r#","mock_response":"hello from mock""#,
     );
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("hello from mock"));
 }
 
@@ -468,7 +480,7 @@ async fn the_interceptor_answers_before_the_provider() {
     let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![interceptor]);
     let dispatch = GatewayMessagesDispatch::new(&state, interceptors, clock());
     let data = anthropic_request("http://127.0.0.1:1", "");
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(
         body.get("id").and_then(|value| value.as_str()),
         Some("msg_interceptor")
@@ -496,7 +508,7 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     let data = openai_request(&format!(
         r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
@@ -517,7 +529,7 @@ async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
     let state = state_for(&chat_config(&api_base));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(r#", "api_base":"{api_base}""#));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
@@ -533,7 +545,7 @@ async fn the_chat_bridge_consumes_model_info_without_forwarding_it() {
     let data = openai_request(&format!(
         r#", "api_base":"{api_base}","model_info":{{"id":"{model_id}"}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(!request.body.contains("model_info"));
@@ -551,7 +563,7 @@ async fn routed_deployment_id_wins_over_conflicting_top_level_model_info() {
         dispatch
             .dispatch(openai_request(
                 r#", "model_info":{"id":"first-deployment"},"litellm_metadata":{"model_info":{"id":"second-deployment"}}"#,
-            ))
+            ),None,)
             .await
             .unwrap(),
     );
@@ -573,7 +585,7 @@ async fn empty_top_level_model_info_does_not_hide_routed_deployment_id() {
         dispatch
             .dispatch(openai_request(
                 r#", "model_info":{},"litellm_metadata":{"model_info":{"id":"second-deployment"}}"#,
-            ))
+            ),None,)
             .await
             .unwrap(),
     );
@@ -588,9 +600,10 @@ async fn unsupported_model_info_controls_are_rejected_by_name() {
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let failure = failure_of(
         dispatch
-            .dispatch(openai_request(
-                r#", "model_info":{"base_model":"openai/gpt-4o"}"#,
-            ))
+            .dispatch(
+                openai_request(r#", "model_info":{"base_model":"openai/gpt-4o"}"#),
+                None,
+            )
             .await,
     );
     assert_eq!(failure.status, Some(400_u16));
@@ -603,7 +616,7 @@ async fn the_chat_bridge_rejects_non_object_model_info() {
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let failure = failure_of(
         dispatch
-            .dispatch(openai_request(r#", "model_info":"invalid""#))
+            .dispatch(openai_request(r#", "model_info":"invalid""#), None)
             .await,
     );
     assert_eq!(failure.status, Some(400_u16));
@@ -629,7 +642,8 @@ async fn the_chat_bridge_streams_translated_completion_chunks() {
     let data = openai_request(&format!(
         r#", "stream":true,"api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
-    let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data).await.unwrap() else {
+    let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data, None).await.unwrap()
+    else {
         panic!("the call answered a message");
     };
     let mut frames = Vec::new();
@@ -659,7 +673,7 @@ async fn a_compact_edit_without_a_summary_model_answers_the_configuration_error(
     let data = openai_request(&format!(
         r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"context_management":{{"edits":[{{"type":"compact_20260112"}}]}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     let edit = body
         .get("context_management")
         .and_then(|value| value.get("applied_edits"))
@@ -687,7 +701,7 @@ async fn a_compact_edit_summarizes_the_history_with_the_configured_summary_model
     let data = object(&format!(
         r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{question}"}}],"api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     let block = body
         .get("content")
         .and_then(|content| content.get(0))
@@ -717,7 +731,7 @@ async fn a_compaction_trigger_error_is_the_context_management_failure() {
     let data = openai_request(
         r#","context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":10}}]}"#,
     );
-    match error_of(dispatch.dispatch(data).await) {
+    match error_of(dispatch.dispatch(data, None).await) {
         MessagesCallError::Context(context) => {
             assert_eq!(context.status, 400_u16);
             assert!(context.message.contains("at least 50000 tokens"));
@@ -741,7 +755,7 @@ async fn the_output_format_becomes_the_provider_response_format() {
     let data = openai_request(&format!(
         r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"output_format":{{"type":"json_schema","schema":{{"type":"object","properties":{{"name":{{"type":"string"}}}}}}}}"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.body.contains("\"response_format\""));
@@ -754,7 +768,7 @@ async fn a_chat_control_the_bridge_cannot_apply_is_refused_by_name() {
     let state = state_for(&chat_config("http://127.0.0.1:1"));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(r#","extra_headers":{"x-test":"1"}"#);
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(400_u16));
     assert_eq!(failure.error_type.as_deref(), Some("invalid_request_error"));
     assert!(failure.message.contains("extra_headers"));
@@ -778,7 +792,7 @@ async fn the_callers_timeout_reaches_the_chat_deployment() {
     let data = openai_request(&format!(
         r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"timeout":0.05"#
     ));
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(408_u16));
     assert!(
         failure
@@ -798,7 +812,7 @@ async fn a_null_chat_timeout_keeps_the_deployment_timeout() {
     let data = openai_request(&format!(
         r#", "api_base":"{api_base}","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"timeout":null"#
     ));
-    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let _request = upstream.finish().unwrap();
 }
@@ -819,7 +833,7 @@ async fn a_timed_out_base_exception_becomes_a_timeout_answer() {
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(408_u16));
     assert!(failure.message.contains("Request timed out"));
     let _request = upstream.finish().unwrap();
@@ -843,7 +857,7 @@ async fn a_raw_minimax_host_timeout_is_classified_as_a_timeout_answer() {
         r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"http://{}","api_key":"sk-upstream"}}"#,
         upstream.address
     ));
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(408_u16));
     assert!(failure.message.contains("Request timed out"));
     upstream.finish().unwrap();

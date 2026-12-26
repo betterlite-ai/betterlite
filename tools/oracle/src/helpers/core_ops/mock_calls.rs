@@ -7,7 +7,7 @@ use betterlite_core::mock::chat::{self, ChatAnswer};
 use betterlite_core::mock::embedding;
 use betterlite_core::mock::stream::{self, StreamSpec};
 use betterlite_core::mock::timeout::{self, TimeoutValue};
-use betterlite_openai::chat::provider_error::ProviderFailure;
+use betterlite_openai::chat::provider_error::{ErrorBodyKind, ProviderFailure};
 use betterlite_openai::chat::{client_mock, mock_failure};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -50,7 +50,7 @@ enum Failure {
 // the error travels as data, because a raised exception reaches the oracle with only its status
 fn error_value(failure: &Failure, redactor: &Redactor) -> Value {
     let facts = match failure {
-        Failure::Mock(error) => mock_failure(*error).failure(redactor),
+        Failure::Mock(error) => mock_failure(*error).failure(redactor, ErrorBodyKind::Structured),
         Failure::Json(_) => ProviderFailure {
             status: 500,
             error_type: String::from("internal_server_error"),

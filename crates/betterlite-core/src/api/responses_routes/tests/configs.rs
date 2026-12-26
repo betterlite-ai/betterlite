@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::non_default_params::Params;
@@ -11,8 +11,11 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::configs::ResponsesConfigs;
 use crate::api::responses_create::deps::{
@@ -27,21 +30,19 @@ use crate::api::subscription_dispatch::SubscriptionRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 
-struct FakeEnvironment(BTreeMap<String, String>);
-
 fn provider_configs<'env>(
-    environment: &'env FakeEnvironment,
+    secrets: &'env LiveSecrets,
     subscription: &'env SubscriptionRuntime,
 ) -> ResponsesConfigs<'env> {
     ResponsesConfigs {
-        environment,
+        secrets,
         subscription,
         copilot_native: false,
         normalize: Ok,
     }
 }
 
-fn runtime() -> SubscriptionRuntime {
+pub(super) fn runtime() -> SubscriptionRuntime {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -53,22 +54,22 @@ fn runtime() -> SubscriptionRuntime {
     SubscriptionRuntime::new(&config, &client)
 }
 
-impl EnvironmentLookup for FakeEnvironment {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0.get(name).cloned()
+pub(super) fn names(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+// the environment-only reader over the given names, which is what the configs read with no secret manager
+fn environment(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(names(pairs))),
     }
 }
 
-fn environment(pairs: &[(&str, &str)]) -> FakeEnvironment {
-    FakeEnvironment(
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-    )
-}
-
-fn request(provider: &str) -> ConfigRequest<'_> {
+pub(super) fn request(provider: &str) -> ConfigRequest<'_> {
     ConfigRequest {
         model: "test-model",
         provider,
@@ -175,7 +176,7 @@ fn normalization_calls_the_supplied_provider_port() {
     let env = environment(&[]);
     let subscription = runtime();
     let configs = ResponsesConfigs {
-        environment: &env,
+        secrets: &env,
         subscription: &subscription,
         copilot_native: false,
         normalize: |data| {

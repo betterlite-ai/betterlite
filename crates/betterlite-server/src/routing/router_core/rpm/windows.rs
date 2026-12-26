@@ -8,15 +8,17 @@ use serde_json::Number;
 
 mod tests;
 
-// router.cache.get_cache(key, local_only=True): the group's window sits in the in-memory tier of the router cache
+// the group's minute windows in the router cache
 pub struct CacheWindows {
     pub cache: Arc<DualCache<LocalMemoryOps>>,
+    // the rpm pre-call check reads with local_only=True, while LowestTPMLoggingHandler reads and writes both tiers
+    pub local_only: bool,
 }
 
 impl UsageWindows for CacheWindows {
     // a missing key or a value that is no map reads cold, as `get_cache(...) or {}` does; an entry that is no integer count is left out
     fn read(&self, key: &str) -> Result<Option<Counts>, WindowError> {
-        let Some(Json::Object(entries)) = self.cache.get_cache(key, true) else {
+        let Some(Json::Object(entries)) = self.cache.get_cache(key, self.local_only) else {
             return Ok(None);
         };
         let counts = entries
@@ -42,7 +44,7 @@ impl UsageWindows for CacheWindows {
             &Json::Object(entries),
             CacheOptions {
                 ttl: Some(ttl),
-                local_only: true,
+                local_only: self.local_only,
                 refresh_ttl: false,
             },
         );

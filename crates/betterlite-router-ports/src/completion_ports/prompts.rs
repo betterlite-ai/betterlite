@@ -63,9 +63,9 @@ impl PromptPorts for AdapterPorts<'_> {
         model: &str,
         messages: &[Json],
         specific_deployment: Option<&Json>,
-        request: &JsonObject,
+        request: &mut JsonObject,
     ) -> Result<DeploymentSpec, Self::Error> {
-        let messages_value = Json::List(messages.to_vec());
+        let mut messages_value = Json::List(messages.to_vec());
         // specific_deployment is bool | None: True pins the deployment the model names
         let specific = match specific_deployment {
             None | Some(Json::Null | Json::Bool(false)) => None,
@@ -78,7 +78,9 @@ impl PromptPorts for AdapterPorts<'_> {
             }
         };
         let selection = Selection(model, &messages_value, specific, request, None, None);
-        deployment_spec(&self.adapter.routing.select(&selection).await?)
+        let picked = self.adapter.routing.select_editing(&selection).await?;
+        // the selection's stamp and tier pins are in-place writes on the kwargs the factory then sends
+        deployment_spec(&picked.apply(request, &mut messages_value))
     }
 
     fn update_with_deployment(&self, request: &mut JsonObject, deployment: &DeploymentSpec) {

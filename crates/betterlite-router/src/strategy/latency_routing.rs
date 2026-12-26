@@ -12,7 +12,7 @@ use crate::strategy_dispatch::args::{LatencyArgs, SelectorArgs};
 
 mod tests;
 
-// A route carries no latency sample store, so this arm reads an empty map; once the seam exists it reads the recorded one.
+// The router's latency service holds the recorded {model_group}_map; a router without one reads the empty map
 pub(super) fn select<R>(
     context: &StrategyContext<'_>,
     random: &mut R,
@@ -32,7 +32,7 @@ where
             ttft_percentile: arguments.ttft_percentile,
         },
     };
-    let samples = ModelGroupSamples::default();
+    let samples = recorded(context);
     let minute = minute_label(SystemTime::now());
     let selection = Selection {
         deployments: context.deployments,
@@ -54,4 +54,17 @@ where
             // an index past the pool is how the pipeline reaches its no-deployment error
             .map(|choice| choice.unwrap_or(context.deployments.len())),
     )
+}
+
+// the router cache swallows a failed read and the handler ranks the empty map it answers
+fn recorded(context: &StrategyContext<'_>) -> ModelGroupSamples {
+    let Some(service) = context.route.services.latency() else {
+        return ModelGroupSamples::default();
+    };
+    service
+        .samples(context.model_group)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "the latency samples are unreadable, so every deployment ranks cold");
+            ModelGroupSamples::default()
+        })
 }

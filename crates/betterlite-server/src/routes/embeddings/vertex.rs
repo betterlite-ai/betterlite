@@ -59,6 +59,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     self_hosted: self.self_hosted.as_ref(),
                     subscription: self.subscription.as_ref(),
                     azure: &self.azure,
+                    logging: None,
                     legacy: self.legacy.as_ref(),
                     system_messages_first: false,
                 },
