@@ -528,6 +528,7 @@ fn exception_name(exception: &FailureException<'_>) -> &'static str {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct FakeHooks {
     during: DuringReply,
     pub(crate) events: Events,
@@ -547,11 +548,7 @@ impl FakeHooks {
         Arc::new(Self {
             during,
             events,
-            reject_success: AtomicBool::new(false),
-            override_body: Mutex::new(None),
-            response_headers: Mutex::new(None),
-            failures: Mutex::new(Vec::new()),
-            headers_body: Mutex::new(None),
+            ..Self::default()
         })
     }
 
