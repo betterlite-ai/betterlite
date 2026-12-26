@@ -2,10 +2,6 @@ use std::sync::Arc;
 
 use axum::{body::Body, http::Request};
 use betterlite_auth::auth_context_sources::context::context_failure;
-use betterlite_auth::auth_model_patterns::pattern::{
-    CatalogProviderInference, IdentifiedModel, ProviderInference,
-};
-use betterlite_models::catalog::ModelCatalog;
 
 use super::AdmissionFacts;
 use crate::api::file_content_route::catalog::ConfigCatalog;
@@ -16,19 +12,7 @@ use crate::auth::entity_model_access::EntityModelRule;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::central_auth_checks::fetches::now;
-use crate::state::entity_model_access::content::view::access_view;
-
-#[derive(Debug)]
-struct BundledProvider(Arc<ModelCatalog>);
-
-impl ProviderInference for BundledProvider {
-    fn identify(&self, model: &str) -> Option<IdentifiedModel> {
-        CatalogProviderInference {
-            catalog: Some(&self.0),
-        }
-        .identify(model)
-    }
-}
+use crate::state::entity_model_access::content::view::{ProviderCatalog, access_view};
 
 // LiteLLM enforces the key's models list before the admission; the registered stage does it once the rule exists
 pub(super) fn install_key_model_rule(
@@ -48,7 +32,7 @@ pub(super) fn install_key_model_rule(
     .map_err(|error| StageFailure::EntityModelAccess(Box::new(context_failure(&error))))?;
     let view = access_view::<ConfigCatalog>(None, &state.config)
         .map_err(StageFailure::EntityModelAccess)?;
-    let provider = BundledProvider(Arc::clone(&state.shared.model_cost.load().catalog));
+    let provider = ProviderCatalog(Arc::clone(&state.shared.model_cost));
     request.extensions_mut().insert(Arc::new(EntityModelRule {
         key: Some(facts.token.clone()),
         user: None,

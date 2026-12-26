@@ -12,7 +12,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
-use super::super::open::environment_variables;
+use super::super::open::environment::environment_variables;
 use super::support;
 use crate::routes::tests::router;
 use crate::routes::tests::state_for;

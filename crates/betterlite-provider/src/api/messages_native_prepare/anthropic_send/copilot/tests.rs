@@ -49,7 +49,7 @@ fn runtime(token_dir: &Path, device_url: &str) -> Arc<SubscriptionRuntime> {
         .load("")
         .expect("the empty config loads");
     let client = host(CLOSED).client;
-    Arc::new(SubscriptionRuntime::new(&config, &client))
+    Arc::new(SubscriptionRuntime::new(&config, &client, Arc::default()))
 }
 
 fn copilot_key(token_dir: &Path, token: &str, api_base: &str) {

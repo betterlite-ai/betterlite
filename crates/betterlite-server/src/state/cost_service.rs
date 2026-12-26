@@ -14,6 +14,7 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use jiff::tz::TimeZoneDatabase;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +31,7 @@ pub struct CostInputs<'run> {
     pub environment: &'run BTreeMap<String, String>,
     pub bundled_catalog: &'run Arc<ModelCatalog>,
     pub http: &'run ProxiedClient,
+    pub overrides: &'run Arc<RuntimeOverrides>,
 }
 
 // The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments; the router attempt's metadata step holds the same service.
@@ -48,6 +50,7 @@ impl Slot {
                     environment: &shared.environment,
                     bundled_catalog: &snapshot.catalog,
                     http: &shared.http,
+                    overrides: &shared.config_sync.runtime_overrides,
                 },
                 TimeZoneDatabase::from_env(),
             )
@@ -100,6 +103,7 @@ pub fn build_cost_service(
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
+        Arc::clone(inputs.overrides),
     )?
     .with_model_info(hf, cache, metadata.together))
 }

@@ -260,7 +260,7 @@ fn fixture(state: LoggingState) -> Fixture {
         clock: Arc::new(FixedClock(time())),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
         cost: None,
     });
     Fixture {
