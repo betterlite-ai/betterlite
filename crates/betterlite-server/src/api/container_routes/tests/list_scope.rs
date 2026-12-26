@@ -45,7 +45,7 @@ async fn another_caller_pages_through_list_owned() {
         .processing
         .processed()
         .into_iter()
-        .map(|call| call.data)
+        .map(|processed| processed.data)
         .collect();
     assert_eq!(cursors.len(), 2, "one process call per page");
     let second = r#"{"query_params":{"limit":"7","after":"cntr_9"},"model":null,"order":null,"custom_llm_provider":"openai","after":"cntr_100","limit":100}"#;
