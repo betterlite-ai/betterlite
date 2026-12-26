@@ -358,12 +358,21 @@ async fn unsupported_transforms() {
         litellm_params: &params,
         headers: &headers,
     };
-    provider
+    let (fields, files, create_url) = provider
         .transform_video_create_request("m", "text", &params, video_context)
-        .unwrap_err();
-    provider
+        .unwrap();
+    let expected = Params::from([
+        ("model".to_owned(), Json::Text("m".to_owned())),
+        ("prompt".to_owned(), Json::Text("text".to_owned())),
+    ]);
+    assert_eq!(fields, expected);
+    assert!(files.is_empty());
+    assert_eq!(create_url, "http://localhost");
+    let (list_url, query) = provider
         .transform_video_list_request(remix::VideoListQuery::default(), list_context)
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(list_url, "http://localhost");
+    assert!(query.is_empty());
 }
 
 #[tokio::test]
