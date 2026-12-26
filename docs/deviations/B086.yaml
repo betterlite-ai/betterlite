@@ -1,0 +1,9 @@
+task: B086
+deviations:
+  - what: "Executed batch cancellation returns 400 invalid_request_error/null/\"400\" with the database-required message even when a database is connected, because the MIT ManagedBatchStore hook is absent; no batch row is read or updated, no cancellation or refund runs, and without a router the route answers 500 \"LLM Router not initialized. Ensure models added to proxy.\" first."
+    why: "Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31)."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L89-L105
+  - what: "A cancel that resolves to azure, vertex_ai or bedrock answers 400 \"provider `<name>` has no batch listing or cancel call in this build\" and sends no provider request, where LiteLLM's cancel_batch calls that provider's batches handler. Every way in reaches it: the /{provider}/ alias, the provider or custom_llm_provider query, the custom-llm-provider header, a model-encoded id of such a deployment and the router's deployment call."
+    why: "The one cancel transport the route and the Python session share, betterlite-core api/batch_provider_cancel/http.rs, wires only the OpenAI-compatible and xAI executors, and no task owns wiring the rest. Until one does, the route refuses the call with a 400 rather than send it to an endpoint that cannot answer it."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L1018-L1075
+kept_bugs: []

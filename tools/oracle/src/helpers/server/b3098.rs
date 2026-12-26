@@ -10,6 +10,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::daily_activity_contracts::ExportRow;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -103,7 +104,7 @@ fn state_for(call: &Call) -> Result<ExportState, Box<HelperError>> {
     let database = call
         .connected
         .unwrap_or(true)
-        .then(|| Arc::new(PostgresStore { pool: None }));
+        .then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
     let rows = call.rows.iter().cloned().map(Ok).collect();
     Ok(ExportState {
         database,

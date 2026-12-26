@@ -15,7 +15,7 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides, replay};
-use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::failure_logging::{FailureExit, route_exit};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::success_logging::SuccessExit;
 use crate::pre_call::route_type::RouteType;
@@ -199,10 +199,8 @@ async fn route_parts(
     caller: &IntakeCaller,
 ) -> Result<(RouteHooks, Arc<FailureExit>), HookSetupError> {
     let hooks = RouteHooks::new(server, caller, CallType::Acompletion)?;
-    let exit = state
-        .failure
-        .get_or_try_init(|| async { FailureExit::for_server(server).map(Arc::new) })
+    let exit = route_exit(&state.failure, server)
         .await
         .map_err(|source| HookSetupError::Failure { source })?;
-    Ok((hooks, Arc::clone(exit)))
+    Ok((hooks, exit))
 }

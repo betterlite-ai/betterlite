@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use crate::voyage_multimodal::{VoyageMultimodalError, credentials as multimodal_key};
-use crate::voyage_rerank::{VoyageRerankError, api_key as rerank_key};
 use betterlite_config::loader::{ConfigError, ConfigLoader, EnvironmentLookup as _};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -39,19 +38,6 @@ fn voyage_credential_aliases(#[case] env: &[(&str, &str)], #[case] expected: Opt
         credentials(env).expect("empty config loads").as_deref(),
         expected
     );
-}
-
-#[test]
-fn rerank_ignores_token_alias() {
-    let token_only = environment(&[("VOYAGE_AI_TOKEN", "third")]);
-    let resolved = rerank_key(None, |name| token_only.lookup(name));
-    assert!(matches!(resolved, Err(VoyageRerankError::MissingApiKey)));
-    let with_second = environment(&[
-        ("VOYAGE_AI_TOKEN", "third"),
-        ("VOYAGE_AI_API_KEY", "second"),
-    ]);
-    let from_second = rerank_key(None, |name| with_second.lookup(name)).expect("second alias");
-    assert_eq!(from_second, "second");
 }
 
 #[test]

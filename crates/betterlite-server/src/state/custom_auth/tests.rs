@@ -11,7 +11,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_server_ops::custom_auth::flags::CommonChecks;
 
 use super::{CustomAuthError, Ports, Slot};
@@ -60,7 +60,7 @@ fn slots(source: &str) -> (Slot, AuthSlot) {
 fn runtime_shared() -> Shared {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    shared(BundledCatalog::default().get(), client, BTreeMap::new()).unwrap()
+    shared(Arc::new(CatalogStore::bundled()), client, BTreeMap::new()).unwrap()
 }
 
 #[test]

@@ -253,6 +253,7 @@ fn backend_of<'store>(
 ) -> PostgresTeamCreate<'store> {
     PostgresTeamCreate {
         store: &database.store,
+        reader: &database.store,
         cache: None,
         member_settings: &database.member_settings,
         member_params: None,
