@@ -12,12 +12,7 @@ from betterlite._router.calls import (
     native_errors,
     router_error,
 )
-from betterlite._router.endpoint_table import (
-    Answer,
-    BoundCall,
-    EndpointTable,
-    endpoint_request,
-)
+from betterlite._router.endpoint_table import Answer, BoundCall, EndpointTable, endpoint_request
 from betterlite.types.llms.openai.core.aliases import FileTypes
 from betterlite.types.utils import ModelResponse
 
@@ -111,20 +106,19 @@ class RouterEndpoints(EndpointTable):
         kwargs.update(models=models, messages=messages)
         with native_errors():
             raw = await self.native_endpoints.acall("abatch_completion", endpoint_request(kwargs))
-        match raw:
-            case str():
-                items = BATCHES.validate_json(raw)
-            case bytes() | NativeRouterChatStream() | NativeRouterMessagesStream():
-                raise TypeError("abatch_completion requires a JSON list")
         flat: list[Item] = []
         grouped: list[Answers] = []
-        for item in items:
-            match item:
-                case list():
-                    grouped.append(batch_result(item))
-                case dict():
-                    flat.append(item)
-        return grouped if grouped else batch_result(flat)
+        match raw:
+            case str():
+                for item in BATCHES.validate_json(raw):
+                    match item:
+                        case list():
+                            grouped.append(batch_result(item))
+                        case dict():
+                            flat.append(item)
+            case bytes() | NativeRouterChatStream() | NativeRouterMessagesStream():
+                raise TypeError("abatch_completion requires a JSON list")
+        return grouped or batch_result(flat)
 
     async def acreate_file(self, model: str, **kwargs: CallValue) -> Answer:
         return await self._bound("acreate_file").acall(model=model, **kwargs)

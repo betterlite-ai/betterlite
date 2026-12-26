@@ -1,8 +1,8 @@
 import json
 from base64 import b64encode
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from dataclasses import dataclass
-from typing import Final, Generic, Literal, TypeAlias, TypeVar, overload
+from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
 from pydantic import BaseModel, JsonValue
 
@@ -14,35 +14,26 @@ from betterlite._native import (
     NativeRouterEndpoints,
     NativeRouterMessagesStream,
 )
-from betterlite._router.calls import (
-    MessagesStream,
-    RouterStream,
-    native_errors,
-    request_text,
-)
+from betterlite._router.calls import MessagesStream, RouterStream, native_errors, request_text
 from betterlite.batches._create_retrieve import LiteLLMBatch
+from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
 from betterlite.types.rerank import RerankResponse
 from betterlite.types.responses.api_response import ResponsesAPIResponse
-from betterlite.types.utils import (
-    EmbeddingResponse,
-    ImageResponse,
-    TextCompletionResponse,
-    TranscriptionResponse,
-)
 from betterlite.types.utils.text_completion import HiddenParams
 
 Answer: TypeAlias = BaseModel | JsonValue | bytes | RouterStream | MessagesStream
+Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
 MODELS: Final[dict[str, type[BaseModel]]] = {
-    "embedding": EmbeddingResponse, "aembedding": EmbeddingResponse,
-    "image_generation": ImageResponse, "aimage_generation": ImageResponse,
-    "aimage_edit": ImageResponse, "moderation": OpenAIModerationResponse,
+    "embedding": u.EmbeddingResponse, "aembedding": u.EmbeddingResponse,
+    "image_generation": u.ImageResponse, "aimage_generation": u.ImageResponse,
+    "aimage_edit": u.ImageResponse, "moderation": OpenAIModerationResponse,
     "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch,
     "acancel_batch": LiteLLMBatch, "acreate_file": OpenAIFileObject,
-    "atranscription": TranscriptionResponse, "arerank": RerankResponse,
-    "text_completion": TextCompletionResponse, "atext_completion": TextCompletionResponse,
+    "atranscription": u.TranscriptionResponse, "arerank": RerankResponse,
+    "text_completion": u.TextCompletionResponse, "atext_completion": u.TextCompletionResponse,
     "responses": ResponsesAPIResponse, "aresponses": ResponsesAPIResponse,
     "aget_responses": ResponsesAPIResponse, "acancel_responses": ResponsesAPIResponse,
     "create_container": ct.ContainerObject, "acreate_container": ct.ContainerObject,
@@ -92,11 +83,11 @@ def answer_from(
             fields = JSON_OBJECT.validate_json(value)
             hidden = fields.pop("_hidden_params", None)
             result = model.model_validate(fields)
-            private = result.__pydantic_private__
+            private: dict[str, CallValue] | None = result.__pydantic_private__
             if private is not None and hidden is not None:
                 private["_hidden_params"] = (
                     HiddenParams.model_validate(hidden)
-                    if model is TextCompletionResponse else JSON_OBJECT.validate_python(hidden)
+                    if model is u.TextCompletionResponse else JSON_OBJECT.validate_python(hidden)
                 )
             return result
 
@@ -129,10 +120,16 @@ class BoundCall:
             return answer_from(self.call_type, raw)
 
 
+class Caller(Protocol[Reply_co]):
+    def __call__(
+        self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
+    ) -> Reply_co: ...
+
+
 class Endpoint(Generic[Mode]):
     def __init__(self, call_type: str, *, asynchronous: Mode) -> None:
         self.call_type = call_type
-        self.asynchronous: Mode = asynchronous
+        self.asynchronous: bool = asynchronous
 
     def __set_name__(self, owner: "type[EndpointTable]", name: str) -> None:
         self.name = name
@@ -142,15 +139,15 @@ class Endpoint(Generic[Mode]):
     @overload
     def __get__(
         self: "Endpoint[Literal[True]]", instance: "EndpointTable", owner: "type[EndpointTable]",
-    ) -> Callable[..., Coroutine[None, None, Answer]]: ...
+    ) -> Caller[Coroutine[None, None, Answer]]: ...
     @overload
     def __get__(
         self: "Endpoint[Literal[False]]", instance: "EndpointTable", owner: "type[EndpointTable]",
-    ) -> Callable[..., Answer]: ...
+    ) -> Caller[Answer]: ...
 
     def __get__(
         self, instance: "EndpointTable | None", owner: "type[EndpointTable]",
-    ) -> "Endpoint[Mode] | Callable[..., Answer | Coroutine[None, None, Answer]]":
+    ) -> "Endpoint[Mode] | Caller[Answer | Coroutine[None, None, Answer]]":
         if instance is None:
             return self
         bound = BoundCall(instance.native_endpoints, self.call_type, self.name)
