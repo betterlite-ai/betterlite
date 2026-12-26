@@ -1,0 +1,54 @@
+id: B10637
+title: Chat error replies carry the upstream provider's API key, address and paths again
+description: >-
+  main's scheduled test run 51966913627 (https://github.com/betterlite-ai/betterlite/actions/runs/51966913627, at
+  88d53afcce3) fails routes::chat::tests::error_normalization_tests_behavior cases 01 to 06 at
+  crates/betterlite-server/src/routes/chat/tests.rs:953 with `assertion failed: !text.contains("sk-secretsecretsecretsecret")`.
+  The test's mock provider (normalization_provider in the same file) answers 429 with an error message of
+  "Bearer sk-secretsecretsecretsecret at 10.0.0.1 /home/private/file", a forged litellm_call_id and a set-cookie header,
+  and the gateway's reply to the client now carries the key. The six failing cases are exactly the 429 ones; the 400
+  cases still pass. So a client whose call fails upstream gets the provider credential, the upstream address and a host
+  path back in the error body. The test came from B011 and B9947 and was green on main at ca3db2dd1 (scheduled run
+  51657116136, 2026-12-24 19:57 UTC), so the break is one of the commits in ca3db2dd1..88d53afcce3. Many of them are lane
+  and force merges that landed on lint alone, and some compile repairs filled new parameters with None or an empty map.
+
+
+  Find the commit in that range that stopped masking the upstream error text on the chat route's 429 reply (git log -p
+  ca3db2dd1..origin/main over crates/betterlite-server/src/routes/chat and the error mapping it calls), and restore the
+  masking at the place it was dropped, so the reply again carries none of the key, the address, the path or the forged
+  call id. The test is the spec: its assertions and its mock stay as they are. If the masking already has a deviation
+  entry under docs/deviations, keep it as it is; if it has none, add docs/deviations/B10637.yaml with a pinned LiteLLM
+  link to the code that builds the error body, since this is a security fix.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/**
+    - crates/betterlite-server/src/api/llm_api_exception.rs
+    - crates/betterlite-server/src/api/llm_api_exception/**
+    - docs/deviations/B10637.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run with the six failing cases.
+dod:
+  - text: All twelve error_normalization_tests_behavior cases pass, and the chat route's 429 reply carries none of the upstream message's key, address, path or forged call id.
+    proof: [chat-error-normalization, test-untouched]
+checks:
+  optional: []
+  commands:
+    - id: chat-error-normalization
+      why: a chat error reply still carries the upstream key, address, path or forged call id
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::error_normalization_tests_behavior/)'
+    - id: test-untouched
+      why: the fix changed the test or its mock instead of the code
+      run: git diff --quiet "$GATE_BASE" -- crates/betterlite-server/src/routes/chat/tests.rs
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627 outside routes::chat::tests::error_normalization_tests_behavior: later R2 tasks."
+pitfalls:
+  - Editing tests.rs, its assertions or normalization_provider makes the leak pass the test and still reach clients; the test-untouched check fails on any change there.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0
