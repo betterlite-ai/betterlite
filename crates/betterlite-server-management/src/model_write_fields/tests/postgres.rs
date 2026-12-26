@@ -1,5 +1,8 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -59,9 +62,9 @@ async fn provision() -> (PostgresFixture, Pool) {
 pub(super) async fn writer_team_rows_read_stored_teams() {
     let (fixture, pool) = provision().await;
     let rows = WriterTeamRows {
-        writer: Arc::new(PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
+        })),
     };
     let stored = rows.find_team("team-1").await.unwrap().unwrap();
     let roster: Vec<(Option<&str>, &MemberRole)> = stored
@@ -92,4 +95,48 @@ pub(super) async fn writer_team_rows_read_stored_teams() {
     assert!(matches!(refused, Err(ModelWriteError::NotTeamAdmin { .. })));
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+// the replica holds the same team under another alias and one team the writer never saw
+const REPLICA_ROWS: &str = r#"UPDATE "LiteLLM_TeamTable" SET team_alias = 'replica' WHERE team_id = 'team-1';
+INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias) VALUES ('replica-only', 'replica');"#;
+
+// _repo_team_table wraps prisma_client.db in WriterPinnedClient: a configured replica answers only once the writer is marked down
+#[tokio::test]
+async fn team_read_stays_on_the_writer() {
+    let (writer_fixture, writer_pool) = provision().await;
+    let (reader_fixture, reader_pool) = provision().await;
+    reader_pool
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(REPLICA_ROWS)
+        .await
+        .unwrap();
+    let rows = WriterTeamRows {
+        stores: RoutedStores {
+            writer: Arc::new(PostgresStore {
+                pool: Some(writer_pool.clone()),
+            }),
+            reader: Arc::new(PostgresStore {
+                pool: Some(reader_pool.clone()),
+            }),
+            availability: Arc::new(Availability::default()),
+        },
+    };
+    let stored = rows.find_team("team-1").await.unwrap().unwrap();
+    assert_eq!(stored.fields.base.team_alias.as_deref(), Some("alpha"));
+    assert!(rows.find_team("replica-only").await.unwrap().is_none());
+    rows.stores
+        .availability
+        .writer_unavailable
+        .store(true, Ordering::SeqCst);
+    let routed = rows.find_team("team-1").await.unwrap().unwrap();
+    assert_eq!(routed.fields.base.team_alias.as_deref(), Some("replica"));
+    assert!(rows.find_team("replica-only").await.unwrap().is_some());
+    drop(rows);
+    writer_pool.close();
+    reader_pool.close();
+    writer_fixture.close_async().await.unwrap();
+    reader_fixture.close_async().await.unwrap();
 }

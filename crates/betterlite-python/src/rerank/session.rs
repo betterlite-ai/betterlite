@@ -1,7 +1,7 @@
 use super::convert::{ConvertError, RerankSettingsWire, SessionWire};
 use super::error::SessionError;
 use crate::completion::setup::{ModuleCredentials, outbound_client};
-use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
+use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_http::proxy::ProxiedClient;
@@ -11,12 +11,17 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) struct RerankSession {
     pub(crate) environment: BTreeMap<String, String>,
+    // the dispatcher and the leaves read their provider names through this at the call, over the session map
+    pub(crate) secrets: LiveSecrets,
     pub(crate) catalog: Arc<ModelCatalog>,
     pub(crate) known_model_names: BTreeSet<String>,
     pub(crate) custom_providers: BTreeSet<String>,
@@ -35,6 +40,10 @@ impl RerankSession {
         let catalog = BundledCatalog::default().get();
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         Ok(Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
             environment,
             catalog,
             known_model_names: BTreeSet::new(),
@@ -43,43 +52,6 @@ impl RerankSession {
             client,
             redactor,
         })
-    }
-
-    // litellm_settings as this call sees them: the module-level values plus the provider variables the branches read
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn settings(&self, wire: &RerankSettingsWire) -> RerankSettings {
-        RerankSettings {
-            api_key: secret_text(wire.api_key.as_ref()),
-            api_base: wire.api_base.clone().filter(|text| !text.is_empty()),
-            headers: wire.headers.clone().filter(|headers| !headers.is_empty()),
-            togetherai_api_key: secret_text(wire.togetherai_api_key.as_ref()),
-            drop_params: wire.drop_params.unwrap_or(false),
-            environment: Environment::default().resolve(&self.environment),
-        }
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn cohere_settings(
-        &self,
-        wire: &RerankSettingsWire,
-    ) -> cohere_rerank_settings::Settings {
-        cohere_rerank_settings::Settings {
-            cohere_api_key: environment_secret(&self.environment, "COHERE_API_KEY"),
-            co_api_key: environment_secret(&self.environment, "CO_API_KEY"),
-            cohere_key: secret_text(wire.cohere_key.as_ref()),
-        }
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn host_settings(
-        &self,
-        wire: &RerankSettingsWire,
-    ) -> jina_infinity_rerank::Settings {
-        jina_infinity_rerank::Settings {
-            // an empty environment value falls through to betterlite.infinity_key, which is kept even when empty
-            infinity_api_key: environment_secret(&self.environment, "INFINITY_API_KEY"),
-            infinity_key: wire.infinity_key.clone(),
-        }
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -108,18 +80,37 @@ impl ModuleCredentials for RerankSettingsWire {
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn environment_secret(environment: &BTreeMap<String, String>, name: &str) -> Option<SecretString> {
-    environment
-        .get(name)
-        .filter(|value| !value.is_empty())
-        .map(|value| SecretString::from(value.clone()))
-}
-
 // LiteLLM's `value or next`: an empty key counts as unset
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn secret_text(value: Option<&SecretString>) -> Option<SecretString> {
     value
         .filter(|secret| !secret.expose_secret().is_empty())
         .cloned()
+}
+
+// litellm_settings as this call sees them: the module-level values the branches read
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn rerank_settings(wire: &RerankSettingsWire) -> RerankSettings {
+    RerankSettings {
+        api_key: secret_text(wire.api_key.as_ref()),
+        api_base: wire.api_base.clone().filter(|text| !text.is_empty()),
+        headers: wire.headers.clone().filter(|headers| !headers.is_empty()),
+        togetherai_api_key: secret_text(wire.togetherai_api_key.as_ref()),
+        drop_params: wire.drop_params.unwrap_or(false),
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn cohere_settings(wire: &RerankSettingsWire) -> cohere_rerank_settings::Settings {
+    cohere_rerank_settings::Settings {
+        cohere_key: secret_text(wire.cohere_key.as_ref()),
+    }
+}
+
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn host_settings(wire: &RerankSettingsWire) -> jina_infinity_rerank::Settings {
+    jina_infinity_rerank::Settings {
+        // betterlite.infinity_key is kept even when empty, the last operand of the leaf's `or`
+        infinity_key: wire.infinity_key.clone(),
+    }
 }

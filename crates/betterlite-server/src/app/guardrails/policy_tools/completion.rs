@@ -108,7 +108,7 @@ impl RouterGuardCompletion {
                         .map(|assembled| assembled.completion)
                         .map_err(Arc::new),
                 },
-                tables: CatalogTables::new(Arc::clone(&state.shared.bundled_catalog)),
+                tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
             }),
             sdk: SdkJudge(sdk),
         }
@@ -172,7 +172,7 @@ fn choice_contents(body: &Json) -> Result<Vec<Option<String>>, CallFault> {
 }
 
 // A non-streaming call answers one body; a stream is closed and refused
-pub(super) async fn answer_body(answer: AsyncAnswer) -> Option<Box<Json>> {
+pub(crate) async fn answer_body(answer: AsyncAnswer) -> Option<Box<Json>> {
     match answer {
         AsyncAnswer::Response(body) => Some(body),
         AsyncAnswer::Stream(mut source) => {

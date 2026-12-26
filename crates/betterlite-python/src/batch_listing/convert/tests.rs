@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::batch_provider_list;
 use betterlite_core::api::batch_provider_cancel::connection::CancelTimeout;
+use betterlite_core::api::batch_provider_cancel::http::{DispatchFailure, ErrorBody};
 use betterlite_core::api::batch_provider_cancel::{BatchProviderCancelError, CancelCall};
 use betterlite_core::api::batch_provider_list::BatchListTimeoutValue;
 use betterlite_core::api::batch_provider_list::error::BatchProviderListError;
@@ -14,7 +15,6 @@ use super::{
     CallMode, ConvertError, HiddenParams, ModuleSettings, cancel_input, cancel_payload, list_input,
     list_payload, section_settings,
 };
-use crate::batch_listing::error::{DispatchFailure, ErrorBody};
 use crate::batch_listing::payload::{ProviderError, class_for_status, provider_error_payload};
 
 const CANCEL: &str = r#"{"cancel":{"batch_id":"batch-1","model":"gpt-4o","provider":"openai","extra_headers":{"x-test":"1"},"extra_body":{"note":"n"},"params":{"api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","timeout":3}}}"#;

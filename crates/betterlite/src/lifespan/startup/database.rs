@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -88,6 +89,6 @@ fn share_store(
     fill_slots(first, &database.handle);
     non_llm
         .mcp
-        .attach_database(Arc::clone(&database.handle.store))
+        .attach_database(RoutedStores::from(&database.handle))
         .map_err(|error| StepError::new("mcp_registry", error))
 }
