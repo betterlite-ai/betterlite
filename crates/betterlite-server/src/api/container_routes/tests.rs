@@ -76,16 +76,13 @@ async fn route_aliases(
         .headers()
         .get(ALLOW)
         .map(|value| value.to_str().unwrap().to_owned());
-    match route {
-        Some(route_type) => {
-            assert_eq!(status, StatusCode::OK, "{uri}");
-            assert_eq!(route_types(&fakes), vec![route_type.to_owned()]);
-        }
-        None => {
-            assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
-            assert_eq!(allowed.as_deref(), allow, "{uri}");
-            assert!(route_types(&fakes).is_empty());
-        }
+    if let Some(route_type) = route {
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(route_types(&fakes), vec![route_type.to_owned()]);
+    } else {
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+        assert_eq!(allowed.as_deref(), allow, "{uri}");
+        assert!(route_types(&fakes).is_empty());
     }
 }
 
