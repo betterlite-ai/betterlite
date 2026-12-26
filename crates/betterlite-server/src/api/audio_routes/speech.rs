@@ -2,17 +2,15 @@ use super::AudioState;
 use super::calls::{
     AudioCallType, AudioFailure, ServedSpeech, SpeechCallInput, generic_failure, text_field,
 };
-use super::headers::{
-    ServedTarget, ensure_content_type, fill_user, key_view, request_call_id, success_headers,
-};
-use super::render;
-use crate::auth::auth_identity::AuthContext;
+use super::headers::{ServedTarget, ensure_content_type, key_view, success_headers};
+use super::steps::{AudioCall, Failed};
+use crate::api::request_intake::IntakeCaller;
 use crate::mcp::oauth_routes::body_failure;
 use async_stream::stream;
 use axum::body::{Body, Bytes};
-use axum::extract::{Extension, State};
-use axum::http::HeaderMap;
+use axum::extract::State;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::{SpeechRequestError, decode_speech_request};
 use betterlite_core::api::request_body::RequestBodyError;
@@ -29,35 +27,51 @@ use rust_decimal::Decimal;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
-    caller: Option<Extension<AuthContext>>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
-    let identity = caller.as_ref().map(|Extension(context)| context);
-    let sections = &state.config.sections;
-    let include_call_id = sections.error_body_call_id.include_call_id_in_error_body;
-    let call_id = request_call_id(&headers);
-    let mut data = match decode_body(&body, &call_id, include_call_id) {
-        Ok(data) => data,
+    let call = match AudioCall::start(&state, &caller, AudioCallType::Speech) {
+        Ok(call) => call,
         Err(response) => return *response,
     };
-    prepare_data(&mut data, identity, state.user_model.as_deref(), &call_id);
-    let served = match provider_call(&state, &mut data, &call_id).await {
-        Ok(served) => served,
-        Err(failure) => {
-            return render::failure(AudioCallType::Speech, failure, &call_id, include_call_id);
-        }
-    };
-    success_response(served, &state, identity, &data, &call_id).await
+    // the data LiteLLM's handler holds before it reads the body
+    let mut data = JsonObject::new();
+    data.insert(
+        String::from("litellm_call_id"),
+        Json::Text(call.call_id.clone()),
+    );
+    match served_speech(&call, &body, &mut data).await {
+        Ok(served) => success_response(served, &call, &data).await,
+        Err(failed) => call.answer_failure(&data, *failed).await,
+    }
 }
-fn decode_body(
+// the handler's try block in LiteLLM's order; data always holds what a failure hook would see at that point
+async fn served_speech(
+    call: &AudioCall<'_>,
     body: &Bytes,
-    call_id: &str,
-    include_call_id: bool,
-) -> Result<JsonObject, Box<Response>> {
+    data: &mut JsonObject,
+) -> Result<ServedSpeech, Box<Failed>> {
+    let mut decoded = decode_body(call, body)?;
+    // the trusted call id wins over a client-supplied one, as `data = orjson.loads(body) | data` does
+    decoded.insert(
+        String::from("litellm_call_id"),
+        Json::Text(call.call_id.clone()),
+    );
+    *data = decoded;
+    call.prepare(data)?;
+    let user_model = call.state.user_model.as_deref();
+    if let Some(chosen) = user_model.filter(|text| !text.is_empty()) {
+        data.insert(String::from("model"), Json::Text(chosen.to_owned()));
+    }
+    call.pre_call(data).await?;
+    provider_call(call.state, data)
+        .await
+        .map_err(|failure| call.fail(failure))
+}
+fn decode_body(call: &AudioCall<'_>, body: &Bytes) -> Result<JsonObject, Box<Failed>> {
     match decode_speech_request(body, &ApiLimits::default()) {
         Ok(data) => Ok(data),
-        Err(SpeechRequestError::TooLarge { limit }) => Err(Box::new(render::refused(
+        Err(SpeechRequestError::TooLarge { limit }) => Err(call.refuse(
             UploadErrorFacts {
                 status: 413,
                 error_type: "invalid_request_error",
@@ -65,47 +79,28 @@ fn decode_body(
                 code: "request_too_large",
             },
             format!("the request body is larger than {limit} bytes"),
-            call_id,
-            include_call_id,
-        ))),
+        )),
         Err(SpeechRequestError::Json { source })
             if !body.is_empty()
                 && from_utf8(body).is_ok()
                 && (source.is_syntax() || source.is_eof()) =>
         {
-            Err(Box::new(body_failure(&RequestBodyError::InvalidJson)))
+            // orjson.loads raises a JSONDecodeError, which the failure hook sees before the route answers the body error
+            let failure = generic_failure(source.to_string(), None, None, None, None);
+            Err(Box::new(Failed {
+                failure: AudioFailure::Other(failure),
+                response: body_failure(&RequestBodyError::InvalidJson),
+            }))
         }
-        Err(error @ SpeechRequestError::Json { .. }) => Err(Box::new(render::failure(
-            AudioCallType::Speech,
-            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None)),
-            call_id,
-            include_call_id,
+        Err(error @ SpeechRequestError::Json { .. }) => Err(call.fail(AudioFailure::Other(
+            generic_failure(error.to_string(), None, None, None, None),
         ))),
-    }
-}
-fn prepare_data(
-    data: &mut JsonObject,
-    caller: Option<&AuthContext>,
-    user_model: Option<&str>,
-    call_id: &str,
-) {
-    data.insert(
-        String::from("litellm_call_id"),
-        Json::Text(call_id.to_owned()),
-    );
-    fill_user(data, caller);
-    if let Some(chosen) = user_model.filter(|text| !text.is_empty()) {
-        data.insert(String::from("model"), Json::Text(chosen.to_owned()));
     }
 }
 async fn provider_call(
     state: &AudioState,
-    data: &mut JsonObject,
-    call_id: &str,
+    data: &JsonObject,
 ) -> Result<ServedSpeech, AudioFailure> {
-    if let Some(hooks) = state.hooks.as_ref() {
-        hooks.pre_call(AudioCallType::Speech, data, call_id).await?;
-    }
     let Some(model) = text_field(data, "model") else {
         return Err(missing_argument("model"));
     };
@@ -128,34 +123,26 @@ async fn provider_call(
 }
 async fn success_response(
     served: ServedSpeech,
-    state: &AudioState,
-    caller: Option<&AuthContext>,
+    call: &AudioCall<'_>,
     data: &JsonObject,
-    call_id: &str,
 ) -> Response {
-    let sections = &state.config.sections;
-    let include_call_id = sections.error_body_call_id.include_call_id_in_error_body;
+    let sections = &call.state.config.sections;
     let target = ServedTarget {
-        call_id,
+        call_id: &call.call_id,
         model_id: &served.model_id,
         api_base: &served.api_base,
         cache_key: None,
     };
     let mut response_headers = success_headers(
         sections.detailed_timing,
-        key_view(caller),
+        key_view(call.caller.auth.as_ref()),
         &target,
         data,
         Vec::new(),
     );
-    if let Some(hooks) = state.hooks.as_ref() {
-        match hooks.response_headers(AudioCallType::Speech, data).await {
-            Ok(callback) => response_headers.extend(callback),
-            Err(failure) => {
-                return render::failure(AudioCallType::Speech, failure, call_id, include_call_id);
-            }
-        }
-    }
+    // the speech answer is a byte stream, so the headers hook reads null as the response
+    call.served(data, &JsonValue::Null, &mut response_headers)
+        .await;
     let media_type = resolve_speech_media_type(
         served.content_type.as_deref(),
         text_field(data, "response_format"),
