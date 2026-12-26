@@ -35,7 +35,6 @@ pub(crate) const PERIODIC_RELOAD_JOB_ID: &str = "periodic_reload_job";
 pub(crate) const ADD_DEPLOYMENT_JOB_ID: &str = "add_deployment_job";
 pub(crate) const RELOAD_SEARCH_TOOLS_JOB_ID: &str = "reload_search_tools_job";
 pub(crate) const RELOAD_MCP_SERVERS_JOB_ID: &str = "reload_mcp_servers_job";
-pub(crate) const KEY_ROTATION_JOB_ID: &str = "key_rotation_job";
 pub(crate) const SPEND_CAPTURE_CHECK_JOB_ID: &str = "spend_capture_rate_check_job";
 pub(crate) const PROMETHEUS_BUDGET_JOB_ID: &str = "prometheus_budget_metrics_job";
 pub(crate) const MODEL_INFO_REFRESH_JOB_ID: &str = "refresh_model_info";
