@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::admitted_user::{ReadFault, UserReads};
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access::reads::{
     GrantSources as _, HumanSources as _, TargetAgents as _,
@@ -848,6 +849,10 @@ async fn admitted_user_keeps_freshness_and_loads_the_permission() {
     assert!(!source_identity(&cached).requires_fresh_policy);
     assert!(own_grant_view(&cached).has_object_permission);
     assert_eq!(own_grant_view(&cached).object_permission_id, Some("own"));
+    let denied = UserReads::object_permission(&services.callers, "own", true)
+        .await
+        .unwrap_err();
+    assert_eq!(denied, ReadFault::Refused);
     let missing = humans
         .reload_admitted_user("person", true)
         .await

@@ -1,6 +1,6 @@
 use betterlite_auth::admitted_user::{ReadFault, UserReads};
 use betterlite_auth::auth_prefetch::permission::lookup::{
-    ObjectPermissionSource, PermissionStores, get_object_permission,
+    ObjectPermissionSource, PermissionError, PermissionStores, get_object_permission,
 };
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::UserLookupRequest;
@@ -58,16 +58,22 @@ impl UserReads for ServerCallerReads {
         };
         get_object_permission(&source, object_permission_id, fresh)
             .await
-            .map_err(|error| {
-                if let Some(fault) = error.database_fault() {
-                    let chain = Chain::from_error(&fault);
-                    if chain.find_outage().is_some() {
-                        return ReadFault::DatabaseUnavailable {
-                            message: database_unavailable_message(&chain),
-                        };
-                    }
-                }
-                ReadFault::Refused
-            })
+            .map_err(|error| permission_fault(&error))
     }
 }
+
+fn permission_fault(error: &PermissionError) -> ReadFault {
+    let Some(fault) = error.database_fault() else {
+        return ReadFault::Refused;
+    };
+    let chain = Chain::from_error(&fault);
+    if chain.find_outage().is_some() {
+        ReadFault::DatabaseUnavailable {
+            message: database_unavailable_message(&chain),
+        }
+    } else {
+        ReadFault::Refused
+    }
+}
+
+mod tests;

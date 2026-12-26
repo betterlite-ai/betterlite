@@ -99,12 +99,13 @@ impl Roster {
                 reads: self.groups.clone(),
             },
         };
+        let (grants, ceilings) = self.team_grants(users);
         let access = McpAccess {
             settings: self.settings.clone(),
             reads,
             registry: AgentOnly,
-            grants: self.grants(users),
-            ceilings: self.ceilings(users),
+            grants,
+            ceilings,
             human: BorrowedHuman(reload),
         };
         access
@@ -112,20 +113,11 @@ impl Roster {
             .await
     }
 
-    fn ceilings<'db>(&'db self, users: &'db UserLookup) -> Ceilings<SourceCeilings<'db>> {
-        let reads = LiveCeilingReads {
-            grants: self.grants(users),
-            groups: AgentAccessGroups {
-                reads: self.groups.clone(),
-            },
-            expansion: RegistryExpansion(&self.servers),
-            marks: AgentOnly,
-        };
-        Ceilings { reads }
-    }
-
-    fn grants<'db>(&'db self, users: &'db UserLookup) -> ServerGrants<TeamGrants<'db>> {
-        ServerGrants {
+    fn team_grants<'db>(
+        &'db self,
+        users: &'db UserLookup,
+    ) -> (ServerGrants<TeamGrants<'db>>, Ceilings<SourceCeilings<'db>>) {
+        let grants = || ServerGrants {
             reads: DbGrantReads {
                 permissions: RosterPermissions(&self.groups.teams),
                 registry: RegistryExpansion(&self.servers),
@@ -134,7 +126,16 @@ impl Roster {
                 servers: &self.servers,
                 server_rows: None,
             },
-        }
+        };
+        let reads = LiveCeilingReads {
+            grants: grants(),
+            groups: AgentAccessGroups {
+                reads: self.groups.clone(),
+            },
+            expansion: RegistryExpansion(&self.servers),
+            marks: AgentOnly,
+        };
+        (grants(), Ceilings { reads })
     }
 }
 
