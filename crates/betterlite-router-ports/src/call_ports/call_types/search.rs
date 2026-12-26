@@ -2,7 +2,8 @@ use crate::call_ports::chains::ProviderTables;
 use crate::call_ports::errors::{fallback_error, router_from_generic};
 use crate::completion_ports::fallbacks::FallbacksAdapter;
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::{Settings, chains::FallbackChainEntry};
+use betterlite_config::sections::fallback_plans::Settings;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
@@ -13,7 +14,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
-use betterlite_router::fallback_plans::chains::resolve_for_lookup_groups;
+use betterlite_router::fallback_plans::chains::{ProviderNames, resolve_for_lookup_groups};
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
@@ -25,6 +26,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, error::GenericError};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor, Search};
 use betterlite_sdk::router_completion::RouterSettings;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use rand::rngs::{StdRng, SysRng};
 use rand::{Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
@@ -45,6 +47,33 @@ struct Successors {
     window: Chain,
     policy: Chain,
 }
+impl Successors {
+    fn targets(
+        &self,
+        class: &ErrorClass,
+        lookup: &[&str],
+        names: &ProviderNames<'_>,
+    ) -> Option<Vec<&FallbackTarget>> {
+        let entries = self.ordinary.as_deref().unwrap_or_default();
+        if matches!(entries.first(), Some(FallbackChainEntry::Target(_))) {
+            let targets = entries.iter().filter_map(|entry| match entry {
+                FallbackChainEntry::Target(target) => Some(target),
+                FallbackChainEntry::Group(_) => None,
+            });
+            return Some(targets.collect());
+        }
+        let special = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
+            self.window.as_deref()
+        } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
+            self.policy.as_deref()
+        } else {
+            None
+        };
+        resolve_for_lookup_groups(special.unwrap_or(entries), lookup, names)
+            .map(|found| found.targets)
+    }
+}
+
 impl SearchAdapter {
     fn plans(&self, args: &RequestMap) -> Result<(Settings, Successors), GenericError> {
         let base = &self.settings;
@@ -88,12 +117,17 @@ fn tool_name(args: &RequestMap) -> Result<String, SearchToolRoutingError> {
 #[async_trait]
 impl Search for SearchAdapter {
     async fn search(&self, request: GenericRequest, executor: Executor) -> Answer {
-        let router = self.walk.source.current()?;
+        let walk = &self.walk;
+        let router = walk.source.current()?;
         let tables = ProviderTables::new(&router);
-        let plan = self.walk.timeout_plan().map_err(|error| error.class)?;
+        let applied = router.applied_settings();
+        let plan = walk.timeout_plan(&applied).map_err(|error| error.class)?;
+        let policies = applied.retry_policies(&walk.config.policies);
+        let retry = walk.retry_settings(&applied, &policies, &plan);
         let (settings, plans) = self.plans(&request.args)?;
         let names = tables.provider_names();
-        let run = self.walk.engine_run(&settings, &names, &plan);
+        let mut run = walk.engine_run(&settings, &names, retry);
+        run.caller = request.caller.as_deref();
         let mut random =
             StdRng::try_from_rng(&mut SysRng).map_err(|error| plain_error(&error.to_string()))?;
         let mut next = &plans;
@@ -106,9 +140,13 @@ impl Search for SearchAdapter {
         tracing::debug!(
             "Inside SearchAPIRouter.async_search_with_fallbacks() - search_tool_name: {name}, Available Search Tools: {available:?}"
         );
+        let scope = AttemptScope {
+            logging: request.logging,
+            caller: request.caller.clone(),
+        };
         let mut source = SearchSource {
             list: Arc::clone(&router.search_tools),
-            search: Arc::new(ToolCall(executor)),
+            search: Arc::new(ToolCall(executor, scope)),
         };
         let result = fallback_run(&mut source, &mut next, &mut args, &run, &mut random)
             .await
@@ -120,7 +158,7 @@ impl Search for SearchAdapter {
     }
 }
 
-pub(super) struct ToolCall(pub(super) Executor);
+pub(super) struct ToolCall(pub(super) Executor, pub(super) AttemptScope);
 #[async_trait]
 impl SearchCall for ToolCall {
     async fn call(&self, attempt: SearchAttempt) -> Result<Response, ErrorClass> {
@@ -135,7 +173,12 @@ impl SearchCall for ToolCall {
             args.insert("api_base".to_owned(), Json::Text(base));
         }
         let call_type = String::from("asearch");
-        let request = GenericRequest { call_type, args };
+        let request = GenericRequest {
+            call_type,
+            args,
+            logging: self.1.logging.clone(),
+            caller: self.1.caller.clone(),
+        };
         let sent = self.0.call(request).await;
         let answer = sent.map_err(|error| router_from_generic(error).class)?;
         let GenericOutcome::Json(Json::Object(fields)) = answer else {
@@ -161,34 +204,14 @@ impl FallbackSuccessors for &Successors {
         let metadata = request_metadata(failed.request);
         let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
         let plans = *self;
-        let resolve = |entries| resolve_for_lookup_groups(entries, &lookup, walk.run.names);
         let class = failed.error.class();
         if fallbacks_disabled_for_request(&metadata, false)
             || matches!(class, ErrorClass::GuardrailRaised(_))
         {
             return Err(failed.error);
         }
-        let special = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
-            plans.window.as_deref()
-        } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
-            plans.policy.as_deref()
-        } else {
-            None
-        };
-        let entries = plans.ordinary.as_deref().unwrap_or_default();
-        let targets = if matches!(entries.first(), Some(FallbackChainEntry::Target(_))) {
-            entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    FallbackChainEntry::Target(target) => Some(target),
-                    FallbackChainEntry::Group(_) => None,
-                })
-                .collect()
-        } else {
-            let Some(found) = resolve(special.unwrap_or(entries)) else {
-                return Err(failed.error);
-            };
-            found.targets
+        let Some(targets) = plans.targets(&class, &lookup, walk.run.names) else {
+            return Err(failed.error);
         };
         let chain = targets.as_slice();
         let hop = ChainHop { failed, chain };

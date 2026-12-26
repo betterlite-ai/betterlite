@@ -6,10 +6,15 @@ use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock a
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_server_management::key_delete::caller::DeleteCaller;
+use betterlite_server_management::key_delete::error::KeyDeleteError;
+use betterlite_server_management::key_delete::postgres::{
+    AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
+};
 use betterlite_server_management::key_delete::response::DeleteResponse;
 use tokio_util::task::TaskTracker;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
+use crate::key_archive::clock::SystemArchiveClock;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::key_update::events::{KeyEventDispatch, configured};
 use crate::state::ServerState;
@@ -62,4 +67,37 @@ fn mappings(state: &Arc<ServerState>, stores: &RoutedStores) -> DatabaseJwtMappi
         }),
         tasks: TaskTracker::new(),
     }
+}
+
+// The tables, auth cache and key groups delete_verification_tokens writes through, for the route and the UI session cleanup alike.
+pub(super) struct DeletePorts<'state> {
+    pub(super) tables: PostgresKeyDelete<'state>,
+    pub(super) jwt: &'state DatabaseJwtMappings,
+    pub(super) invalidation: AuthStoreInvalidation<'state>,
+    pub(super) groups: PostgresKeyGroups<'state>,
+}
+
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn delete_ports(state: &KeyDeleteState) -> Result<DeletePorts<'_>, KeyDeleteError> {
+    let (Some(stores), Some(jwt), Some(shared)) = (
+        state.database.as_ref(),
+        state.jwt.as_ref(),
+        state.invalidation.as_deref(),
+    ) else {
+        return Err(KeyDeleteError::NoDatabase);
+    };
+    Ok(DeletePorts {
+        tables: PostgresKeyDelete {
+            stores,
+            clock: &SystemArchiveClock,
+        },
+        jwt,
+        invalidation: AuthStoreInvalidation {
+            invalidation: shared,
+        },
+        groups: PostgresKeyGroups {
+            stores,
+            cache: shared,
+        },
+    })
 }

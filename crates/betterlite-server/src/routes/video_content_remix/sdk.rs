@@ -16,11 +16,13 @@ use betterlite_core::api::video_remix_list_transport::{
     client::{VideoClientSource, VideoSyncClient},
 };
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::api::videos_http_transport::{
     client::{ClientError, ClientRequest, ClientSource},
     video_config::{Headers, Params},
 };
 use betterlite_core::operation::video_content::Direct;
+use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, transport_error::TransportError};
 use betterlite_logging::logging_pre_post::env::{
@@ -28,6 +30,7 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -37,7 +40,10 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::creation::HostedVllm;
 use super::openai::{Failure as TransformError, OpenAi};
+use super::status::status;
+use super::videos::{generation, list};
 
 impl ClientSource for OpenAi {
     type Client = ProxiedClient;
@@ -75,6 +81,11 @@ pub(super) struct Calls {
     pub(super) caller: Arc<VideoContentCaller<OpenAi, ContentTransportHandler>>,
     pub(super) logging: Mutex<Option<Box<LoggingState>>>,
     pub(super) now: DateTime<FixedOffset>,
+    // get_llm_provider's tables, which a create or list call with no provider reads
+    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) drop_params: bool,
+    // the hosted vLLM create config, which keeps the OpenAI parts it inherits from the content caller
+    pub(super) hosted: HostedVllm,
 }
 
 #[derive(Deserialize)]
@@ -138,7 +149,7 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
 
 impl Calls {
     // Both ports share a single logging state. Only take it once the input has decoded.
-    fn prepare<Input>(
+    pub(super) fn prepare<Input>(
         &self,
         fields: VideoOptions,
     ) -> Result<(Input, Box<LoggingState>), VideoRouterError>
@@ -156,7 +167,7 @@ impl Calls {
         Ok((input, logging))
     }
 
-    fn env(&self) -> PrePostEnv<'_> {
+    pub(super) fn env(&self) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
             globals: GlobalFlags::default(),
@@ -170,6 +181,21 @@ impl Calls {
             sentry: None,
             logger_fn: None,
             now: self.now,
+        }
+    }
+
+    // Remix and list read the same configs, redactor and timeout
+    pub(super) fn deps<'deps, 'env>(
+        &'deps self,
+        logging: &'deps mut LoggingState,
+        env: &'deps PrePostEnv<'env>,
+    ) -> VideoCallDeps<'deps, 'env> {
+        VideoCallDeps {
+            configs: &self.caller.providers,
+            logging,
+            env,
+            redactor: &self.caller.redactor,
+            request_timeout_seconds: self.caller.request_timeout.as_secs_f64(),
         }
     }
 }
@@ -202,16 +228,10 @@ impl Direct for Calls {
         let transport = VideoRemixListTransport {
             source: self.caller.providers.clone(),
         };
-        let deps = VideoCallDeps {
-            configs: &self.caller.providers,
-            logging: &mut logging,
-            env: &self.env(),
-            redactor: &self.caller.redactor,
-            request_timeout_seconds: self.caller.request_timeout.as_secs_f64(),
-        };
+        let env = self.env();
         let answer = Box::pin(avideo_remix(RemixRequest {
             transport: &transport,
-            deps,
+            deps: self.deps(&mut logging, &env),
             call: &VideoRemixCall::from(input),
             client: None,
         }))
@@ -221,5 +241,13 @@ impl Direct for Calls {
             message: failure.error.to_string(),
         })?;
         serde_json::to_value(answer).map_err(|error| rejected(error.to_string()))
+    }
+
+    async fn call(&self, job: Job, args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
+        match job {
+            Job::Generation => generation(self, args).await,
+            Job::List => list(self, args.fields).await,
+            Job::Status => status(self, args.fields).await,
+        }
     }
 }

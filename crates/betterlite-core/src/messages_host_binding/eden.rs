@@ -1,14 +1,12 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::edenai_common::require_api_key;
-use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::api_boundaries::ApiLimits;
-use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
 use crate::edenai_messages::{self, EdenAiMessagesError, EnvironmentInput, ReplyInput};
-use crate::json_messages_policy::{JsonMessagesPolicy, MessagesCredentials};
+use crate::json_messages_policy::JsonMessagesPolicy;
 
 use super::error::MessagesHostError;
 use super::{MessagesHostCall, MessagesHostException};
@@ -41,43 +39,6 @@ pub(super) fn validate_environment(
             messages: call.messages,
         },
     )
-}
-
-// the JSON parent's get_complete_url: the caller's base, then EDENAI_API_BASE, then the descriptor's default
-pub(super) fn complete_url(
-    policy: &JsonMessagesPolicy,
-    call: &MessagesHostCall<'_>,
-    api_base: Option<&str>,
-) -> Result<String, EdenAiMessagesError> {
-    let credentials = MessagesCredentials {
-        api_base,
-        api_key: None,
-        global_api_key: None,
-        lookup: call.sources.lookup,
-    };
-    policy
-        .complete_url(&credentials)
-        .map_err(EdenAiMessagesError::from)
-}
-
-// the JSON subclass forwards cache hints unless the descriptor asks for ttl and strips the billing block
-pub(super) async fn transform_request<Capabilities>(
-    policy: &JsonMessagesPolicy,
-    capabilities: &mut Capabilities,
-    call: &MessagesHostCall<'_>,
-) -> Result<Object, EdenAiMessagesError>
-where
-    Capabilities: ThinkingCapabilities + Send,
-{
-    policy
-        .transform_request(
-            capabilities,
-            call.model,
-            call.messages.to_vec(),
-            call.optional_params.clone(),
-        )
-        .await
-        .map_err(EdenAiMessagesError::from)
 }
 
 pub(super) fn transform_response(

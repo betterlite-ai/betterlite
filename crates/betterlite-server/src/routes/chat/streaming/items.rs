@@ -10,7 +10,7 @@ use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
@@ -59,6 +59,10 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
     async_stream::stream! {
         loop {
             let read = reader.read().await;
+            // only a failed read ends on an error, and the wrapper logs it before the generator sees it
+            if let Some(Err(failure)) = read.items.last() {
+                Box::pin(fail_stream(&reader.source.end, failure)).await;
+            }
             for item in read.items {
                 yield item;
             }
@@ -183,7 +187,7 @@ fn failed_read(error: &dyn Display) -> Read {
 }
 
 // a stream that breaks is an exception in CustomStreamWrapper, which the generator writes as its error event
-fn relay_failure(error: &dyn Display) -> StreamFailure {
+pub(crate) fn relay_failure(error: &dyn Display) -> StreamFailure {
     tracing::warn!(%error, "the chat provider stream failed");
     StreamFailure {
         message: STREAM_FAILURE_MESSAGE.to_owned(),
@@ -198,11 +202,15 @@ fn relay_failure(error: &dyn Display) -> StreamFailure {
 
 // the provider's own error event, already classified and sanitized, raised with its type, param and status
 fn provider_failure(envelope: &[u8]) -> StreamFailure {
-    let mut failure = relay_failure(&"the provider sent an error event");
-    let error = match serde_json::from_slice::<JsonObject>(envelope) {
-        Ok(mut body) => body.shift_remove("error"),
-        Err(parse) => return relay_failure(&parse),
-    };
+    let failure = relay_failure(&"the provider sent an error event");
+    match serde_json::from_slice::<JsonObject>(envelope) {
+        Ok(mut body) => reported_failure(failure, body.shift_remove("error").as_ref()),
+        Err(parse) => relay_failure(&parse),
+    }
+}
+
+// what an error event's error object sets on the failure it raises; a text completion stream reads it off its decoded chunk
+pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>) -> StreamFailure {
     let Some(Json::Object(fields)) = error else {
         return failure;
     };

@@ -153,14 +153,12 @@ impl Schedulers for SchedulerAdapter {
         })?;
         let request_id = scheduler.next_request_id().map_err(scheduler_error)?;
         let model = request_model(&request)?;
-        let healthy = router
-            .catalog_snapshot()
-            .name_index
-            .get(&model)
-            .map_or(0, Vec::len);
+        let snapshot = router.catalog_snapshot();
+        let healthy = snapshot.name_index.get(&model).map_or(0, Vec::len);
+        let applied = router.applied_settings();
         let plan = TimeoutPlan::new(
             Instant::now(),
-            &self.config.timeouts,
+            &applied.router_timeouts(self.config.timeouts),
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )

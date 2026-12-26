@@ -454,11 +454,13 @@ fn build_keeps_untyped_litellm_params() {
             model_info: JsonObject::new(),
             extra: JsonObject::new(),
         }],
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })

@@ -12,6 +12,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_types::ports::{Executor, Search as _};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use std::sync::Arc;
 
 #[test]
@@ -43,7 +44,7 @@ fn tool_counts_follow_the_matching_list() {
     let executor: Executor = Arc::new(Fake);
     let source = SearchSource {
         list,
-        search: Arc::new(ToolCall(executor)),
+        search: Arc::new(ToolCall(executor, AttemptScope::default())),
     };
     assert_eq!(source.model_group_size("web"), 2);
     assert_eq!(source.model_group_size("docs"), 0);
@@ -53,6 +54,8 @@ fn tool_counts_follow_the_matching_list() {
 async fn mock_rate_limit_error_fails_before_the_tool_call() {
     let request = GenericRequest {
         call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
         args: serde_json::from_str(
             r#"{"model":"web","num_retries":0,"mock_testing_rate_limit_error":true}"#,
         )

@@ -1,11 +1,7 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
-import { dashboard, proxyPath, uiPath } from "../shared/environment";
+import { DISCOVERY, dashboard, proxyPath, uiPath } from "../shared/environment";
 import { sessionKey, signIn } from "../shared/session";
 import { expectClean, watchPage } from "../shared/watch";
-
-// SERVER_ROOT_PATH rewrites the discovery path in the exported scripts, so the first request names the root.
-const DISCOVERY =
-  dashboard.rootPath === "" ? "/litellm/.well-known/litellm-ui-config" : proxyPath("/.well-known/litellm-ui-config");
 
 const pathOf = (request: Request): string => new URL(request.url()).pathname;
 

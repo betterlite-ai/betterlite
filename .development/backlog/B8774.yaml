@@ -1,13 +1,13 @@
 id: B8774
 milestone: M8 platform
 title: Mount the Google GenAI, interactions and agent collection routes with the interaction release port
-status: todo
+status: done
 depends_on: [B8801, B8610, B10082, B8802, B3506, B3508, B10178, B10196, B10197, B8631, B10199, B10304]
 file: tasks/B8774-google-api-mount.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4603

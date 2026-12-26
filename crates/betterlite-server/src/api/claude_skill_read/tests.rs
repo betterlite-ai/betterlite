@@ -28,7 +28,7 @@ use super::{
     Field, ReadEnvironment, SkillCalls, SkillSearch, caller_metadata, decode_claude_skill_read,
     mount as mount_reads, query::Parameters, resolve,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use serde_json::Number;

@@ -68,18 +68,18 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         Arc::clone(inputs.environment),
         startup,
     ));
-    let database = inputs.rows.map(|rows| OverlayDatabase {
-        rows: Arc::new(rows),
-        cipher: Arc::clone(&inputs.values.cipher),
-        warnings: Arc::clone(&inputs.values.warnings),
-    });
     let adapter = OverlayPortAdapter::start(OverlayParts {
         state: Arc::clone(&shared),
         source: inputs.source,
-        database,
+        database: inputs.rows.map(|rows| OverlayDatabase {
+            rows: Arc::new(rows),
+            cipher: Arc::clone(&inputs.values.cipher),
+            warnings: Arc::clone(&inputs.values.warnings),
+        }),
         environment: Arc::clone(inputs.environment),
         installer: Arc::<RouteInstaller>::clone(&installer),
         workers: Arc::clone(&inputs.values.workers),
+        tracebacks: inputs.values.tracebacks.clone(),
     });
     Ok(OverlayBuild {
         state: shared,

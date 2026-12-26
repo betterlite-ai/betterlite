@@ -1,0 +1,70 @@
+# Fireworks' native Responses config folds the instructions and the leading developer and system items into one instructions string, keeps the accounts/ resource name and posts {api_base}/responses
+kind: http_scenario
+name: http-aggregator-structured-fireworks-responses-folding
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: fw-responses
+      litellm_params:
+        model: fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct
+        api_key: oracle-fireworks-key
+        api_base: "{{upstream}}/inference/v1"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: folded-instructions
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: fw-responses
+        instructions: Answer in one line.
+        input:
+          - {role: developer, content: Prefer plain words.}
+          - {role: system, content: [{type: input_text, text: Cite nothing.}]}
+          - {role: user, content: Name one prime number.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_fw_fold
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: accounts/fireworks/models/llama-v3p1-8b-instruct
+          output:
+            - type: message
+              id: msg_fw_fold
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Seven is prime., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 31, output_tokens: 5, total_tokens: 36}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  - name: provider-error
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: fw-responses
+        input: Name one even prime number.
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {message: The model is not deployed on this account., type: invalid_request_error, param: model, code: model_not_found}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

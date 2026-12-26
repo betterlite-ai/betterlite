@@ -1,0 +1,41 @@
+name: passthrough-vgw-routes-vllm-router-model-json
+# A router model goes through the router's passthrough call: the deployment's api_base, the body as json with the deployment model swapped in, and no x-api-key, since VLLM's passthrough get_api_key answers None.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+  model_list:
+    - model_name: oracle-vgw-vllm
+      litellm_params:
+        model: hosted_vllm/oracle-served-model
+        api_base: "{{upstream}}"
+        api_key: oracle-vgw-deployment-key
+env: {}
+request:
+  method: POST
+  path: /vllm/v1/chat/completions
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    model: oracle-vgw-vllm
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-vgw-router
+      object: chat.completion
+      created: 1700000000
+      model: oracle-served-model
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello from the router!}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 4, total_tokens: 7}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, authorization, content-type]
+  ignore: []

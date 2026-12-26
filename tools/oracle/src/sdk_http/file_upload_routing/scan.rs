@@ -54,7 +54,7 @@ pub(super) async fn scan(
     let (metadata, tasks) = (IndexMap::new(), TaskTracker::new());
     let hook = GuardrailsOnlyPreCallAdapter {
         port: Arc::new(CaseGuardrails {
-            guarded: step.guarded,
+            guarded: step.guarded.0,
         }),
     };
     let gate = ScanGate {

@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use super::handler::SuccessHandler;
 use crate::callback_logger::error::LoggerError;
 use crate::exporter_options::failure_counter::{
@@ -15,7 +17,11 @@ pub fn handle_callback_failure(
         %error,
         "LiteLLM.LoggingError: [Non-Blocking] success logging failed"
     );
+    let registry = handler
+        .registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
     let counters: Vec<&dyn CallbackFailureCounter> =
-        handler.registry.failure_counter().into_iter().collect();
+        registry.failure_counter().into_iter().collect();
     count_callback_failure(callback_name, &counters);
 }

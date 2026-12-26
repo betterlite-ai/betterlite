@@ -1,7 +1,14 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use url::{Position, Url};
+
+use live::{CallCredential, CredentialReadError, read_name, store_answer};
+
+pub mod live;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CredentialError {
@@ -73,5 +80,47 @@ impl ServerCredential {
                     .as_ref()
                     == Some(&candidate)
             })
+    }
+
+    // resolve_server_api_key's walk: a caller key reads nothing, else the names in order until one answers
+    pub async fn read_key(
+        &self,
+        call: &CallCredential<'_>,
+        secrets: &LiveSecrets,
+        answers: &mut BTreeMap<String, String>,
+    ) -> Result<bool, CredentialReadError> {
+        let caller_key = call
+            .api_key
+            .is_some_and(|key| !key.expose_secret().is_empty());
+        let Some(first) = self.key_vars.first().copied().filter(|_| !caller_key) else {
+            return Ok(false);
+        };
+        for name in self.key_vars.iter().copied() {
+            let answer = secrets
+                .secret_str(name)
+                .await
+                .map_err(|source| CredentialReadError { name, source })?;
+            if answer.is_some() {
+                // resolve and the provider loads take the first set name, so the answer stands under the first one
+                return Ok(store_answer(first, answer, answers));
+            }
+        }
+        Ok(false)
+    }
+
+    // get_complete_url reads the base for an unset caller base, the trust check for a caller base meeting a server key
+    pub async fn read_base(
+        &self,
+        call: &CallCredential<'_>,
+        server_key: bool,
+        secrets: &LiveSecrets,
+        answers: &mut BTreeMap<String, String>,
+    ) -> Result<bool, CredentialReadError> {
+        match self.base_var {
+            Some(name) if server_key || call.api_base.is_none_or(str::is_empty) => {
+                read_name(secrets, name, answers).await
+            }
+            Some(_) | None => Ok(false),
+        }
     }
 }

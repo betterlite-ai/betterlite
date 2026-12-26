@@ -235,13 +235,13 @@ fn detect_guardrails_ai_build_rejects_bad_timeout() {
     assert!(error.skips_startup());
 }
 
-#[test]
-fn detect_repello_build_errors_mark_the_right_startup_behavior() {
+#[tokio::test]
+async fn detect_repello_build_errors_mark_the_right_startup_behavior() {
     let base = base_for("guard-repello", one_mode("pre_call"));
     let missing_key = params(
         r#"{"guardrail":"repelloai","mode":"pre_call","api_base":"http://127.0.0.1:9","asset_id":"asset-1"}"#,
     );
-    let missing_key_error = build_error(vendor_repello::build(&ports(), &missing_key, &base));
+    let missing_key_error = build_error(vendor_repello::build(&ports(), &missing_key, &base).await);
     assert!(matches!(
         &missing_key_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(
@@ -253,7 +253,8 @@ fn detect_repello_build_errors_mark_the_right_startup_behavior() {
     let missing_asset = params(
         r#"{"guardrail":"repelloai","mode":"pre_call","api_key":"k","api_base":"http://127.0.0.1:9"}"#,
     );
-    let missing_asset_error = build_error(vendor_repello::build(&ports(), &missing_asset, &base));
+    let missing_asset_error =
+        build_error(vendor_repello::build(&ports(), &missing_asset, &base).await);
     assert!(matches!(
         &missing_asset_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(
@@ -265,7 +266,7 @@ fn detect_repello_build_errors_mark_the_right_startup_behavior() {
     let bad_hook = params(
         r#"{"guardrail":"repelloai","mode":"bogus","api_key":"k","api_base":"http://127.0.0.1:9","asset_id":"asset-1"}"#,
     );
-    let bad_hook_error = build_error(vendor_repello::build(&ports(), &bad_hook, &base));
+    let bad_hook_error = build_error(vendor_repello::build(&ports(), &bad_hook, &base).await);
     assert!(matches!(
         &bad_hook_error,
         ClassBuildError::DetectVendor(DetectVendorError::Repello(

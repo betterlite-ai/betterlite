@@ -1,0 +1,35 @@
+name: policies-templates-enrich-bad-body-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /policy/templates/enrich
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        template_id: 7
+        parameters: {brand_name: Cloud Air}
+        model: oracle-model
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/enrich
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        template_id: aviation-operations-security
+        parameters: {brand_name: Cloud Air}
+        model: oracle-model
+        competitors: Sky Wings
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/enrich/stream
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        template_id: aviation-operations-security
+        parameters: {brand_name: Cloud Air}
+        model: oracle-model
+        competitors: Sky Wings
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

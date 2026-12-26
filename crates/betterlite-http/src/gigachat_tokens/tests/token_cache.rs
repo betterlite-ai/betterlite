@@ -18,12 +18,12 @@ fn request(auth_url: &str) -> GigachatTokenRequest {
 }
 
 fn authenticator(auth_url: &str) -> GigachatAuthenticator<support::ScriptedRuntime> {
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", auth_url),
     ]);
     GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0]),
     )
@@ -115,12 +115,12 @@ async fn token_cache_serves_a_token_until_sixty_seconds_before_its_expiry() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":60100}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":60200}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0, 0, 99, 100]),
     );
@@ -172,13 +172,13 @@ async fn token_cache_stores_nothing_at_the_exact_expiry_boundary() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":61000}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":61000}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     // the clock steps back one millisecond, which exposes an entry stored at the boundary
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[1_000, 1_000, 999, 999]),
     );
@@ -269,12 +269,12 @@ async fn token_cache_reads_the_clock_again_after_the_reply() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":61000}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":61000}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0, 1_000]),
     );

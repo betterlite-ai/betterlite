@@ -1,0 +1,18 @@
+# The named search path without a key answers LiteLLM's 401 before any routing.
+name: search-call-auth-required-named
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/search/web-search
+  headers: {content-type: application/json}
+  body: {"query": "hello"}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

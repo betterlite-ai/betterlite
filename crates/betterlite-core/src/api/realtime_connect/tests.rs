@@ -2,6 +2,7 @@
 mod credentials;
 mod forwarding;
 mod guardrails;
+mod live_reads;
 mod support;
 
 use std::collections::BTreeMap;
@@ -23,8 +24,8 @@ use super::{
     RealtimeConnectError, RealtimeConnectParams, RealtimeConnection,
 };
 use support::{
-    BareDispatch, Recorder, ScriptedTokens, TestConfig, call, params, run, run_with_environment,
-    secret, settings, text,
+    BareDispatch, Recorder, ScriptedTokens, TestConfig, call, environment_secrets, params, run,
+    run_with_secrets, secret, settings, text,
 };
 
 #[tokio::test]
@@ -203,9 +204,6 @@ async fn realtime_openai_and_azure_credentials() {
     settings.api_base = Some(String::from("https://global.example"));
     settings.api_key = Some(secret("sk-global"));
     settings.openai_key = Some(secret("sk-openai-global"));
-    settings.azure_api_base = Some(String::from("https://azure.example"));
-    settings.azure_api_key = Some(secret("azure-key"));
-    settings.openai_api_key = Some(secret("openai-key"));
     let dispatch = Recorder::default();
     let litellm_params = IndexMap::new();
     azure_global_credentials(&dispatch, &settings, &litellm_params).await;
@@ -281,8 +279,6 @@ async fn named_api_key_wins() {
     let dispatch = Recorder::default();
     let mut globals = settings();
     globals.api_key = Some(secret("sk-global"));
-    globals.azure_api_key = Some(secret("azure-key"));
-    globals.openai_api_key = Some(secret("openai-key"));
     let mut named = params();
     named.api_key = Some(secret("sk-named"));
     assert_api_key(
@@ -326,16 +322,21 @@ async fn assert_api_key(
 
 async fn azure_settings_key_fallbacks() {
     let dispatch = Recorder::default();
-    let mut environment_only = settings();
-    environment_only.azure_api_key = Some(secret("azure-only-key"));
-    assert_api_key(
-        &dispatch,
-        &environment_only,
-        "azure/my-deployment",
-        &params(),
-        "azure-only-key",
-    )
-    .await;
+    let environment = BTreeMap::from([(
+        String::from("AZURE_API_KEY"),
+        String::from("azure-only-key"),
+    )]);
+    let (litellm_params, bare) = (IndexMap::new(), params());
+    let request = call("azure/my-deployment", &bare, None, &litellm_params, false);
+    let environment_only = environment_secrets(&environment);
+    let (_, result) = run_with_secrets(&dispatch, &settings(), &request, &environment_only).await;
+    let environment_key = result.unwrap().args.api_key;
+    assert_eq!(
+        environment_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("azure-only-key")
+    );
     let mut legacy_only = settings();
     legacy_only.openai_key = Some(secret("sk-openai-global"));
     assert_api_key(
@@ -359,7 +360,7 @@ async fn azure_client_protocol(
 ) -> String {
     let dispatch = Recorder::with_ad_token(Some(secret("resolved-ad")));
     let mut settings = settings();
-    settings.azure_api_base = Some(String::from("https://azure.example"));
+    settings.api_base = Some(String::from("https://azure.example"));
     let connect = params();
     let call = call(
         "azure/my-deployment",
@@ -438,7 +439,7 @@ fn assert_azure_global_arguments(connection: &RealtimeConnection<TestConfig>) {
 
 async fn azure_ad_token_fallback(litellm_params: &IndexMap<String, Json>) {
     let mut no_keys = settings();
-    no_keys.azure_api_base = Some(String::from("https://azure.example"));
+    no_keys.api_base = Some(String::from("https://azure.example"));
     let mut ad_token = params();
     ad_token.azure_ad_token = Some(secret("named-ad"));
     ad_token.tenant_id = Some(String::from("tenant-1"));
@@ -684,7 +685,8 @@ async fn xai_base_fallbacks(dispatch: &Recorder, litellm_params: &IndexMap<Strin
     globals.api_base = Some(String::from("https://global.example"));
     let bare = params();
     let request = call("xai/grok-4", &bare, None, litellm_params, false);
-    let (_, result) = run_with_environment(dispatch, &globals, &request, &environment).await;
+    let secrets = environment_secrets(&environment);
+    let (_, result) = run_with_secrets(dispatch, &globals, &request, &secrets).await;
     assert_eq!(
         result.unwrap().args.api_base.as_deref(),
         Some("https://xai-env.example")

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_config::sections::router_weights::{Group, Weights};
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
@@ -7,6 +8,7 @@ use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::routing_groups::priority::prioritized;
@@ -23,6 +25,9 @@ use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use super::errors::{RETRY_SKIPPED, integer, list, text};
 use super::routing::RoutingConfig;
 use crate::proxy_router::router::ProxyRouter;
+
+// the request field the proxy's pre-call step writes the key's or team's validated router weights into
+const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
     pub(super) router: &'router ProxyRouter,
@@ -184,4 +189,23 @@ pub(super) fn first_choice(response: &Json) -> (bool, Option<&str>) {
         return (true, None);
     };
     (true, text(entry, "finish_reason"))
+}
+
+// _scoped_weights: the request's weights for the group model_group_alias resolves the requested name to
+pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) -> Option<Group> {
+    let stored = selection
+        .3
+        .get(ROUTER_WEIGHTS)
+        .filter(|value| **value != Json::Null)?;
+    // the pre-call step validated and re-encoded the weights, so a value that does not decode never came from it
+    let mut weights = serde_json::to_value(stored)
+        .and_then(serde_json::from_value::<Weights>)
+        .inspect_err(|error| tracing::warn!(%error, "ignoring undecodable _router_weights"))
+        .ok()?;
+    let group = router
+        .aliases
+        .get(selection.0)
+        .and_then(AliasTarget::resolved)
+        .unwrap_or(selection.0);
+    weights.remove(group)
 }

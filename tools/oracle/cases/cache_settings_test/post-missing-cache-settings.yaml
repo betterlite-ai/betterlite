@@ -1,0 +1,9 @@
+# a body without cache_settings fails request validation
+name: cache-settings-test-post-missing-cache-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: POST, path: /cache/settings/test, headers: {Authorization: Bearer oracle-master, content-type: application/json}, body: {}}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

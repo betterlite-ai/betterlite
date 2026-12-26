@@ -2,7 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_translation::LakeraOnFlagged;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_initializers::lakera_v2::LakeraV2Args;
@@ -12,14 +13,15 @@ use super::super::advisory;
 use super::super::error::LakeraV2Error;
 use super::{DEFAULT_API_BASE, DEFAULT_TIMEOUT, LakeraV2Flags, LakeraV2Guardrail};
 
-pub fn new(
+pub async fn new(
     args: LakeraV2Args,
     base: GuardrailBase,
     client: reqwest::Client,
+    secrets: &LiveSecrets,
     env: &dyn EnvironmentLookup,
 ) -> Result<LakeraV2Guardrail, LakeraV2Error> {
     let api_key = resolve_api_key(&args, env);
-    let api_base = resolve_api_base(&args, env);
+    let api_base = resolve_api_base(&args, secrets).await?;
     let timeout = resolve_timeout(args.timeout)?;
     let flags = LakeraV2Flags {
         payload: args.payload.unwrap_or(true),
@@ -68,14 +70,22 @@ fn resolve_api_key(args: &LakeraV2Args, env: &dyn EnvironmentLookup) -> SecretSt
         .unwrap_or_else(|| SecretString::from(env.lookup("LAKERA_API_KEY").unwrap_or_default()))
 }
 
-fn resolve_api_base(args: &LakeraV2Args, env: &dyn EnvironmentLookup) -> String {
+// lakera_ai_v2.py L287: get_secret_str drops an empty or boolean answer, so either one takes the default
+async fn resolve_api_base(
+    args: &LakeraV2Args,
+    secrets: &LiveSecrets,
+) -> Result<String, LakeraV2Error> {
     if let Some(api_base) = &args.api_base {
-        return api_base.clone();
+        return Ok(api_base.clone());
     }
-    match env.lookup("LAKERA_API_BASE") {
-        Some(api_base) if !api_base.is_empty() => api_base,
-        _ => DEFAULT_API_BASE.to_owned(),
-    }
+    let read = secrets
+        .secret_str("LAKERA_API_BASE")
+        .await
+        .map_err(|source| LakeraV2Error::Secret { source })?;
+    Ok(read.map_or_else(
+        || DEFAULT_API_BASE.to_owned(),
+        |api_base| api_base.expose_secret().to_owned(),
+    ))
 }
 
 pub(super) fn resolve_timeout(timeout: Option<f64>) -> Result<Duration, LakeraV2Error> {

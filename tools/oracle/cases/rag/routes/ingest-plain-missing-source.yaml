@@ -1,0 +1,20 @@
+kind: http_scenario
+name: rag-ingest-plain-missing-source
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: ingest-plain-missing-source
+    request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {ingest_options: {vector_store: {custom_llm_provider: openai}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

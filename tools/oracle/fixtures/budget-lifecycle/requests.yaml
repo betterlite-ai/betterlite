@@ -1,0 +1,42 @@
+chat:
+  # the seeded key calls every route, so both peers hash the same token and its counters share one name
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-b071-budget-key, content-type: application/json}
+  # 1000 output tokens reserve 1000 * 2^-15 = 0.0305 against the key, the mock answer spends 2^-9
+  body:
+    model: budget-chat
+    messages: [{role: user, content: Say hello.}]
+    max_tokens: 1000
+    stream: false
+free-chat:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-b071-budget-key, content-type: application/json}
+  body:
+    model: budget-free
+    messages: [{role: user, content: Say hello.}]
+    stream: false
+session-one:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-b071-budget-key, content-type: application/json}
+  body:
+    model: budget-chat
+    messages: [{role: user, content: Say hello.}]
+    metadata: {session_id: budget-session-one}
+    stream: false
+session-two:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-b071-budget-key, content-type: application/json}
+  body:
+    model: budget-chat
+    messages: [{role: user, content: Say hello.}]
+    metadata: {session_id: budget-session-two}
+    stream: false
+key-info:
+  method: GET
+  path: /key/info?key=sk-b071-budget-key
+  headers: {authorization: Bearer oracle-master}
+  body: null

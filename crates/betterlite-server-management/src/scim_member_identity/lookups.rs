@@ -1,3 +1,4 @@
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
@@ -68,13 +69,13 @@ pub(crate) async fn accounts_named_by_member_value(
 }
 
 pub(crate) async fn is_scim_managed_team(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     team_id: &str,
 ) -> Result<bool, ScimMemberIdentityError> {
     let teams = TeamRepository {
         database: TeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: &stores.writer,
         },
         use_writer: false,
     };

@@ -1,0 +1,25 @@
+# B7971 through B8702's mount: an oauth2 server with no stored client_id and no client_id in the query is the 400 "client_id is required" body
+name: mcp-oauth-browser-authorize-no-client-id-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    noclient:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+env: {}
+request:
+  method: GET
+  path: /noclient/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

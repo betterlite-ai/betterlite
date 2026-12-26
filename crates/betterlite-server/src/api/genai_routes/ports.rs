@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_core::api::genai_chat_input::GenAiInputError;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_prompts::arguments::json::{Json, Object};
 use bytes::Bytes;
@@ -12,6 +12,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 use crate::api::llm_api_exception::LlmApiAnswer;
+use crate::utility_routes::UtilityRouteError;
 
 // what api::genai_routes::routes needs of the proxy: the request pipeline, the adapter and the internal counter
 pub struct GenaiRoutesState<K> {
@@ -66,23 +67,19 @@ pub trait GenerateContentDispatch<K>: Send + Sync {
     ) -> Result<GenerationAnswer, LlmApiAnswer>;
 }
 
-// GoogleGenAIAdapter.translate_generate_content_to_completion().get("messages", [])
+// GoogleGenAIAdapter.translate_generate_content_to_completion().get("messages", []), whose failure the route leaves uncaught
 pub trait TranslateContents: Send + Sync {
-    fn messages(
-        &self,
-        model: &str,
-        contents: &Json,
-    ) -> Result<Vec<ChatMessage>, Box<ProxyException>>;
+    fn messages(&self, model: &str, contents: &Json) -> Result<Vec<ChatMessage>, GenAiInputError>;
 }
 
-// proxy_server.token_counter(request=TokenCountRequest(..), call_endpoint=True)
+// proxy_server.token_counter(request=TokenCountRequest(..), call_endpoint=True), raising what B8598's token_counter raises
 #[async_trait]
 pub trait TokenCounter: Send + Sync {
     async fn count_tokens(
         &self,
         request: &TokenCountRequest,
         call_endpoint: bool,
-    ) -> Result<Option<TokenCountResponse>, Box<ProxyException>>;
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError>;
 }
 
 // LiteLLM's TokenCountRequest cut down to the fields this route builds

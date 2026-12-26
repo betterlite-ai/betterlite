@@ -1,0 +1,28 @@
+name: passthrough-sdk-call-gigachat-stream-upstream-429
+config: |
+  model_list:
+    - model_name: gigachat-oracle
+      litellm_params: {model: gigachat/GigaChat-2, api_base: "{{upstream}}"}
+      model_info: {id: oracle-gigachat-1}
+  router_settings: {num_retries: 0}
+env:
+  GIGACHAT_ACCESS_TOKEN: oracle-gigachat-token
+# the stream wrapper reads the body and raises before the first chunk, so the client gets a JSON error, never an event stream
+# get_response_headers copies x-ratelimit-remaining-requests without the prefix too; retry-after stays prefixed only, since this is no RouterRateLimitError
+upstream:
+  - status: 429
+    headers: {content-type: application/json, retry-after: "7", x-ratelimit-remaining-requests: "0"}
+    body: {status: 429, message: Too many requests}
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b101-gigachat-stream-429}
+  body:
+    model: gigachat-oracle
+    messages: [{role: user, content: hi}]
+    stream: true
+compare:
+  headers: [content-type, x-litellm-call-id, llm_provider-retry-after, llm_provider-x-ratelimit-remaining-requests, x-ratelimit-remaining-requests, retry-after]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

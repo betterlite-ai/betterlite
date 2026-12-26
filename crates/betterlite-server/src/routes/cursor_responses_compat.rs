@@ -15,11 +15,13 @@ use crate::api::cursor_responses_compat::{CHAT_PATH, keepalive, prepare, respons
 use crate::api::responses_read_routes::error::internal;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
+use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::auth::auth_identity::AuthContext;
 use crate::model_list::model_routes;
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::{chat_routes_with_call_id, streaming::ChatCalls};
 use crate::server::ServerError;
 use crate::state::ServerState;
@@ -32,6 +34,10 @@ struct Services {
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     stamps: StreamStamps,
     now: fn() -> SystemTime,
+    // one cache step for every agent create, so the response cache is opened once per mount
+    cache: CacheStepSlot,
+    // one failure exit for every agent create, since the runtime compiles its redaction patterns
+    failures: FailureSlot,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -40,10 +46,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .sections
         .error_body_call_id
         .include_call_id_in_error_body;
-    let chat = ChatCalls::new(&state.config, Arc::clone(&state.executor), state)
+    let chat = state
+        .chat_calls()
         .map_err(ServerError::from)
-        .and_then(|calls| {
-            let port = Arc::new(calls);
+        .and_then(|port| {
             let router = chat_routes_with_call_id(Arc::clone(&port), include)?;
             Ok((router, port))
         });
@@ -55,6 +61,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         pre_call: pre_call_step(state),
         stamps: StreamStamps::default(),
         now: SystemTime::now,
+        cache: Arc::new(OnceCell::new()),
+        failures: Arc::new(OnceCell::new()),
     };
     Router::new()
         .route("/cursor/models", get(models))
@@ -115,6 +123,8 @@ async fn agent(services: &Services, request: Request, calls: &Arc<ChatCalls>) ->
         generator: Arc::new(generator),
         guardrail: None,
         failure: None,
+        cache: Arc::clone(&services.cache),
+        failures: Arc::clone(&services.failures),
     });
     let caller = request
         .extensions()

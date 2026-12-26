@@ -73,8 +73,8 @@ fn assembled_result(body: Json) -> CacheableResult {
     CacheableResult::Chat(body)
 }
 
-// ast-grep-ignore: no-long-names - LiteLLM's _add_streaming_response_to_cache: only the assembled final chunk is stored.
-pub fn add_streaming_response_to_cache<L, C>(
+// LiteLLM's _add_streaming_response_to_cache: only the assembled final chunk is stored.
+pub fn add_async_streaming_to_cache<L, C>(
     result: &SuccessResult,
     handler: &mut CachingHandler,
     assembler: &dyn CacheStreamAssembler,

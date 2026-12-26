@@ -1,10 +1,15 @@
 pub mod chat_setup;
 
 use crate::app;
+use crate::app::inference::router_calls::router_calls;
+use crate::app::management::memory_sso;
 use crate::middleware::request_stack;
-use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
+use crate::proxy_logging::translations::error::TranslationsError;
+use crate::proxy_logging::translations::registry::{
+    install_translations, translation_registry, translations,
+};
 use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
@@ -18,13 +23,15 @@ use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
 use betterlite_error::envelope::error_body_call_id;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GlobalSkipFlags;
 use betterlite_logging::logging_service_events::middleware::service_events;
-use betterlite_logging::logging_service_events::wiring::LoggingWiring;
-use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
+use betterlite_logging::registry::live::LiveLoggers;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
+use betterlite_provider::provider::Provider;
+use betterlite_server_guardrails::guardrail_dispatch::held_loggers::ClassLoggers;
 use inputs::ServerInputs;
-use logging_start::start_logging;
 use shared_state::shared_from_startup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +58,14 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
         config: inputs.config,
         chat: inputs.chat,
@@ -88,7 +102,11 @@ async fn launch(
         outbound: shared.http.clone(),
         tasks: prepared.tasks,
     };
-    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    // the ROI gateway holds the application weakly, so this binding keeps it alive while it serves
+    let gateway = Arc::new(layered);
+    shared.roi_gateway.install(&gateway);
+    let stack = Router::clone(&gateway);
+    let served = Box::pin(serve(stack, shared, background, &prepared.host, listener)).await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
@@ -156,7 +174,7 @@ pub(crate) async fn application(
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
     install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    let calls = state.chat_calls()?;
     parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
@@ -165,9 +183,11 @@ pub(crate) async fn application(
     let read_through = state.model_read_through.read_through.clone();
     let error_body = &config.sections.error_body_call_id;
     let include_call_id = error_body.include_call_id_in_error_body;
+    let llm_router = router_calls(&state)?;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
-    let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
+    memory_sso::generation::load(&state).await?;
+    let routed = routes::router(Arc::clone(&state), endpoints, embeddings, &llm_router)
         .layer(Extension(counter))
         .layer(Extension(tasks.clone()))
         .layer(Extension(Arc::clone(&shared.python_hooks)));
@@ -182,15 +202,21 @@ pub(crate) async fn application(
     Ok((app, state))
 }
 
-pub(crate) fn start_logging_empty(
+// init_guardrails_v2 appends the held guardrails to litellm.callbacks after load_config added the configured loggers
+fn held_guardrail_loggers(
+    config: &Config,
     state: &ServerState,
-    stream_assembler: Arc<dyn StreamAssembler>,
-) -> Result<LoggingWiring, ServerError> {
-    start_logging(
-        state,
-        CallbackRegistry::new(state.config.sections.callback_settings.max_callbacks),
-        stream_assembler,
-    )
+) -> Result<Arc<dyn LiveLoggers>, ServerError> {
+    let registry = translations(&state.shared.proxy_logging).ok_or(TranslationsError::Missing)?;
+    let skip = &config.sections.guardrail_message_skip;
+    Ok(Arc::new(ClassLoggers {
+        classes: Arc::clone(&state.shared.guardrails.classes),
+        translations: registry,
+        global_flags: GlobalSkipFlags {
+            skip_system_message: skip.skip_system_message,
+            skip_tool_message: skip.skip_tool_message,
+        },
+    }))
 }
 
 #[derive(serde::Serialize)]
@@ -221,7 +247,8 @@ pub(crate) fn failure(
     call: &CallContext<'_>,
     deployment: Option<&ChatDeployment>,
 ) -> AxumResponse {
-    let failure = error.failure(&call.errors.redactor);
+    let error_body = deployment.map_or(ErrorBodyKind::Structured, Provider::error_body);
+    let failure = error.failure(&call.errors.redactor, error_body);
     let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let redactor = &call.errors.redactor;
     let message = redactor.redact_internal_details(&error.to_string());
@@ -259,7 +286,7 @@ pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 pub mod startup_error;
-mod steps;
+pub(crate) mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 pub(crate) mod tests;

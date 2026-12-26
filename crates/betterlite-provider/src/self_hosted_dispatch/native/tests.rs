@@ -72,12 +72,15 @@ fn deployment(
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: runtime.map(Arc::clone),
         subscription: None,
         model_id: Some(String::from("dep-1")),
+        aws_environment: None,
     }
 }
 

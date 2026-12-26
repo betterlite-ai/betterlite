@@ -16,7 +16,7 @@ use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoR
 use crate::operation::video_content::{Direct, VideoContentRequest, VideoContentResult};
 
 pub(super) enum Target {
-    Direct(Arc<dyn Direct>, VideoOptions),
+    Direct(Arc<dyn Direct>, VideoCallArgs),
     Router(Arc<dyn VideoRouterCalls>, String, VideoCallArgs),
 }
 
@@ -38,7 +38,14 @@ pub(super) fn plan(
         .as_deref()
         .map(|loaded| -> &dyn VideoRouteView { loaded });
     match plan_video_route(&input, view) {
-        VideoRoute::Direct => Ok(Target::Direct(request.direct, fields)),
+        VideoRoute::Direct => Ok(Target::Direct(
+            request.direct,
+            VideoCallArgs {
+                fields,
+                uploads: request.uploads,
+                specific_deployment: false,
+            },
+        )),
         VideoRoute::Router {
             model,
             specific_deployment,
@@ -49,7 +56,7 @@ pub(super) fn plan(
                 model,
                 VideoCallArgs {
                     fields,
-                    uploads: Vec::new(),
+                    uploads: request.uploads,
                     specific_deployment,
                 },
             ))
@@ -109,7 +116,7 @@ where
 {
     let kind = VideoCallKind::Content;
     match plan(request, kind)? {
-        Target::Direct(calls, fields) => calls.content(fields).await.map_err(rejected),
+        Target::Direct(calls, args) => calls.content(args.fields).await.map_err(rejected),
         Target::Router(calls, model, args) => {
             match calls.avideo_content(&model, args).await.map_err(rejected)? {
                 VideoReply::Bytes(bytes) => Ok(bytes),

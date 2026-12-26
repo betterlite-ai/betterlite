@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::call_params::TrustedCredentials;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 use betterlite_http::client_kind::SuppliedClient;
 
@@ -93,6 +95,7 @@ pub struct FileProviderRead<Dispatch> {
     pub settings: Settings,
     pub clock: fn() -> DateTime<FixedOffset>,
     pub call_ids: fn() -> Uuid,
+    pub secrets: LiveSecrets,
 }
 
 type Reply<Value, Dispatch> = Result<Value, FileReadError<<Dispatch as FileReadDispatch>::Error>>;
@@ -112,23 +115,25 @@ where
         let plan = self.plan(operation.function(), entry, kwargs)?;
         let provider = kwargs.custom_llm_provider.0.as_str();
         let target = match operation {
-            ReadOperation::Retrieve { .. } => match named_target(&plan, provider) {
-                Some(named) => named,
-                None => ReadTarget::from(self.generic(
-                    &plan,
-                    self.config(provider, plan.function)?,
-                    context,
-                )),
-            },
+            ReadOperation::Retrieve { .. } => {
+                match named_target(&plan, provider, &self.secrets).await? {
+                    Some(named) => named,
+                    None => ReadTarget::from(self.generic(
+                        &plan,
+                        self.config(provider, plan.function)?,
+                        context,
+                    )),
+                }
+            }
             ReadOperation::List { .. } => {
                 match self.dispatch.files_config(known_provider(provider)?) {
                     Some(config) => ReadTarget::from(self.generic(&plan, config, context)),
-                    None => {
-                        named_target(&plan, provider).ok_or_else(|| FileReadError::Unsupported {
+                    None => named_target(&plan, provider, &self.secrets)
+                        .await?
+                        .ok_or_else(|| FileReadError::Unsupported {
                             provider: provider.to_owned(),
                             function: plan.function,
-                        })?
-                    }
+                        })?,
                 }
             }
         };
@@ -211,15 +216,19 @@ where
 }
 
 // The two names retrieve answers before it asks for a provider config, and that list falls back to after one
-fn named_target<'call, Config, Client>(
+async fn named_target<'call, Config, Client>(
     plan: &'call Plan<'_>,
     provider: &str,
-) -> Option<ReadTarget<'call, Config, Client>> {
+    secrets: &LiveSecrets,
+) -> Result<Option<ReadTarget<'call, Config, Client>>, LiveChainError>
+where
+    Client: 'call,
+{
     if COMPATIBLE_PROVIDERS.contains(&provider) {
-        Some(ReadTarget::Compatible(plan.compatible()))
+        Ok(Some(ReadTarget::Compatible(plan.compatible())))
     } else if provider == "azure" {
-        Some(ReadTarget::Azure(plan.azure()))
+        Ok(Some(ReadTarget::Azure(plan.azure(secrets).await?)))
     } else {
-        None
+        Ok(None)
     }
 }

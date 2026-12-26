@@ -2,7 +2,10 @@ use std::fmt::{self, Formatter};
 use std::future::Future;
 use std::time::Duration;
 
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers, text_request};
 use betterlite_http::proxy::transport_error::TransportError;
+use http::Method;
 use thiserror::Error;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -53,4 +56,59 @@ pub trait ClientFactory {
     fn sync_client(&self) -> Self::Client;
 
     fn async_client(&self, timeout: Option<Duration>) -> Self::Client;
+}
+
+// the pooled client's wire adapter: the signed JSON body, sent with the redirects LiteLLM's httpx handler follows
+impl ImageTransport for ProxiedClient {
+    async fn post(&self, request: ImageRequest) -> Result<ImageReply, TransferError> {
+        let (url, headers) =
+            text_request(&self.client, &Method::POST, &request.url, &request.headers)?;
+        let reply = self
+            .send_following(OutboundRequest {
+                method: Method::POST,
+                url,
+                query: Vec::new(),
+                headers,
+                body: RequestBody::Json(request.body),
+                deadline: self.limits.read_timeout,
+            })
+            .await
+            .map_err(transferred)?
+            .buffered(self.limits.body_bytes)
+            .await
+            .map_err(transferred)?;
+        Ok(ImageReply {
+            status: reply.status,
+            headers: text_headers(&reply.headers),
+            body: reply.body,
+        })
+    }
+}
+
+// httpx's timeout is the leaf's own Timeout, which it answers as LiteLLM's 408; every other failure passes through
+fn transferred(error: TransportError) -> TransferError {
+    if matches!(
+        error,
+        TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
+    ) {
+        return TransferError::Timeout;
+    }
+    TransferError::Failed(error)
+}
+
+// the pooled client stands in for both of LiteLLM's handlers; the async one takes the call's timeout as its deadline
+impl ClientFactory for ProxiedClient {
+    type Client = Self;
+
+    fn sync_client(&self) -> Self {
+        self.clone()
+    }
+
+    fn async_client(&self, timeout: Option<Duration>) -> Self {
+        let mut client = self.clone();
+        if let Some(deadline) = timeout {
+            client.limits.read_timeout = deadline;
+        }
+        client
+    }
 }

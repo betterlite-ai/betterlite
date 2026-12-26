@@ -1,0 +1,22 @@
+# no model, no provider and no OpenAI key: the default OpenAI fallback cannot serve the file, so the route answers 404
+name: batch-create-batch-no-key-404
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input_file_id: file-abc
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

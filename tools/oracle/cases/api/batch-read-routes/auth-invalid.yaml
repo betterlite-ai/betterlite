@@ -1,0 +1,20 @@
+name: batch-read-auth-invalid
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}"
+    api_key: sk-batch-env
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /v1/batches/batch_a
+  body: null
+  headers: {authorization: Bearer sk-invalid}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite's shared auth stage words the invalid-key message differently}

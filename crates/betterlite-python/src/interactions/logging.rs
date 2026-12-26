@@ -22,7 +22,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 use std::convert::Infallible;
 use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -51,7 +51,7 @@ impl StandardPayloadBuilder for Local {
 }
 pub(super) fn callbacks() -> Arc<OwnedSuccessHandler> {
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(0)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(0))),
         payload_builder: Arc::new(Local),
         stream_assembler: Arc::new(ChatStreamAssembler),
         clock: Arc::new(SystemClock),

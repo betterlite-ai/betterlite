@@ -1,3 +1,4 @@
+mod cached;
 mod openai;
 pub(crate) mod provider_error;
 mod speech;
@@ -6,6 +7,7 @@ mod support;
 mod transcription;
 mod vertex;
 
+use self::cached::Lookup;
 use self::openai::{
     run_speech, run_transcription, speech_connection, transcription_connection,
     transcription_request,
@@ -15,6 +17,7 @@ use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
+use crate::app::inference::response_cache::CacheStepSlot;
 use crate::routing::simple_shuffle::pick_deployment;
 use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
@@ -49,6 +52,8 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,
     pub(crate) vertex_mint: CredentialCache,
+    // atranscription's response cache, looked up once the call has its deployment
+    pub(crate) cache: CacheStepSlot,
 }
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
@@ -91,12 +96,33 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     ) -> Result<ServedTranscription, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
+        let attempt = match cached::lookup(&self.cache, state, deployment, &call).await {
+            Lookup::Hit(served) => return Ok(*served),
+            Lookup::Call(attempt) => attempt,
+        };
+        let served = self.provider_transcription(deployment, call).await?;
+        cached::store(attempt.as_deref(), &served);
+        Ok(served)
+    }
+}
+impl<Context> ProductionCalls<Context> {
+    // the provider call atranscription makes for the picked deployment; the bound stays on this private method, as AudioContext is private to production
+    async fn provider_transcription(
+        &self,
+        deployment: &ChatDeployment,
+        call: TranscriptionCallInput<'_>,
+    ) -> Result<ServedTranscription, AudioFailure>
+    where
+        Context: AudioContext,
+    {
+        let (executor, state) = self.executor.resources();
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let audio = vertex::bind(server, deployment, &self.vertex_mint);
+            let snapshot = server.executor.model_cost.load();
+            let audio = vertex::bind(server, &snapshot.catalog, deployment, &self.vertex_mint);
             return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
@@ -106,7 +132,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let reply = result.map_err(|error| AudioFailure::Other(audio.failure(&error)))?;
             return transcription::served(reply, deployment);
         }
-        if let Some(tag) = audio::select(&deployment.litellm_model, &executor.bundled_catalog) {
+        let snapshot = executor.model_cost.load();
+        if let Some(tag) = audio::select(&deployment.litellm_model, &snapshot.catalog) {
             let mut target = Deployment::from_chat(deployment);
             target.regional =
                 state.and_then(|server| server.regional_runtime.runtime.as_ref().ok().cloned());

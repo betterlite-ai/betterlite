@@ -3,8 +3,12 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
+use betterlite_redis::redis_connection_settings::secret_reads::read_through_manager;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use serde::de::Error as _;
 
@@ -28,15 +32,15 @@ pub fn usage_family(
     }
 }
 
-pub fn env_family(env: &BTreeMap<String, String>) -> Result<RedisCacheFamily, CoordRedisError> {
-    let Some(text) = env
-        .get(REDIS_CLUSTER_NODES)
-        .filter(|text| text_to_bool(text.as_str()).is_none())
-    else {
+pub fn env_family<E>(env: &E) -> Result<RedisCacheFamily, CoordRedisError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
+    let Some(text) = node_list(env, REDIS_CLUSTER_NODES) else {
         return Ok(RedisCacheFamily::Standalone);
     };
     let parsed: JsonValue =
-        serde_json::from_str(text).map_err(|source| CoordRedisError::ClusterNodes { source })?;
+        serde_json::from_str(&text).map_err(|source| CoordRedisError::ClusterNodes { source })?;
     Ok(if selects_cluster(&parsed) {
         RedisCacheFamily::Cluster
     } else {
@@ -44,17 +48,24 @@ pub fn env_family(env: &BTreeMap<String, String>) -> Result<RedisCacheFamily, Co
     })
 }
 
-// get_secret_str turns the exact "true"/"false" texts into bools and then answers None, so such a value names no node list.
 #[must_use]
-pub fn env_has_redis_target(env: &BTreeMap<String, String>) -> bool {
-    env.contains_key("REDIS_HOST")
-        || env.contains_key("REDIS_URL")
-        || env
-            .get(REDIS_CLUSTER_NODES)
-            .is_some_and(|text| text_to_bool(text.as_str()).is_none())
-        || env
-            .get(REDIS_SENTINEL_NODES)
-            .is_some_and(|text| text_to_bool(text.as_str()).is_none())
+pub fn env_has_redis_target<E>(env: &E) -> bool
+where
+    E: EnvironmentLookup + ?Sized,
+{
+    env.lookup("REDIS_HOST").is_some()
+        || env.lookup("REDIS_URL").is_some()
+        || node_list(env, REDIS_CLUSTER_NODES).is_some()
+        || node_list(env, REDIS_SENTINEL_NODES).is_some()
+}
+
+// get_secret_str turns the exact "true"/"false" texts into bools and then answers None, so such a value names no node list.
+fn node_list<E>(env: &E, name: &str) -> Option<String>
+where
+    E: EnvironmentLookup + ?Sized,
+{
+    env.lookup(name)
+        .filter(|text| text_to_bool(text.as_str()).is_none())
 }
 
 pub async fn build_usage_redis(
@@ -88,14 +99,30 @@ pub async fn build_from_env(
     Ok(Some(cache))
 }
 
+// proxy_server.py asks get_secret for the target names and stops there when none is set, so the replay checks presence before it resolves
+pub async fn build_from_live_environment(
+    wiring: &RedisCacheWiring,
+    secrets: &LiveSecrets,
+) -> Result<Option<RedisCache>, CoordRedisError> {
+    let (environment, _replayed) = read_through_manager(secrets, |probe| {
+        env_has_redis_target(probe)
+            .then(|| resolve_redis_kwargs(environment_overrides(probe), ClientKind::Async, probe))
+    })
+    .await?;
+    build_from_env(wiring, &environment).await
+}
+
 // litellm passes every REDIS_* connection value as an explicit kwarg, so a configured socket timeout reaches the client instead of the cache's five second default.
-fn environment_overrides(env: &BTreeMap<String, String>) -> RedisOverrides {
+fn environment_overrides<E>(env: &E) -> RedisOverrides
+where
+    E: EnvironmentLookup + ?Sized,
+{
     let mut overrides = RedisOverrides::default();
     if let Some(text) = env
-        .get(REDIS_SOCKET_TIMEOUT)
+        .lookup(REDIS_SOCKET_TIMEOUT)
         .filter(|text| !text.trim().is_empty())
     {
-        overrides.socket_timeout = Some(FloatOrText::Text(text.clone()));
+        overrides.socket_timeout = Some(FloatOrText::Text(text));
     }
     overrides
 }

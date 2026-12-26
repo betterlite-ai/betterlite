@@ -18,13 +18,12 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::endpoints::passthrough_config_writes::initialize::InitializeError;
 use betterlite_server_ops::server_registries::PassThroughState;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughEndpoint, PassThroughRoutes, RouteRegistrationError,
     initialize_pass_through_endpoints,
@@ -87,9 +86,9 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn empty_state() -> Arc<PassThroughState> {
-    let secrets = PassThroughSecrets {
-        environment: environment_map(&[]),
+    let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: environment_map(&[]),
     };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);

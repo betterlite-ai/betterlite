@@ -15,4 +15,12 @@ deviations:
     why: >-
       The same security fix on the transcription branch.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
+  - what: >-
+      A text-completion-inception call whose key resolves to none (a deployment with its own api_base and no api_key)
+      fails with the SDK's missing api_key error before any request; LiteLLM hands None to the OpenAI client, which
+      then reads OPENAI_API_KEY and sends the OpenAI key to that base.
+    why: >-
+      Security fix: an OpenAI credential must not leave for a host that is not OpenAI, the rule
+      .development/decisions/2026-11-28-openai-fill.md sets and the rows above follow.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4074-L4083
 kept_bugs: []

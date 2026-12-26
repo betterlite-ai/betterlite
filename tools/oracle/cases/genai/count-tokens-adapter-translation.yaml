@@ -1,0 +1,23 @@
+kind: http_scenario
+name: genai-count-tokens-adapter-translation
+config: |-
+  model_list:
+    - model_name: local-mistral
+      litellm_params:
+        model: ollama/mistral
+        api_base: "{{upstream}}"
+env: {}
+steps:
+  - name: model-turns-count-as-assistant-messages
+    request:
+      method: POST
+      path: /v1beta/models/local-mistral:countTokens
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        contents:
+          - {role: user, parts: [{text: What is the capital of France?}]}
+          - {role: model, parts: [{text: Paris is the capital of France.}]}
+          - {role: user, parts: [{text: And of Italy?}, {text: Answer in one word.}]}
+        systemInstruction: {parts: [{text: the count route leaves this out}]}
+    compare:
+      body: whole

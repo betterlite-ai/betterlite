@@ -1,0 +1,63 @@
+# A proxy branded only through UI_LOGO_PATH, UI_LOGO_PATH_DARK and LITELLM_FAVICON_URL shows those public URLs on the
+# theme page with nothing stored. Reset sends all three as null, and the route then removes the three names from the
+# running process too, so the fallback is gone from the next read and stays gone after a later one-field save.
+name: ui-theme-settings-environment-fallback-reset
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env:
+  ORACLE_CASE_GROUP: ui-theme-settings-environment-fallback-reset
+  UI_LOGO_PATH: https://env-brand.example.test/logo.png
+  UI_LOGO_PATH_DARK: https://env-brand.example.test/logo-dark.png
+  LITELLM_FAVICON_URL: https://env-brand.example.test/favicon.ico
+upstream: []
+database:
+  seed:
+    users: [{user_id: theme-admin}]
+    keys: [{token: sk-theme-admin, user_id: theme-admin, role: proxy_admin}]
+steps:
+  # no ui_theme_config is stored, so each field falls back to its public environment URL
+  - request: &read {method: GET, path: /get/ui_theme_settings, headers: &admin {authorization: Bearer sk-theme-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: &env_logo "https://env-brand.example.test/logo.png", rust: *env_logo, why: the unset stored field falls back to UI_LOGO_PATH, link: &fallback "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L149-L167"}
+        - {pointer: /values/logo_url_dark, reference: &env_dark "https://env-brand.example.test/logo-dark.png", rust: *env_dark, why: the unset stored field falls back to UI_LOGO_PATH_DARK, link: *fallback}
+        - {pointer: /values/favicon_url, reference: &env_favicon "https://env-brand.example.test/favicon.ico", rust: *env_favicon, why: the unset stored field falls back to LITELLM_FAVICON_URL, link: *fallback}
+  # Reset to Default
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: null, logo_url_dark: null, favicon_url: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the reset popped all three names from the process environment, so nothing is left to fall back to
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: null, rust: null, why: the reset cleared UI_LOGO_PATH in the running process, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1380-L1463"}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: the reset cleared UI_LOGO_PATH_DARK in the running process, link: *update}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: the reset cleared LITELLM_FAVICON_URL in the running process, link: *update}
+  # the page now shows empty inputs; only the light logo is typed in and saved
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *admin
+      body: {logo_url: "https://brand.example.test/logo.png", logo_url_dark: null, favicon_url: null}
+    compare: *same
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: "https://brand.example.test/logo.png", rust: "https://brand.example.test/logo.png", why: the saved light logo is read back, link: *update}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: the environment dark logo does not come back, link: *update}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: the environment favicon does not come back, link: *update}

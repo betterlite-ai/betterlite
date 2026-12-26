@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,6 +9,7 @@ use betterlite_core::api::video_router_calls::route::VideoRouteView;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::dispatch::video_content::has_api_key_or_base;
 use betterlite_core::operation::video_content::Direct;
+use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router::cooldown_state::filter::all_blocked;
@@ -169,6 +171,18 @@ impl DeploymentCalls {
         }
         Ok(fields)
     }
+
+    // the deployment's fields for a JSON call; the create route's upload rides along unchanged
+    async fn json(&self, job: Job, model: &str, mut args: VideoCallArgs) -> Answer {
+        let uploads = mem::take(&mut args.uploads);
+        let fields = self.fields(job.kind(), model, args)?;
+        let call = VideoCallArgs {
+            fields,
+            uploads,
+            specific_deployment: false,
+        };
+        self.direct.call(job, call).await.map(VideoReply::Json)
+    }
 }
 
 type Answer = Result<VideoReply, VideoRouterError>;
@@ -183,17 +197,14 @@ impl VideoRouterCalls for DeploymentCalls {
         let fields = self.fields(VideoCallKind::Remix, model, args)?;
         self.direct.remix(fields).await.map(VideoReply::Json)
     }
-    async fn avideo_generation(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(
-            VideoCallKind::Generation,
-            model,
-        ))
+    async fn avideo_generation(&self, model: &str, args: VideoCallArgs) -> Answer {
+        self.json(Job::Generation, model, args).await
     }
-    async fn avideo_list(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(VideoCallKind::List, model))
+    async fn avideo_list(&self, model: &str, args: VideoCallArgs) -> Answer {
+        self.json(Job::List, model, args).await
     }
-    async fn avideo_status(&self, model: &str, _args: VideoCallArgs) -> Answer {
-        Err(VideoRouterError::not_found(VideoCallKind::Status, model))
+    async fn avideo_status(&self, model: &str, args: VideoCallArgs) -> Answer {
+        self.json(Job::Status, model, args).await
     }
     async fn avideo_create_character(&self, model: &str, _args: VideoCallArgs) -> Answer {
         Err(VideoRouterError::not_found(

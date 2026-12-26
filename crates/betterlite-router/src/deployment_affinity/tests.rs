@@ -25,6 +25,7 @@ fn runtime() -> Runtime {
 #[case::priority_group_keeps_pool(behaviors::priority_group_keeps_pool())]
 #[case::target_order_keeps_pool(behaviors::target_order_keeps_pool())]
 #[case::group_flags_enable(behaviors::group_flags_enable())]
+#[case::added_flags_only_turn_on(behaviors::added_flags_only_turn_on())]
 #[case::group_entry_disables(behaviors::group_entry_disables())]
 #[case::group_without_entry_uses_globals(behaviors::group_without_entry_uses_globals())]
 #[case::unstable_group_keeps_pool(behaviors::unstable_group_keeps_pool())]

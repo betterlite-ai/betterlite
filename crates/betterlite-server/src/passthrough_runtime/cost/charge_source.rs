@@ -38,6 +38,32 @@ pub(super) trait ChargeSource {
     fn video_usage(&self) -> Option<VideoUsageFields> {
         None
     }
+    // completion_cost's service_tier argument, which only the stream fallback passes
+    fn service_tier(&self) -> Option<&str> {
+        None
+    }
+}
+
+// B8930's model-name fallback: LiteLLM prices ModelResponse(usage=...) under the frame's model and service tier
+pub(super) struct StreamUsage<'frame> {
+    pub(super) usage: &'frame Usage,
+    pub(super) model: &'frame str,
+    pub(super) service_tier: Option<&'frame str>,
+}
+
+impl ChargeSource for StreamUsage<'_> {
+    fn model(&self) -> &str {
+        self.model
+    }
+    fn provider(&self) -> Option<&str> {
+        None
+    }
+    fn usage(&self) -> Usage {
+        self.usage.clone()
+    }
+    fn service_tier(&self) -> Option<&str> {
+        self.service_tier
+    }
 }
 
 impl ChargeSource for ResponseCostRequest<'_> {

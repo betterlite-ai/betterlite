@@ -1,0 +1,89 @@
+# MCPNetworkSettings loads the general settings list and the caller's IP, then saves private ranges, two allowed clients and a client id header in that order; MCPSubmissionsTab saves its required fields.
+# The list rereads them, the three network settings are deleted and reread, and an admin viewer may read the list but not write it.
+name: ui-mcp-tools-network-and-submission-settings
+config: |
+  general_settings:
+    master_key: oracle-b9762-network
+    store_model_in_db: true
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: viewer1, user_email: viewer@example.com}
+    keys:
+      - {token: sk-network-viewer, user_id: viewer1, role: proxy_admin_viewer}
+steps:
+  # getGeneralSettingsCall: the HTTP answer is a bare array of fields, nothing saved yet
+  - request: {method: GET, path: "/config/list?config_type=general_settings",
+      headers: &admin {authorization: Bearer oracle-b9762-network, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # fetchMCPClientIp sends only the auth header and reads ip
+  - request: {method: GET, path: /v1/mcp/network/client-ip, headers: {authorization: Bearer oracle-b9762-network}, body: null}
+    compare: *whole
+  # handleSave: ranges first, then the {alias, value} clients, then the header name
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: mcp_internal_ip_ranges, field_value: ["10.20.0.0/16", "192.168.40.0/24"], config_type: general_settings}
+    compare: *whole
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: mcp_allowed_clients
+        field_value:
+          - {alias: Claude Desktop, value: claude-desktop}
+          - {alias: Ops CLI, value: ops-cli}
+        config_type: general_settings
+    compare: *whole
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: mcp_client_id_header, field_value: x-mcp-client, config_type: general_settings}
+    compare: *whole
+  # handleSaveRules: the selected required field names as one array
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: mcp_required_fields, field_value: [description, auth_type], config_type: general_settings}
+    compare: *whole
+  # the reread keeps the array, the client records and the header string as saved
+  - request: {method: GET, path: "/config/list?config_type=general_settings", headers: *admin, body: null}
+    compare: *whole
+  # an admin viewer reads the same list and is refused a write
+  - request: {method: GET, path: "/config/list?config_type=general_settings",
+      headers: &viewer {authorization: Bearer sk-network-viewer, content-type: application/json}, body: null}
+    compare: *whole
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *viewer
+      body: {field_name: mcp_client_id_header, field_value: x-viewer-client, config_type: general_settings}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  # emptying each network control on the page deletes its field
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {field_name: mcp_internal_ip_ranges, config_type: general_settings}
+    compare: *whole
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {field_name: mcp_allowed_clients, config_type: general_settings}
+    compare: *whole
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {field_name: mcp_client_id_header, config_type: general_settings}
+    compare: *whole
+  # only the required fields stay saved, and the deleted ones fall back to their defaults
+  - request: {method: GET, path: "/config/list?config_type=general_settings", headers: *admin, body: null}
+    compare: *whole

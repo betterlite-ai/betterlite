@@ -1,0 +1,76 @@
+# block_code_execution answers a fenced Python input with a 200 passthrough and no provider request, and refuses a fenced Python block in the provider's answer with 400
+name: guardrails-builtin-content-http-code-request-response-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: code-input
+      litellm_params:
+        guardrail: block_code_execution
+        mode: pre_call
+        blocked_languages: [python]
+        confidence_threshold: 0.5
+        detect_execution_intent: false
+        action: block
+    - guardrail_name: code-output
+      litellm_params:
+        guardrail: block_code_execution
+        mode: post_call
+        blocked_languages: [python]
+        confidence_threshold: 0.5
+        detect_execution_intent: false
+        action: block
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-code-output}
+    body:
+      id: chatcmpl-builtin-code-output
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: "Here it is:\n```python\nimport os\nprint(os.listdir('.'))\n```\n", refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 20, total_tokens: 28}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-code-input}
+      body:
+        model: chat
+        guardrails: [code-input]
+        messages:
+          - {role: user, content: "Run this:\n```python\nprint('hello')\n```\n"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: each proxy generates the id of the chat answer it builds for the passthrough}
+        - {pointer: /created, why: each proxy stamps the passthrough answer with its own clock}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-code-output}
+      body:
+        model: chat
+        guardrails: [code-output]
+        messages:
+          - {role: user, content: Write me a script that lists files.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM puts the Python repr of the guardrail's detail dict in the message, and docs/compatibility.md keeps repr text out of betterlite"}

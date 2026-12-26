@@ -1,5 +1,6 @@
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 
+use crate::app::admin;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
@@ -17,6 +18,7 @@ pub(super) fn admits(route: &str) -> bool {
         || MODEL_DEPRECATION_ROUTES.contains(&route)
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
+        || admin::models::PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))

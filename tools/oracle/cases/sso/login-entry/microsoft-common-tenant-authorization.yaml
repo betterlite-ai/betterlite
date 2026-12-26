@@ -1,0 +1,15 @@
+# Microsoft authorization accepts an absent MICROSOFT_TENANT and sends the browser to the common tenant.
+name: sso-login-entry-microsoft-common-tenant-authorization
+config: |
+  general_settings:
+    master_key: sk-b8770-microsoft-common
+env:
+  PROXY_BASE_URL: https://proxy.example
+  MICROSOFT_CLIENT_ID: oracle-microsoft-client
+  MICROSOFT_CLIENT_SECRET: oracle-microsoft-secret
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    captures:
+      - {name: client, source: {location_query: {name: client_id}}}
+    compare: {headers: [], headers_present: [location], upstream_headers: [], ignore: []}

@@ -40,6 +40,7 @@ fn call(headers: Option<Headers>, extra: Option<Headers>) -> ChatCall {
         extra_headers: extra,
         timeout: None,
         metadata: None,
+        openai_system_messages_first: false,
     }
 }
 

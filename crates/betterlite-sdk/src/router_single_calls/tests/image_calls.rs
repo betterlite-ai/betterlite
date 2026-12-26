@@ -6,7 +6,7 @@ use super::support::{
     Harness, deployment, executor_failure, lock, message, object, request, settings, text,
 };
 use crate::router_call_contract::error::GenericError;
-use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_completion::types::{AttemptScope, CallCounts, RouterError};
 use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
@@ -22,6 +22,7 @@ async fn image_selection_gets_the_fake_prompt_message() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the image call answers");
@@ -58,6 +59,7 @@ async fn image_runs_update_before_fallbacks() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the image call answers");
@@ -85,6 +87,7 @@ async fn image_does_not_merge_the_model_group_into_metadata() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the image call answers");
@@ -105,6 +108,7 @@ async fn image_success_counts_the_deployment_model() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the image call answers");
@@ -135,6 +139,7 @@ async fn image_failure_counts_the_deployment_model() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
@@ -163,6 +168,7 @@ async fn image_holds_the_deployment_slot() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the image call answers");
@@ -189,6 +195,7 @@ async fn image_selection_failure_counts_the_group() {
             "pictures",
             AsyncCall::ImageGeneration("a cat"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));

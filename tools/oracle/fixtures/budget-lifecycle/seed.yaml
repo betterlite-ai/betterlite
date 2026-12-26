@@ -1,0 +1,4 @@
+seed:
+  users: [{user_id: budget-owner}, {user_id: budget-bystander}]
+  keys: [{token: sk-b071-budget-key, user_id: budget-owner}]
+  teams: [{team_id: budget-team}]

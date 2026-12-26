@@ -1,0 +1,62 @@
+# SkillSelector and SearchToolSelector on the key and team forms. SkillSelector calls getClaudeCodePluginsList
+# with its false default, so GET /claude-code/plugins?enabled_only=false, and keeps each plugin's name and
+# enabled flag. SearchToolSelector calls fetchSearchTools, a bare GET /search_tools/list, and keeps each
+# search_tool_name. That list puts config tools first with no id or clocks, drops a config tool whose name a
+# database row also has, and masks every key. An internal user gets the same options. The database rows are
+# the B860 search catalog, and the two plugin POSTs are setup, as the Skills page makes them.
+name: ui-management-selectors-search-and-skill-options
+config: |
+  general_settings: {master_key: oracle-master}
+  search_tools:
+    - search_tool_name: config-web
+      litellm_params: {search_provider: tavily, api_key: tvly-config-web-secret}
+      search_tool_info: {description: Web search from the config file}
+    - search_tool_name: shared
+      litellm_params: {search_provider: tavily, api_key: tvly-config-shared-secret}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-search-and-skill-options}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    search_tools: catalog
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: member-user, user_email: member@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-member, user_id: member-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {name: release-notes, source: {source: github, repo: acme/release-notes}, version: "2.0.0",
+        keywords: [changelog]}
+    compare: &created {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugin/id, why: &plugin-id each peer generates its own plugin id}]}
+  - request:
+      method: POST
+      path: /claude-code/plugins
+      headers: *admin
+      body: {name: code-review, source: {source: git-subdir, url: "https://github.com/acme/skills", path: plugins/code-review}}
+    compare: *created
+  # SkillSelector sends the JSON content type on its GET, as getClaudeCodePluginsList does; newest plugin first
+  - request: {method: GET, path: "/claude-code/plugins?enabled_only=false", headers: *admin, body: null}
+    compare: &plugins {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /plugins/0/id, why: *plugin-id},
+      {pointer: /plugins/0/created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /plugins/0/updated_at, why: *clock},
+      {pointer: /plugins/1/id, why: *plugin-id},
+      {pointer: /plugins/1/created_at, why: *clock},
+      {pointer: /plugins/1/updated_at, why: *clock}]}
+  - request:
+      method: GET
+      path: "/claude-code/plugins?enabled_only=false"
+      headers: &member {authorization: Bearer sk-member, content-type: application/json}
+      body: null
+    compare: *plugins
+  # SearchToolSelector reads only search_tools[].search_tool_name, so config-web, then db-only and shared from the database
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    compare: &tools {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /search_tools/list, headers: *member, body: null}
+    compare: *tools

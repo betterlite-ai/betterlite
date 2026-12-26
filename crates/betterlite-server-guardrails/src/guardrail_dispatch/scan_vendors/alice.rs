@@ -27,7 +27,7 @@ pub(in crate::guardrail_dispatch) fn build(
     let timeout = duration_from_seconds(args.base.timeout, "timeout")?.unwrap_or(DEFAULT_TIMEOUT);
     let guard = AliceGuardrail::new(
         params,
-        &*ports.secrets,
+        &*ports.environment,
         ports.client.client.clone(),
         timeout,
     )

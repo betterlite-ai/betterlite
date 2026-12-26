@@ -68,6 +68,8 @@ description: >-
   registry and model info, not the world's config copy. Roughly 500 changed lines.
 scope:
   paths:
+  - "crates/betterlite-router-ports/src/proxy_router/model_info/tables.rs"
+  - "crates/betterlite-router-ports/src/proxy_router/model_info/*.rs"
   - crates/betterlite-router-ports/src/proxy_router/model_info.rs
   - crates/betterlite-router-ports/src/proxy_router/model_info/tests.rs
   - crates/betterlite-router-ports/src/proxy_router/router.rs

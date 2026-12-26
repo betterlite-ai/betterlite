@@ -373,8 +373,8 @@ async fn decision_model_classes_expose_the_slot_a_built_guardrail_reads() {
     assert_eq!(decisions.calls.lock().unwrap().len(), 1);
 }
 
-#[test]
-fn decision_model_build_error_skips_startup() {
+#[tokio::test]
+async fn decision_model_build_error_skips_startup() {
     let checks = serde_json::from_str(r#"[{"name":"risk","instructions":"review"}]"#).unwrap();
     let mut args = DecisionModelArgs::new("guard-decisions", "decider", checks).unwrap();
     args.decision_model.clear();
@@ -391,7 +391,7 @@ fn decision_model_build_error_skips_startup() {
         scoping: CallbackScoping::default(),
     };
     let settings = ports();
-    let Err(error) = LiveGuardrail::build(&callback, &settings) else {
+    let Err(error) = LiveGuardrail::build(&callback, &settings).await else {
         panic!("expected the decision model build to fail");
     };
     assert!(error.skips_startup());

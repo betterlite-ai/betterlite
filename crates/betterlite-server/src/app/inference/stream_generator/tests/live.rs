@@ -7,12 +7,14 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
@@ -53,6 +55,7 @@ use crate::guardrails::unified_guardrail::hooks::{
 };
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::proxy_logging::adapters::LiveProxyHooks;
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 
 const UNUSED: &str = "a chunk from a callback that is no guardrail never reaches this port";
 
@@ -173,8 +176,13 @@ impl AlertHooks for Unused {
 }
 
 impl LoggingFactory for Unused {
-    fn create_logging(&self, _: &str, _: &str, _: &JsonMap) -> Arc<dyn FailureLogging> {
-        panic!("{UNUSED}")
+    fn create_logging(
+        &self,
+        _: &str,
+        _: &str,
+        _: &JsonMap,
+    ) -> Result<Arc<dyn FailureLogging>, LoggingStateError> {
+        Err(LoggingStateError::FieldType { field: UNUSED })
     }
 }
 
@@ -284,6 +292,10 @@ pub(super) fn live_hooks() -> LiveProxyHooks {
     let pipelines = Arc::new(PipelineExecution {
         executor: Arc::new(executor),
         hooks: Arc::clone(&execution),
+        tool_calls: Arc::new(CallerToolCallStore {
+            store: Arc::new(ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap()),
+            master_key: false,
+        }),
     });
     let post_call = PostCallServices {
         pipelines: Arc::clone(&pipelines),

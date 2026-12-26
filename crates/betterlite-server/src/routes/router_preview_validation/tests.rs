@@ -28,7 +28,7 @@ where
 {
     let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
     let mut services = shared(
-        Arc::clone(&chat.bundled_catalog),
+        Arc::clone(&chat.model_cost),
         chat.client.clone(),
         BTreeMap::new(),
     )

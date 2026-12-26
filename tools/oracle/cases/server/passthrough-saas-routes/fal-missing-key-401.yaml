@@ -1,0 +1,16 @@
+name: b8609-fal-missing-key-401
+config: |
+  general_settings:
+    master_key: oracle-b8609-saas
+env:
+  FAL_AI_QUEUE_API_BASE: "{{upstream}}"
+request:
+  method: POST
+  path: /fal_ai/fal-ai/oracle-unpriced-model
+  headers:
+    authorization: Bearer oracle-b8609-saas
+    content-type: application/json
+  body:
+    prompt: A red fox in the snow.
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

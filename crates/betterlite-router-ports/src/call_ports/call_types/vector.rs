@@ -14,7 +14,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_sdk::router_call_types::ports::EmbeddingFactory;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 use betterlite_sdk::router_single_calls::{AsyncCall, BlockingCall, RouterSingleCalls};
 use betterlite_transcribe::vector_store_contracts::executor::DirectEmbeddingExecutor;
 use betterlite_transcribe::vector_store_contracts::metadata::vector_store_request_metadata;
@@ -160,9 +160,10 @@ impl Embeddings {
                 }
             }
             EmbeddingEntry::Aembedding => {
+                let scope = AttemptScope::default();
                 let result = self
                     .single
-                    .async_call(model, AsyncCall::Embedding(values), args)
+                    .async_call(model, AsyncCall::Embedding(values), args, &scope)
                     .await?;
                 match result {
                     AsyncAnswer::Response(body) => return Ok(body),

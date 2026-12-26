@@ -33,7 +33,7 @@ pub(super) fn direct(weak: &Weak<ServerState>) -> Result<DirectEmbeddingExecutor
         executor,
         deployments: shared.deployments.clone(),
         defaults,
-        catalog: Arc::clone(&shared.bundled_catalog),
+        catalog: Arc::clone(&shared.model_cost.load().catalog),
     })
 }
 
@@ -47,7 +47,7 @@ fn embedding_client(shared: &ChatExecutor) -> Result<ChatExecutor, GenericError>
         client: shared.client.clone(),
         vertex_dispatch_settings: shared.vertex_dispatch_settings.clone(),
         vertex_chat: shared.vertex_chat.as_ref().map(Arc::clone),
-        bundled_catalog: Arc::clone(&shared.bundled_catalog),
+        model_cost: Arc::clone(&shared.model_cost),
         catalog: shared.catalog.clone(),
         random: Mutex::new(random),
         clock: shared.clock,

@@ -7,6 +7,7 @@ mod errors;
 mod handlers;
 mod helpers;
 mod logged_result;
+mod logging_hooks;
 mod message_logging;
 mod pass_through;
 mod privacy;
@@ -15,6 +16,7 @@ mod redaction;
 mod request_slot;
 mod response_shapes;
 mod support;
+mod typed;
 
 use std::sync::Arc;
 

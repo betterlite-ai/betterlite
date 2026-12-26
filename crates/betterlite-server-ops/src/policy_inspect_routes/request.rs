@@ -18,20 +18,20 @@ pub struct PolicyValidateRequest {
 pub fn decode_validate_request(bytes: &[u8]) -> Result<PolicyValidateRequest, InspectRequestError> {
     match decode_body::<PolicyValidateRequest>(bytes) {
         Ok(request) => Ok(request),
-        Err(error) => Err(InspectRequestError::from(error)),
+        Err(error) => Err(InspectRequestError::from(error.typed(&[]))),
     }
 }
 
 pub fn decode_resolve_request(bytes: &[u8]) -> Result<PolicyResolveRequest, InspectRequestError> {
     match decode_body::<PolicyResolveRequest>(bytes) {
         Ok(request) => Ok(request),
-        Err(error) => Err(InspectRequestError::from(error)),
+        Err(error) => Err(InspectRequestError::from(error.typed(&[]))),
     }
 }
 
 pub fn decode_match_context(bytes: &[u8]) -> Result<PolicyMatchContext, InspectRequestError> {
     match decode_body::<PolicyMatchContext>(bytes) {
         Ok(context) => Ok(context),
-        Err(error) => Err(InspectRequestError::from(error)),
+        Err(error) => Err(InspectRequestError::from(error.typed(&[]))),
     }
 }

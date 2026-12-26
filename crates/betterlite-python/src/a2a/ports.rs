@@ -1,7 +1,6 @@
 use std::future::{Future, ready};
 
 use async_trait::async_trait;
-use betterlite_a2a::completion_bridge::EventSource;
 use betterlite_a2a::completion_bridge::completion::{
     CompletionCall, CompletionPort, StreamedChunks,
 };
@@ -12,9 +11,7 @@ use betterlite_a2a::provider_selector::A2AProviderConfig;
 use betterlite_a2a::streaming_iterator::{StreamSuccessCall, StreamSuccessDispatch};
 use betterlite_core::agents::json::AgentJson;
 use betterlite_logging::logging_state::LoggingState;
-use chrono::{DateTime, Utc};
 use thiserror::Error;
-use uuid::Uuid;
 
 // The completion bridge runs litellm.acompletion and the provider registry, and this wheel carries neither (B142 owns them).
 #[derive(Debug, Error)]
@@ -60,19 +57,6 @@ impl A2AProviderDispatch for NoProviders {
         _call: &BridgeCall<'_>,
     ) -> impl Future<Output = Result<BridgeEvents<'static, Self::Error>, Self::Error>> + Send {
         ready(Err(Unavailable))
-    }
-}
-
-// The bridge's synthesized events need identifiers and timestamps, and LiteLLM takes them from the process.
-pub(crate) struct SystemSource;
-
-impl EventSource for SystemSource {
-    fn next_uuid(&mut self) -> Uuid {
-        Uuid::new_v4()
-    }
-
-    fn now(&mut self) -> DateTime<Utc> {
-        Utc::now()
     }
 }
 

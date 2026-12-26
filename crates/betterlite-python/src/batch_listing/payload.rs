@@ -1,8 +1,7 @@
 use betterlite_core::api::batch_provider_cancel::BatchProviderCancelError;
+use betterlite_core::api::batch_provider_cancel::http::{DispatchFailure, ErrorBody};
 use betterlite_core::api::batch_provider_list::error::BatchProviderListError;
 use serde::Serialize;
-
-use super::error::{DispatchFailure, ErrorBody};
 
 // What _completion/errors.py builds a LiteLLM exception from: the class name, the message, the status and the SDK's error body.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -78,9 +77,9 @@ pub(crate) fn provider_error_payload(
 ) -> ErrorPayload {
     match error {
         ProviderError::List(failure) => {
-            let (named_provider, named_model) = list_target(failure, provider);
+            let (status, named_provider, named_model) = list_target(failure, provider);
             error_payload(
-                status_fields(400, failure.to_string()),
+                status_fields(status, failure.to_string()),
                 named_provider,
                 named_model,
             )
@@ -103,22 +102,26 @@ pub(crate) fn provider_error_payload(
                 unsupported.as_str(),
                 Some("n/a"),
             ),
+            BatchProviderCancelError::Secret(_) => {
+                error_payload(status_fields(500, failure.to_string()), provider, model)
+            }
         },
     }
 }
 
-// the provider and model a list error names: the unsupported one and n/a, or the caller's and none
+// the status, provider and model a list error names: the unsupported one and n/a, or the caller's and none
 const fn list_target<'error>(
     error: &'error BatchProviderListError,
     provider: &'error str,
-) -> (&'error str, Option<&'error str>) {
+) -> (u16, &'error str, Option<&'error str>) {
     match error {
         BatchProviderListError::UnsupportedProvider {
             provider: unsupported,
-        } => (unsupported.as_str(), Some("n/a")),
+        } => (400, unsupported.as_str(), Some("n/a")),
         BatchProviderListError::InvalidTimeout { .. }
         | BatchProviderListError::NonFiniteTimeout
-        | BatchProviderListError::InvalidVertexCredentials => (provider, None),
+        | BatchProviderListError::InvalidVertexCredentials => (400, provider, None),
+        BatchProviderListError::Secret(_) => (500, provider, None),
     }
 }
 

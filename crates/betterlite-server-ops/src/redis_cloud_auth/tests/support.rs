@@ -28,7 +28,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::redis_credentials::aws::AwsSettings;
 use betterlite_config::sections::redis_credentials::azure::{AzureCredential, AzureSettings};
 use betterlite_config::sections::redis_credentials::gcp::{GcpSettings, GcpTokenCache};
-use betterlite_config::sections::redis_credentials::{Provider, Settings};
+use betterlite_config::sections::redis_credentials::{ConfiguredCredentials, Provider, Settings};
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_vertex::credential_sources::error::CredentialSourceError;
@@ -269,14 +269,15 @@ pub(super) fn deps(
     }
 }
 
-pub(super) fn sourced_settings(provider: Provider) -> Settings {
+pub(super) fn sourced_settings(provider: Option<Provider>) -> Settings {
     Settings {
-        provider: Some(provider),
+        provider,
         url: None,
         username: None,
         password: None,
         warnings: Vec::new(),
         environment_snapshot: BTreeMap::new(),
+        configured: ConfiguredCredentials::default(),
     }
 }
 

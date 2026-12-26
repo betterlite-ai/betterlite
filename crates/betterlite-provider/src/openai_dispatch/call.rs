@@ -54,6 +54,8 @@ pub struct ChatCall {
     pub extra_headers: Option<Headers>,
     pub timeout: Option<f64>,
     pub metadata: Option<IndexMap<String, JsonValue>>,
+    // litellm.openai_system_messages_first as this call read it
+    pub openai_system_messages_first: bool,
 }
 
 // The embedding branch's call; encoding_format stays raw text because the resolution accepts any requested format.

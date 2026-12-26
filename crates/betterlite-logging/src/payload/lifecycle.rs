@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_models::decisions::Json;
 use uuid::Uuid;
@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::exporter_options::redaction::ResponseStamp;
 use crate::logging_failure::callbacks::FailureCallbacks;
+use crate::logging_failure::deployment::DeploymentFailureListener;
 use crate::logging_failure::handlers::dispatch_failure_handlers;
 use crate::logging_failure::{
     BaselineInvalidator, FailureCall, FailureClock, FailureDeps, FailureReport, PostCallFlush,
@@ -28,7 +29,7 @@ pub const CANCELLED_LOG_MARKER: &str = "lifecycle_cancelled";
 pub const TERMINAL_PAYLOAD_MARKER: &str = "lifecycle_terminal_payload";
 
 pub struct LoggingLifecycleConfig {
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub payload: PayloadBuilder,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub success_clock: Arc<dyn SuccessClock>,
@@ -37,6 +38,7 @@ pub struct LoggingLifecycleConfig {
     pub baseline: Option<Arc<dyn BaselineInvalidator>>,
     pub flush: Option<Arc<dyn PostCallFlush>>,
     pub special_listeners: Vec<Arc<dyn RateLimitFailureListener>>,
+    pub deployment_listeners: Vec<Arc<dyn DeploymentFailureListener>>,
     pub counters: Vec<Arc<dyn CallbackFailureCounter + Send + Sync>>,
     pub excluded_fields: Vec<String>,
     pub known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
@@ -46,7 +48,7 @@ pub struct LoggingLifecycleConfig {
 
 // The success and failure dispatches of one logging track, in the order LiteLLM's Logging runs them.
 pub struct LoggingLifecycle {
-    registry: Arc<CallbackRegistry>,
+    registry: Arc<RwLock<CallbackRegistry>>,
     payload: PayloadBuilder,
     stream_assembler: Arc<dyn StreamAssembler>,
     success_clock: Arc<dyn SuccessClock>,
@@ -55,6 +57,7 @@ pub struct LoggingLifecycle {
     baseline: Option<Arc<dyn BaselineInvalidator>>,
     flush: Option<Arc<dyn PostCallFlush>>,
     special_listeners: Vec<Arc<dyn RateLimitFailureListener>>,
+    deployment_listeners: Vec<Arc<dyn DeploymentFailureListener>>,
     counters: Vec<Arc<dyn CallbackFailureCounter + Send + Sync>>,
     excluded_fields: Vec<String>,
     known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
@@ -75,6 +78,7 @@ impl LoggingLifecycle {
             baseline: config.baseline,
             flush: config.flush,
             special_listeners: config.special_listeners,
+            deployment_listeners: config.deployment_listeners,
             counters: config.counters,
             excluded_fields: config.excluded_fields,
             known_callback: config.known_callback,
@@ -137,6 +141,7 @@ impl LoggingLifecycle {
             baseline: self.baseline.as_deref(),
             flush: self.flush.as_deref(),
             special_listeners: &self.special_listeners,
+            deployment_listeners: &self.deployment_listeners,
             counters,
             excluded_fields: &self.excluded_fields,
             stamp,

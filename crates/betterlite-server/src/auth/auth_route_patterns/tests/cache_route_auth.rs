@@ -5,6 +5,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::middleware;
 use betterlite_config::sections::auth_route_patterns::Settings;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
@@ -23,6 +24,7 @@ fn protected() -> Router {
     let cache = Arc::new(SlotCache {
         get: || None::<LiveCache>,
         clock: Arc::new(|| 1_700_000_000.0_f64),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
     });
     cache_routes_router(CacheRoutesState { cache })
         .layer(middleware::from_fn_with_state(auth, stage))

@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::passthrough_guardrail::errors::PassthroughGuardrailError;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -163,7 +166,12 @@ async fn endpoint_default_methods_keep_the_base_behavior() {
     let mut responses = vec![StreamItem::Json(response.clone())];
     assert_eq!(adapter.post_call_hook_response(response.clone()), response);
     assert_eq!(adapter.get_streaming_scan_key(&responses), None);
-    assert!(adapter.get_structured_messages(&map_body("{}")).is_none());
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert!(
+        adapter
+            .get_structured_messages(&map_body("{}"), &tool_calls)
+            .is_none()
+    );
     assert!(
         adapter
             .extract_request_tool_names(&map_body("{}"))

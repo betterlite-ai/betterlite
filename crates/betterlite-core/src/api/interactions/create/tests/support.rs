@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::ready;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::IdSource;
@@ -578,7 +578,7 @@ impl SuccessClock for FixedClock {
 
 fn success_handler() -> Arc<OwnedSuccessHandler> {
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(1)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(1))),
         payload_builder: Arc::new(NoPayload),
         stream_assembler: Arc::new(NoStreams),
         clock: Arc::new(FixedClock(moment())),

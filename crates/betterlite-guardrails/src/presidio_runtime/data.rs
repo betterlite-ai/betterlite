@@ -7,7 +7,7 @@ use crate::presidio_actions::request_data::RequestData;
 use crate::presidio_runtime::error::PresidioRuntimeError;
 
 // LiteLLM's hooks share one request dict, so each hook converts the guardrail data once and writes the result back once
-pub(super) fn to_request_data(
+pub fn to_request_data(
     data: &BTreeMap<String, GuardrailValue>,
 ) -> Result<RequestData, PresidioRuntimeError> {
     data.iter()
@@ -15,13 +15,15 @@ pub(super) fn to_request_data(
         .collect()
 }
 
-pub(super) fn store_request_data(
+pub fn store_request_data(
     data: &mut BTreeMap<String, GuardrailValue>,
     request: &RequestData,
 ) -> Result<(), PresidioRuntimeError> {
     let mut rebuilt = BTreeMap::new();
     for (key, raw) in request {
-        let value = serde_json::from_str(raw.get())
+        // through serde_json's value, since arbitrary_precision makes the untagged GuardrailValue misread a float straight from text
+        let value = serde_json::to_value(raw)
+            .and_then(serde_json::from_value)
             .map_err(|source| PresidioRuntimeError::Data { source })?;
         rebuilt.insert(key.clone(), value);
     }

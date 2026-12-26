@@ -8,8 +8,10 @@ use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
-use betterlite_server::state::shared::SharedRedis;
+use betterlite_server::state::shared::{SharedCli, SharedRedis};
 use betterlite_server_management::audit::service::AuditService;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::first::First;
 use super::loading::Loaded;
@@ -24,6 +26,7 @@ use crate::lifespan::ports::{Env, TracingSession};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
+use crate::proxy_state::ProxyStateVariable;
 use crate::startup_checks::database_steps::OpenDatabase;
 
 const SHUTDOWN_VARIABLES: [&str; 2] = [
@@ -35,7 +38,7 @@ const SHUTDOWN_VARIABLES: [&str; 2] = [
 pub(super) struct Ending {
     pub(super) audit: Arc<AuditService>,
     pub(super) model_info: Option<ModelInfoRefresh>,
-    pub(super) scheduler: Option<ProxyScheduler>,
+    pub(super) scheduler: Option<Arc<AsyncMutex<ProxyScheduler>>>,
     pub(super) tracing: Option<Box<dyn TracingSession>>,
     pub(super) jwt_handler: JwtHandler,
     pub(super) deployment_sync: Arc<DeploymentSync>,
@@ -48,8 +51,10 @@ pub(super) struct Booted {
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) model_sync: ModelSync,
+    pub(super) cli: SharedCli,
 }
 
 pub(super) fn stop_parts(
@@ -96,6 +101,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         usage: booted.redis.usage.clone(),
         buffer: booted.redis.buffer.clone(),
     });
+    let proxy_state = Arc::clone(&first.proxy_state);
     Started {
         tasks: first.tasks.clone(),
         store_slot: Arc::clone(&first.store_slot),
@@ -103,6 +109,9 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         availability: Arc::clone(&first.availability),
         failure_alerts: Arc::clone(&first.failure_alerts),
         proxy_state: Arc::clone(&first.proxy_state),
+        spend_logs_row_count: Arc::new(move || {
+            proxy_state.get_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount)
+        }),
         database: booted.database,
         redis,
         redis_factory: shared.redis_factory,
@@ -127,16 +136,19 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
+        mcp_registry: booted.mcp,
         vector_stores: Arc::clone(&booted.config_sync.object_sync.vector_stores),
         plugins: shared.plugins,
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,
         python_hooks: shared.python_hooks,
+        legacy_providers: shared.legacy_providers,
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         config_sync: booted.config_sync,
         periodic_reloads: shared.reloads,
         model_sync: booted.model_sync,
+        cli: booted.cli,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
         tool_calls: shared.tool_calls,
@@ -144,7 +156,9 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,
         spend_producer: Arc::new(OnceLock::new()),
-        spend_runtime: Arc::new(OnceLock::new()),
+        spend_runtime: Arc::clone(&first.spend_runtime),
+        cleanup_scheduler: Arc::clone(&booted.loaded.values.cleanup_scheduler),
+        roi: shared.roi,
         stop: booted.stop,
     }
 }

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use betterlite_auth::auth_pubsub::eviction::LocalEviction as _;
+use betterlite_auth::auth_pubsub::message::Invalidation;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -241,5 +243,85 @@ fn invalidate_drops_one_entry_before_its_ttl() {
     assert_eq!(
         credential_text(cache.get_cached_byok_credential("user-2", "server-1")),
         Some("second".to_owned())
+    );
+}
+
+fn cache_with_credential(user_id: &str, server_id: &str) -> ByokCredentialCache {
+    let cache = cache_with_limits(8, Duration::from_secs(60));
+    cache.cache_byok_credential(
+        user_id,
+        server_id,
+        Some(SecretString::from("api-key".to_owned())),
+    );
+    cache
+}
+
+fn published(cache_key: &str, new_value: Option<f64>) -> Invalidation {
+    Invalidation {
+        cache_key: cache_key.to_owned(),
+        new_value,
+        ttl: None,
+    }
+}
+
+#[rstest]
+fn eviction_drops_the_entry_on_a_delete_message() {
+    let cache = cache_with_credential("user-1", "server-1");
+    cache
+        .apply(published("mcp_byok_credential:user-1:server-1", None))
+        .expect("the BYOK eviction never fails");
+    assert!(
+        cache
+            .get_cached_byok_credential("user-1", "server-1")
+            .is_none()
+    );
+}
+
+// LiteLLM writes the number over the entry and the isinstance read misses, the same as a removed entry
+#[rstest]
+fn eviction_drops_the_entry_on_a_value_message() {
+    let cache = cache_with_credential("user-1", "server-1");
+    cache
+        .apply(published(
+            "mcp_byok_credential:user-1:server-1",
+            Some(7.0_f64),
+        ))
+        .expect("the BYOK eviction never fails");
+    assert!(
+        cache
+            .get_cached_byok_credential("user-1", "server-1")
+            .is_none()
+    );
+    assert!(cache.entries.lock().unwrap().is_empty());
+}
+
+#[rstest]
+fn eviction_keeps_the_other_entries() {
+    let cache = cache_with_credential("user-1", "server-1");
+    cache.cache_byok_credential(
+        "user-2",
+        "server-1",
+        Some(SecretString::from("other-user".to_owned())),
+    );
+    cache.cache_byok_credential(
+        "user-1",
+        "server-2",
+        Some(SecretString::from("other-server".to_owned())),
+    );
+    cache
+        .apply(published("mcp_byok_credential:user-1:server-1", None))
+        .expect("the BYOK eviction never fails");
+    assert!(
+        cache
+            .get_cached_byok_credential("user-1", "server-1")
+            .is_none()
+    );
+    assert_eq!(
+        credential_text(cache.get_cached_byok_credential("user-2", "server-1")),
+        Some("other-user".to_owned())
+    );
+    assert_eq!(
+        credential_text(cache.get_cached_byok_credential("user-1", "server-2")),
+        Some("other-server".to_owned())
     );
 }

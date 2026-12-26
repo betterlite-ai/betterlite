@@ -28,7 +28,8 @@ use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 
 use super::builtin_kinds;
 use super::ports::{CallerToolCalls, ClassPorts};
-use super::responses::presidio_response;
+use super::responses::PresidioStep::{Logging, PostCall};
+use super::responses::{presidio_response, xecguard_logging};
 use super::semantic::LazyRouter;
 use super::stream::{StreamCall, tool_failure};
 use super::vendor_hook::VendorHook;
@@ -48,7 +49,7 @@ pub enum LiveGuardrail {
 }
 
 impl LiveGuardrail {
-    pub fn build(
+    pub async fn build(
         callback: &GuardrailCallback,
         ports: &ClassPorts,
     ) -> Result<Self, ClassBuildError> {
@@ -65,10 +66,16 @@ impl LiveGuardrail {
                 })))
             }
             CallbackSpec::Compression(_) => Ok(Self::Compression),
-            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()),
-            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base),
-            CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base),
-            CallbackSpec::LakeraV2(args) => builtin_kinds::lakera_v2(ports, args, &callback.base),
+            CallbackSpec::Presidio(args) => {
+                ports
+                    .presidio(args, callback.base.clone(), Some(args.role), false)
+                    .await
+            }
+            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base).await,
+            CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base).await,
+            CallbackSpec::LakeraV2(args) => {
+                builtin_kinds::lakera_v2(ports, args, &callback.base).await
+            }
             CallbackSpec::Bedrock(args) => builtin_kinds::bedrock(ports, args, &callback.base),
         }
     }
@@ -134,6 +141,12 @@ impl LiveGuardrail {
         result: &mut GuardrailValue,
         call_type: &str,
     ) -> Result<(), GuardrailFailure> {
+        if let Self::Presidio(guard) = self {
+            return presidio_response(guard, kwargs, result, Logging { call_type }).await;
+        }
+        if let Self::Xecguard(guard) = self {
+            return xecguard_logging(guard, kwargs, result).await;
+        }
         let Self::Vendor(hook) = self else {
             return Ok(());
         };
@@ -160,7 +173,7 @@ impl LiveGuardrail {
                 };
                 post_call_success_hook(guard, data, format, &BTreeSet::new(), &mut *body)?;
             }
-            Self::Presidio(guard) => presidio_response(guard, data, &mut *body).await?,
+            Self::Presidio(guard) => presidio_response(guard, data, &mut *body, PostCall).await?,
             Self::SemanticGuard(guard) => {
                 return Ok(Some(
                     guard

@@ -16,6 +16,7 @@ use tempfile::TempDir;
 pub(crate) const UI_USERNAME: &str = "admin";
 pub(crate) const UI_PASSWORD: &str = "dashboard-browser-password";
 pub(crate) const MASTER_KEY: &str = "sk-dashboard-browser-master";
+const PROVIDER_KEY: &str = "sk-provider-mock-unused";
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const BROWSER_TIMEOUT: Duration = Duration::from_mins(15);
@@ -49,6 +50,8 @@ pub(crate) struct Dashboard {
     database: Option<PostgresFixture>,
     gateway: Option<Gateway>,
     directory: TempDir,
+    // every gateway sends its OpenAI calls here, where a spec that needs a provider starts shared/provider.ts
+    provider: u16,
 }
 
 impl Dashboard {
@@ -86,6 +89,7 @@ impl Dashboard {
             database: Some(database),
             gateway: None,
             directory: TempDir::new().expect("a temporary folder for the gateway"),
+            provider: free_port(),
         }
     }
 
@@ -94,10 +98,7 @@ impl Dashboard {
         self.stop();
         let config = self.directory.path().join("config.yaml");
         fs::write(&config, spec.config).expect("the gateway config is written");
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a free port")
-            .port();
+        let port = free_port();
         let log = self.directory.path().join(format!("betterlite-{port}.log"));
         let output = fs::File::create(&log).expect("the gateway log opens");
         let mut command = self.gateway_command(spec, &config, port);
@@ -138,6 +139,11 @@ impl Dashboard {
             .env("UI_PASSWORD", UI_PASSWORD)
             .env("SERVER_ROOT_PATH", spec.root_path)
             .env("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+            .env(
+                "OPENAI_API_BASE",
+                format!("http://127.0.0.1:{}/v1", self.provider),
+            )
+            .env("OPENAI_API_KEY", PROVIDER_KEY)
             .envs(spec.env.iter().copied());
         command
     }
@@ -164,7 +170,8 @@ impl Dashboard {
             .env("DASHBOARD_ARTIFACTS", artifacts);
         command
             .env("DASHBOARD_UI_USERNAME", UI_USERNAME)
-            .env("DASHBOARD_UI_PASSWORD", UI_PASSWORD);
+            .env("DASHBOARD_UI_PASSWORD", UI_PASSWORD)
+            .env("DASHBOARD_PROVIDER_PORT", self.provider.to_string());
         command.envs(env.iter().copied());
         let mut child = command
             .spawn()
@@ -196,6 +203,13 @@ impl Drop for Dashboard {
             );
         }
     }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port()
 }
 
 fn wait_ready(gateway: &mut Gateway, address: SocketAddr, path: &str) {

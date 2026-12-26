@@ -1,3 +1,4 @@
+pub mod cost_region;
 pub mod error;
 pub mod graft;
 pub mod headers;

@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -124,11 +124,13 @@ pub(super) fn entry(group: &str, id: &str, model: &str) -> ModelEntry {
 pub(super) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
     RouterParts {
         entries,
+        generated_ids: Vec::new(),
         settings: ConfigSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     }
@@ -167,15 +169,19 @@ pub(super) struct OverLimit;
 
 #[async_trait]
 impl DeploymentPreCallCheck for OverLimit {
-    fn check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, deployment: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::RateLimited {
             deployment_id: deployment.id().unwrap_or_default().to_owned(),
             status: 429,
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 
@@ -183,14 +189,18 @@ pub(super) struct Refusing;
 
 #[async_trait]
 impl DeploymentPreCallCheck for Refusing {
-    fn check(&self, _deployment: &DeploymentSpec) -> Result<(), PreCallError> {
+    fn check(&self, _: &DeploymentSpec, _: &RequestMap) -> Result<(), PreCallError> {
         Err(PreCallError::Failed {
             message: String::from("the deployment refused the request"),
         })
     }
 
-    async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError> {
-        self.check(deployment)
+    async fn async_check(
+        &self,
+        deployment: &DeploymentSpec,
+        request: &RequestMap,
+    ) -> Result<(), PreCallError> {
+        self.check(deployment, request)
     }
 }
 
@@ -275,6 +285,7 @@ pub(super) fn fallback_run(request: RequestMap, chain: &str) -> FallbackRun {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     }
 }
 

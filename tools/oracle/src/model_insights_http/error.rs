@@ -29,10 +29,12 @@ pub(crate) enum ModelInsightsHttpError {
     Columns { found: Vec<String> },
     #[error("LiteLLM_DailyModelUsage has the primary key {found:?}")]
     PrimaryKey { found: Vec<String> },
-    #[error("the two peer databases do not hold the same usage rows")]
-    RowsDiffer,
+    #[error("the two peer databases do not hold the same {table} rows")]
+    RowsDiffer { table: &'static str },
     #[error("a sentinel update in one peer database showed in the other")]
     SentinelShared,
+    #[error("the fixture principals could not be read")]
+    Principals(#[source] Box<serde_saphyr::Error>),
     #[error("a peer config could not be rendered")]
     Config(#[source] Box<OracleError>),
     #[error("a peer config or evidence file failed")]

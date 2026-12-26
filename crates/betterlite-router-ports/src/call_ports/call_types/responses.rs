@@ -38,9 +38,8 @@ pub(super) struct ResponsesAdapter {
 impl Responses for ResponsesAdapter {
     async fn responses(&self, request: GenericRequest, executor: Executor) -> Answer {
         let wrapper: Arc<dyn MessagesAttempt> = Arc::new(self.clone());
-        let name = &request.call_type;
         self.generic
-            .generic_call_with_fallbacks(name, executor, Some(wrapper), request.args)
+            .generic_call_with_fallbacks(executor, Some(wrapper), request)
             .await
     }
 }
@@ -167,6 +166,7 @@ impl FallbackLauncher for Launcher {
             content_policy_fallbacks: launch.content_policy_fallbacks,
             context_window_fallbacks: launch.context_window_fallbacks,
             include_fallback_errors: launch.include_fallback_errors,
+            caller: None,
         };
         let targets = Arc::new(self.clone());
         let outcome = self

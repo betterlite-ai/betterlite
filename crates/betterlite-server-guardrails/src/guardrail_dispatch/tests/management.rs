@@ -21,7 +21,7 @@ use tower::ServiceExt as _;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{PERMISSION, SEMANTIC, TestSecrets, ports, row, runtime};
+use super::{PERMISSION, SEMANTIC, ports, row, runtime, test_secrets};
 use crate::guardrails::admin_mutations::review_rows::{ReviewRow, ReviewRows, ReviewRowsError};
 use crate::guardrails::admin_mutations::{MutationDatabase, MutationState, routes};
 
@@ -141,10 +141,7 @@ async fn write(application: Router, method: Method, path: &str, params: &str) ->
 
 fn missing_endpoints() -> ClassPorts {
     let mut settings = ports();
-    settings.secrets = Arc::new(TestSecrets {
-        presidio: false,
-        vendor: false,
-    });
+    settings.secrets = test_secrets(&[]);
     settings
 }
 

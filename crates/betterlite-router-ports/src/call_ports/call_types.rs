@@ -164,7 +164,7 @@ impl Container for ContainerAdapter {
             Json::Bool(passthrough),
         );
         self.generic
-            .generic_call_with_fallbacks(&request.call_type, executor, None, request.args)
+            .generic_call_with_fallbacks(executor, None, request)
             .await
     }
 }

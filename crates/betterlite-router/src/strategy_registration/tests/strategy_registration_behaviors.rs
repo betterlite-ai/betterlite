@@ -146,7 +146,7 @@ fn classifier_choice(#[case] config: &str, #[case] completions: bool, #[case] ex
         .classifier
     {
         Classifier::Predictor(predictor) => {
-            assert_eq!(predictor.threshold.to_bits(), 0.875_f64.to_bits());
+            assert_eq!(predictor.predictor.threshold.to_bits(), 0.875_f64.to_bits());
             "predictor"
         }
         Classifier::Scorer(_) => "scorer",

@@ -1,0 +1,92 @@
+# The key form reads getUiSettings, which GETs /get/ui_settings with no key, and uses values.apply_user_budget_to_team_keys,
+# values.enable_projects_ui and values.disable_custom_api_keys, taking a missing value as false. enable_projects_ui is an
+# Enterprise setting, so the open-source build never lists it. apply_user_budget_to_team_keys comes from general_settings
+# and disable_custom_api_keys from the saved UI settings; the PATCH is setup, as the UI Settings page makes it. The user and
+# invitation controls read the authenticated GET /sso/get/ui_settings for SSO_ENABLED, PROXY_BASE_URL and
+# DEFAULT_TEAM_DISABLED; without a key it is 401, while the public read never asks for one.
+name: ui-management-selectors-public-ui-and-authenticated-sso-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+    apply_user_budget_to_team_keys: true
+    default_team_disabled: true
+env:
+  ORACLE_CASE_GROUP: ui-management-selectors-public-ui-and-authenticated-sso-settings
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+upstream: []
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: /get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/apply_user_budget_to_team_keys
+          reference: true
+          rust: true
+          why: the flag is derived from general_settings, so the key form applies the user budget to team keys
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1797-L1805
+        - pointer: /values/disable_custom_api_keys
+          reference: false
+          rust: false
+          why: with nothing saved the setting keeps the UISettings default, so the custom key field shows
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1796
+  - request:
+      method: PATCH
+      path: /update/ui_settings
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body: {disable_custom_api_keys: true}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/disable_custom_api_keys
+          reference: true
+          rust: true
+          why: the saved setting reaches the public read, so the key form hides its custom key field
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1796
+        - pointer: /source/disable_custom_api_keys
+          reference: db
+          rust: db
+          why: a value saved through the UI and absent from the config is reported as coming from the database
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1806-L1820
+  - request: {method: GET, path: /sso/get/ui_settings, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request: {method: GET, path: /sso/get/ui_settings, headers: {authorization: Bearer sk-admin}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /SSO_ENABLED
+          reference: true
+          rust: true
+          why: a generic OAuth client id is enough to mark SSO as set up for the invitation controls
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L1431-L1451
+        - pointer: /PROXY_BASE_URL
+          reference: https://proxy.example
+          rust: https://proxy.example
+          why: the invitation link is built on the configured proxy base URL
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2669-L2698
+        - pointer: /DEFAULT_TEAM_DISABLED
+          reference: true
+          rust: true
+          why: general_settings.default_team_disabled turns off the default team control for new users
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2669-L2698

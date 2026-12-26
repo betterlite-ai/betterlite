@@ -1,0 +1,69 @@
+# a post_call policy pipeline buffers the native Responses stream, its generic guardrail rewrites both content parts of the completed envelope, and every earlier delta, done, part and item event carries the same rewrite
+name: guardrails-native-stream-responses-completed-rewrite
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /v1/responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-completed
+    x-litellm-trace-id: oracle-trace-native-responses-completed
+  body: {model: responses-model, input: Repeat my card and phone number., stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_completed","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_native_completed","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_native_completed","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_native_completed","output_index":0,"content_index":0,"delta":"Card 4111 "}'
+      - '{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_native_completed","output_index":0,"content_index":0,"delta":"1111 1111 1111"}'
+      - '{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_native_completed","output_index":0,"content_index":0,"text":"Card 4111 1111 1111 1111"}'
+      - '{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_native_completed","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Card 4111 1111 1111 1111","annotations":[]}}'
+      - '{"type":"response.content_part.added","sequence_number":7,"item_id":"msg_native_completed","output_index":0,"content_index":1,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":8,"item_id":"msg_native_completed","output_index":0,"content_index":1,"delta":"Call 555-0100 today."}'
+      - '{"type":"response.output_text.done","sequence_number":9,"item_id":"msg_native_completed","output_index":0,"content_index":1,"text":"Call 555-0100 today."}'
+      - '{"type":"response.content_part.done","sequence_number":10,"item_id":"msg_native_completed","output_index":0,"content_index":1,"part":{"type":"output_text","text":"Call 555-0100 today.","annotations":[]}}'
+      - '{"type":"response.output_item.done","sequence_number":11,"output_index":0,"item":{"type":"message","id":"msg_native_completed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Card 4111 1111 1111 1111","annotations":[]},{"type":"output_text","text":"Call 555-0100 today.","annotations":[]}]}}'
+      - '{"type":"response.completed","sequence_number":12,"response":{"id":"resp_native_completed","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-2024-08-06","output":[{"type":"message","id":"msg_native_completed","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Card 4111 1111 1111 1111","annotations":[]},{"type":"output_text","text":"Call 555-0100 today.","annotations":[]}]}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":9,"output_tokens":12,"total_tokens":21}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: GUARDRAIL_INTERVENED, texts: ["Card [card]", "Call [phone] today."]}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /12/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

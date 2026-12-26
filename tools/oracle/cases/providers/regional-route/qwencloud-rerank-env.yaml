@@ -1,0 +1,30 @@
+# get_llm_provider hands the rerank config the chat-shaped default base, so QWENCLOUD_API_BASE_RERANK wins and gains /reranks.
+name: qwencloud-rerank-env
+config: |
+  model_list:
+    - model_name: qwencloud/qwen3-rerank
+      litellm_params:
+        model: qwencloud/qwen3-rerank
+  router_settings: {num_retries: 0}
+env:
+  QWENCLOUD_API_KEY: oracle-qwencloud-rerank-key
+  QWENCLOUD_API_BASE_RERANK: "{{upstream}}/v1"
+request:
+  method: POST
+  path: /v1/rerank
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: qwencloud/qwen3-rerank, query: hello, documents: [first, second]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: qwencloud-rerank-oracle
+      results:
+        - {index: 0, relevance_score: 0.5}
+        - {index: 1, relevance_score: 0.25}
+      usage: {total_tokens: 4}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

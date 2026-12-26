@@ -1,0 +1,24 @@
+kind: http_scenario
+name: rag-wiring-ingest-multipart-shebang-rejected
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: executable-upload
+    request:
+      method: POST
+      path: /v1/rag/ingest
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: request, text: '{"ingest_options": {"vector_store": {"custom_llm_provider": "openai"}}}'}
+          - {name: file, filename: run.txt, content_type: text/plain, text: "#!/bin/sh\necho hi\n"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

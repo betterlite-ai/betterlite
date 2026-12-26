@@ -11,7 +11,7 @@ async fn run_thread_stream_builds_the_manager_without_a_request() {
     let sdk = fixture.sdk(ProviderRuns {
         transport: Arc::clone(&recorder),
     });
-    let stream = sdk.run_thread_stream(call("openai")).unwrap();
+    let stream = sdk.run_thread_stream(call("openai")).await.unwrap();
     assert_eq!(stream.kind, ClientKind::Sync);
     assert!(recorder.requests().is_empty());
 }
@@ -25,7 +25,7 @@ async fn openai_stream_posts_stream_true_with_the_assistants_header() {
     });
     let mut input = call("openai");
     input.params.api_base = Some(String::from(BASE));
-    let names = event_names(sdk.run_thread_stream(input).unwrap()).await;
+    let names = event_names(sdk.run_thread_stream(input).await.unwrap()).await;
     assert_eq!(
         names,
         vec![
@@ -51,7 +51,7 @@ async fn stream_events_keep_their_order_across_split_reads() {
     let sdk = fixture.sdk(ProviderRuns {
         transport: Arc::clone(&recorder),
     });
-    let names = event_names(sdk.run_thread_stream(call("openai")).unwrap()).await;
+    let names = event_names(sdk.run_thread_stream(call("openai")).await.unwrap()).await;
     assert_eq!(
         names,
         vec![
@@ -72,7 +72,7 @@ async fn openai_stream_invokes_the_supplied_handler() {
     let sink = recording_handler();
     let mut input = call("openai");
     input.event_handler = Some(Arc::<RecordingHandler>::clone(&sink));
-    let names = event_names(sdk.run_thread_stream(input).unwrap()).await;
+    let names = event_names(sdk.run_thread_stream(input).await.unwrap()).await;
     assert_eq!(sink.events(), names);
     assert!(sink.ended());
 }
@@ -90,7 +90,7 @@ async fn azure_stream_drops_the_supplied_handler() {
     params.api_key = Some(secret("az-key"));
     let mut input = azure_call(params);
     input.event_handler = Some(Arc::<RecordingHandler>::clone(&sink));
-    let stream = sdk.run_thread_stream(input).unwrap();
+    let stream = sdk.run_thread_stream(input).await.unwrap();
     assert!(stream.handler.is_none());
     let names = event_names(stream).await;
     assert_eq!(names.len(), 3);
@@ -104,7 +104,7 @@ async fn arun_thread_stream_returns_an_async_manager_synchronously() {
     let sdk = fixture.sdk(ProviderRuns {
         transport: Arc::clone(&recorder),
     });
-    let stream = sdk.arun_thread_stream(call("openai")).unwrap();
+    let stream = sdk.arun_thread_stream(call("openai")).await.unwrap();
     assert_eq!(stream.kind, ClientKind::Asynchronous);
     assert!(recorder.requests().is_empty());
 }
@@ -139,7 +139,7 @@ async fn a_supplied_client_class_decides_the_manager_kind() {
         max_retries: None,
         organization: None,
     });
-    let stream = sdk.arun_thread_stream(input).unwrap();
+    let stream = sdk.arun_thread_stream(input).await.unwrap();
     assert_eq!(stream.kind, ClientKind::Sync);
 }
 
@@ -160,7 +160,7 @@ async fn a_supplied_async_client_class_keeps_the_async_manager_kind() {
         max_retries: None,
         organization: None,
     });
-    let stream = sdk.run_thread_stream(input).unwrap();
+    let stream = sdk.run_thread_stream(input).await.unwrap();
     assert_eq!(stream.kind, ClientKind::Asynchronous);
 }
 
@@ -171,7 +171,7 @@ async fn stream_entry_failure_surfaces_on_first_read() {
     let sdk = fixture.sdk(ProviderRuns {
         transport: Arc::clone(&recorder),
     });
-    let stream = sdk.run_thread_stream(call("openai")).unwrap();
+    let stream = sdk.run_thread_stream(call("openai")).await.unwrap();
     let error = stream.events().await.err().unwrap();
     assert!(matches!(error, ThreadRunsError::Status(404, _)));
 }
@@ -184,7 +184,7 @@ async fn dropping_the_manager_releases_the_transport() {
         transport: Arc::clone(&recorder),
     });
     drop(recorder);
-    let stream = sdk.run_thread_stream(call("openai")).unwrap();
+    let stream = sdk.run_thread_stream(call("openai")).await.unwrap();
     assert!(weak.upgrade().is_some());
     drop(sdk);
     assert!(weak.upgrade().is_some());
@@ -201,7 +201,7 @@ async fn cancelling_the_entry_releases_the_transport() {
         transport: Arc::clone(&recorder),
     });
     drop(recorder);
-    let stream = sdk.run_thread_stream(call("openai")).unwrap();
+    let stream = sdk.run_thread_stream(call("openai")).await.unwrap();
     let mut events = stream.events().await.unwrap();
     let cancelled = timeout(Duration::from_millis(10), events.next()).await;
     cancelled.unwrap_err();
@@ -222,7 +222,7 @@ async fn run_thread_stream_rejects_a_present_stream(#[case] value: StreamArg) {
     });
     let mut input = call("openai");
     value.apply(&mut input);
-    let error = sdk.run_thread_stream(input).err().unwrap();
+    let error = sdk.run_thread_stream(input).await.err().unwrap();
     assert!(matches!(error, AssistantRunError::DuplicateStream));
     assert_eq!(
         error.to_string(),
@@ -238,7 +238,7 @@ async fn arun_thread_stream_forces_the_async_flag() {
     let sdk = fixture.sdk(operations);
     let mut input = call("openai");
     input.arun_thread = Some(RunFlag::Bool(false));
-    sdk.arun_thread_stream(input).unwrap();
+    sdk.arun_thread_stream(input).await.unwrap();
     match sdk.operations.targets().remove(0) {
         CapturedTarget::OpenAi { kind, handler, .. } => {
             assert_eq!(kind, ClientKind::Asynchronous);

@@ -1,6 +1,6 @@
 pub mod lookups;
 pub mod router;
-mod teams;
+pub(crate) mod teams;
 
 use std::sync::Arc;
 use std::time::Duration;

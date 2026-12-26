@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -12,8 +12,7 @@ use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources, TagConf
 use betterlite_logging::payload::emit::{EmitSettings, StdoutEmitter};
 use betterlite_logging::payload::lifecycle::{LoggingLifecycle, LoggingLifecycleConfig};
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
 use betterlite_server_ops::callback_replay::replayer::CallbackReplayer;
 use thiserror::Error;
@@ -22,8 +21,6 @@ use tokio_util::task::TaskTracker;
 #[derive(Debug, Error)]
 pub(super) enum StateError {
     #[error(transparent)]
-    Redaction(#[from] RedactionError),
-    #[error(transparent)]
     Normalizer(#[from] NormalizeError),
     #[error(transparent)]
     Truncator(#[from] Base64Error),
@@ -31,8 +28,11 @@ pub(super) enum StateError {
 
 // The B250/B251 lifecycle this route replays through, with the server's payload settings and the configured callback capacity.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> {
-    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?);
+pub(super) fn replayer(
+    config: &Config,
+    redactor: Arc<Redactor>,
+    registry: Arc<RwLock<CallbackRegistry>>,
+) -> Result<CallbackReplayer, StateError> {
     let payload = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
         settings: PayloadSettings {
@@ -47,9 +47,6 @@ pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> 
         )?,
         privacy: config.sections.logging_privacy,
     });
-    let registry = Arc::new(CallbackRegistry::new(
-        config.sections.callback_settings.max_callbacks,
-    ));
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
         payload,
@@ -62,6 +59,7 @@ pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> 
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
+        deployment_listeners: Vec::new(),
         counters: Vec::<Arc<dyn CallbackFailureCounter + Send + Sync>>::new(),
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),

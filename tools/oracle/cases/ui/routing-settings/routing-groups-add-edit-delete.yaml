@@ -1,0 +1,89 @@
+# The Routing Groups tab reads /router/settings and /router/fields, then saves the whole routing_groups list through /config/update on every add, edit and delete: the trimmed group_name, the models, the strategy and routing_strategy_args parsed from the JSON field or null, with no model_priorities key outside a priority group. A delete is a save of the remaining list, and the last delete saves []. Each save is applied to the router before it answers, so the next /router/settings read lists current_values.routing_groups as saved.
+name: ui-routing-settings-routing-groups-add-edit-delete
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &settings /router/settings, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /router/fields, headers: *admin, body: null}
+    compare: *same
+  # add: the form trimmed "  fast-lane " before building the body
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: simple-shuffle, routing_strategy_args: null}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /current_values/routing_groups/0/group_name
+          reference: fast-lane
+          rust: fast-lane
+          why: the saved list is applied to the router, and the read lists the router's groups
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L135
+  # add a second group with parsed strategy args
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: simple-shuffle, routing_strategy_args: null}
+            - {group_name: smart-lane, models: [route-smart], routing_strategy: latency-based-routing, routing_strategy_args: {lowest_latency_buffer: 0.3, ttl: 90}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # edit: the first group moves to least-busy
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: least-busy, routing_strategy_args: null}
+            - {group_name: smart-lane, models: [route-smart], routing_strategy: latency-based-routing, routing_strategy_args: {lowest_latency_buffer: 0.3, ttl: 90}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # delete smart-lane: the remaining list
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: least-busy, routing_strategy_args: null}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  # delete the last group
+  - request: {method: POST, path: *update, headers: *admin, body: {router_settings: {routing_groups: []}}}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: /get/config/callbacks, headers: *admin, body: null}
+    compare: *same

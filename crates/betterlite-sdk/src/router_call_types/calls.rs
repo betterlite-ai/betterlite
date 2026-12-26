@@ -44,18 +44,13 @@ impl RouterCallTypes {
     pub async fn call_with(
         self: &Arc<Self>,
         kind: RouterCallType,
-        mut args: RequestMap,
+        args: RequestMap,
         provider: Option<String>,
         client: Option<Json>,
     ) -> Answer {
         let route = route_for(kind);
-        bind(kind, route, &mut args, provider, client);
-        let name = kind.as_str();
-        let mut request = GenericRequest {
-            call_type: name.to_owned(),
-            args,
-        };
-        let executor = || self.executors.executor(name);
+        let mut request = bind(kind, route, args, provider, client);
+        let executor = || self.executors.executor(kind.as_str());
         match route {
             NoRoute => Ok(GenericOutcome::Json(Json::Null)),
             Assistants => self.assistants.assistants(request).await,
@@ -142,10 +137,10 @@ impl RouterCallTypes {
 fn bind(
     kind: RouterCallType,
     route: CallRoute,
-    args: &mut RequestMap,
+    mut args: RequestMap,
     provider: Option<String>,
     client: Option<Json>,
-) {
+) -> GenericRequest {
     let managed = matches!(route, Interactions | ManagedAgents | SyncManagedAgent);
     let files = matches!(
         kind,
@@ -167,5 +162,11 @@ fn bind(
     ) && let Some(value) = client
     {
         args.insert(CLIENT.to_owned(), value);
+    }
+    GenericRequest {
+        call_type: kind.as_str().to_owned(),
+        args,
+        logging: None,
+        caller: None,
     }
 }

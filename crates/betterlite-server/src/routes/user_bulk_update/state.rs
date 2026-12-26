@@ -3,8 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -21,18 +20,17 @@ use betterlite_server_management::user_update::store::{PostgresUserUpdates, Writ
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::end_user_identity::wall_clock;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
 pub(super) struct BulkState {
     pub server: Arc<ServerState>,
-    pub store: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub checker: Arc<BreachChecker>,
     pub hashing: Arc<dyn PasswordHashing>,
     pub zones: TimeZoneDatabase,
@@ -43,14 +41,14 @@ pub(super) struct BulkState {
 impl BulkState {
     #[cfg_attr(test, mutants::skip)]
     pub(super) fn build(server: &Arc<ServerState>) -> Self {
-        let store = cli_writer_store(server);
-        let sessions = store.as_ref().map(|writer| {
+        let stores = routed_stores(server);
+        let sessions = stores.as_ref().map(|routed| {
             Arc::new(PostgresUiSessions {
-                store: Arc::clone(writer),
+                store: Arc::clone(&routed.writer),
             })
         });
         Self {
-            store,
+            stores,
             sessions,
             spend: spend_cache(server),
             checker: Arc::new(BreachChecker {
@@ -76,12 +74,12 @@ impl BulkState {
         caller: CallerIdentity,
         changed_by: Option<String>,
     ) -> PostgresUserUpdates {
-        let parts = audit_sink::Slot::parts(&self.server);
-        let audit = self.store.as_ref().map(|_writer| Arc::clone(&parts.sink));
+        let parts = &self.server.audit_sink.parts;
+        let audit = self.stores.as_ref().map(|_routed| Arc::clone(&parts.sink));
         let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::clone(&parts.spawner);
         let breach: Arc<dyn BreachScreening> = Arc::<BreachChecker>::clone(&self.checker);
         PostgresUserUpdates {
-            store: self.store.clone(),
+            stores: self.stores.clone(),
             policy: self.server.config.sections.password_policy.clone(),
             hashing: Arc::clone(&self.hashing),
             breach,
@@ -93,7 +91,6 @@ impl BulkState {
                 nonces: OsNonces,
                 diagnostics: TracingDiagnostics,
             },
-            availability: Availability::default(),
             sessions: self.sessions.clone(),
             caller_auth: auth,
             changed_by,

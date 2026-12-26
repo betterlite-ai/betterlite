@@ -22,9 +22,10 @@ pub struct BuildInputs<'config> {
     pub shared: &'config Shared,
 }
 
-#[derive(Default)]
+// a clone shares the one list, so a dispatcher built at startup reads every later reload
+#[derive(Clone, Default)]
 pub struct Slot {
-    current: RwLock<Arc<SdkCallbackList>>,
+    current: Arc<RwLock<Arc<SdkCallbackList>>>,
 }
 
 impl Slot {

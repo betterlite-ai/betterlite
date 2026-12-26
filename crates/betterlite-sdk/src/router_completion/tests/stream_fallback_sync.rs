@@ -9,7 +9,8 @@ use super::support::{
     Harness, bad_gateway, bad_request, chat_request, chunk, deployment, hidden_param, json, lock,
     message, mid_stream_error, object, settings, source, text, usage_chunk,
 };
-use crate::router_completion::types::{RouterError, SyncAnswer, SyncChunkStream};
+use crate::router_completion::stream_fallback::completion_stream_fallback;
+use crate::router_completion::types::{AttemptScope, RouterError, SyncAnswer, SyncChunkStream};
 
 #[tokio::test]
 async fn stream_fallback_raises_the_original_when_fallbacks_are_disabled() {
@@ -25,10 +26,12 @@ async fn stream_fallback_raises_the_original_when_fallbacks_are_disabled() {
         ))],
     );
     let primary_closed = Arc::clone(&primary.closed);
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         call,
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let failure = next(&mut wrapper)
         .expect("the error item")
@@ -57,10 +60,12 @@ async fn stream_fallback_reads_the_stamped_disable_flag() {
         ))],
     );
     let primary_closed = Arc::clone(&primary.closed);
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         call,
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let failure = next(&mut wrapper)
         .expect("the error item")
@@ -87,10 +92,12 @@ async fn stream_fallback_reads_the_flag_in_the_litellm_bucket() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         call,
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let failure = next(&mut wrapper)
         .expect("the error item")
@@ -115,10 +122,12 @@ async fn stream_fallback_commits_after_a_content_chunk() {
             Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let first = next(&mut wrapper)
         .expect("the content chunk")
@@ -152,10 +161,12 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
         ],
     );
     let primary_closed = Arc::clone(&primary.closed);
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     assert_merged_item(&forward_primary_usage(&mut wrapper));
     assert_merged_hidden(&wrapper);
@@ -308,10 +319,12 @@ async fn stream_fallback_prefers_the_requests_fallback_chain() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         call,
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     assert!(next(&mut wrapper).is_none());
     let runs = lock(&harness.fallbacks.sync_runs);
@@ -333,10 +346,12 @@ async fn stream_fallback_yields_one_empty_item_for_a_non_stream_answer() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let empty = next(&mut wrapper)
         .expect("the empty item")
@@ -358,10 +373,12 @@ async fn stream_fallback_raises_the_original_of_a_failing_fallback() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let returned = next(&mut wrapper)
         .expect("the error item")
@@ -384,10 +401,12 @@ async fn stream_fallback_keeps_a_plain_error_with_an_original() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let returned = next(&mut wrapper)
         .expect("the error item")
@@ -404,10 +423,12 @@ async fn stream_fallback_raises_a_direct_error() {
         vec![Err(RouterError::from(bad_gateway("upstream died")))],
     );
     let primary_closed = Arc::clone(&primary.closed);
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let failure = next(&mut wrapper)
         .expect("the error item")
@@ -430,10 +451,12 @@ async fn stream_fallback_forwards_a_late_error_without_generated_content() {
             Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let first = next(&mut wrapper)
         .expect("the role chunk")
@@ -459,10 +482,12 @@ async fn stream_fallback_forwards_a_pre_first_error_that_reports_content() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let forwarded = next(&mut wrapper)
         .expect("the fallback item")
@@ -482,10 +507,12 @@ async fn stream_fallback_commits_when_the_error_reports_content() {
             false,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let failure = next(&mut wrapper)
         .expect("the error item")
@@ -518,10 +545,12 @@ async fn stream_fallback_ignores_output_the_delta_cannot_hold() {
             Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let first = next(&mut wrapper)
         .expect("the audio chunk")
@@ -543,10 +572,12 @@ fn assert_delta_commits(delta: JsonObject) {
             Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let first = next(&mut wrapper)
         .expect("the delta chunk")
@@ -586,10 +617,12 @@ async fn stream_fallback_readopts_the_fallback_hidden_on_its_first_item() {
             true,
         ))],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     let item = next(&mut wrapper)
         .expect("the fallback item")
@@ -611,10 +644,12 @@ async fn stream_fallback_close_closes_the_primary() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     let primary = source("dep-model", vec![Ok(chunk("one")), Ok(chunk("two"))]);
     let primary_closed = Arc::clone(&primary.closed);
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     wrapper.close();
     assert!(primary_closed.load(Ordering::SeqCst));
@@ -634,10 +669,12 @@ async fn stream_fallback_keeps_a_zero_count_before_a_later_one() {
             Err(mid_stream_error(bad_gateway("upstream died"), "", true)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     assert_eq!(consume(next(&mut wrapper)), usage_chunk(0, 0));
     assert_eq!(consume(next(&mut wrapper)), usage_chunk(5, 7));
@@ -679,10 +716,12 @@ async fn stream_fallback_merges_token_details() {
             Err(mid_stream_error(bad_gateway("upstream died"), "", true)),
         ],
     );
-    let mut wrapper = harness.router.completion_stream_fallback(
+    let mut wrapper = completion_stream_fallback(
+        &harness.router,
         Box::new(primary),
         chat_request("group"),
         Json::List(vec![message("hi")]),
+        AttemptScope::default(),
     );
     assert_eq!(consume(next(&mut wrapper)), usage_with_details(2, 3, 2, 1));
     let merged = next(&mut wrapper)

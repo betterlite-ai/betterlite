@@ -1,6 +1,6 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ use betterlite_core::operation::chat::{
 };
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -37,6 +37,7 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use tokio::sync::OnceCell;
 
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
@@ -53,6 +54,9 @@ pub(crate) struct ChatCalls {
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
     pub(crate) azure: Arc<Composition>,
+    pub(crate) legacy: Arc<LegacyProviders>,
+    // litellm_settings.openai_system_messages_first, the value every call through this port reads
+    pub(crate) system_messages_first: bool,
 }
 
 impl ChatCalls {
@@ -64,7 +68,7 @@ impl ChatCalls {
         let counter = runtime_counter(
             config,
             &Arc::new(executor.client.clone()),
-            &BundledCatalog::default().get(),
+            &executor.model_cost.load().catalog,
         )?;
         Ok(Self {
             executor,
@@ -74,7 +78,29 @@ impl ChatCalls {
             self_hosted: state.self_hosted_runtime.runtime.clone()?,
             subscription: Arc::clone(&state.subscription_runtime),
             azure: Arc::clone(&state.azure_runtime.composition),
+            legacy: Arc::clone(&state.shared.legacy_providers),
+            system_messages_first: config
+                .sections
+                .openai_chat_content
+                .openai_system_messages_first,
         })
+    }
+
+    // every runtime a call through this port reaches, with the request's logging state an xAI failure posts on
+    const fn runtimes<'call>(
+        &'call self,
+        logging: Option<&'call Mutex<LoggingState>>,
+    ) -> Runtimes<'call> {
+        Runtimes {
+            anthropic: Some(&self.anthropic),
+            regional: Some(&self.regional),
+            self_hosted: Some(&self.self_hosted),
+            subscription: Some(&self.subscription),
+            azure: &self.azure,
+            logging,
+            legacy: Some(&self.legacy),
+            system_messages_first: self.system_messages_first,
+        }
     }
 }
 
@@ -94,13 +120,7 @@ impl ChatCall for ChatCalls {
             call.request,
             &call.deployment,
             control,
-            Runtimes {
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
-            },
+            self.runtimes(call.logging),
         )
         .await
         .map_err(chat_failure)?;
@@ -147,11 +167,7 @@ impl ChatCall for ChatCalls {
             control,
             StreamRoute {
                 usage: StreamUsage::Chat,
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                self_hosted: Some(&self.self_hosted),
-                subscription: Some(&self.subscription),
-                azure: &self.azure,
+                runtimes: self.runtimes(call.logging),
             },
         )
         .await
@@ -223,7 +239,7 @@ async fn bridged_send(
     let mut logger = TracingCompletionLog;
     let executor = CompletionExecutor {
         client: calls.executor.client.clone(),
-        bundled_catalog: Arc::clone(&calls.executor.bundled_catalog),
+        bundled_catalog: Arc::clone(&calls.executor.model_cost.load().catalog),
         catalog: OnceCell::new(),
     };
     executor

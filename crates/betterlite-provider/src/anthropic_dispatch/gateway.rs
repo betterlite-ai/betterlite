@@ -11,6 +11,8 @@ pub(crate) mod context;
 pub(crate) mod error;
 pub(crate) mod files;
 pub(crate) mod frames;
+pub(crate) mod handler;
+pub(crate) mod live_credentials;
 pub mod logging;
 pub(crate) mod parameters;
 pub mod reply;

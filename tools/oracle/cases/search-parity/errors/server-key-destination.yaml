@@ -1,0 +1,15 @@
+name: server-key-destination
+# A tool with no key of its own never sends the server's PERPLEXITYAI_API_KEY to a base other than the default or PERPLEXITY_API_BASE; no provider request is made.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: keyless-perplexity, litellm_params: {search_provider: perplexity, api_base: "{{upstream}}"}}
+env: {PERPLEXITYAI_API_KEY: sk-server-perplexity, PERPLEXITY_API_BASE: "https://perplexity-operator.example.test"}
+request:
+  method: POST
+  path: /v1/search/keyless-perplexity
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: server key}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own refusal prose}]}

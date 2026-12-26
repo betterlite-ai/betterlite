@@ -1,1 +1,66 @@
-crate::sections::stub_section!();
+use betterlite_env::flag;
+use serde::Deserialize;
+
+use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::sections::Section;
+
+mod tests;
+
+pub const SERVER_NAME_VARIABLE: &str = "LITELLM_MCP_SERVER_NAME";
+pub const SERVER_DESCRIPTION_VARIABLE: &str = "LITELLM_MCP_SERVER_DESCRIPTION";
+pub const SHORT_PREFIX_VARIABLE: &str = "LITELLM_USE_SHORT_MCP_TOOL_PREFIX";
+pub const INCLUDE_CLIENT_ID_VARIABLE: &str = "GENERIC_INCLUDE_CLIENT_ID";
+const DEFAULT_SERVER_NAME: &str = "litellm-mcp-server";
+const DEFAULT_SERVER_DESCRIPTION: &str = "MCP Server for LiteLLM";
+
+// the MCP gateway reads only environment variables here, so the section holds no YAML keys
+#[derive(Debug, Default, Deserialize)]
+pub struct Raw {
+    #[serde(skip)]
+    _unused: (),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub server_name: String,
+    pub server_description: String,
+    pub short_tool_prefix: bool,
+    pub include_client_id: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server_name: DEFAULT_SERVER_NAME.to_owned(),
+            server_description: DEFAULT_SERVER_DESCRIPTION.to_owned(),
+            short_tool_prefix: false,
+            include_client_id: false,
+        }
+    }
+}
+
+impl Section for Raw {
+    type Settings = Settings;
+
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        let short_text = lookup.lookup(SHORT_PREFIX_VARIABLE).unwrap_or_default();
+        let include_text = lookup
+            .lookup(INCLUDE_CLIENT_ID_VARIABLE)
+            .unwrap_or_default();
+        Ok(Settings {
+            server_name: lookup
+                .lookup(SERVER_NAME_VARIABLE)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| DEFAULT_SERVER_NAME.to_owned()),
+            server_description: lookup
+                .lookup(SERVER_DESCRIPTION_VARIABLE)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| DEFAULT_SERVER_DESCRIPTION.to_owned()),
+            short_tool_prefix: flag(SHORT_PREFIX_VARIABLE, &short_text)?.unwrap_or(false),
+            include_client_id: flag(INCLUDE_CLIENT_ID_VARIABLE, &include_text)?.unwrap_or(false),
+        })
+    }
+}

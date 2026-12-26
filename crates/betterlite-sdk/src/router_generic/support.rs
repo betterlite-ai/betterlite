@@ -1,9 +1,7 @@
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 
 use crate::call_setup::RequestMap;
-use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::ErrorStamps;
 use crate::router_completion::types::{Deployment, RouterError};
@@ -200,22 +198,10 @@ pub(super) fn stamp_failure(
     request: &RequestMap,
     stamps: &dyn ErrorStamps,
 ) {
-    let mut seeded = RouterError::from(class_of(&failure.cause));
+    let mut seeded = RouterError::from(failure.cause.class());
     seeded
         .failed_deployment_id
         .clone_from(&failure.failed_deployment_id);
     stamps.stamp(&mut seeded, deployment, request);
     failure.failed_deployment_id = seeded.failed_deployment_id.take();
-}
-
-fn class_of(cause: &FailureCause) -> ErrorClass {
-    match cause {
-        FailureCause::Class(class)
-        | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => class.clone(),
-        FailureCause::Passthrough(error) => plain_error(&error.to_string()),
-        FailureCause::Argument { key, expected } => {
-            plain_error(&format!("the {key} argument is not {expected}"))
-        }
-    }
 }

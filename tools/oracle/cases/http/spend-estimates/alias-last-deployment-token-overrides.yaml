@@ -1,0 +1,88 @@
+name: b8662-estimates-alias-last-deployment-token-overrides
+config: |
+  general_settings:
+    master_key: oracle-b8662-estimates-alias
+  model_list:
+    - model_name: group-x
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: sk-oracle-upstream
+        input_cost_per_token: 0.25
+    - model_name: group-x
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-oracle-upstream
+        input_cost_per_token: 0.5
+        output_cost_per_token: 1
+    - model_name: only-input
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: sk-oracle-upstream
+        input_cost_per_token: 0.125
+    - model_name: no-overrides
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: sk-oracle-upstream
+      model_info:
+        input_cost_per_token: 0.5
+  router_settings:
+    model_group_alias:
+      alias-x: group-x
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-alias, content-type: application/json}
+      body: {model: alias-x, messages: [{role: system, content: You price requests.}, {role: user, content: How much does this cost?}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-alias, content-type: application/json}
+      body: {model: group-x, messages: [{role: system, content: You price requests.}, {role: user, content: How much does this cost?}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-alias, content-type: application/json}
+      body: {model: only-input, messages: [{role: system, content: You price requests.}, {role: user, content: How much does this cost?}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the missing output price fails inside cost_per_token with a Python TypeError text; the status, type, param and code are the contract"}
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-alias, content-type: application/json}
+      body: {model: no-overrides, messages: [{role: system, content: You price requests.}, {role: user, content: How much does this cost?}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      numeric:
+        - {pointer: /cost, absolute_tolerance: 0.000000000001, why: "LiteLLM multiplies float cost-map prices while betterlite multiplies the same prices as Decimal, so the last digits of a non-dyadic price differ"}
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-alias, content-type: application/json}
+      body: {model: gpt-4o-mini, messages: [{role: system, content: You price requests.}, {role: user, content: How much does this cost?}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      numeric:
+        - {pointer: /cost, absolute_tolerance: 0.000000000001, why: "LiteLLM multiplies float cost-map prices while betterlite multiplies the same prices as Decimal, so the last digits of a non-dyadic price differ"}

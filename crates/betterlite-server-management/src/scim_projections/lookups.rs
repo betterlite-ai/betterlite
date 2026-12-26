@@ -5,14 +5,14 @@ use super::user::{ScimUserSource, UserProjection, project_user};
 use crate::scim_records::group::{Group, Member, MemberKind};
 use crate::scim_records::user::{GroupKind, UserGroup};
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_db::user_repository::UserRepository;
 
 pub struct ScimLookups<'database> {
-    pub store: &'database PostgresStore,
+    pub stores: &'database RoutedStores,
 }
 
 // Prisma hands LiteLLM every stored time as UTC, whatever the column type
@@ -53,26 +53,26 @@ async fn user_groups(
 }
 
 impl<'database> ScimLookups<'database> {
-    pub const fn connected(&self) -> Result<&'database PostgresStore, ProjectionError> {
-        if self.store.pool.is_none() {
+    pub fn connected(&self) -> Result<&'database RoutedStores, ProjectionError> {
+        if self.stores.writer.pool.is_none() {
             return Err(ProjectionError::NoDatabase);
         }
-        Ok(self.store)
+        Ok(self.stores)
     }
 
     fn team_repository(&self) -> Result<TeamRepository<'database>, ProjectionError> {
-        let store = self.connected()?;
+        let stores = self.connected()?;
         Ok(TeamRepository {
             database: TeamDatabase {
-                db: store,
-                writer_db: store,
+                db: stores.read_target(),
+                writer_db: &stores.writer,
             },
             use_writer: false,
         })
     }
 
     async fn find_user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, ProjectionError> {
-        let client = self.connected()?.session().await?;
+        let client = self.connected()?.read_target().session().await?;
         let users = UserRepository {
             db: Some(&client),
             writer_db: None,

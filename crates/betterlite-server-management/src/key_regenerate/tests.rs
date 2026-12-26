@@ -478,9 +478,9 @@ async fn allowed_owner_or_team_admin() {
         None,
     )
     .await;
-    let store = database.store();
+    let stores = database.stores();
     let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
-        &store,
+        &stores,
         30.0,
         TaskTracker::new(),
     ));
@@ -532,9 +532,9 @@ async fn team_member_missing_permission() {
         None,
     )
     .await;
-    let store = database.store();
+    let stores = database.stores();
     let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
-        &store,
+        &stores,
         30.0,
         TaskTracker::new(),
     ));
@@ -621,9 +621,9 @@ async fn existing_team_resource_check_order() {
         None,
     )
     .await;
-    let store = database.store();
+    let stores = database.stores();
     let world = World::new(Some(row(Some("owner"), Some("team-1")))).with_teams(team_lookup(
-        &store,
+        &stores,
         30.0,
         TaskTracker::new(),
     ));

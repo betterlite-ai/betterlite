@@ -9,7 +9,9 @@ use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_policy_support::extract::ToolNameExtractors;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
-use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
+use betterlite_config::sections::auth_common_checks::{
+    Settings as CommonSettings, parse_block_unpriced,
+};
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_models::model_registration::JsonObject;
@@ -172,7 +174,17 @@ fn tenant_inputs(state: Option<&Arc<ServerState>>) -> (bool, Option<Arc<ToolName
 
 fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSettings) {
     let settings = state.map_or_else(CommonSettings::default, |server| {
-        *server.auth_common_checks.settings
+        let startup = *server.auth_common_checks.settings;
+        let shared = &server.shared;
+        // common_checks reads the module attribute per request, which a stored row sets
+        CommonSettings {
+            block_unpriced: shared.config_sync.runtime_overrides.current(
+                "block_requests_for_models_without_pricing",
+                &startup.block_unpriced,
+                |value| parse_block_unpriced(value, &shared.environment),
+            ),
+            apply_user_budget_to_team_keys: startup.apply_user_budget_to_team_keys,
+        }
     });
     let pricing_settings = state.map_or_else(PricingSettings::default, |server| {
         *server.auth_pricing.settings

@@ -23,8 +23,7 @@ pub trait Engine: Send + Sync {
 #[async_trait]
 impl Engine for RouterGeneric {
     async fn dispatch(&self, request: GenericRequest) -> Answer {
-        self.dispatch_generic_call_type(&request.call_type, request.args)
-            .await
+        self.generic_call(request).await
     }
     async fn passthrough(&self, request: GenericRequest) -> Answer {
         Ok(GenericOutcome::Http(
@@ -36,7 +35,7 @@ impl Engine for RouterGeneric {
             self.generic_call_blocking(&request.call_type, executor, request.args)
                 .await
         } else {
-            self.generic_call_with_fallbacks(&request.call_type, executor, None, request.args)
+            self.generic_call_with_fallbacks(executor, None, request)
                 .await
         }
     }

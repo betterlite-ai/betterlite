@@ -1,0 +1,19 @@
+kind: http_scenario
+name: genai-count-tokens-total-tokens-fallback
+config: |-
+  model_list:
+    - model_name: local-mistral
+      litellm_params:
+        model: ollama/mistral
+        api_base: "{{upstream}}"
+env: {}
+steps:
+  - name: local-count-has-no-modality-details
+    request:
+      method: POST
+      path: /models/local-mistral:countTokens
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        contents: [{role: user, parts: [{text: How many tokens is this sentence?}]}]
+    compare:
+      body: whole

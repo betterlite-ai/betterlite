@@ -17,7 +17,7 @@ const DEPLOYMENT_KEY: &str = "deployment_spend:dep-1:1d";
 const TAG_KEY: &str = "tag_spend:team:1d";
 
 fn logger(state: &ServerState) -> BudgetLogger {
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
     BudgetLogger {
         runtime: Arc::clone(&installed.runtime),
     }

@@ -1,0 +1,32 @@
+# B4725's toolset_put_duplicate_409: renaming a toolset to a taken name is the 409 naming the name
+kind: http_scenario
+name: mcp-toolset-put-duplicate-name-409
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: admin-creates-the-first-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: first-toolset, tools: []}
+  - name: admin-creates-the-second-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: second-toolset, tools: []}
+    capture:
+      - name: second_id
+        pointer: /body/toolset_id
+  - name: renaming-onto-a-taken-name-is-a-conflict
+    request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_id: "${capture.second_id}", toolset_name: first-toolset}
+    compare:
+      body: whole

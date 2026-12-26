@@ -1,0 +1,23 @@
+# B4718 through B8702's mount: a server_name holding the tool prefix separator fails the payload check with 400 before anything is cached
+name: mcp-oauth-session-session-invalid-name-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-session-master
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oauth/session
+  headers: {authorization: Bearer sk-oauth-session-master, content-type: application/json}
+  body:
+    server_id: oracle-session-4
+    server_name: oracle-session
+    url: https://mcp.example.test/mcp
+    transport: http
+    auth_type: oauth2
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

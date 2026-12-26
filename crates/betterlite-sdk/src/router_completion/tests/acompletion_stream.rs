@@ -18,7 +18,7 @@ async fn acompletion_stream_hands_the_request_copy_and_slot_to_the_wrapper() {
     call.insert(String::from("specific_deployment"), text("dep-1"));
     let answer = harness
         .router
-        .acompletion(call)
+        .acompletion(call, None, None)
         .await
         .expect("the stream attempt answers");
     let AsyncAnswer::Stream(mut stream) = answer else {

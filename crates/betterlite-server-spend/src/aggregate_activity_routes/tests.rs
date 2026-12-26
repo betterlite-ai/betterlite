@@ -13,6 +13,7 @@ use betterlite_analytics::daily_metrics::SpendMetrics;
 use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_db::daily_activity_contracts::{DailyActivityScope, DailyActivityScopeInput};
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;

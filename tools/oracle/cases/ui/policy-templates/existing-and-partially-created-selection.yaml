@@ -1,0 +1,153 @@
+# Installing baseline-pii-protection: the chooser reads the existing names, skips credentials-api-keys, creates the two others one by one, keeps financial-pii after au-pii-tax-identifiers fails on a name another admin took meanwhile, refreshes the list and saves the edited policy.
+name: ui-policy-templates-existing-and-partially-created-selection
+config: |
+  general_settings:
+    master_key: oracle-b9753-install
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: template-admin, user_email: admin@example.com}
+      - {user_id: other-admin, user_email: other@example.com}
+    keys:
+      - {token: sk-pt-admin, user_id: template-admin, role: proxy_admin}
+      - {token: sk-pt-other, user_id: other-admin, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /guardrails
+      headers: &other_json {authorization: Bearer sk-pt-other, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: credentials-api-keys
+          litellm_params:
+            guardrail: litellm_content_filter
+            mode: pre_call
+            patterns:
+              - {pattern_type: prebuilt, pattern_name: aws_access_key, action: BLOCK}
+              - {pattern_type: prebuilt, pattern_name: aws_secret_key, action: BLOCK}
+              - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
+              - {pattern_type: prebuilt, pattern_name: slack_token, action: BLOCK}
+              - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+            pattern_redaction_format: "[{pattern_name}_REDACTED]"
+          guardrail_info: {description: "Blocks requests containing API keys and credentials (AWS, GitHub, Slack)"}
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: the chooser ignores the create body; the refreshed /v2/guardrails/list proves what each row stored}
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: &admin_json {authorization: Bearer sk-pt-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: &uuid each gateway mints its own guardrail id}
+        - {pointer: /guardrails/0/created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *other_json
+      body:
+        guardrail: &tax_identifiers
+          guardrail_name: au-pii-tax-identifiers
+          litellm_params:
+            guardrail: litellm_content_filter
+            mode: pre_call
+            patterns:
+              - {pattern_type: prebuilt, pattern_name: au_tfn, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: au_abn, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: au_medicare, action: MASK}
+            pattern_redaction_format: "[{pattern_name}_REDACTED]"
+          guardrail_info: {description: "Masks Australian Tax File Numbers, Business Numbers, and Medicare Numbers"}
+    compare: *written
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *tax_identifiers}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: the 500 detail carries each database driver's own unique-constraint text after the shared prefix}
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body:
+        guardrail:
+          guardrail_name: financial-pii
+          litellm_params:
+            guardrail: litellm_content_filter
+            mode: pre_call
+            patterns:
+              - {pattern_type: prebuilt, pattern_name: visa, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: mastercard, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: amex, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: discover, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: credit_card, action: MASK}
+              - {pattern_type: prebuilt, pattern_name: iban, action: MASK}
+            pattern_redaction_format: "[{pattern_name}_REDACTED]"
+          guardrail_info: {description: Masks financial information including credit cards and bank account numbers}
+    compare: *written
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: *admin_json
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/0/created_at, why: *clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+        - {pointer: /guardrails/1/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/1/created_at, why: *clock}
+        - {pointer: /guardrails/1/updated_at, why: *clock}
+        - {pointer: /guardrails/2/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/2/created_at, why: *clock}
+        - {pointer: /guardrails/2/updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies
+      headers: *admin_json
+      body:
+        policy_name: baseline-pii-protection
+        description: Baseline PII protection for the support desk tools.
+        guardrails_add: [au-pii-tax-identifiers, credentials-api-keys, financial-pii]
+        guardrails_remove: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: &policy_uuid each gateway mints its own policy id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin_json
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policies/0/policy_id, why: *policy_uuid}
+        - {pointer: /policies/0/created_at, why: *clock}
+        - {pointer: /policies/0/updated_at, why: *clock}
+        - {pointer: /policies/0/production_at, why: *clock}

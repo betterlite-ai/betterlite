@@ -111,8 +111,9 @@ impl Assistants for AssistantAdapter {
 async fn dispatch(server: &ServerState, request: &AssistantRequest<'_>) -> Answer {
     let known_model_names = BTreeSet::new();
     let custom_providers = BTreeSet::new();
+    let snapshot = server.shared.model_cost.load();
     let resolution = ResolutionContext {
-        catalog: server.shared.bundled_catalog.as_ref(),
+        catalog: snapshot.catalog.as_ref(),
         known_model_names: &known_model_names,
         custom_providers: &custom_providers,
         environment: &server.shared.environment,
@@ -124,6 +125,7 @@ async fn dispatch(server: &ServerState, request: &AssistantRequest<'_>) -> Answe
     let dispatcher = AssistantDispatcher {
         settings: &sections.assistant_settings,
         resources: &sections.resource_sdk_settings,
+        secrets: &server.shared.live_secrets,
         azure: &sections.azure_endpoints,
         environment: &server.shared.environment,
         sources: NoSources,
@@ -191,7 +193,8 @@ pub(super) fn dispatch_error(error: Dispatch, redactor: &Redactor) -> ErrorClass
             | Run::Timeout(_)
             | Run::InvalidTimeout { .. }
             | Run::InvalidTimeoutText { .. }
-            | Run::InvalidExtraBody => plain_error(&run.to_string()),
+            | Run::InvalidExtraBody
+            | Run::Secret(_) => plain_error(&run.to_string()),
         },
         Dispatch::Exception { .. }
         | Dispatch::KeyError { .. }
@@ -225,26 +228,24 @@ fn provider_error(failure: AssistantFailure) -> ErrorClass {
 
 // B2489 already ran exception_type, so its class name picks the family and the status stays as it mapped it
 fn family(class: &str, status: u16, context: ErrorContext) -> ErrorClass {
-    let carried = Some(status);
+    let code = Some(status);
     match class {
         "AuthenticationError" => {
-            ErrorClass::Authentication(Box::new(Details::with_status(context, carried)))
+            ErrorClass::Authentication(Box::new(Details::with_status(context, code)))
         }
-        "NotFoundError" => ErrorClass::NotFound(Box::new(Details::with_status(context, carried))),
+        "NotFoundError" => ErrorClass::NotFound(Box::new(Details::with_status(context, code))),
         "PermissionDeniedError" => {
-            ErrorClass::PermissionDenied(Box::new(Details::with_status(context, carried)))
+            ErrorClass::PermissionDenied(Box::new(Details::with_status(context, code)))
         }
-        "BadRequestError" => {
-            ErrorClass::BadRequest(Box::new(Details::with_status(context, carried)))
-        }
+        "BadRequestError" => ErrorClass::BadRequest(Box::new(Details::with_status(context, code))),
         "UnprocessableEntityError" => {
-            ErrorClass::UnprocessableEntity(Box::new(Details::with_status(context, carried)))
+            ErrorClass::UnprocessableEntity(Box::new(Details::with_status(context, code)))
         }
         "ContextWindowExceededError" => {
-            ErrorClass::ContextWindowExceeded(Box::new(Details::with_status(context, carried)))
+            ErrorClass::ContextWindowExceeded(Box::new(Details::with_status(context, code)))
         }
         "ContentPolicyViolationError" => {
-            ErrorClass::ContentPolicyViolation(Box::new(Details::with_status(context, carried)))
+            ErrorClass::ContentPolicyViolation(Box::new(Details::with_status(context, code)))
         }
         "ServiceUnavailableError" => ErrorClass::ServiceUnavailable(Box::new(context)),
         "BadGatewayError" => ErrorClass::BadGateway(Box::new(context)),

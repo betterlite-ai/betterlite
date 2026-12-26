@@ -1,0 +1,56 @@
+# The guardrail playground POSTs /guardrails/apply_guardrail with guardrail_name and text, adds metadata only
+# when the caller passes an object, and leaves out null language and entities and input_type, so the server
+# applies its request default. It reads response_text; the elapsed time is measured in the browser. The
+# masking content filter answers the same text with and without the metadata object. The unknown-name 404
+# is guardrails/catalog-apply/apply-unknown-guardrail.yaml.
+name: ui-guardrail-forms-playground-optional-metadata
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: word-mask
+      guardrail_id: word-mask-1
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words: [{keyword: projectx, action: MASK}]
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-playground-optional-metadata}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {guardrail_name: word-mask, text: the projectx launch is friday}
+    compare: &whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: *admin
+      body: {guardrail_name: word-mask, text: the projectx launch is friday, metadata: {ticket: T-1042, source: playground}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /response_text
+          reference: the [KEYWORD_REDACTED] launch is friday
+          rust: the [KEYWORD_REDACTED] launch is friday
+          why: an explicit metadata object reaches the guardrail without changing the masked text the page shows
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L2337-L2453
+  - request:
+      method: POST
+      path: /guardrails/apply_guardrail
+      headers: *admin
+      body: {guardrail_name: word-mask, text: nothing to hide here}
+    compare: *whole

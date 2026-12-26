@@ -177,10 +177,11 @@ fn validate_saml_assertion(
     assertion
         .validate()
         .map_err(|message| invalid(format!("step {index} saml_assertion: {message}")))?;
-    if !known_names.contains(&assertion.request_id_capture) {
+    if let Some(capture) = &assertion.request_id_capture
+        && !known_names.contains(capture)
+    {
         return Err(invalid(format!(
-            "step {index} saml_assertion references undeclared capture \"{}\"",
-            assertion.request_id_capture
+            "step {index} saml_assertion references undeclared capture \"{capture}\""
         )));
     }
     Ok(())

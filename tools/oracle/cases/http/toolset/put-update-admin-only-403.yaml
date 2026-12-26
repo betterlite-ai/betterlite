@@ -1,0 +1,57 @@
+# B4725's toolset_put_admin_only_403: only a proxy admin updates a toolset, an internal user and an admin viewer get the 403
+kind: http_scenario
+name: mcp-toolset-put-update-admin-only-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+setup:
+  users:
+    - user_id: toolset-user
+    - user_id: toolset-viewer
+  keys:
+    - token: sk-toolset-user
+      user_id: toolset-user
+      role: internal_user
+    - token: sk-toolset-viewer
+      user_id: toolset-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: admin-creates-a-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: guarded-toolset, tools: [{server_id: search-server, tool_name: search}]}
+    capture:
+      - name: toolset_id
+        pointer: /body/toolset_id
+  - name: internal-user-cannot-update
+    request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-toolset-user, content-type: application/json}
+      body: {toolset_id: "${capture.toolset_id}", toolset_name: renamed-by-user}
+    compare:
+      body: whole
+  - name: admin-viewer-cannot-update
+    request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-toolset-viewer, content-type: application/json}
+      body: {toolset_id: "${capture.toolset_id}", toolset_name: renamed-by-viewer}
+    compare:
+      body: whole
+  - name: proxy-admin-updates-the-description-only
+    request:
+      method: PUT
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_id: "${capture.toolset_id}", description: updated by the admin}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}

@@ -72,12 +72,12 @@ fn settings_local_switch(#[case] value: Option<&str>, #[case] expected: bool) {
     assert_eq!(settings.local_only, expected);
 }
 
-fn client() -> ProxiedClient {
+pub(super) fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
 
-async fn start(app: Router) -> (String, JoinSet<()>) {
+pub(super) async fn start(app: Router) -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -453,7 +453,7 @@ async fn suggest_failure_logs_once(#[case] arguments: &'static str) {
     );
 }
 
-fn environment(base: String) -> BTreeMap<String, String> {
+pub(super) fn environment(base: String) -> BTreeMap<String, String> {
     BTreeMap::from([
         (String::from("OPENAI_API_KEY"), String::from("fixture-key")),
         (String::from("OPENAI_API_BASE"), base),

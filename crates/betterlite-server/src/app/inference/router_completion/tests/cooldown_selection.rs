@@ -16,7 +16,7 @@ use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
 
 use super::{chat_request, environment, install_router, routing_adapter, server_state};
 use crate::app::inference::router_completion::inputs::Inputs;
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::state::ServerState;
 
 fn fixture_answer() -> Serving {
@@ -60,7 +60,7 @@ fn unreachable_groups(id_suffix: &str, second_weight: &str) -> Arc<ServerState> 
     cooldown_state(&source)
 }
 
-async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
+pub(crate) async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
     let runtime = state.token_limits.as_ref().unwrap();
     let failure = FailureFacts {
         class: FailureClass::RateLimit,
@@ -135,8 +135,8 @@ async fn cooldown_of_the_whole_group_answers_the_no_deployment_error_without_a_r
     let state = cooldown_state(&source);
     cool(&state, "dep-one-all-cooled", 3.0_f64).await;
     cool(&state, "dep-two-all-cooled", 9.0_f64).await;
-    let completion = router_completion(&state).unwrap();
-    let Err(error) = completion.acompletion(chat_request()).await else {
+    let completion = router_completion(&state).unwrap().completion;
+    let Err(error) = completion.acompletion(chat_request(), None, None).await else {
         panic!("a group with every deployment cooling answered");
     };
     assert!(
@@ -164,7 +164,9 @@ async fn cooldown_reads_exist_only_with_the_routing_runtime() {
         String::from("dep-one-runtime-check"),
         String::from("dep-two-runtime-check"),
     ];
-    let services = Inputs::load(&state).unwrap().services;
+    let services = Inputs::load(&state, &proxy_seam(&state).unwrap())
+        .unwrap()
+        .services;
     assert_eq!(
         services.cooling_deployments(&ids).await,
         vec![String::from("dep-one-runtime-check")]
@@ -182,7 +184,9 @@ async fn cooldown_reads_exist_only_with_the_routing_runtime() {
     );
     raw_state.token_limits = None;
     let bare = Arc::new(raw_state);
-    let bare_services = Inputs::load(&bare).unwrap().services;
+    let bare_services = Inputs::load(&bare, &proxy_seam(&bare).unwrap())
+        .unwrap()
+        .services;
     assert!(bare_services.cooling_deployments(&ids).await.is_empty());
     assert_eq!(
         bare_services.min_cooldown(&ids).to_bits(),

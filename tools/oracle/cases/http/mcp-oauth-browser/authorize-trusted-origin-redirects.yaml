@@ -1,0 +1,26 @@
+# B8702: MCP_TRUSTED_REDIRECT_ORIGINS lists app.example.com, so an https redirect there passes the trust check and /authorize answers 307 to the IdP
+name: mcp-oauth-browser-authorize-trusted-origin-redirects
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+env: {MCP_TRUSTED_REDIRECT_ORIGINS: app.example.com}
+request:
+  method: GET
+  path: /github/authorize?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=oracle-state&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: [location]
+  upstream_headers: []
+  ignore: []

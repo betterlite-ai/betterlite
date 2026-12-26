@@ -36,7 +36,8 @@ pub fn alert_message(result: &CheckResult) -> Option<String> {
     }
 }
 
-const fn provider_name(provider: SpendCaptureProvider) -> &'static str {
+#[must_use]
+pub const fn provider_name(provider: SpendCaptureProvider) -> &'static str {
     match provider {
         SpendCaptureProvider::Openai => "openai",
     }

@@ -31,7 +31,7 @@ use super::query::{CacheActivityQuery, decode};
 use super::routes;
 use super::store::{CacheActivityStore, DatabaseCacheActivityStore};
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Parser)]

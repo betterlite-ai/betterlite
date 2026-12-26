@@ -29,6 +29,7 @@ use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
+use super::fallback_support::provider_failure;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) struct Successors {
@@ -124,7 +125,9 @@ impl Successors {
             .lookup
             .get_model_list(Some(group), team_id)
             .map_err(|error| {
-                FallbackError::Provider(Box::new(RouterError::from(error.to_string()).class))
+                FallbackError::Provider(Box::new(provider_failure(RouterError::from(
+                    error.to_string(),
+                ))))
             })?;
         Ok(deployments.iter().map(OrderedDeployment::order).collect())
     }
@@ -227,7 +230,9 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
         fields.insert(String::from("_target_order"), order);
         let entry = serde_json::to_string(&Json::Object(fields))
             .and_then(|encoded| serde_json::from_str::<FallbackTarget>(&encoded))
-            .map_err(|error| FallbackError::Provider(Box::new(RouterError::from(error).class)))?;
+            .map_err(|error| {
+                FallbackError::Provider(Box::new(provider_failure(RouterError::from(error))))
+            })?;
         run.push(entry);
     }
     Ok(run)

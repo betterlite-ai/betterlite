@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-mod ports;
-mod providers;
+pub(crate) mod ports;
+pub(crate) mod providers;
 
 use self::ports::{Database, database};
 use self::providers::{Ports, endpoint, provider, providers};
@@ -49,8 +49,8 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use tracing::subscriber::set_default;
 
-type TestServices = Services<Ports, Ports, Ports, Database>;
-const MASTER: &str = "general_settings: {master_key: master}";
+pub(crate) type TestServices = Services<Ports, Ports, Ports, Database>;
+pub(crate) const MASTER: &str = "general_settings: {master_key: master}";
 const GROUP: &str = "general_settings:
   master_key: master
   ui_access_mode:
@@ -59,7 +59,7 @@ const GROUP: &str = "general_settings:
     sso_group_jwt_field: groups";
 const OPAQUE: &str = r#"{"access_token":"opaque"}"#;
 
-fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
+pub(crate) fn services(source: &str, env: &BTreeMap<String, String>) -> TestServices {
     let loader = ConfigLoader {
         lookup: env.clone(),
     };
@@ -208,7 +208,7 @@ async fn empty_id_selects_provider(#[case] prefix: &str, #[case] expected: &str)
     assert!(service.dashboard.events.lock().unwrap().is_empty());
 }
 
-fn check_session(response: &Response, location: &str, role: &str) {
+pub(crate) fn check_session(response: &Response, location: &str, role: &str) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], location);
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();

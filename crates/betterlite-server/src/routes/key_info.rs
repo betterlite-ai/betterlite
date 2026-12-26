@@ -129,7 +129,7 @@ fn request_sources<'db>(
             message: String::from(NO_DATABASE),
         });
     };
-    let teams = team_lookup(stores.writer.as_ref(), 5.0_f64, tasks.clone());
+    let teams = team_lookup(stores, 5.0_f64, tasks.clone());
     let parser: Arc<dyn DurationParser + Send + Sync> = Arc::<OwnedDurations>::clone(durations);
     let spend = match DatabaseSpend::new(stores.writer.as_ref().clone(), parser, tasks.clone()) {
         Ok(spend) => spend,

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io;
 use std::slice;
 use std::sync::{Arc, Mutex};
@@ -6,25 +5,21 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::http::StatusCode;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::api::responses_tool_namespaces::records::{
-    CacheWrite, FunctionRecord, ToolCallRecord,
-};
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
-use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_models::decisions::Json;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::ports::CallerToolCalls;
-use super::test_ports::KeyedToolCalls;
+use super::test_ports::{
+    KeyedToolCalls, keyed_store, store_lookup_call, tenant_key, tool_output_request,
+};
 use super::{Embeddings, SEMANTIC, install, ports, runtime};
 
 const BEDROCK_PASS: &str = r#"{"action":"NONE","usage":{"textUnits":1}}"#;
@@ -46,42 +41,6 @@ struct BedrockServer {
     base: String,
     bodies: Arc<Mutex<Vec<String>>>,
     _server: JoinSet<io::Result<()>>,
-}
-
-fn key(secret: &str) -> UserAPIKeyAuth {
-    let fields = BTreeMap::from([("api_key".to_owned(), JsonData::String(secret.to_owned()))]);
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
-}
-
-fn keyed_store() -> Arc<KeyedToolCalls> {
-    Arc::new(KeyedToolCalls {
-        store: ToolCallStore::new(Arc::new(|| 0.0_f64)).unwrap(),
-    })
-}
-
-fn store_lookup_call(view: &DualLocalCache) {
-    let write = CacheWrite {
-        key: "call_1".to_owned(),
-        value: ToolCallRecord {
-            id: "call_1".to_owned(),
-            kind: "function".to_owned(),
-            function: FunctionRecord {
-                name: "lookup".to_owned(),
-                arguments: Json::Text(r#"{"city":"Paris"}"#.to_owned()),
-                status: None,
-                provider_specific_fields: None,
-            },
-            provider_specific_fields: None,
-        },
-    };
-    store_tool_calls(view, vec![write]);
-}
-
-fn tool_output_request() -> Object {
-    serde_json::from_str(
-        r#"{"model":"m","input":[{"type":"function_call_output","call_id":"call_1","output":"the tool output"}]}"#,
-    )
-    .unwrap()
 }
 
 fn roles(data: &Object) -> Vec<&str> {
@@ -156,7 +115,7 @@ async fn tool_call_view_semantic_guard_reads_each_keys_own_view() {
         keys: Mutex::new(Vec::new()),
     });
     let live = semantic_over(Arc::clone(&spy)).await;
-    let (key_a, key_b) = (key("sk-a"), key("sk-b"));
+    let (key_a, key_b) = (tenant_key("sk-a"), tenant_key("sk-b"));
     let hashed_a = account_limits(&key_a).hashed_api_key.map(str::to_owned);
     let hashed_b = account_limits(&key_b).hashed_api_key.map(str::to_owned);
     assert_ne!(hashed_a, hashed_b);
@@ -176,7 +135,7 @@ async fn tool_call_view_semantic_guard_reads_each_keys_own_view() {
 #[tokio::test]
 async fn tool_call_view_bedrock_pre_call_replays_only_the_callers_own_call() {
     let port = keyed_store();
-    let (key_a, key_b) = (key("sk-a"), key("sk-b"));
+    let (key_a, key_b) = (tenant_key("sk-a"), tenant_key("sk-b"));
     store_lookup_call(&port.for_key(Some(&key_a)));
     let server = bedrock_server().await;
     let guardrail = bedrock_over(Arc::clone(&port), &server.base).await;
@@ -211,7 +170,7 @@ async fn tool_call_view_bedrock_moderation_without_a_key_reads_the_no_auth_view(
     assert_eq!(roles(&keyless), ["assistant", "tool"]);
     let mut keyed = tool_output_request();
     guardrail
-        .moderation(Some(&key("sk-a")), &mut keyed, "aresponses")
+        .moderation(Some(&tenant_key("sk-a")), &mut keyed, "aresponses")
         .await
         .unwrap();
     assert_eq!(roles(&keyed), ["tool"]);

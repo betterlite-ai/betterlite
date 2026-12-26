@@ -4,7 +4,7 @@ pub mod headers;
 pub mod override_params;
 pub mod router_model;
 
-mod tests;
+pub(crate) mod tests;
 
 use betterlite_models::decisions::Json;
 

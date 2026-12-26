@@ -24,16 +24,17 @@ use super::json::{to_decision, to_request_data};
 use betterlite_server_management::pre_call::failure::PreCallFailure;
 use betterlite_server_management::pre_call::route_type::RouteType;
 
-pub(super) struct LoggingRequest<'request> {
-    pub(super) data: &'request mut JsonMap,
-    pub(super) route_type: RouteType,
-    pub(super) start_time: DateTime<FixedOffset>,
-    pub(super) call_id: &'request str,
-    pub(super) loggers: &'request dyn LoggerResolver,
-    pub(super) redactor: &'request Redactor,
+// function_setup's inputs; a call the proxy makes on its own, such as a context summary, builds its state here too
+pub struct LoggingRequest<'request> {
+    pub data: &'request mut JsonMap,
+    pub route_type: RouteType,
+    pub start_time: DateTime<FixedOffset>,
+    pub call_id: &'request str,
+    pub loggers: &'request dyn LoggerResolver,
+    pub redactor: &'request Redactor,
 }
 
-pub(super) fn build_state(request: LoggingRequest<'_>) -> Result<LoggingState, PreCallFailure> {
+pub fn build_state(request: LoggingRequest<'_>) -> Result<LoggingState, PreCallFailure> {
     let LoggingRequest {
         data,
         route_type,

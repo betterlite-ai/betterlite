@@ -27,7 +27,8 @@ use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::auth_context::testing::master_caller;
 
 use super::{
-    ADAPTIVE_ROUTER_STATE_PATH, AdaptiveRouterSnapshots, HOME_PATH, RootRouteState, routes,
+    ADAPTIVE_ROUTER_STATE_PATH, AdaptiveRouterSnapshots, HOME_PATH, RootRouteState,
+    adaptive_router_routes, home_routes,
 };
 
 const ADMIN_ONLY_DETAIL: &str = "Admin-only endpoint. Not allowed to access this.";
@@ -376,7 +377,8 @@ async fn call(
     if let Some(context) = caller_context {
         request.extensions_mut().insert(context.clone());
     }
-    let response = routes(root_state)
+    let response = home_routes()
+        .merge(adaptive_router_routes(root_state))
         .oneshot(request)
         .await
         .expect("router response");

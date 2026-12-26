@@ -13,7 +13,6 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_openai::evals::error::EvalsError;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
@@ -32,7 +31,7 @@ use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::FailureCall;
 use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
@@ -46,8 +45,6 @@ pub(super) enum Failure {
     Admission(#[from] PreCallFailure),
     #[error(transparent)]
     Replacement(HttpException),
-    #[error(transparent)]
-    Redaction(#[from] RedactionError),
     #[error(transparent)]
     Routing(#[from] EvalRouteError),
     #[error(transparent)]
@@ -73,7 +70,6 @@ impl Failure {
                 return rate_limited_exception(&error);
             }
             Self::Replacement(error) => (error.status, JsonValue::String(error.detail), None),
-            Self::Redaction(_) => (500, JsonValue::from("redaction is unavailable"), None),
             Self::Routing(error) => {
                 let detail = error
                     .http_detail()

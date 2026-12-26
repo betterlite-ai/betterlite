@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use betterlite_core::api::responses_stream_events::ResponsesStreamBaseState;
 use betterlite_core::api::responses_stream_hooks::ResponsesStreamHooks;
 use betterlite_core::api::responses_stream_hooks::logging::log_completed_response;
-use betterlite_core::api::responses_stream_hooks::ports::{Dispatch, ResponsesStreamSuccessTarget};
+use betterlite_core::api::responses_stream_hooks::ports::{
+    Dispatch, ResponsesStreamCacheHandler, ResponsesStreamCacheTarget, ResponsesStreamSuccessTarget,
+};
 use betterlite_core::api::responses_stream_hooks::state::ResponsesStreamHookState;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
@@ -85,9 +87,13 @@ pub(super) async fn log_terminal(
         logging: Arc::clone(&log.state),
         exit: log.exit.clone(),
     };
+    // the handler a stream miss left on the logging object writes the completed response; a replay carries none
+    let write = log.cache.clone();
     let hooks = ResponsesStreamHooks {
-        cache: None,
-        cache_handler: None,
+        cache: write
+            .clone()
+            .map(|cache| -> Arc<dyn ResponsesStreamCacheTarget> { cache }),
+        cache_handler: write.map(|cache| -> Arc<dyn ResponsesStreamCacheHandler> { cache }),
         success: Some(Arc::new(success)),
         failure: None,
         metadata: None,

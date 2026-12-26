@@ -4,7 +4,7 @@ mod cases;
 mod http_dispatch;
 mod resolution;
 mod safety;
-mod support;
+pub(super) mod support;
 
 use rstest::rstest;
 

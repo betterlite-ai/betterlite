@@ -1,0 +1,33 @@
+# B4724 through B8700's mount: a declared user var that no static header references never blocks a tool call, so required is empty, missing_count is 0 and setup_url is null
+name: mcp-user-env-vars-status-unreferenced-user-var-hidden
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env_unref:
+      server_id: oracle-env-unref
+      url: https://mcp.example.test/env-unref/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-fixed: static-value
+      env_vars:
+        - {name: UNREFERENCED, scope: user, description: Declared but no header uses it}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-env-unref/user-env-vars
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

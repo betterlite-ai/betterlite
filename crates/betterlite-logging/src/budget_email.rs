@@ -8,8 +8,8 @@ mod tests;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::repository::TeamQueryError;
 
 use crate::smtp_send::SendEmailError;
@@ -39,7 +39,7 @@ pub enum BudgetEmailError {
 pub async fn send_team_budget_alert(
     event: &WebhookEvent,
     environment: &(dyn EnvironmentLookup + Send + Sync),
-    database: Option<&PostgresStore>,
+    database: Option<&RoutedStores>,
     sender: &dyn EmailSender,
 ) -> Result<bool, BudgetEmailError> {
     tracing::debug!(
@@ -77,7 +77,7 @@ pub async fn send_email_alert_using_smtp(
     event: &WebhookEvent,
     _alert_type: AlertType,
     environment: &(dyn EnvironmentLookup + Send + Sync),
-    database: Option<&PostgresStore>,
+    database: Option<&RoutedStores>,
     sender: &dyn EmailSender,
 ) -> Result<bool, BudgetEmailError> {
     let branding = branding::resolve_branding(environment);

@@ -1,0 +1,17 @@
+# A proxy without an adaptive_router deployment answers 404 to the state route.
+name: model-admin-adaptive-router-none
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /adaptive_router/state
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

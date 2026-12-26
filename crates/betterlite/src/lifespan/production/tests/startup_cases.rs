@@ -12,6 +12,8 @@ use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::state::shared::SharedCli;
+use betterlite_server_management::pre_call::rewrites::CliOverrides;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use rust_decimal::Decimal;
@@ -34,7 +36,7 @@ use super::support::{
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig, CliModelParams};
+use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig};
 use crate::lifespan::ports::{Env, StartupSteps as _, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::verbose_levels::{LevelPlan, LogLevel};
@@ -43,14 +45,10 @@ const JWT_CONFIG: &str = "general_settings:\n  litellm_jwtauth:\n    user_id_jwt
 
 fn cli_model_config(model: Option<&str>) -> CliModelConfig {
     CliModelConfig {
-        model: model.map(str::to_owned),
-        params: CliModelParams {
-            alias: None,
-            api_base: None,
-            headers: None,
-            max_tokens: None,
-            temperature: None,
-            request_timeout: None,
+        alias: None,
+        cli: SharedCli {
+            user_model: model.map(str::to_owned),
+            cli_overrides: CliOverrides::default(),
         },
         general: CliGeneralConfig {
             drop_params: false,

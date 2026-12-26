@@ -1,0 +1,385 @@
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::VideoCallArgs;
+use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
+use betterlite_core::operation::video_generation::Job;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_openai::videos::VideoOptions;
+use betterlite_router::model_catalog_lookup::error::LookupError;
+use rstest::rstest;
+use tokio::sync::OnceCell;
+
+use super::mount;
+use crate::api::video_content_remix_routes::tests::{
+    MASTER, VIDEO, captured, error_fields, fixture, request, send, state,
+};
+use crate::api::video_content_remix_routes::{Resolver, Routes, Startup};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::routes::key_auth::with_key_auth;
+
+// The pre-call step routes every call to the cinema deployment at the mock provider.
+const DEFAULTS: &str = "  completion_model: cinema\n";
+const LIST: &str =
+    r#"{"object":"list","data":[{"id":"video_new","object":"video","status":"queued"}]}"#;
+const PROMPT: &str = r#"{"prompt":"new"}"#;
+const BOUNDARY: &str = "video-boundary";
+// batch_to_bytesio hands over a nameless buffer, so the provider sees LiteLLM's default file name
+const NAMED_PART: &str = "name=\"input_reference\"; filename=\"input_reference.png\"\r\nContent-Type: image/png\r\n\r\nframe\r\n";
+const REFUSAL: &str = r#"{"error":{"message":"provider said no"}}"#;
+
+// Every SDK call the routes made, with the data map and file parts it received.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<(Job, VideoCallArgs)>>);
+
+#[async_trait]
+impl Direct for Recorder {
+    async fn content(&self, _fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
+        panic!("the create, list and status routes never download")
+    }
+
+    async fn remix(&self, _fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        panic!("the create, list and status routes never remix")
+    }
+
+    async fn call(&self, job: Job, args: VideoCallArgs) -> Result<JsonValue, VideoRouterError> {
+        self.0.lock().unwrap().push((job, args));
+        Ok(JsonValue::from("recorded"))
+    }
+}
+
+// No router view and a user model, so every plan is Direct and reaches the recorder.
+fn recording_app(recorder: &Arc<Recorder>) -> Router {
+    let server = state("http://127.0.0.1:9", "");
+    let direct = Arc::clone(recorder);
+    // B844's lookup over a fixed table; any other id means the route looked up what it should skip.
+    let resolve: Arc<Resolver> = Arc::new(|id: &str| -> Result<Option<String>, LookupError> {
+        match id {
+            "fixed" => Ok(Some("cinema".to_owned())),
+            "blank" => Ok(Some(String::new())),
+            "unknown" => Ok(None),
+            other => panic!("no lookup expected for {other:?}"),
+        }
+    });
+    let startup = Arc::new(Startup {
+        server: Arc::clone(&server),
+        ready: OnceCell::new(),
+        build: Box::new(move |state| {
+            let calls = Arc::clone(&direct);
+            Routes {
+                server: Arc::clone(state),
+                step: pre_call_step(state),
+                resolve: Arc::clone(&resolve),
+                bind: Arc::new(move |output, _| {
+                    Ok(VideoContentRequest {
+                        fields: output.data,
+                        uploads: Vec::new(),
+                        view: None,
+                        user_model: Some("user".to_owned()),
+                        direct: Arc::<Recorder>::clone(&calls),
+                        router: None,
+                        team_id: None,
+                        admin_without_team: false,
+                    })
+                }),
+            }
+        }),
+    });
+    with_key_auth(mount(startup), &server)
+}
+
+async fn recorded(input: Request<Body>) -> (Job, VideoOptions) {
+    let recorder = Arc::new(Recorder::default());
+    send(recording_app(&recorder), input, StatusCode::OK).await;
+    let mut calls = recorder.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let (job, args) = calls.pop().unwrap();
+    assert!(args.uploads.is_empty());
+    (job, args.fields)
+}
+
+fn hinted(method: Method, path: &str, header: Option<&str>, body: &str) -> Request<Body> {
+    let mut input = request(method, path, body);
+    if let Some(value) = header {
+        input
+            .headers_mut()
+            .insert("custom-llm-provider", value.parse().unwrap());
+    }
+    input
+}
+
+fn multipart(filename: &str, content: &str) -> Request<Body> {
+    let body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nnew\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"input_reference\"; filename=\"{filename}\"\r\nContent-Type: image/png\r\n\r\n{content}\r\n--{BOUNDARY}--\r\n"
+    );
+    Request::builder()
+        .method(Method::POST)
+        .uri("/v1/videos")
+        .header("authorization", MASTER)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[rstest]
+#[case::create(Method::POST, "/videos", VIDEO, Ok("POST /videos HTTP/1.1"))]
+#[case::v1_create(Method::POST, "/v1/videos", VIDEO, Ok("POST /videos HTTP/1.1"))]
+#[case::list(
+    Method::GET,
+    "/videos?limit=2&order=asc",
+    LIST,
+    Ok("GET /videos HTTP/1.1")
+)]
+#[case::v1_list(Method::GET, "/v1/videos", LIST, Ok("GET /videos HTTP/1.1"))]
+#[case::status(
+    Method::GET,
+    "/videos/video_123",
+    VIDEO,
+    Ok("GET /videos/video_123 HTTP/1.1")
+)]
+#[case::v1_status(
+    Method::GET,
+    "/v1/videos/video_123",
+    VIDEO,
+    Ok("GET /videos/video_123 HTTP/1.1")
+)]
+#[case::collection_delete(Method::DELETE, "/videos", VIDEO, Err("POST"))]
+#[case::v1_collection_put(Method::PUT, "/v1/videos", VIDEO, Err("POST"))]
+#[case::item_post(Method::POST, "/videos/video_123", VIDEO, Err("GET"))]
+#[case::v1_item_delete(Method::DELETE, "/v1/videos/video_123", VIDEO, Err("GET"))]
+#[tokio::test]
+async fn route_aliases(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] reply: &str,
+    #[case] expected: Result<&str, &str>,
+) {
+    let (routes, server) = fixture("200 OK", reply, DEFAULTS);
+    // The edge installs a default 405 after the route middleware has been applied.
+    let app = routes.method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED });
+    let input = request(method, path, PROMPT);
+    match expected {
+        Ok(line) => {
+            let (headers, _) = send(app, input, StatusCode::OK).await;
+            assert!(headers.contains_key("x-litellm-call-id"));
+            assert_eq!(captured(server).await.unwrap().line, line);
+        }
+        Err(allow) => {
+            let (headers, bytes) = send(app, input, StatusCode::METHOD_NOT_ALLOWED).await;
+            assert_eq!(headers.get("allow").unwrap(), allow);
+            assert_eq!(bytes.as_ref(), br#"{"detail":"Method Not Allowed"}"#);
+            assert!(matches!(
+                captured(server).await,
+                Err(FixtureError::NoRequest)
+            ));
+        }
+    }
+}
+
+#[rstest]
+#[case::named_file(multipart("ref.png", "frame"), Some(NAMED_PART))]
+#[case::empty_upload(multipart("", ""), None)]
+#[case::json_body(
+    request(
+        Method::POST,
+        "/videos",
+        r#"{"prompt":"new","seconds":"8","size":"720x1280"}"#
+    ),
+    Some("name=\"size\"\r\n\r\n720x1280\r\n")
+)]
+#[tokio::test]
+async fn create_upload(#[case] input: Request<Body>, #[case] part: Option<&str>) {
+    let (app, server) = fixture("200 OK", VIDEO, DEFAULTS);
+    send(app, input, StatusCode::OK).await;
+    let upstream = captured(server).await.unwrap();
+    assert_eq!(upstream.line, "POST /videos HTTP/1.1");
+    assert!(upstream.body.contains("name=\"prompt\"\r\n\r\nnew\r\n"));
+    if let Some(expected) = part {
+        assert!(upstream.body.contains(expected), "{}", upstream.body);
+    }
+    let uploaded = part == Some(NAMED_PART);
+    assert_eq!(upstream.body.contains("input_reference"), uploaded);
+}
+
+#[rstest]
+#[case::query_nested(
+    "/videos?limit=2&after=video_a&order=asc&limit=3",
+    None,
+    "",
+    None,
+    r#"{"limit":"3","after":"video_a","order":"asc"}"#
+)]
+#[case::header_first(
+    "/videos?custom_llm_provider=query",
+    Some("header"),
+    r#"{"custom_llm_provider":"body"}"#,
+    Some("header"),
+    r#"{"custom_llm_provider":"query"}"#
+)]
+#[case::empty_header(
+    "/v1/videos?custom_llm_provider=query",
+    Some(""),
+    r#"{"custom_llm_provider":"body"}"#,
+    Some("query"),
+    r#"{"custom_llm_provider":"query"}"#
+)]
+#[case::body_last(
+    "/videos",
+    None,
+    r#"{"custom_llm_provider":"body"}"#,
+    Some("body"),
+    "{}"
+)]
+#[case::empty_body("/videos", None, r#"{"custom_llm_provider":""}"#, None, "{}")]
+#[tokio::test]
+async fn list_query_params(
+    #[case] path: &str,
+    #[case] header: Option<&str>,
+    #[case] body: &str,
+    #[case] provider: Option<&str>,
+    #[case] query: &str,
+) {
+    let (job, fields) = recorded(hinted(Method::GET, path, header, body)).await;
+    assert_eq!(job, Job::List);
+    let nested: JsonValue = serde_json::from_str(query).unwrap();
+    assert_eq!(fields.get("query_params").unwrap(), &nested);
+    let spread = ["limit", "after", "order"].map(|key| fields.contains_key(key));
+    assert_eq!(spread, [false; 3]);
+    let chosen = fields
+        .get("custom_llm_provider")
+        .map(|value| value.as_str().unwrap());
+    assert_eq!(chosen, provider);
+}
+
+#[rstest]
+#[case::header_first(
+    "?custom_llm_provider=query",
+    Some("header"),
+    r#"{"custom_llm_provider":"body"}"#,
+    "embedded",
+    "header"
+)]
+#[case::empty_header(
+    "?custom_llm_provider=query",
+    Some(""),
+    r#"{"custom_llm_provider":"body"}"#,
+    "embedded",
+    "query"
+)]
+#[case::body_third("", None, r#"{"custom_llm_provider":"body"}"#, "embedded", "body")]
+#[case::embedded_fourth("", None, r#"{"custom_llm_provider":""}"#, "embedded", "embedded")]
+#[case::openai_last("", Some(""), "", "", "openai")]
+#[tokio::test]
+async fn status_provider_order(
+    #[case] query: &str,
+    #[case] header: Option<&str>,
+    #[case] body: &str,
+    #[case] embedded: &str,
+    #[case] provider: &str,
+) {
+    let id = encode_video_id_with_provider("video_123", embedded, None);
+    let path = format!("/v1/videos/{id}{query}");
+    let (job, fields) = recorded(hinted(Method::GET, &path, header, body)).await;
+    assert_eq!(job, Job::Status);
+    assert_eq!(fields.get("custom_llm_provider").unwrap(), provider);
+    // The raw path value; B3339's call decodes it again.
+    assert_eq!(fields.get("video_id").unwrap(), id.as_str());
+    assert!(fields.get("model").is_none_or(JsonValue::is_null));
+}
+
+#[rstest]
+#[case::public_name(Some("fixed"), Some("cinema"))]
+#[case::empty_name(Some("blank"), None)]
+#[case::no_name(Some("unknown"), None)]
+#[case::no_model_id(None, None)]
+#[case::empty_model_id(Some(""), None)]
+#[tokio::test]
+async fn status_model_lookup(#[case] model_id: Option<&str>, #[case] model: Option<&str>) {
+    let id = encode_video_id_with_provider("video_123", "openai", model_id);
+    let input = request(Method::GET, &format!("/videos/{id}"), "");
+    let (job, fields) = recorded(input).await;
+    assert_eq!(job, Job::Status);
+    let named = fields.get("model").and_then(JsonValue::as_str);
+    assert_eq!(named, model);
+}
+
+// A missing reply means the gateway answers before any provider request.
+#[rstest]
+#[case::status_failure(Method::GET, "/videos/video_123", "", Some("404 Not Found"), 404)]
+#[case::create_failure(Method::POST, "/v1/videos", PROMPT, Some("400 Bad Request"), 400)]
+#[case::list_failure(Method::GET, "/videos", "", Some("404 Not Found"), 404)]
+#[case::unknown_status_provider(
+    Method::GET,
+    "/videos/video_123?custom_llm_provider=unknown",
+    "",
+    None,
+    400
+)]
+#[case::unknown_list_provider(Method::GET, "/videos?custom_llm_provider=unknown", "", None, 400)]
+#[case::malformed_body(Method::POST, "/videos", "{", None, 400)]
+#[tokio::test]
+async fn error_envelopes(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] reply: Option<&str>,
+    #[case] status: u16,
+) {
+    let defaults = if reply.is_some() { DEFAULTS } else { "" };
+    let (app, server) = fixture(reply.unwrap_or("200 OK"), REFUSAL, defaults);
+    let expected = StatusCode::from_u16(status).unwrap();
+    let (headers, bytes) = send(app, request(method, path, body), expected).await;
+    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(document.pointer("/error/code").unwrap(), expected.as_str());
+    assert!(document.pointer("/error/message").is_some());
+    // The body is read before the processor starts, so a malformed one has no call id yet.
+    if body == "{" {
+        error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
+    } else {
+        assert!(headers.contains_key("x-litellm-call-id"));
+    }
+    assert_eq!(captured(server).await.is_ok(), reply.is_some());
+}
+
+#[rstest]
+#[case::create("/videos", Method::POST)]
+#[case::v1_create("/v1/videos", Method::POST)]
+#[case::list("/videos", Method::GET)]
+#[case::v1_list("/v1/videos", Method::GET)]
+#[case::status("/videos/video_123", Method::GET)]
+#[case::v1_status("/v1/videos/video_123", Method::GET)]
+#[tokio::test]
+async fn auth_failures(
+    #[case] path: &str,
+    #[case] method: Method,
+    #[values(None, Some("Bearer wrong"))] key: Option<&str>,
+) {
+    let (app, server) = fixture("200 OK", VIDEO, DEFAULTS);
+    let mut input = Request::builder().method(method).uri(path);
+    if let Some(value) = key {
+        input = input.header("authorization", value);
+    }
+    // With no DB a non-master key reaches the same no_db_connection error as the remix routes.
+    let (status, kind, param) = if key.is_some() {
+        (StatusCode::BAD_REQUEST, "no_db_connection", None)
+    } else {
+        (StatusCode::UNAUTHORIZED, "auth_error", Some("None"))
+    };
+    let (_, bytes) = send(app, input.body(Body::from(PROMPT)).unwrap(), status).await;
+    error_fields(&bytes, kind, param, status.as_str());
+    assert!(matches!(
+        captured(server).await,
+        Err(FixtureError::NoRequest)
+    ));
+}

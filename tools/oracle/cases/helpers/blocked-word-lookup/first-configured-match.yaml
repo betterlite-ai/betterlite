@@ -1,0 +1,14 @@
+kind: helper
+name: first-configured-match
+call:
+  b105:
+    blocked_words:
+      - keyword: beta
+        action: MASK
+        description: second in the text
+      - keyword: alpha
+        action: BLOCK
+    text: alpha comes before beta
+env: {}
+compare:
+  ignore: []

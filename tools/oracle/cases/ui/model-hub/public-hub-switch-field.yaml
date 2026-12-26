@@ -1,0 +1,42 @@
+# The admin AI Hub table reads /model_group/info, then GET /config/field/info?field_name=enable_public_model_hub, and shows the public hub link only when field_value is true. Before any save the field has no stored value and the read is a 400 "is not set", so the link stays hidden; the General settings save POST /config/field/update stores it in the general_settings row, after which the admin and a proxy_admin_viewer (the handler's admin-view check) read it from the database. Saving false hides the link again.
+name: ui-model-hub-public-hub-switch-field
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+    - model_name: hub-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key}
+env:
+  STORE_MODEL_IN_DB: "True"
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-viewer}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+steps:
+  - request: {method: GET, path: /model_group/info, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &field /config/field/info?field_name=enable_public_model_hub, headers: *admin, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: &update /config/field/update
+      headers: *admin
+      body: {field_name: enable_public_model_hub, field_value: true, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *field, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: *field, headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body: {field_name: enable_public_model_hub, field_value: false, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *field, headers: *admin, body: null}
+    compare: *same

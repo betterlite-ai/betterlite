@@ -2,6 +2,8 @@
 
 mod behaviors;
 mod boundaries;
+mod budgets;
+mod encrypted_affinity;
 pub(crate) mod support;
 
 use std::future::{Future, Ready, ready};
@@ -229,16 +231,8 @@ where
 #[rstest]
 #[case::stage_cooldown_policy(boundaries::stage_skips(RouteStage::CooldownPolicy))]
 #[case::stage_chat_stream_fallback(boundaries::stage_skips(RouteStage::ChatStreamFallback))]
-#[case::model_rate_limit_rejects_the_pick(boundaries::model_rate_limit_rejects_the_pick())]
-#[case::model_rate_limit_counts_the_pick(boundaries::model_rate_limit_counts_the_pick())]
-#[case::model_rate_limit_rejects_the_named_deployment(
-    boundaries::model_rate_limit_rejects_the_named_deployment()
-)]
-#[case::model_rate_limit_unconfigured_keeps_the_pick(
-    boundaries::model_rate_limit_unconfigured_keeps_the_pick()
-)]
-#[case::model_rate_limit_unreadable_limit_keeps_the_pick(
-    boundaries::model_rate_limit_unreadable_limit_keeps_the_pick()
+#[case::model_rate_limit_left_to_pre_call_checks(
+    boundaries::model_rate_limit_left_to_pre_call_checks()
 )]
 #[case::routing_group_priority_reaches_the_pick(
     boundaries::routing_group_priority_reaches_the_pick()

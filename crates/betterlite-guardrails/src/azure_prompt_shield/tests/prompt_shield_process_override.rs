@@ -6,7 +6,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::support::{
-    DiscardSink, Log, NOW, NoSecrets, build, cost, guardrail, priced, stored, text, unit,
+    DiscardSink, Log, NOW, build, cost, guardrail, no_secrets, priced, stored, text, unit,
     usage_with, value,
 };
 use crate::azure_prompt_shield::billing::BillingUsage;
@@ -17,9 +17,9 @@ use crate::azure_prompt_shield::process::{
 };
 use crate::guardrail_base::failure::GuardrailFailure;
 
-#[test]
-fn process_response_records_a_success_with_the_azure_provider() {
-    let guardrail = guardrail("http://127.0.0.1:1");
+#[tokio::test]
+async fn process_response_records_a_success_with_the_azure_provider() {
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     let mut log = Log::new(&guardrail.base, BTreeMap::new());
     process_outcome(
         &guardrail,
@@ -47,8 +47,12 @@ fn process_response_records_a_success_with_the_azure_provider() {
 #[rstest]
 #[case::unchanged(false, "allow")]
 #[case::modified(true, "mask")]
-fn process_response_summarizes_a_pre_call_prompt(#[case] modified: bool, #[case] expected: &str) {
-    let guardrail = guardrail("http://127.0.0.1:1");
+#[tokio::test]
+async fn process_response_summarizes_a_pre_call_prompt(
+    #[case] modified: bool,
+    #[case] expected: &str,
+) {
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     let baseline = BTreeMap::from([(
         "messages".to_owned(),
         value(r#"[{"role":"user","content":"hi"}]"#),
@@ -91,12 +95,13 @@ fn process_response_summarizes_a_pre_call_prompt(#[case] modified: bool, #[case]
     "guardrail_failed_to_respond",
     "weird"
 )]
-fn process_error_records_the_failure_status(
+#[tokio::test]
+async fn process_error_records_the_failure_status(
     #[case] failure: GuardrailFailure,
     #[case] status: &str,
     #[case] response: &str,
 ) {
-    let guardrail = guardrail("http://127.0.0.1:1");
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     let mut log = Log::new(&guardrail.base, BTreeMap::new());
     process_outcome(
         &guardrail,
@@ -119,9 +124,9 @@ fn process_error_records_the_failure_status(
     assert_eq!(unit(&record, "text_records"), 1);
 }
 
-#[test]
-fn process_error_stores_deny_when_the_switch_is_on() {
-    let guardrail = guardrail("http://127.0.0.1:1");
+#[tokio::test]
+async fn process_error_stores_deny_when_the_switch_is_on() {
+    let guardrail = guardrail("http://127.0.0.1:1").await;
     let mut base = guardrail.base.clone();
     base.settings.switches.deny_text_on_error = true;
     let mut log = Log::new(&base, BTreeMap::new());
@@ -145,15 +150,16 @@ fn process_error_stores_deny_when_the_switch_is_on() {
     assert_eq!(record.get("guardrail_response"), Some(&text("deny")));
 }
 
-fn priced_guardrail() -> AzurePromptShieldGuardrail {
+async fn priced_guardrail() -> AzurePromptShieldGuardrail {
     build(
         priced(
             "http://127.0.0.1:1",
             Some(text("paid")),
             Some(GuardrailValue::Decimal(0.5)),
         ),
-        &NoSecrets,
+        &no_secrets(),
     )
+    .await
 }
 
 fn response_record(prompt: &str) -> ResponseRecord<'static> {
@@ -174,9 +180,9 @@ fn error_record(prompt: &str) -> ErrorRecord {
     }
 }
 
-#[test]
-fn process_response_attaches_usage_and_keeps_the_cost_out_of_spend() {
-    let guardrail = priced_guardrail();
+#[tokio::test]
+async fn process_response_attaches_usage_and_keeps_the_cost_out_of_spend() {
+    let guardrail = priced_guardrail().await;
     let prompt = "x".repeat(1000);
     let mut log = Log::new(&guardrail.base, BTreeMap::new());
     process_outcome(
@@ -198,9 +204,9 @@ fn process_response_attaches_usage_and_keeps_the_cost_out_of_spend() {
     );
 }
 
-#[test]
-fn process_error_attaches_usage_and_keeps_the_cost_out_of_spend() {
-    let guardrail = priced_guardrail();
+#[tokio::test]
+async fn process_error_attaches_usage_and_keeps_the_cost_out_of_spend() {
+    let guardrail = priced_guardrail().await;
     let prompt = "x".repeat(1000);
     let mut log = Log::new(&guardrail.base, BTreeMap::new());
     process_outcome(
@@ -225,9 +231,9 @@ fn process_error_attaches_usage_and_keeps_the_cost_out_of_spend() {
     assert_eq!(record.get("duration"), Some(&GuardrailValue::Decimal(0.5)));
 }
 
-#[test]
-fn a_response_pricing_error_leaves_the_record_unwritten() {
-    let mut guardrail = priced_guardrail();
+#[tokio::test]
+async fn a_response_pricing_error_leaves_the_record_unwritten() {
+    let mut guardrail = priced_guardrail().await;
     guardrail.price_per_1000_text_records = Some(Decimal::MAX);
     let prompt = "x".repeat(3000);
     let mut log = Log::new(&guardrail.base, BTreeMap::new());
@@ -241,9 +247,9 @@ fn a_response_pricing_error_leaves_the_record_unwritten() {
     assert!(!log.data.contains_key("metadata"));
 }
 
-#[test]
-fn an_error_pricing_error_leaves_the_record_unwritten() {
-    let mut guardrail = priced_guardrail();
+#[tokio::test]
+async fn an_error_pricing_error_leaves_the_record_unwritten() {
+    let mut guardrail = priced_guardrail().await;
     guardrail.price_per_1000_text_records = Some(Decimal::MAX);
     let prompt = "x".repeat(3000);
     let mut log = Log::new(&guardrail.base, BTreeMap::new());

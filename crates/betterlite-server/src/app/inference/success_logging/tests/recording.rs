@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -27,6 +27,9 @@ pub(crate) struct Logged {
     pub(crate) start_time: Decimal,
     pub(crate) end_time: Decimal,
     pub(crate) guardrails: Vec<String>,
+    pub(crate) litellm_metadata: IndexMap<String, Json>,
+    pub(crate) cache_hit: Option<bool>,
+    pub(crate) response_cost: Decimal,
 }
 
 #[derive(Default)]
@@ -65,20 +68,26 @@ impl CallbackLogger for SeenSuccesses {
                     .flatten()
                     .filter_map(|record| record.guardrail_name.clone().flatten())
                     .collect(),
+                litellm_metadata: IndexMap::clone(&event.litellm_metadata),
+                cache_hit: payload.cache_hit,
+                response_cost: payload.response_cost,
             });
         Ok(())
     }
 }
 
 // the booted wiring with its success handler's registry replaced by one that holds the recording logger
-pub(crate) fn record_successes(state: &Arc<ServerState>, seen: &Arc<SeenSuccesses>) {
+pub(crate) fn record_successes<Recorder>(state: &Arc<ServerState>, seen: &Arc<Recorder>)
+where
+    Recorder: CallbackLogger + 'static,
+{
     let wiring = Slot::wiring(state).unwrap();
     let mut registry = CallbackRegistry::new(10_usize);
     let identity = CallbackIdentity {
-        class_name: String::from("SeenSuccesses"),
+        class_name: seen.callback_name().to_owned(),
         attributes: IndexMap::new(),
     };
-    let logger: Arc<dyn CallbackLogger> = Arc::<SeenSuccesses>::clone(seen);
+    let logger: Arc<dyn CallbackLogger> = Arc::<Recorder>::clone(seen);
     let registration = registry.register(
         identity,
         CallbackSink::Logger(logger),
@@ -86,7 +95,7 @@ pub(crate) fn record_successes(state: &Arc<ServerState>, seen: &Arc<SeenSuccesse
     );
     assert_eq!(registration, Registration::Registered);
     let mut success = OwnedSuccessHandler::clone(&wiring.success);
-    success.registry = Arc::new(registry);
+    success.registry = Arc::new(RwLock::new(registry));
     let _installed = Slot::install(
         state,
         LoggingWiring {

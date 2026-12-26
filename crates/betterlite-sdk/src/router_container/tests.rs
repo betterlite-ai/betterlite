@@ -206,6 +206,8 @@ async fn run_executor(
         .call(GenericRequest {
             call_type: route.name().to_owned(),
             args: request_map(map),
+            logging: None,
+            caller: None,
         })
         .await
 }
@@ -485,6 +487,8 @@ async fn wrapper_upload_round_trips_through_base64() {
         .call(GenericRequest {
             call_type: String::from("aupload_container_file"),
             args: map,
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();

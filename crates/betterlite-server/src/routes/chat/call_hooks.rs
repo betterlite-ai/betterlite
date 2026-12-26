@@ -1,3 +1,4 @@
+pub(crate) mod error;
 pub(crate) mod failure;
 pub(crate) mod tests;
 
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::Dispatch;
@@ -27,13 +28,13 @@ use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::api::vector_management_read::caller::CallerView;
-use crate::api::vector_management_read::error::ManagementReadError;
 use crate::app::inference::chat_stream::guardrail_headers;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::state::ProxyLogging;
 // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as headers_hook;
@@ -42,19 +43,7 @@ use crate::proxy_logging::state::route_hooks::{
 };
 use crate::state::ServerState;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum HookSetupError {
-    #[error("the caller's key could not be read: {source}")]
-    Principal {
-        #[source]
-        source: Box<ManagementReadError>,
-    },
-    #[error("the default key could not be built: {source}")]
-    Key {
-        #[source]
-        source: AuthError,
-    },
-}
+use self::error::HookSetupError;
 
 // what ended a hooked call: the during-call hook, or the call itself
 pub(crate) enum CallFailure<E> {
@@ -71,6 +60,8 @@ pub(crate) struct RouteCall<'id> {
     pub(crate) started: Instant,
     pub(crate) include_call_id: bool,
     pub(crate) stepped: Option<Hooked>,
+    // the handlers a stepped call logs its served reply on; a bare route logs none
+    pub(crate) exit: Option<SuccessExit>,
 }
 
 pub(crate) struct Hooked {
@@ -165,18 +156,12 @@ impl RouteHooks {
         headers: &HeaderMap,
         call_type: CallType,
     ) -> Self {
-        let mut request_headers = BTreeMap::new();
-        for (name, value) in headers {
-            if let Ok(text) = value.to_str() {
-                request_headers.insert(name.as_str().to_owned(), text.to_owned());
-            }
-        }
         Self {
             logging: Arc::clone(&server.shared.proxy_logging),
             key,
             call_type,
             tasks: server.shared.http.tracker.clone(),
-            request_headers,
+            request_headers: header_texts(headers),
         }
     }
 
@@ -266,6 +251,17 @@ pub(crate) fn request_data(body: &[u8]) -> Option<JsonMap> {
         return Some(JsonMap::new());
     }
     serde_json::from_slice(body).ok()
+}
+
+// dict(request.headers): a value that is no visible ASCII text is left out
+pub(crate) fn header_texts(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut texts = BTreeMap::new();
+    for (name, value) in headers {
+        if let Ok(text) = value.to_str() {
+            texts.insert(name.as_str().to_owned(), text.to_owned());
+        }
+    }
+    texts
 }
 
 pub(crate) fn overlay(headers: &mut HeaderMap, added: BTreeMap<String, String>) {

@@ -7,6 +7,8 @@ use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::spend_partitions::calendar::UtcPartitionClock;
 use betterlite_db::spend_partitions::manager::SpendPartitionManager;
 use betterlite_db::spend_retention::runner::clock::SystemCleanupClock;
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_server_base::route_read_through::ModelReadThrough;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use jiff::tz::TimeZoneDatabase;
@@ -58,13 +60,13 @@ pub(in crate::lifespan::startup) async fn complete(
         config_params: &parts.config_params,
     };
     let jobs = job_settings(step.config, &step.environment, inputs.startup.timezones());
-    let cleanup = cleanup_body(&step, &jobs);
-    let deployment_sync = one_deployment_sync(&step, &jobs, &cleanup);
+    let (deployment_sync, cleanup) = one_deployment_sync(&step, &jobs);
     let (sync_port, model_read_through) = route_ports(&step, &deployment_sync);
     ModelSync {
         reload_sources: parts.reload.sources,
         cost_map: parts.reload.cost_map,
         beta_headers: parts.reload.beta_headers,
+        catalog_reload: parts.reload.catalog_reload,
         config_params: parts.config_params,
         spend_leases: Arc::clone(leases),
         deployment_sync,
@@ -115,18 +117,20 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> JobFn {
     })
 }
 
-fn one_deployment_sync(
-    step: &Step<'_>,
-    jobs: &JobSettings,
-    cleanup: &JobFn,
-) -> Arc<DeploymentSync> {
+// the deployment sync and the cleanup body it reschedules, both built over the one step
+fn one_deployment_sync(step: &Step<'_>, jobs: &JobSettings) -> (Arc<DeploymentSync>, JobFn) {
     let (shared, sync) = (&step.assembled.shared, &step.assembled.config_sync);
     let overlay = OverlayBuild {
         state: Arc::clone(&sync.overlay),
-        port: Arc::clone(&sync.config_overlay),
+        port: Arc::clone(&sync.shared.config_overlay),
         installer: Arc::clone(&sync.route_installer),
     };
-    build_deployment_sync(&DeploymentInputs {
+    let lookups = SelfHostedLookups {
+        client: step.assembled.chat.client.clone(),
+        credentials: SelfHostedCredentials::from_config(step.config),
+    };
+    let cleanup = cleanup_body(step, jobs);
+    let deployment_sync = build_deployment_sync(&DeploymentInputs {
         values: &step.assembled.loaded.values,
         overlay: &overlay,
         environment: &shared.environment,
@@ -134,15 +138,17 @@ fn one_deployment_sync(
         config_params: step.config_params,
         object_sync: &sync.object_sync,
         router: &shared.router,
+        lookups: &lookups,
         callbacks: &shared.callbacks,
         credentials: &shared.credentials,
         auth_cache: &shared.auth_cache.cache,
         plugins: &shared.plugins,
         jobs,
-        cleanup_job: cleanup,
+        cleanup_job: &cleanup,
         master_key_set: step.config.general_settings.master_key.is_some(),
         reconcile_lock: &shared.model_reconcile_lock,
-    })
+    });
+    (deployment_sync, cleanup)
 }
 
 // the config write routes' add_deployment and the model routes' read-through, both over the one DeploymentSync

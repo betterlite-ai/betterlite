@@ -39,6 +39,8 @@ use serde::de::Error as _;
 
 use super::session::SessionState;
 
+mod history;
+
 // The chat-completions bridge over the session, with the call's own base and key when it named them.
 pub(crate) struct Bridge<'call> {
     pub(crate) state: Arc<SessionState>,
@@ -63,22 +65,25 @@ impl ChatBridge<()> for Bridge<'_> {
             probe: &NoBridge,
             route_all_openai_to_responses: false,
         };
-        let outcome = response_handler(
-            &deps,
-            ResponseCall {
-                model: call.model,
-                request: &prepared.request,
-                custom_llm_provider: call.custom_llm_provider,
-                stream: call.stream,
-                extra_headers: prepared.headers.as_ref(),
-                kwargs: &prepared.kwargs,
-                logging: None,
-                sources: EventSources::system(),
-                context: Assembly,
-            },
-        )
-        .await
-        .map_err(bridge_error)?;
+        let request = ResponseCall {
+            model: call.model,
+            request: &prepared.request,
+            custom_llm_provider: call.custom_llm_provider,
+            stream: call.stream,
+            extra_headers: prepared.headers.as_ref(),
+            kwargs: &prepared.kwargs,
+            logging: None,
+            sources: EventSources::system(),
+            context: Assembly,
+        };
+        // LiteLLM's sync handler never runs the session hook
+        let outcome = if call.is_async {
+            history::merged(&deps, request).await?
+        } else {
+            response_handler(&deps, request)
+                .await
+                .map_err(bridge_error)?
+        };
         Ok(bridge_answer(outcome, call))
     }
 }
@@ -90,6 +95,7 @@ where
 {
     BridgeError {
         message: error.to_string(),
+        class: None,
     }
 }
 

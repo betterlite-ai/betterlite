@@ -46,6 +46,7 @@ use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
 use crate::server::shared_state::shared_from_process;
 
@@ -89,8 +90,9 @@ async fn rendered(answer: TextStreamResult) -> Response {
         started: Instant::now(),
         include_call_id: false,
         stepped: None,
+        exit: None,
     };
-    render(answer, &deployment(), &call).await
+    render(answer, &deployment(), &call, None).await
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -231,6 +233,23 @@ fn chat_setup(address: SocketAddr) -> ChatExecutor {
     chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor")
 }
 
+// a stream route that reaches no runtime but the given Azure composition
+fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
+    StreamRoute {
+        usage,
+        runtimes: Runtimes {
+            anthropic: None,
+            regional: None,
+            self_hosted: None,
+            subscription: None,
+            azure,
+            logging: None,
+            legacy: None,
+            system_messages_first: false,
+        },
+    }
+}
+
 // the provider's body for one stream request, read before it answers with an empty event stream
 async fn provider_body(usage: StreamUsage, request: &str) -> Json {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -246,14 +265,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &azure,
-        },
+        bare_route(usage, &azure),
     )
     .await
     .expect("provider stream");
@@ -338,14 +350,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage: StreamUsage::Text,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &Arc::new(Composition::default()),
-        },
+        bare_route(StreamUsage::Text, &Arc::new(Composition::default())),
     )
     .await
     .expect("provider stream");
@@ -701,9 +706,9 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
     assert_eq!(kept[2], "data: [DONE]");
 }
 
-// atext_completion sends the caller's own stream options only; the chat route's injected usage option is not its own
+// the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 #[tokio::test]
-async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
+async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
     let unasked = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
@@ -716,7 +721,7 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .await;
-    assert_eq!(include_usage(&chat), Some(true), "{chat:?}");
+    assert_eq!(include_usage(&chat), None, "{chat:?}");
     let chosen = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,

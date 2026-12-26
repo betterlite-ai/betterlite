@@ -37,7 +37,7 @@ use super::support::{
     two_deployments,
 };
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
-use crate::completion_ports::fallback_support::fallback_error;
+use crate::completion_ports::fallback_support::{fallback_error, provider_failure};
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
 use crate::completion_ports::stream_wrapper::{PrimarySource, RouterFallbackStream};
 use crate::completion_ports::streams::StreamsAdapter;
@@ -112,7 +112,9 @@ fn other_engine_failures_stay_plain() {
         "the request field fallbacks must be a list"
     );
     assert_eq!(invalid.class.metadata().status_code, 400);
-    let provider = fallback_error(FallbackError::Provider(Box::new(server_error())));
+    let provider = fallback_error(FallbackError::Provider(Box::new(provider_failure(
+        RouterError::from(server_error()),
+    ))));
     assert_eq!(provider.class, server_error());
     let failed = pre_call_error(
         &PreCallError::Failed {
@@ -402,6 +404,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
             model_response: Json::List(vec![Json::Null]),
             json_mode: false,
             converted_from_mock: false,
+            additional_headers: JsonObject::new(),
         },
         messages: request.get("messages").unwrap().clone(),
         model: String::from("gpt-4o"),
@@ -414,6 +417,7 @@ fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
             context_window_fallbacks: Json::Null,
             content_policy_fallbacks: Json::Null,
             include_fallback_errors: false,
+            caller: None,
         },
         attempt: Arc::new(Answers(Mutex::new(Some(answer)))),
     })

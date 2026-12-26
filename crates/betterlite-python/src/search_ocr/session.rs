@@ -8,8 +8,8 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::core_settings::CoreSettings;
-use betterlite_core::api::search_providers::registry::SearchRegistry;
-use betterlite_core::search::{SearchServices, asearch};
+use betterlite_core::search::SearchTransport;
+use betterlite_core::search::live::{LiveSearch, asearch_live};
 use betterlite_cost::search::error::SearchCostError;
 use betterlite_cost::search::search_provider_cost_per_query;
 use betterlite_http::proxy::limits::TransportLimits;
@@ -22,7 +22,9 @@ use betterlite_ocr::ocr_route::aocr;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde::Serialize;
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::logging::{class_failure, logging_state, pre_post_env, provider_of};
 use super::convert::{
@@ -44,6 +46,8 @@ const PARALLEL_AI_PROVIDER: &str = "parallel_ai";
 // Everything one Python session owns: the environment snapshot, the TLS policy and the HTTP clients every call goes through.
 pub(crate) struct SessionCore {
     environment: BTreeMap<String, String>,
+    // the SDK reads its search names through get_secret_str with no manager, over this session's environment
+    secrets: LiveSecrets,
     tls: TlsPolicy,
     proxy: Arc<ProxyPolicy>,
     core: CoreSettings,
@@ -80,6 +84,10 @@ impl SessionCore {
         )
         .map_err(|source| SessionError::AwsCredentials { source })?;
         Ok(Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment.clone())),
+            },
             environment,
             tls,
             proxy,
@@ -94,9 +102,6 @@ impl SessionCore {
     // litellm.search: the provider's config, one logging state and the answer plus LiteLLM's hidden params
     pub(crate) async fn search(&self, call: SearchCall) -> Result<String, NativeFailure> {
         let request = call.into_request()?;
-        let registry = SearchRegistry {
-            environment: &self.environment,
-        };
         let sink = SilentSink;
         let env = pre_post_env(self, &sink);
         let mut state = logging_state(self, &request.search_provider)?;
@@ -104,15 +109,18 @@ impl SessionCore {
             state: &mut state,
             env: &env,
         };
-        let services = SearchServices {
-            lookup: &registry,
-            pool: &self.pool,
-            tls: &self.tls,
-            proxy: &self.proxy,
-            core: &self.core,
-            network_mock: false,
+        let live = LiveSearch {
+            secrets: &self.secrets,
+            environment: &self.environment,
+            transport: SearchTransport {
+                pool: &self.pool,
+                tls: &self.tls,
+                proxy: &self.proxy,
+                core: &self.core,
+                network_mock: false,
+            },
         };
-        match asearch(&request, &services, &mut log).await {
+        match asearch_live(&request, &live, &mut log).await {
             Ok(response) => encode(&SearchAnswer {
                 response: &response,
                 hidden_params: &response.hidden_params,

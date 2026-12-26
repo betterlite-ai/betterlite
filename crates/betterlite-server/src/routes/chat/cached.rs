@@ -13,7 +13,7 @@ use futures_util::stream::{self, BoxStream};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::response_cache::replay::{AnswerShape, CachedAnswer};
-use crate::app::inference::response_cache::step::AttemptInput;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget};
 use crate::app::inference::response_cache::{Found, cache_step, stored_chat};
 
 use super::answer::completion_response;
@@ -85,12 +85,14 @@ async fn hit_response(
                 upstream_headers: HeaderMap::new(),
                 upstream_time: Duration::ZERO,
             };
-            let executor = &state.executor;
-            Box::pin(render_stream(
-                replayed, deployment, call, executor, prepared,
-            ))
-            .await
+            Box::pin(render_stream(replayed, deployment, call, state, prepared)).await
         }
+        // only an Anthropic Messages call replays cached stream events
+        AnswerShape::Events(_) => internal_failure(
+            "a chat cache hit carried Messages stream events",
+            call,
+            Some(deployment),
+        ),
     }
 }
 
@@ -103,7 +105,7 @@ async fn chat_attempt(
     let step = cache_step(&state.cache, &stepped.server).await?;
     step.begin(AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
-        deployment,
+        target: CallTarget::Routed(deployment),
         data: &stepped.hooked.data,
         logging: Some(Arc::clone(&stepped.hooked.logging)),
     })

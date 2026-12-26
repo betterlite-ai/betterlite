@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod adapter_cases;
+mod applied;
 mod messages_cases;
 mod pure_cases;
 mod support;
@@ -23,7 +24,9 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{PromptCalls, SyncAnswer, SyncAttempt};
+use betterlite_sdk::router_completion::types::{
+    AttemptScope, PromptCalls, SyncAnswer, SyncAttempt,
+};
 use betterlite_sdk::router_generic::ports::{
     EndpointModels as _, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
     GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks as _,
@@ -415,7 +418,7 @@ fn pre_call_refuses_over_limit() {
     };
     let router = two_deployments();
     let deployment = first_deployment(&router);
-    let error = PreCallChecksPort::check(&adapter, &deployment).unwrap_err();
+    let error = PreCallChecksPort::check(&adapter, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(error.to_string(), "deployment dep-a is over its limit");
     assert_eq!(class_name(&error.class), "RateLimitError");
     let ErrorClass::RateLimit(details) = error.class else {
@@ -430,14 +433,14 @@ fn pre_call_refuses_over_limit() {
             checks: vec![refusing],
         }),
     };
-    let failure = PreCallChecksPort::check(&refused, &deployment).unwrap_err();
+    let failure = PreCallChecksPort::check(&refused, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(failure.to_string(), "the deployment refused the request");
     assert_eq!(class_name(&failure.class), "Exception");
     let clear = PreCallChecksAdapter {
         source: Arc::new(two_deployments()),
         config: Arc::new(PreCallConfig::default()),
     };
-    PreCallChecksPort::check(&clear, &deployment).unwrap();
+    PreCallChecksPort::check(&clear, &deployment, &RequestMap::new()).unwrap();
 }
 
 #[tokio::test]
@@ -500,6 +503,8 @@ async fn messages_entry_wraps_midstream_fallback() {
         .generic_call(GenericRequest {
             call_type: String::from(ANTHROPIC_MESSAGES),
             args: request,
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -523,7 +528,8 @@ async fn no_router_messages_updates() {
     let error = MessagesCall::call(&messages, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_message(&error), NO_ROUTER);
     let mut update_request = chat_request("chat");
     let deployments = GenericDeploymentsAdapter {
@@ -591,7 +597,8 @@ async fn no_router_attempt_checks() {
         source: Arc::new(Absent),
         config: Arc::new(PreCallConfig::default()),
     };
-    let check_error = PreCallChecksPort::check(&pre_call, &deployment).unwrap_err();
+    let check_error =
+        PreCallChecksPort::check(&pre_call, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(check_error.to_string(), NO_ROUTER);
     let attempt_error = MessagesAttempt::attempt(
         &messages_attempt(Arc::new(Absent)),
@@ -735,7 +742,8 @@ async fn messages_call_missing_native_answer() {
     let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(
         class_message(&absent_answer),
         "the anthropic messages call answered with no response"
@@ -787,7 +795,8 @@ async fn messages_call_redacts_failure() {
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_name(&error), "NotFoundError");
     assert_eq!(class_status(&error), Some(404));
     assert_eq!(class_message(&error), "REDACTED failed");
@@ -875,6 +884,18 @@ async fn messages_call_redacts_failure() {
     "MidStreamFallbackError",
     Some(503_u16)
 )]
+#[case::context_refused(
+    "AnthropicContextManagementError",
+    Some(400_u16),
+    "BadRequestError",
+    Some(400_u16)
+)]
+#[case::context_failed(
+    "AnthropicContextManagementError",
+    Some(500_u16),
+    "InternalServerError",
+    Some(500_u16)
+)]
 #[case::unknown("MysteryError", None, "Exception", None)]
 #[tokio::test]
 async fn messages_call_failure_classes(
@@ -900,7 +921,8 @@ async fn messages_call_failure_classes(
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_name(&error), expected_name);
     assert_eq!(class_status(&error), expected_status);
 }
@@ -916,10 +938,11 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), json("\"greeting\""));
     request.insert(String::from("specific_deployment"), json("\"yes\""));
+    let scope = AttemptScope::default();
     let error = gateway
         .parts
         .prompts
-        .factory(PromptCalls(&gateway), request)
+        .factory(PromptCalls(&gateway, &scope), request)
         .await
         .err()
         .unwrap();

@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 use serde_json::Value;
 
-use super::http_case;
+use super::FOLDER;
 use crate::OracleError;
 use crate::compare::compare;
 use crate::discovery_http::archive_body;
 use crate::http::{Response, parse_body};
+use crate::tests::booted_pair::case_file;
 
 fn captured(media_type: &str, disposition: &str, bytes: &[u8]) -> Response {
     let headers = BTreeMap::from([
@@ -66,7 +67,7 @@ fn download_comparison(
 ) {
     let original = captured("application/zip", "attachment", b"\0\xff");
     let changed = captured(media_type, disposition, bytes);
-    let case = http_case("archive-download");
+    let case = case_file(FOLDER, "archive-download");
     compare(&original, &original, &[], &[], &case.compare).unwrap();
     let difference = compare(&original, &changed, &[], &[], &case.compare).unwrap_err();
     assert_eq!(difference.pointer, pointer);

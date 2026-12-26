@@ -1,0 +1,43 @@
+# app/model_hub_table opened as /model_hub_table?key=<key> renders the hub table with publicPage true and the URL key as its bearer, so it sends GET /model_group/info and GET /config/field/info?field_name=enable_public_model_hub with that key. After the admin publishes hub-chat and turns the public hub on, an internal user's key that lists two of the three groups reads only those two, with hub-chat marked public; its field read is refused at the route gate (the route is admin-only for an internal user), so the page keeps the public link hidden.
+name: ui-model-hub-public-table-with-url-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: hub-chat
+      litellm_params: {model: openai/gpt-4o, api_key: oracle-key}
+    - model_name: hub-embed
+      litellm_params: {model: openai/text-embedding-3-small, api_key: oracle-key}
+    - model_name: hub-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: oracle-key}
+env:
+  STORE_MODEL_IN_DB: "True"
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-member}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user, models: [hub-chat, hub-embed]}
+steps:
+  # the admin's setup: one public group and the public hub switched on
+  - request:
+      method: POST
+      path: /model_group/make_public
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: {model_groups: [hub-chat]}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: enable_public_model_hub, field_value: true, config_type: general_settings}
+    compare: *same
+  # the page's two reads with the key from the URL
+  - request: {method: GET, path: /model_group/info, headers: &member {content-type: application/json, authorization: Bearer sk-ui-member}, body: null}
+    compare: *same
+  - request: {method: GET, path: &field /config/field/info?field_name=enable_public_model_hub, headers: *member, body: null}
+    compare: *same
+  # the admin's table still sees the switch on
+  - request: {method: GET, path: *field, headers: *admin, body: null}
+    compare: *same

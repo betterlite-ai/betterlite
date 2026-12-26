@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_error::error::ErrorClass;
 use betterlite_router::fallback_attempts::engine::{
-    self, AttemptState, FailedHop, FallbackRun as EngineRun, FallbackSuccessors as _,
-    RetrySettings, Walk,
+    AttemptState, FailedHop, FallbackRun as EngineRun, FallbackSuccessors as _, RetrySettings,
+    Walk, async_function_with_fallbacks,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::{
@@ -21,13 +21,14 @@ use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::FallbackRuns;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -37,10 +38,11 @@ use super::error_classes::timeout_error;
 use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Source};
 use super::fallback_support::{
-    NameTables, answer_from_response, fallback_error, into_async, into_sync,
+    NameTables, answer_from_response, fallback_error, into_async, into_sync, provider_failure,
 };
 use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
+use crate::call_ports::chains::chain_json;
 use crate::router_source::RouterSource;
 
 // B310's retry and fallback walk settings, the access and budget gates, and the router timeouts.
@@ -80,7 +82,7 @@ impl FallbacksAdapter {
         let request = &run.request;
         let integer = |key| request_integer(request, key).map_err(fallback_error);
         let resumed = Resumed {
-            error: FallbackError::Provider(Box::new(failure)),
+            error: FallbackError::Provider(Box::new(provider_failure(RouterError::from(failure)))),
             group: model_group(request).map_err(fallback_error)?,
             depth: integer("fallback_depth")?.unwrap_or(0_i64),
             max_fallbacks: integer("max_fallbacks")?.unwrap_or(self.config.max_fallbacks),
@@ -102,35 +104,49 @@ impl FallbacksAdapter {
         }
     }
 
-    pub(crate) fn timeout_plan(&self) -> Result<TimeoutPlan, RouterError> {
+    pub(crate) fn timeout_plan(
+        &self,
+        applied: &AppliedSettings,
+    ) -> Result<TimeoutPlan, RouterError> {
         TimeoutPlan::new(
             Instant::now(),
-            &self.config.timeouts,
+            &applied.router_timeouts(self.config.timeouts),
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
         .map_err(|error| timeout_error(error.to_string(), error.status_code(), None, ""))
     }
 
+    // async_function_with_retries and _time_to_sleep_before_retry read num_retries and retry_after off the router on every call
+    pub(crate) fn retry_settings<'plan>(
+        &self,
+        applied: &AppliedSettings,
+        policies: &'plan RetryPolicies,
+        plan: &'plan TimeoutPlan,
+    ) -> RetrySettings<'plan> {
+        RetrySettings {
+            router_num_retries: applied.num_retries.unwrap_or(self.config.num_retries),
+            policies,
+            backoff: applied.backoff(self.config.backoff),
+            plan,
+        }
+    }
+
     pub(crate) fn engine_run<'plan>(
         &'plan self,
         settings: &'plan Settings,
         names: &'plan ProviderNames<'plan>,
-        plan: &'plan TimeoutPlan,
+        retry: RetrySettings<'plan>,
     ) -> EngineRun<'plan> {
-        let retry = RetrySettings {
-            router_num_retries: self.config.num_retries,
-            policies: &self.config.policies,
-            backoff: self.config.backoff,
-            plan,
-        };
         EngineRun {
             settings,
             names,
             retry,
             access: self.config.access.as_deref(),
             budget: self.config.budget.as_deref(),
+            caller: None,
             observers: &[],
+            cooldown: None,
         }
     }
 
@@ -142,12 +158,16 @@ impl FallbacksAdapter {
     ) -> Result<Answer, RouterError> {
         let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
+        let applied = router.applied_settings();
         let chains = Arc::new(ParsedChains::new(&run)?);
         let settings = self.settings_for(&chains);
-        let plan = self.timeout_plan()?;
+        let plan = self.timeout_plan(&applied)?;
+        let policies = applied.retry_policies(&self.config.policies);
         let tables = NameTables::new(&snapshot);
         let names = tables.names();
-        let engine_run = self.engine_run(&settings, &names, &plan);
+        let retry = self.retry_settings(&applied, &policies, &plan);
+        let mut engine_run = self.engine_run(&settings, &names, retry);
+        engine_run.caller = run.caller.as_deref();
         let mut source = Source {
             kind,
             snapshot: Arc::clone(&snapshot),
@@ -157,22 +177,26 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
         };
-        let mut successors = Successors {
+        let mut next = Successors {
             chains,
             router,
             snapshot,
         };
-        let walked = walk_hops(
-            &mut source,
-            &mut successors,
-            &mut run.request,
-            &engine_run,
-            resumed,
-        );
+        let request = &mut run.request;
+        let walked = walk_hops(&mut source, &mut next, request, &engine_run, resumed);
         let response = walked
             .await
             .map_err(|error| source.with_held_facts(error))?;
         answer_from_response(response, &source.kind, &source.stash)
+    }
+}
+
+fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
+    let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
+    // run_async_fallback hands its targets attempted_targets, so a resumed walk's first target stamps no first-hop counters
+    AttemptState {
+        tracked: carried.is_some() || resumed,
+        attempted: carried.unwrap_or_default(),
     }
 }
 
@@ -184,12 +208,7 @@ async fn walk_hops(
     engine_run: &EngineRun<'_>,
     resumed: Option<Resumed>,
 ) -> Result<Response, RouterError> {
-    let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
-    // run_async_fallback hands its targets attempted_targets, so a resumed walk's first target stamps no first-hop counters
-    let mut state = AttemptState {
-        tracked: carried.is_some() || resumed.is_some(),
-        attempted: carried.unwrap_or_default(),
-    };
+    let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
@@ -200,15 +219,9 @@ async fn walk_hops(
         ))
     })?;
     let Some(known) = resumed else {
-        return engine::async_function_with_fallbacks(
-            source,
-            successors,
-            request,
-            &mut walk,
-            &mut random,
-        )
-        .await
-        .map_err(fallback_error);
+        return async_function_with_fallbacks(source, successors, request, &mut walk, &mut random)
+            .await
+            .map_err(fallback_error);
     };
     let failed = FailedHop {
         request,
@@ -249,5 +262,17 @@ impl FallbackRuns for FallbacksAdapter {
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
         into_sync(self.execute(*run, AttemptKind::Sync(attempt), None).await?)
+    }
+
+    // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router
+    fn router_chains(&self) -> RouterChains {
+        let Ok(router) = self.source.current() else {
+            return RouterChains::default();
+        };
+        let applied = router.applied_settings();
+        RouterChains {
+            fallbacks: applied.fallbacks.as_deref().map(chain_json),
+            context_window_fallbacks: applied.context_window_fallbacks.as_deref().map(chain_json),
+        }
     }
 }

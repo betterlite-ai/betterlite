@@ -10,6 +10,7 @@ mod aleph;
 pub mod custom;
 pub mod error;
 mod proxy;
+pub mod settings;
 mod tests;
 
 // The three providers main.py still serves through its legacy dispatch paths; each keeps its own wire protocol.

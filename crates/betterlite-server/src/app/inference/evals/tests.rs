@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +23,7 @@ use betterlite_guardrails::generic_guardrail_contracts::{
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -38,6 +40,7 @@ use tower::ServiceExt as _;
 
 use super::exceptions::sdk_error;
 use crate::app::inference;
+use crate::app::inference::router_calls::router_calls;
 use crate::auth::route_match::admit;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::caps::CallbackCache;
@@ -100,22 +103,33 @@ fn state(settings: &str) -> Arc<ServerState> {
     state_for(&config)
 }
 
+// one default-on pre_call generic_guardrail_api guardrail that scans at the address
+pub(crate) fn guardrail_settings(address: SocketAddr) -> String {
+    format!(
+        "guardrails:\n  - guardrail_name: safety\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: pre_call\n      default_on: true\n      api_base: http://{address}\n"
+    )
+}
+
 async fn guarded(mock: &Serving) -> Router {
-    let server = state(&format!(
-        "guardrails:\n  - guardrail_name: safety\n    litellm_params:\n      guardrail: generic_guardrail_api\n      mode: pre_call\n      default_on: true\n      api_base: http://{}\n",
-        mock.address
-    ));
+    let server = state(&guardrail_settings(mock.address));
+    install_guardrail(&server).await;
+    with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    )
+}
+
+// initializes the first configured guardrail and installs a pre-call hook that runs it, in the logging slot the production step reads
+pub(crate) async fn install_guardrail(server: &ServerState) {
     let configured = &server.config.sections.guardrail_params.guardrails;
     let runtime = &server.shared.guardrails.runtime;
-    runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(
-            configured.first().unwrap().clone(),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap();
+    initialize_guardrail(
+        runtime.handler(),
+        configured.first().unwrap().clone(),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
     let execution = HookExecution {
         unified: Arc::new(EvalHooks),
         balancer: Arc::new(EvalHooks),
@@ -134,7 +148,6 @@ async fn guarded(mock: &Serving) -> Router {
         Arc::new(CallbackCache::default()),
     );
     *server.shared.proxy_logging.pre_call.write().unwrap() = Some(Arc::new(hook));
-    with_key_auth(inference::mount(Router::new(), &server), &server)
 }
 
 // The in-memory server has no hook runner. Use the registry's live callback for the actual decision.
@@ -199,13 +212,13 @@ impl InvocationClock for EvalHooks {
     }
 }
 
-async fn capture(mock: Serving) -> Result<Captured, FixtureError> {
+pub(crate) async fn capture(mock: Serving) -> Result<Captured, FixtureError> {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || mock.finish());
     tasks.join_next().await.unwrap().unwrap()
 }
 
-fn blocking_guardrail() -> Serving {
+pub(crate) fn blocking_guardrail() -> Serving {
     let response = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -303,7 +316,10 @@ fn deployed(address: &str) -> Router {
             .install_from_config(&server.config, false, RouterConstruction::default())
             .unwrap()
     );
-    with_key_auth(inference::mount(Router::new(), &server), &server)
+    with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    )
 }
 
 #[tokio::test]
@@ -477,7 +493,10 @@ async fn missing_deployment(#[case] replace: bool, #[case] status: StatusCode) {
     if replace {
         install_hooks_service(&server.shared.proxy_logging, Arc::new(ReplaceFailure));
     }
-    let app = with_key_auth(inference::mount(Router::new(), &server), &server);
+    let app = with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    );
     let request = Request::delete(ITEM)
         .header(AUTHORIZATION, "Bearer sk-master")
         .header("x-litellm-model", "absent")
@@ -561,7 +580,10 @@ async fn run_lifecycle_no_alias(#[case] path: &str) {
 async fn run_lifecycle_no_router(#[case] method: Method, #[case] endpoint: &str) {
     // The oracle boots with --config, which installs a router even without a model list.
     let server = state("");
-    let app = with_key_auth(inference::mount(Router::new(), &server), &server);
+    let app = with_key_auth(
+        inference::mount(Router::new(), &server, &router_calls(&server).unwrap()),
+        &server,
+    );
     let request = Request::builder()
         .method(method)
         .uri("/v1/evals/e/runs/r")

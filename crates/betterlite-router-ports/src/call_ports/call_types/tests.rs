@@ -74,14 +74,14 @@ impl MessagesCall for Fake {
     async fn call(
         &self,
         _input: MessagesNativeCallInput,
-    ) -> Result<MessagesCallAnswer, ErrorClass> {
+    ) -> Result<MessagesCallAnswer, GenericError> {
         panic!("messages must use the entry")
     }
 }
 #[async_trait]
 impl MessagesEntry for Fake {
     async fn with_streaming_fallbacks(&self, call: MessagesEntryCall<'_>) -> Answer {
-        Ok(GenericOutcome::Json(text(call.call_type)))
+        Ok(GenericOutcome::Json(Json::Text(call.request.call_type)))
     }
 }
 #[async_trait]
@@ -683,7 +683,10 @@ async fn responses_launch(
         panic!("missing backup")
     };
     assert!(backup.next_item().await.unwrap().is_some());
-    let sent = hops.0.lock().unwrap();
+    assert_backup_hop(&hops.0.lock().unwrap(), expected);
+}
+
+fn assert_backup_hop(sent: &[RequestMap], expected: i64) {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["model"], text("backup"));
     let hop_depth = Json::Number(serde_json::Number::from(expected));
@@ -795,6 +798,8 @@ async fn search_without_model_deployments(#[case] args: &str, #[case] provider: 
     let tool = Arc::new(RetryTool::default());
     let request = GenericRequest {
         call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
         args: serde_json::from_str(args).unwrap(),
     };
     let executor = Arc::clone(&tool);
@@ -821,12 +826,24 @@ async fn search_without_model_deployments(#[case] args: &str, #[case] provider: 
 async fn search_rejects_malformed_fallbacks() {
     let request = GenericRequest {
         call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
         args: serde_json::from_str(r#"{"model":"web","fallbacks":"docs"}"#).unwrap(),
     };
     let Err(error) = search_adapter().search(request, Arc::new(Fake)).await else {
         panic!("malformed fallbacks reached the search tool")
     };
     assert!(error.to_string().contains("fallbacks"));
+}
+
+fn category_failure(field: &str) -> ErrorClass {
+    let blocked = context(String::from("blocked"), None, None);
+    let details = Box::new(ResponseDetails::from(blocked));
+    if field == "context_window_fallbacks" {
+        ErrorClass::ContextWindowExceeded(details)
+    } else {
+        ErrorClass::ContentPolicyViolation(details)
+    }
 }
 
 #[rstest]
@@ -846,16 +863,7 @@ async fn search_category_fallbacks(
     #[case] chain: Option<&str>,
     #[case] succeeds: bool,
 ) {
-    let details = Box::new(ResponseDetails::from(context(
-        String::from("blocked"),
-        None,
-        None,
-    )));
-    let class = if field == "context_window_fallbacks" {
-        ErrorClass::ContextWindowExceeded(details)
-    } else {
-        ErrorClass::ContentPolicyViolation(details)
-    };
+    let class = category_failure(field);
     let mut args: RequestMap =
         serde_json::from_str(r#"{"model":"web","num_retries":0,"fallbacks":[{"web":["docs"]}]}"#)
             .unwrap();
@@ -866,6 +874,8 @@ async fn search_category_fallbacks(
     let executor = Arc::clone(&tool);
     let request = GenericRequest {
         call_type: String::from("asearch"),
+        logging: None,
+        caller: None,
         args,
     };
     let outcome = search_adapter().search(request, executor).await;

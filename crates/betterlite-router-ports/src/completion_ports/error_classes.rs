@@ -80,10 +80,13 @@ pub(crate) fn routing_error(error: RoutingError) -> RouterError {
         | RoutingError::Cancelled
         | RoutingError::PromptAffinity(_)
         | RoutingError::DeploymentAffinity(_)
+        | RoutingError::ResponsesAffinity(_)
         | RoutingError::Shuffle { .. }
         | RoutingError::Metric { .. }
         | RoutingError::LeastBusy(_)
-        | RoutingError::TagRouting(_) => RouterError::from(message),
+        | RoutingError::TagRouting(_)
+        // the budget callback raises a bare ValueError with no status_code, which the proxy answers 500 (B10417 kept_bugs)
+        | RoutingError::Budget(_) => RouterError::from(message),
     }
 }
 

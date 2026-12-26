@@ -11,6 +11,7 @@ use betterlite_config::credentials::CredentialItem;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_credentials::{
     DeploymentParameters, PassThroughDeployment, PassthroughEndpointRouter,
 };
@@ -289,7 +290,7 @@ pub(crate) fn harness_with_credentials(
         key_auth,
         target_url,
         streaming,
-        credentials: Arc::new(credentials_router),
+        credentials: Arc::new(SharedEndpointRouter::from(credentials_router)),
         cursor_credentials,
         caller_headers: parts.caller_headers.clone(),
     });

@@ -121,7 +121,7 @@ impl SearchConfig for OpenAiSearchConfig {
 }
 
 // B527 owns the credential source rules, so the globals are copied into the shape its resolver reads
-fn globals(source: &LiteLlmGlobals) -> LiteLlmGlobals {
+pub(crate) fn globals(source: &LiteLlmGlobals) -> LiteLlmGlobals {
     LiteLlmGlobals {
         api_base: source.api_base.clone(),
         api_key: source.api_key.clone(),

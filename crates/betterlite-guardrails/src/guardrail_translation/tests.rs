@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use rstest::rstest;
 
 use super::{
@@ -262,6 +263,7 @@ fn applied<G>(guardrail: G) -> GuardrailToApply<G> {
         guardrail: Arc::new(guardrail),
         guardrail_name: Some("marker".to_owned()),
         principal,
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
@@ -504,7 +506,11 @@ fn translation_defaults_have_no_provider_specific_extras() {
         translation.build_stream_error_items(&MarkerFailure, None),
         None
     );
-    assert_eq!(translation.get_structured_messages(&BTreeMap::new()), None);
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert_eq!(
+        translation.get_structured_messages(&BTreeMap::new(), &tool_calls),
+        None
+    );
     assert!(
         translation
             .extract_request_tool_names(&BTreeMap::new())

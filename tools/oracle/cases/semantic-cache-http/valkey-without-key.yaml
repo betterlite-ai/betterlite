@@ -1,0 +1,29 @@
+name: semantic-cache-http-valkey-without-key
+# authentication rejects the request before the embedding or any Valkey command
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: valkey-semantic
+      redis_url: redis://127.0.0.1:1
+      similarity_threshold: 0.75
+  model_list:
+    - model_name: semantic-valkey-without-key
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json}
+  body:
+    model: semantic-valkey-without-key
+    messages: [{role: user, content: "What is the capital of France?"}]
+    cache: {no-store: true}
+    cache_key: oracle-semantic-scope
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

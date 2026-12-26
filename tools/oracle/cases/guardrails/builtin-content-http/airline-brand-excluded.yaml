@@ -1,0 +1,62 @@
+# the airline checker drops brand_self Emirates from the bundled list, so an Emirates comparison is only a category ranking the policy allows, while Qatar Airways from the same list is refused
+name: guardrails-builtin-content-http-airline-brand-excluded
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: airline-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        competitor_intent_config:
+          competitor_intent_type: airline
+          brand_self: [Emirates]
+          policy: {competitor_comparison: refuse, category_ranking: allow}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-airline-brand}
+    body:
+      id: chatcmpl-builtin-airline-brand
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: We think so., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-airline-brand-self}
+      body:
+        model: chat
+        guardrails: [airline-filter]
+        messages:
+          - {role: user, content: Is the Emirates airline better?}
+    compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-airline-brand-rival}
+      body:
+        model: chat
+        guardrails: [airline-filter]
+        messages:
+          - {role: user, content: Is Qatar Airways better?}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM puts the Python repr of the content filter's detail dict, intent and confidence included, in the message, and docs/compatibility.md keeps repr text out of betterlite"}

@@ -1,0 +1,132 @@
+# The Fallbacks editor reads router_settings from GET /get/config/callbacks and drops model_group_retry_policy. A save
+# POSTs /config/update with that copy and fallbacks replaced by [{primary: [fallback]}]; clearing the only entry
+# sends fallbacks []. The config pins every router setting the read returns, so the copied body is known, and the
+# save resends the same values, which the config-owned check accepts. The Test button POSTs /chat/completions with
+# the fixed test message and mock_testing_fallbacks true: the primary group fails on purpose and the fallback group
+# answers from the local upstream, whose model the toast shows.
+name: ui-logging-settings-fallback-save-test-and-clear
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: primary-model
+      litellm_params: {model: openai/gpt-primary-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: fallback-model
+      litellm_params: {model: openai/gpt-fallback-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {routing_strategy: simple-shuffle, num_retries: 0, timeout: 30, allowed_fails: 1, cooldown_time: 5}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-fallback-save-test-and-clear}
+database:
+  seed:
+    users: [{user_id: router-admin, user_email: admin@example.com}]
+    keys: [{token: sk-router-admin, user_id: router-admin, role: proxy_admin}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-fallback-test
+      object: chat.completion
+      created: 1700000000
+      model: gpt-fallback-upstream
+      choices: [{index: 0, message: {role: assistant, content: Fallback answered.}, finish_reason: stop}]
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+steps:
+  # the editor's mount read
+  - request: &callbacks
+      method: GET
+      path: /get/config/callbacks
+      headers: &admin {authorization: Bearer sk-router-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/num_retries
+          reference: 0
+          rust: 0
+          why: the router reports the configured retry count
+          link: &read "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19141-L19306"
+  # save primary-model -> fallback-model
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy_args: {}
+          routing_strategy: simple-shuffle
+          allowed_fails: 1
+          cooldown_time: 5
+          num_retries: 0
+          timeout: 30
+          retry_after: 0
+          fallbacks: [{primary-model: [fallback-model]}]
+          context_window_fallbacks: null
+          retry_policy: null
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+          routing_groups: []
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the router settings merge into the stored row and the router is updated from it
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/fallbacks
+          reference: [{primary-model: [fallback-model]}]
+          rust: [{primary-model: [fallback-model]}]
+          why: the running router now carries the saved fallback map
+          link: *read
+  # the Test button through the OpenAI SDK: the primary fails on purpose, the fallback reaches the upstream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *admin
+      body:
+        model: primary-model
+        messages: [{role: user, content: "Hi, this is a test message"}]
+        mock_testing_fallbacks: true
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # clearing the only entry sends the copied settings with an empty fallback list
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy_args: {}
+          routing_strategy: simple-shuffle
+          allowed_fails: 1
+          cooldown_time: 5
+          num_retries: 0
+          timeout: 30
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: null
+          retry_policy: null
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+          routing_groups: []
+    compare: *saved
+  - request: *callbacks
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

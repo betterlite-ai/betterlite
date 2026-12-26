@@ -1,0 +1,62 @@
+# ModelRetrySettingsPanel saves {router_settings: {retry_policy, model_group_retry_policy}} and reads the callbacks route again for both plus num_retries. Either policy may be null; /config/update drops null keys before it merges, so a null leaves the stored policy and the router's in place, while a new map replaces the old one whole.
+name: ui-routing-settings-retry-policy-set-and-null
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &callbacks /get/config/callbacks, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: *admin
+      body:
+        router_settings:
+          retry_policy: {BadRequestErrorRetries: 1, TimeoutErrorRetries: 3, RateLimitErrorRetries: 2}
+          model_group_retry_policy:
+            route-fast: {RateLimitErrorRetries: 5, InternalServerErrorRetries: 1}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/model_group_retry_policy/route-fast/RateLimitErrorRetries
+          reference: 5
+          rust: 5
+          why: the per-group policy is stored and set on the router before the save answers
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18139-L18153
+  # the global policy is cleared in the form and the group map moves to route-smart
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          retry_policy: null
+          model_group_retry_policy:
+            route-smart: {TimeoutErrorRetries: 4}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  # both null
+  - request: {method: POST, path: *update, headers: *admin, body: {router_settings: {retry_policy: null, model_group_retry_policy: null}}}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: /router/settings, headers: *admin, body: null}
+    compare: *same

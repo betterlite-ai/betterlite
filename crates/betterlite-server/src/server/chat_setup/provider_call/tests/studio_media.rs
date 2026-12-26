@@ -27,7 +27,9 @@ use tower::ServiceExt as _;
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::router as audio_router;
+use crate::api::audio_routes::tests::support::{BodyPreparation, NoHooks};
 use crate::api::image_routes::ImageCalls;
+use crate::api::image_routes::operations::tests::offline_setup;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::vertex_operation;
@@ -74,8 +76,10 @@ fn audio_config(base: &str, model: &str) -> String {
 }
 
 fn image_calls(source: &str) -> ImageCalls {
+    let loaded = config(source);
     ImageCalls {
-        executor: executor(&config(source)),
+        executor: executor(&loaded),
+        generation: offline_setup(&loaded, BTreeMap::new()),
     }
 }
 
@@ -84,12 +88,14 @@ fn audio_application(source: &str) -> Router {
     let calls = Arc::new(ProductionCalls {
         executor: executor(&loaded),
         vertex_mint: test_vertex_mint(),
+        cache: Arc::default(),
     });
     audio_router(AudioState {
         config: Arc::clone(&loaded),
         user_model: None,
         calls,
-        hooks: None,
+        preparation: Arc::new(BodyPreparation),
+        hooks: Arc::new(NoHooks),
         upload_closes: Arc::new(AtomicUsize::new(0)),
     })
 }
