@@ -4,12 +4,15 @@ use axum::routing::post;
 use betterlite_config::types::Config;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-mod calls;
+
+use crate::api::request_setup::RoutePreparation;
+pub(crate) mod calls;
 mod headers;
 pub(crate) mod production;
 mod render;
 mod speech;
-mod tests;
+mod steps;
+pub(crate) mod tests;
 mod transcription;
 mod transcription_form;
 mod upload;
@@ -18,7 +21,8 @@ pub(crate) struct AudioState {
     pub(crate) config: Arc<Config>,
     pub(crate) user_model: Option<String>,
     pub(crate) calls: Arc<dyn calls::AudioCalls>,
-    pub(crate) hooks: Option<Arc<dyn calls::AudioHooks>>,
+    pub(crate) preparation: Arc<dyn RoutePreparation>,
+    pub(crate) hooks: Arc<dyn calls::AudioHooks>,
     pub(crate) upload_closes: Arc<AtomicUsize>,
 }
 pub(crate) fn router(state: AudioState) -> Router {
