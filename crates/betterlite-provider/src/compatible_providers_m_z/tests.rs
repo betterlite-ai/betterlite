@@ -617,6 +617,13 @@ fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it(
     Some(false)
 )]
 #[case::morph_experimental("morph", "https://api.openai.com/v1", "true", None, None)]
+#[case::morph_keeps(
+    "morph",
+    "https://api.openai.com/v1",
+    "false",
+    Some(false),
+    Some(false)
+)]
 fn a_stream_gets_the_sdk_usage_default_only_on_an_openai_base(
     #[case] slug: &str,
     #[case] base: &str,
@@ -637,7 +644,12 @@ fn a_stream_gets_the_sdk_usage_default_only_on_an_openai_base(
     let request =
         format!(r#"{{"stream":true,"messages":[{{"role":"user","content":"hi"}}]{asked}}}"#);
     let selected = deployment(source, &environment, &params);
-    let sent = body(&chat(slug, &selected, &request, true));
+    let prepared = chat(slug, &selected, &request, true);
+    assert_eq!(
+        prepared.http.url.as_str(),
+        format!("{base}/chat/completions")
+    );
+    let sent = body(&prepared);
     let usage = sent
         .get("stream_options")
         .map(|options| object(options)["include_usage"].clone());
