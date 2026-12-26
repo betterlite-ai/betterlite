@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::core_settings::CoreSettings;
-use betterlite_core::api::search_providers::registry::SearchRegistry;
 use betterlite_core::api::search_providers::registry::error::SearchConfigError;
 use betterlite_core::search::call_log::logging_state;
 use betterlite_core::search::error::SearchFailure;
-use betterlite_core::search::{SearchRequest, SearchServices, SearchTransport, asearch};
+use betterlite_core::search::live::{LiveSearch, asearch_live};
+use betterlite_core::search::{SearchRequest, SearchTransport};
 use betterlite_error::error::class_message;
 use betterlite_error::error::exception_name::exception_name;
 use betterlite_http::proxy::pool::ClientPool;
@@ -55,11 +55,10 @@ impl ProviderSearch {
             state: &mut logging,
             env: &env,
         };
-        let registry = SearchRegistry {
+        // asearch reads the provider's names through get_secret_str on the call, so a manager-held key reaches it
+        let live = LiveSearch {
+            secrets: &shared.live_secrets,
             environment: &shared.environment,
-        };
-        let services = SearchServices {
-            lookup: &registry,
             transport: SearchTransport {
                 pool: &self.pool,
                 tls: &tls,
@@ -68,7 +67,7 @@ impl ProviderSearch {
                 network_mock: shared.http.network_mock,
             },
         };
-        Box::pin(asearch(&request, &services, &mut log))
+        Box::pin(asearch_live(&request, &live, &mut log))
             .await
             .map_err(|failure| ConnectionFailure {
                 error_type: exception_name(&failure.class),
