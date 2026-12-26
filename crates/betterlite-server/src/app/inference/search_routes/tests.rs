@@ -43,6 +43,7 @@ use super::access::{
     ServerTeams,
 };
 use super::tools::RouterSearchTools;
+use crate::api::video_content_remix_routes::tests::error_fields;
 use crate::app::inference;
 use crate::app::inference::router_calls::router_calls;
 use crate::auth_context::AuthContext;
@@ -53,7 +54,7 @@ use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::source::model_group_info;
 use crate::proxy_router::tests::router_from_config;
-use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routes::tests::{empty_config, executor_and_shared, router as server_router, state_for};
 use crate::state::ServerState;
 
 const RESTRICTED_KEY: &str = r#"{"api_key":"hashed-key","key_alias":"search-key","team_id":"team-1","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["allowed-tool"]}}"#;
@@ -277,7 +278,29 @@ fn decision_picker_parameters() {
     assert!(names.contains(&"tool_choice".to_owned()));
 }
 
-// inference::mount serves B8276's four paths to the caller the key check sets, so a list body gets _invalid_request's 400 on each
+const LIST_BODY: &str = r#"[{"model":"decider","input":"hello"}]"#;
+
+// B1100 rejects the list during authentication, before the decisions validator runs.
+#[tokio::test]
+async fn decisions_list_during_auth() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: oracle-master\n")
+    .unwrap();
+    let application = server_router(state_for(&config), Router::new(), Router::new());
+    let request = Request::post("/v1/decisions")
+        .header(header::AUTHORIZATION, "Bearer oracle-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(LIST_BODY))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
+}
+
+// With an authenticated caller already installed, B8276 handles the same list on all four paths.
 #[rstest::rstest]
 #[case::systemone("/systemone")]
 #[case::v1_systemone("/v1/systemone")]
@@ -286,17 +309,9 @@ fn decision_picker_parameters() {
 #[tokio::test]
 async fn the_inference_mount_answers_the_decisions_paths(#[case] path: &str) {
     let state = state_for(&empty_config());
-    let calls = router_calls(&state).unwrap();
-    let application =
-        inference::mount(Router::new(), &state, &calls).layer(Extension(master_caller()));
-    let request = Request::post(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"[{"model":"decider","input":"hello"}]"#))
-        .unwrap();
-    let response = application.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let (status, bytes) = send(mounted(&state, master_caller()), path, Some(LIST_BODY)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let text = str::from_utf8(&bytes).unwrap();
     assert!(text.contains("Invalid Decisions request"), "{text}");
 }
 

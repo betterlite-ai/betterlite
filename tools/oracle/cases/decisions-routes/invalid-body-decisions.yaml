@@ -1,4 +1,5 @@
-# A JSON list is not a request object, so the decisions path answers the 400 Invalid Decisions request error with an empty model.
+# An empty questions list reaches both decisions validators and fails before dispatch.
+# A top-level list crashes LiteLLM auth. decisions_list_during_auth covers B1100's 400 for it.
 name: decisions-routes-invalid-body-decisions
 config: |
   general_settings:
@@ -9,11 +10,10 @@ request:
   method: POST
   path: /v1/decisions
   headers:
-    # The oracle shares a client across cases. Uvicorn can close the socket after an exception.
     connection: close
     authorization: Bearer oracle-master
     content-type: application/json
-  body: [{"model": "decider", "input": "hello"}]
+  body: {model: decider, input: hello, questions: []}
 compare:
   headers: [content-type]
   headers_present: []
