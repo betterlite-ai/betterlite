@@ -404,7 +404,8 @@ async fn inputs_model_cost_is_the_executor_store() {
 
 #[tokio::test]
 async fn inputs_model_sync_offline_catalog_reload_reads_the_offline_cost_map() {
-    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
+    let chat = executor(&empty_config());
+    let outputs = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let group = &outputs.model_sync;
     assert!(group.reload_config.is_none());
     assert!(Arc::ptr_eq(

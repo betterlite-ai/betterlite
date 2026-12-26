@@ -32,6 +32,7 @@ use crate::management::gateway_request_activity::store::{
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
+use crate::state::shared::routed_stores;
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let gateway = gateway_request_activity::router(GatewayActivityState {
@@ -67,9 +68,8 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         tracing::error!("the daily activity routes cannot be built without a user lookup");
         return router.merge(cache_activity).merge(gateway);
     };
-    router
-        .merge(daily_activity_router::routes(store, &users, cache_activity))
-        .merge(gateway)
+    let daily = daily_activity_router::routes(routed_stores(state), &users, cache_activity);
+    router.merge(daily).merge(gateway)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

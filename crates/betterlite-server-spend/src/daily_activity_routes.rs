@@ -17,27 +17,24 @@ use axum::Router;
 use axum::extract::Extension;
 use axum::routing::get;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use self::decode::ReportKind;
 use self::handlers::key_report;
 use self::repository::KeyActivityRepository;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
-// The collaborators B8482's mount passes once: the writer pool, the user lookup and, in tests, a scripted repository
+// The collaborators B8482's mount passes once: prisma_client.db, the user lookup and, in tests, a scripted repository
 #[derive(Clone)]
 pub struct DailyActivityRouteState {
-    pub(crate) database: Option<Arc<PostgresStore>>,
+    pub(crate) database: Option<RoutedStores>,
     pub(crate) lookup: Option<Arc<UserLookup>>,
     pub(crate) repository: Option<Arc<dyn KeyActivityRepository>>,
 }
 
 impl DailyActivityRouteState {
     #[must_use]
-    pub const fn new(
-        database: Option<Arc<PostgresStore>>,
-        lookup: Option<Arc<UserLookup>>,
-    ) -> Self {
+    pub const fn new(database: Option<RoutedStores>, lookup: Option<Arc<UserLookup>>) -> Self {
         Self {
             database,
             lookup,

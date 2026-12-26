@@ -103,7 +103,46 @@ pub(super) async fn resolve(
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
-    let (cost_map, fetch) = seeded_cost_map(inputs).await?;
+    let executor = seeded_executor(inputs, &secrets).await?;
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&environment),
+    };
+    let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
+    Ok(Resolved {
+        secrets,
+        environment,
+        live_secrets,
+        references,
+        chat: executor.chat,
+        legacy_providers: executor.legacy_providers,
+        redis_factory,
+        aws: executor.aws,
+        cost_map: executor.cost_map,
+        fetch: executor.fetch,
+    })
+}
+
+// the one executor over the seeded cost map store, the custom_provider_map handlers over its deployments and the AWS chain over its client
+struct SeededExecutor {
+    chat: ChatExecutor,
+    legacy_providers: Arc<LegacyProviders>,
+    aws: AwsCredentialChain,
+    cost_map: Arc<CatalogService>,
+    fetch: Arc<HttpFetch>,
+}
+
+// LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
+async fn seeded_executor(
+    inputs: &LifespanInputs,
+    secrets: &Arc<SecretLookup>,
+) -> Result<SeededExecutor, LifespanError> {
+    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
+    let trust = inputs.config.litellm_settings.proxy_trust;
+    let fetch = HttpFetch::new(trust, &inputs.environment)
+        .map(Arc::new)
+        .map_err(|error| StepError::new("catalog_fetch", error))?;
+    inputs.startup.seed_cost_map(&cost_map, &fetch).await?;
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
     let model_cost = Arc::clone(&cost_map.current);
     let chat = chat_executor_over(&inputs.config, &inputs.environment, random, model_cost)
@@ -112,53 +151,29 @@ pub(super) async fn resolve(
     let aws = AwsCredentialChain::from_environment(
         inputs.environment.clone(),
         &chat.client,
-        Arc::clone(&secrets),
+        Arc::clone(secrets),
     )
     .map_err(|error| StepError::new("aws_credentials", error))?;
-    let (live_secrets, redis_factory) = live_redis(inputs, &secrets, &environment, &chat).await?;
-    Ok(Resolved {
-        secrets,
-        environment,
-        live_secrets,
-        references,
+    Ok(SeededExecutor {
         chat,
         legacy_providers,
-        redis_factory,
         aws,
         cost_map,
         fetch,
     })
 }
 
-// the one get_secret reader over the manager bootstrap_secrets installed and the map the overlay writes; the Redis credential choice reads through it
-async fn live_redis(
+// the Redis client factory over the cloud credential source, read through get_secret over the executor's client
+async fn cloud_redis_factory(
     inputs: &LifespanInputs,
-    secrets: &Arc<SecretLookup>,
-    environment: &Arc<AsyncMutex<Env>>,
+    live_secrets: &LiveSecrets,
     chat: &ChatExecutor,
-) -> Result<(LiveSecrets, Arc<LiveClientFactory>), LifespanError> {
-    let live_secrets = LiveSecrets {
-        lookup: Arc::clone(secrets),
-        environment: Arc::clone(environment),
-    };
+) -> Result<Arc<LiveClientFactory>, LifespanError> {
     let client = chat.client.clone();
     let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, live_secrets, client)
             .await?;
-    Ok((live_secrets, Arc::new(LiveClientFactory::new(redis_auth))))
-}
-
-// LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
-async fn seeded_cost_map(
-    inputs: &LifespanInputs,
-) -> Result<(Arc<CatalogService>, Arc<HttpFetch>), LifespanError> {
-    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
-    let trust = inputs.config.litellm_settings.proxy_trust;
-    let fetch = HttpFetch::new(trust, &inputs.environment)
-        .map(Arc::new)
-        .map_err(|error| StepError::new("catalog_fetch", error))?;
-    inputs.startup.seed_cost_map(&cost_map, &fetch).await?;
-    Ok((cost_map, fetch))
+    Ok(Arc::new(LiveClientFactory::new(redis_auth)))
 }
 
 pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {

@@ -144,16 +144,15 @@ impl Client {
         }
     }
 
-    pub(crate) fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
-        let resolved = self.metadata.resolve_provider(&ProviderLookup {
-            model,
-            api_base: None,
-            api_key: None,
-            custom_llm_provider: None,
-        })?;
+    pub(crate) fn deployment(
+        &self,
+        lookup: &ProviderLookup<'_>,
+    ) -> Result<ChatDeployment, CompletionError> {
+        let resolved = self.metadata.resolve_provider(lookup)?;
         let params = LiteLlmParams {
-            model: Some(model.to_owned()),
-            api_key: resolved.api_key,
+            model: Some(lookup.model.to_owned()),
+            // litellm.acompletion takes an explicit api_key over the key get_llm_provider resolves
+            api_key: lookup.api_key.cloned().or(resolved.api_key),
             api_base: resolved.api_base,
             api_version: None,
             timeout: None,
@@ -166,7 +165,7 @@ impl Client {
         };
         // B5656 dispatches by the SDK's resolved name, which may have lost a provider prefix.
         let entry = ModelDeployment {
-            model_name: model.to_owned(),
+            model_name: lookup.model.to_owned(),
             model_info: ModelInfo {
                 id: Some(resolved.model),
                 access_groups: Vec::new(),
@@ -197,7 +196,23 @@ impl Client {
         args: RequestMap,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CallOutcome, CompletionError> {
-        let deployment = self.deployment(model)?;
+        let lookup = ProviderLookup {
+            model,
+            api_base: None,
+            api_key: None,
+            custom_llm_provider: None,
+        };
+        Box::pin(self.invoke_with(&lookup, args, calls)).await
+    }
+
+    // The A2A bridge passes the agent's own api_base, api_key and provider, the kwargs litellm.acompletion takes
+    pub(crate) async fn invoke_with(
+        &self,
+        lookup: &ProviderLookup<'_>,
+        args: RequestMap,
+        calls: Arc<dyn ChatCall>,
+    ) -> Result<CallOutcome, CompletionError> {
+        let deployment = self.deployment(lookup)?;
         let bridge = self.bridge();
         let deadline = Deadline(deployment.timeout);
         let inner = self.target(deployment, &bridge, &deadline, calls)?;

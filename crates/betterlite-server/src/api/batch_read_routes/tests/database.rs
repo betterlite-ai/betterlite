@@ -35,7 +35,7 @@ struct PostgresEnvironment {
 }
 
 // the pinned LiteLLM schema, since every reader the request reaches now finds a database
-pub(super) async fn database() -> (PostgresFixture, Pool) {
+pub(in crate::api) async fn database() -> (PostgresFixture, Pool) {
     let url = PostgresEnvironment::parse_from(["batch-read-routes-tests"])
         .url
         .map(SecretString::from);
@@ -55,7 +55,7 @@ pub(super) async fn database() -> (PostgresFixture, Pool) {
 }
 
 // the routed server with the fixture as its one store, the store ensure_batch_response_managed_file_ids reads
-pub(super) fn routed_server(config: &Config, pool: Pool) -> Arc<ServerState> {
+pub(in crate::api) fn routed_server(config: &Config, pool: Pool) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let model_cost = Arc::clone(&executor.model_cost);
     let mut memory = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
@@ -74,7 +74,7 @@ pub(super) fn routed_server(config: &Config, pool: Pool) -> Arc<ServerState> {
     server
 }
 
-pub(super) async fn seed_managed(pool: &Pool, batch_id: &str) {
+pub(in crate::api) async fn seed_managed(pool: &Pool, batch_id: &str) {
     let client = pool.get().await.expect("a fixture session");
     client
         .execute(OBJECT_ROW, &[&batch_id])
@@ -87,7 +87,7 @@ pub(super) async fn seed_managed(pool: &Pool, batch_id: &str) {
 }
 
 // every managed object and file row as JSON text, so a test sees any row the route writes or adds
-pub(super) async fn managed_rows(pool: &Pool) -> Vec<String> {
+pub(in crate::api) async fn managed_rows(pool: &Pool) -> Vec<String> {
     let client = pool.get().await.expect("a fixture session");
     let rows = client
         .query(MANAGED_ROWS, &[])

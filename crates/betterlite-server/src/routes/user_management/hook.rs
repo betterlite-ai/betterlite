@@ -68,7 +68,7 @@ async fn deliver(
         alerting: &engine.server.config.sections.user_delete.alerting,
         mailer: Arc::new(InviteMailer {
             server: Arc::clone(&engine.server),
-            store: Some(Arc::clone(&stores.writer)),
+            stores: Some(stores.clone()),
         }),
         directory: Some(&directory),
         audit: &audit,

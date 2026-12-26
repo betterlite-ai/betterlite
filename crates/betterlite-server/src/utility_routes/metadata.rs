@@ -16,10 +16,10 @@ use serde_json::value::RawValue;
 
 use super::decode;
 
-// The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router and the live cost map
+// The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router's cost map and the live cost map
 pub(super) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
-    // litellm.model_cost: the installed router's registered map, or the live store's map with no router
+    // litellm.model_cost: the installed router's registered map, or the live cost map with no router
     pub(super) cost_map: Arc<ModelCostMap>,
     // the router's read caches, loaded before its map so a record cached there was built over this map or a newer one
     pub(super) live: Option<Arc<LiveCostSnapshot>>,

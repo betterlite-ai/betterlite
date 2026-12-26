@@ -51,7 +51,9 @@ impl TeamUpdateRouteState {
         let stores = routed_stores(state);
         let parts = audit_sink::Slot::parts(state);
         let budget = stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(&routed.writer)))
+            Arc::new(PostgresBudgetStore {
+                stores: routed.clone(),
+            })
         });
         let access = state
             .auth_key_validation

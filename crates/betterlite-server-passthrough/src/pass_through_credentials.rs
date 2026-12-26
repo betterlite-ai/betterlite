@@ -75,17 +75,14 @@ impl PassthroughEndpointRouter {
         custom_llm_provider: &str,
         region_name: Option<&str>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        if let Some(api_key) = deployment_api_key(
+        let api_key = deployment_api_key(
             &self.deployments,
             &self.resolve_provider,
             &self.credentials,
             custom_llm_provider,
             region_name,
-        ) {
-            return Ok(Some(api_key));
-        }
-        let name = format!("{}_API_KEY", custom_llm_provider.to_uppercase());
-        self.secrets.secret_str(&name).await
+        );
+        key_or_environment(api_key, &self.secrets, custom_llm_provider).await
     }
 
     #[must_use]
@@ -205,6 +202,19 @@ fn deployment_api_key(
     None
 }
 
+// get_credentials past the deployments: get_secret_str of <PROVIDER>_API_KEY
+async fn key_or_environment(
+    api_key: Option<SecretString>,
+    secrets: &LiveSecrets,
+    custom_llm_provider: &str,
+) -> Result<Option<SecretString>, SecretLookupError> {
+    if api_key.is_some() {
+        return Ok(api_key);
+    }
+    let name = format!("{}_API_KEY", custom_llm_provider.to_uppercase());
+    secrets.secret_str(&name).await
+}
+
 fn deployment_matches_model(deployment: &PassThroughDeployment, model: &str) -> bool {
     let upstream = deployment.litellm_params.model.as_deref();
     deployment.model_name == model
@@ -229,5 +239,6 @@ const fn json_text(value: Option<&Json>) -> Option<&str> {
     }
 }
 
+pub mod shared;
 mod tests;
 pub mod vertex;

@@ -4,10 +4,8 @@ use betterlite_config::sections::fallback_plans::chains::{
 };
 use betterlite_config::sections::settings::{DbRow, SettingsStore};
 use betterlite_config::types::Config;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::decode_config_json;
 use betterlite_db::resource_repository::config::{ConfigError, ConfigRepository};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -58,24 +56,19 @@ pub trait Repository: Send + Sync {
     async fn read(&self) -> Result<Option<JsonData>, ConfigError>;
     async fn write(&self, data: JsonData) -> Result<(), ConfigError>;
 }
-fn config_row<'db>(db: &'db PostgresStore, available: &'db Availability) -> ConfigRepository<'db> {
-    let client = PrismaClient {
-        writer: db,
-        reader: db,
-        availability: available,
-    };
-    ConfigRepository::new(Some(client), true)
-}
+// the config row keeps LiteLLM's use_writer=True over the routed client
 #[async_trait]
-impl Repository for PostgresStore {
+impl Repository for RoutedStores {
     async fn read(&self) -> Result<Option<JsonData>, ConfigError> {
-        let availability = Availability::default();
-        let row = config_row(self, &availability).get_param(ROW).await?;
+        let row = ConfigRepository::new(Some(self.client()), true)
+            .get_param(ROW)
+            .await?;
         Ok(row.map(|param| param.param_value))
     }
     async fn write(&self, data: JsonData) -> Result<(), ConfigError> {
-        let availability = Availability::default();
-        config_row(self, &availability).set_param(ROW, data).await?;
+        ConfigRepository::new(Some(self.client()), true)
+            .set_param(ROW, data)
+            .await?;
         Ok(())
     }
 }

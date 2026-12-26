@@ -32,6 +32,7 @@ use super::super::ImageCalls;
 use super::super::operations::answer::answered;
 use super::super::operations::seam::{SecretNames, config_secrets};
 use super::super::success::now_seconds;
+use super::edit_catalog::EditCatalog;
 use super::handler::{OwnedEdit, handled};
 
 const FAL_SECRETS: SecretNames<'static> = SecretNames {
@@ -43,6 +44,7 @@ const FAL_SECRETS: SecretNames<'static> = SecretNames {
 pub(super) struct FalEdits<'call> {
     pub(super) calls: &'call ImageCalls,
     pub(super) kept: &'call Mutex<Option<ImageEditResult>>,
+    pub(super) catalog: EditCatalog<'call>,
 }
 
 impl ImageEditProvider for FalEdits<'_> {
@@ -61,10 +63,9 @@ impl ImageEditProvider for FalEdits<'_> {
         model: &str,
         policy: &OptionalParamsPolicy,
     ) -> Result<ImageParams, ImageEditError> {
-        let snapshot = self.calls.executor.model_cost.load();
         let mapper = FalOptions {
             config: for_model(model),
-            catalog: &snapshot.catalog,
+            catalog: &self.catalog.snapshot.catalog,
         };
         optional_params_image_edit(&mapper, model, options, policy)
     }

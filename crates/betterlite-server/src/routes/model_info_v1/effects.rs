@@ -5,7 +5,6 @@ use std::sync::{Arc, PoisonError};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -103,15 +102,12 @@ impl Effects for RequestWorld {
         caller: &UserAPIKeyAuth,
         visible_only: bool,
     ) -> Result<Vec<JsonObject>, ModelInfoError> {
-        let Some(store) = self.world.store.as_deref() else {
+        let Some(stores) = self.world.stores.as_ref() else {
             return Ok(models);
         };
-        let client = PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.world.availability,
+        let reads = ManagementScopeReads {
+            client: stores.client(),
         };
-        let reads = ManagementScopeReads { client };
         let scope_caller = ScopeCaller::from_auth(caller).map_err(|error| scope_error(&error))?;
         let rows = read_caller_rows(&scope_caller, &reads)
             .await
@@ -226,6 +222,6 @@ impl Effects for RequestWorld {
     }
 
     fn database_connected(&self) -> bool {
-        self.world.store.is_some()
+        self.world.stores.is_some()
     }
 }

@@ -16,6 +16,7 @@ use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::slot::LimiterSlot;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::{HookParts, RuntimeAlertHooks, assemble_hooks};
 use crate::proxy_logging::ports::{
     ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
@@ -212,6 +213,8 @@ pub struct ProxyLogging {
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
     pub(crate) limiter: LimiterSlot,
+    // the dynamic v3 limiter's stashes, here so a stream's disconnect release can drop the one its call claimed
+    pub(crate) dynamic_stashes: Arc<RequestStashes>,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,

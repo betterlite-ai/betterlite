@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::model_routes::ParamMap;
@@ -13,12 +13,13 @@ use betterlite_core::api::image_generation_call::plan::{
     CatalogIdentity, ImageGenerationPlan, image_generation,
 };
 use betterlite_core::operation::image_generation::{ImageGenerationResult, ImageRouteFailure};
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use betterlite_models::catalog::{CatalogError, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::derived::CatalogDerived;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -63,8 +64,8 @@ pub(crate) struct GenerationSetup {
     pub(super) azure: AzureSetup,
     pub(super) bedrock_endpoints: BedrockEndpoints,
     pub(super) aws_credentials: AwsCredentialChain,
-    // litellm.model_cost as the bundled map, whose raw entries the Bedrock edit selector reads; a parse failure answers each Bedrock edit
-    pub(super) bedrock_costs: Result<ParamMap, CatalogError>,
+    // litellm.model_cost as the Bedrock edit selector reads it, parsed from the live map once per reload; an entry that fails to parse answers each Bedrock edit
+    pub(super) bedrock_costs: CatalogDerived<Result<Arc<ParamMap>, CatalogError>>,
 }
 
 impl GenerationSetup {
@@ -95,8 +96,7 @@ impl GenerationSetup {
             azure: AzureSetup::new(config),
             bedrock_endpoints: config.sections.bedrock_aws_endpoints.clone(),
             aws_credentials,
-            bedrock_costs: (BundledCatalog::default().asset)()
-                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(CatalogError::Json)),
+            bedrock_costs: CatalogDerived::default(),
         }
     }
 

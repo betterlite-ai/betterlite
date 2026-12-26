@@ -161,7 +161,7 @@ pub(in crate::routes) fn limit_reads(
         tasks: tasks.clone(),
     });
     PostgresKeyLimitReads {
-        store: stores.writer.as_ref().clone(),
+        stores: stores.clone(),
         projects,
         users,
         now: timestamp(),
