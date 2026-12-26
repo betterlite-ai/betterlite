@@ -17,6 +17,13 @@ config: |-
         default_on: true
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
+    - guardrail_name: video-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
   general_settings:
     master_key: sk-test
   router_settings:

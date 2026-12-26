@@ -37,6 +37,7 @@ steps:
         x-litellm-trace-id: oracle-trace-rerank-block-v2
       body: &rerank_body
         model: cohere/rerank-english-v3.0
+        instruction: "Prioritize the insurance clause."
         query: "Which clause insures vault 7731?"
         documents: ["Clause one: vault 7731 is insured.", "Clause two: parking rules."]
     upstream: &blocked_answer
