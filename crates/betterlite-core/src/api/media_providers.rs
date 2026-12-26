@@ -1,1 +1,86 @@
+use crate::api::fal::bytedance::BytedanceModel;
+use crate::api::fal::flux::FluxProfile;
+use crate::api::fal::images::params::GENERIC_OPENAI_PARAMS;
+use crate::api::fal::images::settings::FalImageSettings;
+use crate::api::fal::{bria, gpt_image, ideogram, imagen, nano_banana, recraft, stable_diffusion};
 
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Gpt,
+    Nano,
+    Imagen,
+    Recraft,
+    Bria,
+    Flux(FluxProfile),
+    Bytedance(BytedanceModel),
+    Ideogram,
+    Stable,
+    Generic,
+}
+
+impl Profile {
+    #[must_use]
+    pub fn select(model: &str) -> Self {
+        let lower = model.to_lowercase();
+        let pro = if lower.contains("ultra") {
+            FluxProfile::Ultra
+        } else {
+            FluxProfile::ProV11
+        };
+        // First matching family wins even when another name occurs earlier in the path.
+        [
+            ("gpt-image-2", Self::Gpt),
+            ("nano-banana", Self::Nano),
+            ("gemini-25-flash-image", Self::Nano),
+            ("imagen4", Self::Imagen),
+            ("imagen-4", Self::Imagen),
+            ("recraft", Self::Recraft),
+            ("bria", Self::Bria),
+            ("flux-pro", Self::Flux(pro)),
+            ("flux/dev", Self::Flux(FluxProfile::Dev)),
+            ("flux-dev", Self::Flux(FluxProfile::Dev)),
+            ("schnell", Self::Flux(FluxProfile::Schnell)),
+            (
+                "bytedance/seedream",
+                Self::Bytedance(BytedanceModel::SeedreamV3),
+            ),
+            (
+                "bytedance/dreamina",
+                Self::Bytedance(BytedanceModel::DreaminaV31),
+            ),
+            ("ideogram", Self::Ideogram),
+            ("stable-diffusion", Self::Stable),
+        ]
+        .into_iter()
+        .find_map(|(name, profile)| lower.contains(name).then_some(profile))
+        .unwrap_or(Self::Generic)
+    }
+
+    #[must_use]
+    pub const fn supported(self) -> &'static [&'static str] {
+        if matches!(self, Self::Gpt) {
+            &gpt_image::GPT_OPENAI_PARAMS
+        } else {
+            &GENERIC_OPENAI_PARAMS
+        }
+    }
+
+    #[must_use]
+    pub fn url(self, settings: &FalImageSettings, base: Option<&str>, model: &str) -> String {
+        let endpoint = match self {
+            Self::Gpt => return gpt_image::complete_url(settings, base, model),
+            Self::Nano => return settings.complete_url(base, &nano_banana::endpoint(model)),
+            Self::Stable => return stable_diffusion::complete_url(settings, base, model),
+            Self::Imagen => imagen::ENDPOINT,
+            Self::Recraft => recraft::ENDPOINT,
+            Self::Bria => bria::ENDPOINT,
+            Self::Flux(profile) => profile.endpoint(),
+            Self::Bytedance(profile) => profile.endpoint(),
+            Self::Ideogram => ideogram::GENERATION_ENDPOINT,
+            Self::Generic => "",
+        };
+        settings.complete_url(base, endpoint)
+    }
+}

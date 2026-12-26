@@ -1,3 +1,11 @@
+use betterlite_core::api::fal::flux::FluxProfile;
+use betterlite_core::api::fal::{
+    bria, bytedance, gpt_image, ideogram, imagen, images, nano_banana, recraft, stable_diffusion,
+};
+use betterlite_core::api::media_providers::Profile;
+use betterlite_models::source::CatalogSnapshot;
+use std::sync::Arc;
+
 use std::error::Error;
 
 use betterlite_azure::images::selection::image_config as azure_image_config;
@@ -220,5 +228,69 @@ fn bedrock_params(
             stability1::map_openai_params,
         ),
         Family::Stability3 => Ok(optional_params.clone()),
+    }
+}
+
+pub(super) struct FalOptions {
+    pub(super) profile: Profile,
+    pub(super) snapshot: Arc<CatalogSnapshot>,
+}
+
+impl OptionalParamsMapper for FalOptions {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        self.profile
+            .supported()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+    fn map_openai_params(
+        &self,
+        given: &Params,
+        optional: Params,
+        model: &str,
+        drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        let catalog = &self.snapshot.catalog;
+        let map = match self.profile {
+            Profile::Gpt => {
+                return merged(given, &optional, |input, out| {
+                    gpt_image::params::map_openai_params(input, out, model, drop_params, catalog)
+                });
+            }
+            Profile::Ideogram => {
+                return merged(given, &optional, |input, out| {
+                    ideogram::params::map_openai_params(input, out, model, drop_params)
+                });
+            }
+            Profile::Stable => {
+                return merged(given, &optional, |input, out| {
+                    stable_diffusion::params::map_openai_params(input, out, model, drop_params)
+                });
+            }
+            Profile::Flux(_) | Profile::Bytedance(_) => {
+                let profile = self.flux_mapping();
+                return merged(given, &optional, |input, out| {
+                    profile.map_openai_params(input, out, model, drop_params)
+                });
+            }
+            Profile::Nano => nano_banana::map_openai_params,
+            Profile::Imagen => imagen::map_openai_params,
+            Profile::Recraft => recraft::map_openai_params,
+            Profile::Bria => bria::map_openai_params,
+            Profile::Generic => images::params::map_openai_params,
+        };
+        merged(given, &optional, |input, out| {
+            map(input, out, model, drop_params)
+        })
+    }
+}
+impl FalOptions {
+    fn flux_mapping(&self) -> FluxProfile {
+        if let Profile::Flux(profile) = self.profile {
+            profile
+        } else {
+            bytedance::MAPPING_PROFILE
+        }
     }
 }

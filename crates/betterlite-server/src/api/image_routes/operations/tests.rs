@@ -400,27 +400,32 @@ async fn route_stability_deployment_without_a_key_raises_before_the_base_read() 
     assert_eq!(reads(&reader), ["STABILITY_API_KEY"]);
 }
 
-// a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send
 #[tokio::test]
-async fn route_fal_deployment_answers_not_supported() {
-    let route = calls(
-        &loaded(
-            "fal_ai/fal-ai/flux/dev",
-            Some("http://127.0.0.1:9"),
-            Some("sk-fal"),
-        ),
-        BTreeMap::new(),
+async fn media_providers_fal_flux() {
+    let serving = answering(r#"{"images":[{"url":"image","width":512}]}"#);
+    let base = format!("http://{}", serving.address);
+    let config = loaded("fal_ai/fal-ai/flux/dev", None, None);
+    let (route, reader) = recorded(
+        &config,
+        &[("FAL_AI_API_KEY", "sk-fal"), ("FAL_AI_API_BASE", &base)],
     );
-    let Err(failure) = generated(&route, &IndexMap::new()).await else {
-        panic!("fal_ai is not wired");
-    };
+    let answer = generated(&route, &sized("1024x1024")).await.unwrap();
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /fal-ai/flux/dev HTTP/1.1");
     assert!(
-        failure
-            .message
-            .contains("image generation config is not supported for fal_ai"),
-        "{}",
-        failure.message
+        sent.head
+            .to_lowercase()
+            .contains("authorization: key sk-fal")
     );
+    let request = body(&sent.body);
+    assert_field(&request, &["prompt"], r#""a lighthouse""#);
+    assert_field(&request, &["num_images"], "1");
+    assert_field(
+        &answer.body,
+        &["data", "0", "provider_specific_fields", "width"],
+        "512",
+    );
+    assert_eq!(reads(&reader), ["FAL_AI_API_KEY", "FAL_AI_API_BASE"]);
 }
 
 // AzureChatCompletion.image_generation posts to the deployment's dated path with the key in api-key and no model in the body

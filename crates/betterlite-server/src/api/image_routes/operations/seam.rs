@@ -26,8 +26,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::{ImageCalls, error};
 use super::answer::{answered, generated};
-use super::mapper::RouteMapper;
+use super::mapper::{FalOptions, RouteMapper};
 use super::{azure, bedrock, bfl, generic, openai};
+use betterlite_core::api::media_providers::Profile;
 
 // what an arm that answers the route itself leaves for finish: the SDK's own result, or a reply B998's response cannot carry
 pub(super) enum Kept {
@@ -178,7 +179,9 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
             return None;
         };
         let tag = select_image_generation(model.unwrap_or_default(), *id)?;
-        RouteMapper::for_tag(&tag)?;
+        if !matches!(tag, ImageGenerationConfigTag::FalAi(_)) {
+            RouteMapper::for_tag(&tag)?;
+        }
         *self.picked.lock().unwrap_or_else(PoisonError::into_inner) = Some(tag.clone());
         Some(tag)
     }
@@ -187,6 +190,12 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         &self,
         config: &ImageGenerationConfigTag,
     ) -> Option<Box<dyn OptionalParamsMapper + '_>> {
+        if let ImageGenerationConfigTag::FalAi(model) = config {
+            return Some(Box::new(FalOptions {
+                profile: Profile::select(model),
+                snapshot: self.calls.executor.model_cost.load(),
+            }));
+        }
         let mapper: Box<dyn OptionalParamsMapper> = Box::new(RouteMapper::for_tag(config)?);
         Some(mapper)
     }
