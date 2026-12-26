@@ -15,7 +15,7 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use axum::serve as serve_http;
-use betterlite_config::loader::{ConfigLoader, parse_view};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
@@ -39,6 +39,7 @@ use indexmap::IndexMap;
 use opentelemetry::Context;
 use rstest::rstest;
 use serde::Deserialize;
+use serde_json::Number;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -71,18 +72,35 @@ fn fallback_server(primary: SocketAddr, backup: SocketAddr) -> Arc<ServerState> 
     installed(&source, BTreeMap::new())
 }
 
-#[derive(Deserialize)]
-struct Deployments {
-    model_list: Vec<ModelEntry>,
-}
-
-// Startup installs the full rows. The typed config alone drops keepalive_seconds and model_info.blocked.
 fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState> {
     let config = ConfigLoader { lookup }.load(source).unwrap();
     let state = state_for(&config);
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    state
+}
+
+// The router catalog accepts per-deployment fields that the YAML loader does not expose.
+fn with_deployment<F>(
+    source: &str,
+    lookup: BTreeMap<String, String>,
+    configure: F,
+) -> Arc<ServerState>
+where
+    F: FnOnce(&mut ModelEntry),
+{
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let state = state_for(&config);
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    let (rows, _) = parse_view::<Deployments>(source).unwrap();
-    parts.entries = rows.model_list;
+    let [row] = parts.entries.as_mut_slice() else {
+        panic!("expected a single deployment");
+    };
+    configure(row);
     assert!(
         state
             .shared
@@ -392,11 +410,17 @@ async fn responses_quiet_upstream_gets_a_ping() {
         let app = Router::new().route("/v1/responses", post(quiet_response));
         serve_http(listener, app).await.unwrap();
     });
-    let state = installed(
+    let state = with_deployment(
         &format!(
-            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-provider\n      keepalive_seconds: 1\n"
+            "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-provider\n"
         ),
         BTreeMap::new(),
+        |row| {
+            row.litellm_params.insert(
+                "keepalive_seconds".to_owned(),
+                Json::Number(Number::from(1_u8)),
+            );
+        },
     );
     let (head, bytes) = called(
         responses::routes(&state),
@@ -671,14 +695,18 @@ async fn vector_pins_deployment_name() {
 
 #[tokio::test]
 async fn rerank_blocked() {
-    let state = installed(
+    let state = with_deployment(
         "model_list:
   - model_name: primary
-    model_info: {id: first, blocked: true}
+    model_info: {id: first}
     litellm_params: {model: hosted_vllm/primary-rerank, api_base: 'http://127.0.0.1:9'}
 router_settings:
   num_retries: 0",
         BTreeMap::new(),
+        |row| {
+            row.model_info
+                .insert("blocked".to_owned(), Json::Bool(true));
+        },
     );
     let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
     assert_eq!(status, 403, "{bytes:?}");
@@ -689,10 +717,10 @@ router_settings:
 #[case::create("/v1/vector_stores", r#"{"name":"notes","model":"paused"}"#)]
 #[tokio::test]
 async fn vector_blocked_group(#[case] path: &str, #[case] body: &str) {
-    let state = installed(
+    let state = with_deployment(
         "model_list:
   - model_name: paused
-    model_info: {id: paused-one, blocked: true}
+    model_info: {id: paused-one}
     litellm_params:
       model: openai/text-embedding-3-small
       api_base: http://127.0.0.1:9
@@ -700,6 +728,10 @@ async fn vector_blocked_group(#[case] path: &str, #[case] body: &str) {
 router_settings:
   num_retries: 0",
         BTreeMap::new(),
+        |row| {
+            row.model_info
+                .insert("blocked".to_owned(), Json::Bool(true));
+        },
     );
     let app = vector_search_routes::routes(&state, ProcessorSettings::default());
     let (head, bytes) = called(app, path, body).await;
@@ -707,11 +739,9 @@ router_settings:
 }
 
 // Scenario environments cannot expand the upstream address, so exercise os.environ at the config loader here.
-fn watsonx_server(address: SocketAddr) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::from([("CLOUD_API_BASE".to_owned(), format!("http://{address}"))]),
-    }
-    .load(
+fn watsonx_server(address: SocketAddr, project: Option<&str>) -> Arc<ServerState> {
+    let lookup = BTreeMap::from([("CLOUD_API_BASE".to_owned(), format!("http://{address}"))]);
+    let state = with_deployment(
         "model_list:
   - model_name: cloud-rerank
     litellm_params:
@@ -720,9 +750,14 @@ fn watsonx_server(address: SocketAddr) -> Arc<ServerState> {
       api_key: sk-watsonx-fixture
 router_settings:
   num_retries: 0",
-    )
-    .unwrap();
-    let state = state_for(&config);
+        lookup,
+        |row| {
+            if let Some(id) = project {
+                row.litellm_params
+                    .insert("project_id".to_owned(), Json::Text(id.to_owned()));
+            }
+        },
+    );
     state
         .shared
         .live_secrets
@@ -733,13 +768,6 @@ router_settings:
             "WATSONX_TOKEN".to_owned(),
             "watsonx-fixture-token".to_owned(),
         );
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&config, false, RouterConstruction::default())
-            .unwrap()
-    );
     state
 }
 
@@ -750,7 +778,7 @@ async fn rerank_missing_project() {
         Duration::ZERO,
     )
     .unwrap();
-    let state = watsonx_server(upstream.address);
+    let state = watsonx_server(upstream.address, None);
     let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"]}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 401, "{bytes:?}");
@@ -761,8 +789,8 @@ async fn rerank_missing_project() {
 async fn rerank_watsonx_env_base() {
     let answer = r#"{"id":"rerank-fixed","results":[{"index":1,"score":0.9,"input":{"text":"b"}},{"index":0,"score":0.1,"input":{"text":"a"}}],"input_token_count":7}"#;
     let upstream = serve(reply("200 OK", &JSON_HEADERS, answer), Duration::ZERO).unwrap();
-    let state = watsonx_server(upstream.address);
-    let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"],"project_id":"project-fixture","top_n":1,"return_documents":true,"max_tokens_per_doc":16}"#;
+    let state = watsonx_server(upstream.address, Some("project-fixture"));
+    let body = r#"{"model":"cloud-rerank","query":"q","documents":["a","b"],"top_n":1,"return_documents":true,"max_tokens_per_doc":16}"#;
     let (status, bytes) = reranked(rerank::routes(&state), body).await;
     assert_eq!(status, 200, "{bytes:?}");
     let sent = upstream.finish().unwrap();

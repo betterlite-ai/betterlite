@@ -9,7 +9,6 @@ config: |-
         model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
         api_base: *cloud_base
         api_key: sk-watsonx-fixture
-        project_id: project-fixture
   general_settings:
     master_key: sk-cloud-test
   router_settings:
@@ -28,6 +27,7 @@ steps:
         x-litellm-call-id: call-rerank-error
       body:
         model: cloud-rerank
+        project_id: project-fixture
         query: q
         documents: [a, b]
     upstream:
