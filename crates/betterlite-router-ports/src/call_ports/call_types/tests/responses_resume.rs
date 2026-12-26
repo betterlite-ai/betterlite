@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{EVENT, Feed, category_failure, response_adapter, startup_chains};
+use super::{EVENT, Feed, ResponsesAdapter, category_failure, response_adapter, startup_chains};
 use crate::completion_ports::tests::applied::install_applied;
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
@@ -13,37 +13,44 @@ use betterlite_sdk::router_generic::ports::{GenericAttempt, MessagesAttempt as _
 use rstest::rstest;
 use std::sync::{Arc, Mutex};
 
-struct Interrupted;
+#[derive(Default)]
+struct StreamAttempts(Mutex<Vec<String>>);
+
 #[async_trait]
-impl GenericAttempt for Interrupted {
+impl GenericAttempt for StreamAttempts {
     async fn call(&self, request: RequestMap) -> Answer {
         assert!(!request.contains_key("_mid_stream_fallback_controls"));
-        let frame = match &request["model"] {
-            Json::Text(group) if group == "a" => {
+        let Json::Text(model) = &request["model"] else {
+            panic!("expected a model name")
+        };
+        self.0.lock().unwrap().push(model.clone());
+        let frame = match model.as_str() {
+            "bare" => b"window".to_vec(),
+            "primary" if request.contains_key("max_output_tokens") => {
+                assert!(matches!(request["input"], Json::List(_)));
+                return Err(GenericError::from(category_failure(
+                    "context_window_fallbacks",
+                )));
+            }
+            "a" | "primary" => {
                 assert_eq!(request["input"], Json::Text(String::from("hello")));
                 b"interrupted".to_vec()
             }
-            Json::Text(group) if group == "b" => {
+            "b" | "c" => {
                 let Json::List(items) = &request["input"] else {
                     panic!("no continuation")
                 };
-                assert_eq!(items.len(), 3);
-                b"interrupted".to_vec()
+                if model == "b" {
+                    assert_eq!(items.len(), 3);
+                    b"interrupted".to_vec()
+                } else {
+                    assert_eq!(items.len(), 5);
+                    assert_eq!(items[2], items[4]);
+                    EVENT.to_vec()
+                }
             }
-            Json::Text(group) if group == "c" => {
-                let Json::List(items) = &request["input"] else {
-                    panic!("no continuation")
-                };
-                assert_eq!(items.len(), 5);
-                assert_eq!(items[2], items[4]);
-                EVENT.to_vec()
-            }
-            Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_)
-            | Json::Object(_) => panic!("unexpected group"),
+            "large" => EVENT.to_vec(),
+            _ => panic!("unexpected group {model}"),
         };
         Ok(GenericOutcome::Stream(Box::new(Feed(Some(frame)))))
     }
@@ -66,43 +73,7 @@ async fn responses_resume_after_two_stream_failures(#[case] live: &str, #[case] 
         String::from("_mid_stream_fallback_controls"),
         serde_json::from_str(controls).unwrap(),
     );
-    let result = adapter
-        .attempt(request, Arc::new(Interrupted))
-        .await
-        .unwrap();
-    let GenericOutcome::Stream(mut stream) = result else {
-        panic!("missing stream")
-    };
-    assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
-    assert!(stream.next_chunk().await.unwrap().is_none());
-}
-
-#[derive(Default)]
-struct WindowRecovery(Mutex<Vec<String>>);
-
-#[async_trait]
-impl GenericAttempt for WindowRecovery {
-    async fn call(&self, request: RequestMap) -> Answer {
-        let Json::Text(model) = &request["model"] else {
-            panic!("expected a model name")
-        };
-        self.0.lock().unwrap().push(model.clone());
-        let frame = if model == "bare" {
-            b"window".to_vec()
-        } else if model == "primary" {
-            if request.contains_key("max_output_tokens") {
-                assert!(matches!(request["input"], Json::List(_)));
-                return Err(GenericError::from(category_failure(
-                    "context_window_fallbacks",
-                )));
-            }
-            b"interrupted".to_vec()
-        } else {
-            assert_eq!(model, "large");
-            EVENT.to_vec()
-        };
-        Ok(GenericOutcome::Stream(Box::new(Feed(Some(frame)))))
-    }
+    assert_recovery(&adapter, request, ["a", "b", "c"]).await;
 }
 
 const WINDOW: &str = r#"[{"primary":["large"]}]"#;
@@ -124,7 +95,11 @@ async fn responses_resume_uses_window_chain(#[case] startup: &str, #[case] live:
         r#"{"input":"hello","model":"primary","stream":true,"num_retries":0}"#,
     )
     .unwrap();
-    let calls = Arc::new(WindowRecovery::default());
+    assert_recovery(&adapter, request, ["primary", "primary", "large"]).await;
+}
+
+async fn assert_recovery(adapter: &ResponsesAdapter, request: RequestMap, models: [&str; 3]) {
+    let calls = Arc::new(StreamAttempts::default());
     let attempt = Arc::clone(&calls);
     let result = adapter.attempt(request, attempt).await.unwrap();
     let GenericOutcome::Stream(mut stream) = result else {
@@ -132,10 +107,7 @@ async fn responses_resume_uses_window_chain(#[case] startup: &str, #[case] live:
     };
     assert_eq!(stream.next_chunk().await.unwrap().as_deref(), Some(EVENT));
     assert!(stream.next_chunk().await.unwrap().is_none());
-    assert_eq!(
-        calls.0.lock().unwrap().as_slice(),
-        ["primary", "primary", "large"]
-    );
+    assert_eq!(calls.0.lock().unwrap().as_slice(), models);
 }
 
 #[tokio::test]
@@ -147,7 +119,7 @@ async fn responses_propagate_bare_window_error() {
         &[("context_window_fallbacks", r#"[{"bare":["large"]}]"#)],
     );
     let request = serde_json::from_str(r#"{"model":"bare","stream":true}"#).unwrap();
-    let calls = Arc::new(WindowRecovery::default());
+    let calls = Arc::new(StreamAttempts::default());
     let attempt = Arc::clone(&calls);
     let result = adapter.attempt(request, attempt).await.unwrap();
     let GenericOutcome::Stream(mut stream) = result else {
