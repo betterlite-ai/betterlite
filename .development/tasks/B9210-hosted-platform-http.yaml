@@ -96,6 +96,9 @@ description: >-
   with an openai case that keeps its chain.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/audio_routes/tests.rs"
+  - "crates/betterlite-server/src/api/audio_routes/production/transcription.rs"
+  - "crates/betterlite-server/src/api/audio_routes/production/transcription/http.rs"
   - "crates/betterlite-server/src/routes/audio.rs"
   - "crates/betterlite-server/src/api/audio_routes/production.rs"
   - crates/betterlite-openai/src/text_completion_transport.rs
