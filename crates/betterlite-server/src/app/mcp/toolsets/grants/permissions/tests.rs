@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_auth::admitted_user::UserReads;
+use betterlite_auth::admitted_user::{ReadFault, UserReads};
 use betterlite_auth::auth_cache::keys::USER_NO_MCP_PERMISSION;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_mcp::auth::object_permission_hydration::reads::{
@@ -102,7 +102,8 @@ async fn session_lookup_reads_the_named_user_and_team() {
     assert_eq!(linked.as_deref(), Some("own"));
     let own = reads.object_permission("own", true).await.unwrap().unwrap();
     assert_eq!(own.object_permission_id, "own");
-    assert!(reads.object_permission("missing", true).await.is_err());
+    let fault = reads.object_permission("missing", true).await.unwrap_err();
+    assert!(matches!(fault, ReadFault::Other(_)));
     let team = reads
         .team_permission("current", true)
         .await

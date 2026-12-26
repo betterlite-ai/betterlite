@@ -1,5 +1,6 @@
 mod tests;
 
+use std::future::{Future, ready};
 use std::sync::PoisonError;
 
 use betterlite_auth::admitted_key::key_identity;
@@ -42,21 +43,32 @@ impl RegistryReads for &Policy<'_> {
 }
 
 impl RegistryGrantReads for &Policy<'_> {
-    async fn expand_permission_list(&self, identifiers: &[String]) -> Vec<String> {
-        self.input.registry.expand_permission_list(identifiers)
+    fn expand_permission_list(
+        &self,
+        identifiers: &[String],
+    ) -> impl Future<Output = Vec<String>> + Send {
+        ready(ExpansionReads::expand_permission_list(self, identifiers))
     }
 
-    async fn expand_tool_permissions(&self, permissions: Option<&ToolGrants>) -> ToolGrants {
-        self.input.registry.expand_tool_permissions(permissions)
+    fn expand_tool_permissions(
+        &self,
+        tool_permissions: Option<&ToolGrants>,
+    ) -> impl Future<Output = ToolGrants> + Send {
+        ready(ExpansionReads::expand_tool_permissions(
+            self,
+            tool_permissions,
+        ))
     }
 
-    async fn registry_server_ids(&self) -> Vec<String> {
-        self.input
+    fn registry_server_ids(&self) -> impl Future<Output = Vec<String>> + Send {
+        let ids: Vec<String> = self
+            .input
             .registry
             .get_registry()
             .into_iter()
             .map(|server| server.fields.server_id.clone())
-            .collect()
+            .collect();
+        ready(ids)
     }
 }
 
@@ -65,8 +77,10 @@ impl ExpansionReads for &Policy<'_> {
         self.input.registry.expand_permission_list(identifiers)
     }
 
-    fn expand_tool_permissions(&self, permissions: Option<&ToolGrants>) -> ToolGrants {
-        self.input.registry.expand_tool_permissions(permissions)
+    fn expand_tool_permissions(&self, tool_permissions: Option<&ToolGrants>) -> ToolGrants {
+        self.input
+            .registry
+            .expand_tool_permissions(tool_permissions)
     }
 }
 

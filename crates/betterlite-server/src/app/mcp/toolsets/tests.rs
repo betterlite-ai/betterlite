@@ -24,6 +24,7 @@ use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
 
 const NAME: &str = "toolset_name:curated";
 const OTHER: &str = "toolset_perms:unrelated";
+const RESPONSE_LIMIT: usize = 0x0001_0000;
 const CREATE: &str = r#"{"toolset_name":"curated","description":"before","tools":[{"server_id":"files","tool_name":"read"}]}"#;
 
 // the route gate answers 404 for a path no area admits, before any toolset handler runs
@@ -61,7 +62,7 @@ pub(super) async fn send(
         .unwrap();
     let answer = app.clone().oneshot(request).await.unwrap();
     let status = answer.status();
-    let bytes = to_bytes(answer.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(answer.into_body(), RESPONSE_LIMIT).await.unwrap();
     assert_eq!(status, expected, "{method} {path} {bytes:?}");
     bytes
 }
@@ -145,11 +146,11 @@ async fn mounted_writes_evict_shared_toolset_entries() {
     assert_eq!(cache.get(NAME).await, None);
     assert!(cache.cache.get(&key, true).is_none());
     assert!(cache.cache.get(OTHER, true).is_some());
-    let path = format!("{TOOLSET_PATH}/{id}");
-    let detail = send(&app, "GET", &path, "", StatusCode::OK).await;
+    let item_url = format!("{TOOLSET_PATH}/{id}");
+    let detail = send(&app, "GET", &item_url, "", StatusCode::OK).await;
     assert_eq!(serde_json::from_slice::<MCPToolset>(&detail).unwrap(), row);
     prime(&cache, &key).await;
-    let deleted = send(&app, "DELETE", &path, "", StatusCode::ACCEPTED).await;
+    let deleted = send(&app, "DELETE", &item_url, "", StatusCode::ACCEPTED).await;
     assert!(deleted.is_empty());
     assert_eq!(cache.get(NAME).await, None);
     assert!(cache.cache.get(&key, true).is_none());
@@ -182,7 +183,7 @@ async fn mounted_reads_only_return_granted_rows() {
         .unwrap();
     let listed = app.clone().oneshot(request).await.unwrap();
     assert_eq!(listed.status(), StatusCode::OK);
-    let bytes = to_bytes(listed.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(listed.into_body(), RESPONSE_LIMIT).await.unwrap();
     let rows: Vec<MCPToolset> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].toolset_id, "allowed");

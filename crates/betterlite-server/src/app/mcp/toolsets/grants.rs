@@ -55,14 +55,14 @@ struct Policy<'request> {
     org: TenantAdmission<'request>,
 }
 
-type Reads<'a> = &'a Policy<'a>;
-type Database<'a> = DbGrantReads<'a, Reads<'a>, Reads<'a>>;
-type Access<'a> = McpAccess<
-    LiveAccessReads<'a, Reads<'a>, SharedAccessGroups>,
-    Reads<'a>,
-    Database<'a>,
-    LiveCeilingReads<Database<'a>, SharedAccessGroups, Reads<'a>, Reads<'a>>,
-    AdmittedUserReload<Reads<'a>, Reads<'a>>,
+type Reads<'view> = &'view Policy<'view>;
+type Database<'view> = DbGrantReads<'view, Reads<'view>, Reads<'view>>;
+type Access<'view> = McpAccess<
+    LiveAccessReads<'view, Reads<'view>, SharedAccessGroups>,
+    Reads<'view>,
+    Database<'view>,
+    LiveCeilingReads<Database<'view>, SharedAccessGroups, Reads<'view>, Reads<'view>>,
+    AdmittedUserReload<Reads<'view>, Reads<'view>>,
 >;
 
 #[async_trait]
@@ -151,7 +151,7 @@ impl Inputs<'_> {
         }
     }
 
-    fn policy<'a>(&'a self, models: &'a ModelAccessContext<'a>) -> Policy<'a> {
+    fn policy<'view>(&'view self, models: &'view ModelAccessContext<'view>) -> Policy<'view> {
         let checks = &self.ports.collaborators;
         Policy {
             input: self,

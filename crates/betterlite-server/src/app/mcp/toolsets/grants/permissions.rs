@@ -82,6 +82,7 @@ async fn user(
 }
 
 type PermissionResult<E = LookupError> = Result<Option<ObjectPermission>, E>;
+type ReloadPermission = PermissionResult<ReadFault>;
 type LinkResult = Result<Option<String>, LookupError>;
 
 impl UserReads for &Policy<'_> {
@@ -107,8 +108,8 @@ impl UserReads for &Policy<'_> {
             })
     }
 
-    async fn object_permission(&self, id: &str, fresh: bool) -> PermissionResult<ReadFault> {
-        self.permission(id, fresh)
+    async fn object_permission(&self, object_permission_id: &str, fresh: bool) -> ReloadPermission {
+        self.permission(object_permission_id, fresh)
             .await
             .map_err(|error| ReadFault::Other(error.to_string()))
     }
@@ -153,7 +154,11 @@ impl ObjectPermissionReads for &Policy<'_> {
         Ok(())
     }
 
-    async fn permission(&self, id: &str, fresh: bool) -> PermissionResult {
+    async fn permission(
+        &self,
+        object_permission_id: &str,
+        check_db_only: bool,
+    ) -> PermissionResult {
         let teams = &self.input.ports.team_lookup;
         let source = ObjectPermissionSource {
             cache: teams.permission_cache.as_ref(),
@@ -162,18 +167,23 @@ impl ObjectPermissionReads for &Policy<'_> {
                 writer: db.permission_writer.as_ref(),
             }),
         };
-        get_object_permission(&source, id, fresh)
+        get_object_permission(&source, object_permission_id, check_db_only)
             .await
             .map_err(LookupError::from)
     }
 
-    async fn team_permission(&self, id: &str, fresh: bool) -> PermissionResult {
-        let team = self.server_grants().reads.team(id, fresh).await?;
+    async fn team_permission(&self, team_id: &str, check_db_only: bool) -> PermissionResult {
+        let grants = self.server_grants();
+        let team = grants.reads.team(team_id, check_db_only).await?;
         Ok(team.and_then(|row| row.object_permission))
     }
 
-    async fn org_object_permission_link(&self, id: &str) -> Result<OrgPermissionLink, LookupError> {
-        let org = get_org_object(&self.input.ports.org, OrgId::Text(id.to_owned()), false).await;
+    async fn org_object_permission_link(
+        &self,
+        org_id: &str,
+    ) -> Result<OrgPermissionLink, LookupError> {
+        let org =
+            get_org_object(&self.input.ports.org, OrgId::Text(org_id.to_owned()), false).await;
         match org {
             Ok(row) => Ok(row
                 .and_then(|item| item.object_permission_id)
@@ -185,10 +195,10 @@ impl ObjectPermissionReads for &Policy<'_> {
 
     async fn end_user_entitlement(
         &self,
-        id: &str,
+        end_user_id: &str,
     ) -> Result<Option<EndUserEntitlement>, LookupError> {
         let request = EndUserFetch {
-            end_user_id: id,
+            end_user_id,
             key_end_user_budget_id: None,
             token_end_user_max_budget: None,
         };
@@ -199,16 +209,16 @@ impl ObjectPermissionReads for &Policy<'_> {
         }))
     }
 
-    async fn user_object_permission_link(&self, id: &str, fresh: bool) -> LinkResult {
-        let row = user(self, id, fresh).await?;
+    async fn user_object_permission_link(&self, user_id: &str, check_db_only: bool) -> LinkResult {
+        let row = user(self, user_id, check_db_only).await?;
         Ok(row.and_then(|item| item.object_permission_id))
     }
 
-    async fn agent_object_permission_link(&self, id: &str) -> LinkResult {
+    async fn agent_object_permission_link(&self, agent_id: &str) -> LinkResult {
         let Some(store) = identity_store(&self.input.grants.state.shared) else {
             return Ok(None);
         };
-        let agent = store.agents.find_unique(id).await?;
+        let agent = store.agents.find_unique(agent_id).await?;
         let permission = agent.and_then(|row| row.object_permission);
         let link = permission
             .as_ref()
@@ -220,9 +230,11 @@ impl ObjectPermissionReads for &Policy<'_> {
 
     async fn resolve_toolset_grants(
         &self,
-        ids: &[String],
-        fresh: bool,
+        toolset_ids: &[String],
+        check_db_only: bool,
     ) -> Result<ToolGrants, LookupError> {
-        resolve(self, ids, fresh).await.map_err(LookupError::from)
+        resolve(self, toolset_ids, check_db_only)
+            .await
+            .map_err(LookupError::from)
     }
 }
