@@ -528,7 +528,8 @@ async fn no_router_messages_updates() {
     let error = MessagesCall::call(&messages, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_message(&error), NO_ROUTER);
     let mut update_request = chat_request("chat");
     let deployments = GenericDeploymentsAdapter {
@@ -741,7 +742,8 @@ async fn messages_call_missing_native_answer() {
     let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(
         class_message(&absent_answer),
         "the anthropic messages call answered with no response"
@@ -793,7 +795,8 @@ async fn messages_call_redacts_failure() {
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_name(&error), "NotFoundError");
     assert_eq!(class_status(&error), Some(404));
     assert_eq!(class_message(&error), "REDACTED failed");
@@ -881,6 +884,18 @@ async fn messages_call_redacts_failure() {
     "MidStreamFallbackError",
     Some(503_u16)
 )]
+#[case::context_refused(
+    "AnthropicContextManagementError",
+    Some(400_u16),
+    "BadRequestError",
+    Some(400_u16)
+)]
+#[case::context_failed(
+    "AnthropicContextManagementError",
+    Some(500_u16),
+    "InternalServerError",
+    Some(500_u16)
+)]
 #[case::unknown("MysteryError", None, "Exception", None)]
 #[tokio::test]
 async fn messages_call_failure_classes(
@@ -906,7 +921,8 @@ async fn messages_call_failure_classes(
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
-        .unwrap();
+        .unwrap()
+        .class();
     assert_eq!(class_name(&error), expected_name);
     assert_eq!(class_status(&error), expected_status);
 }

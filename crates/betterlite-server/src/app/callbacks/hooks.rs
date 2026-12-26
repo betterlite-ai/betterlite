@@ -13,6 +13,7 @@ use betterlite_guardrails::guardrail_startup::legacy::plan_legacy_callbacks;
 use betterlite_logging::registry::error::RegistryError;
 use futures_util::future::BoxFuture;
 
+use crate::app::callbacks::prometheus_hook::proxy_hook::PrometheusProxyHook;
 use crate::app::callbacks::third_party_legacy::{aporia, lakera};
 use crate::app::callbacks::{azure_content_safety, prompt_injection, third_party_legacy};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
@@ -71,7 +72,8 @@ pub async fn configured(
             Ok(HookName::DynamicRateLimiter
                 | HookName::DynamicRateLimiterV3
                 | HookName::AnthropicCacheControlHook
-                | HookName::VectorStorePreCallHook)
+                | HookName::VectorStorePreCallHook
+                | HookName::Prometheus)
         ) && callbacks.iter().any(|name| name == callback)
     };
     let legacy = plan_legacy_callbacks(&sections.legacy_guardrails.items, &is_started);
@@ -108,45 +110,35 @@ async fn path_hooks(
 // each owner swaps its name for a build call; vector_store_pre_call_hook stays unavailable (B8742)
 pub async fn hook_for(name: HookName, args: HookArgs<'_>, state: &Arc<ServerState>) -> HookBuild {
     let limiters = &state.callback_loggers.limiters;
-    match name {
+    let hook: Arc<dyn ProxyCallback> = match name {
         // a CustomPromptManagement with no proxy hook: B8747's prompt factory serves it
-        HookName::AnthropicCacheControlHook => Ok(None),
-        HookName::BatchRedisRequests => Ok(Some(BatchRedisHook::build(state))),
-        HookName::DynamicRateLimiter => {
-            let hook: Arc<dyn ProxyCallback> = limiters.legacy();
-            Ok(Some(hook))
+        HookName::AnthropicCacheControlHook => return Ok(None),
+        // the logger B8655 resolves for the same name, so both write one set of collectors
+        HookName::Prometheus => {
+            let Some(hooks) = state.callback_loggers.prometheus() else {
+                return Ok(None);
+            };
+            Arc::new(PrometheusProxyHook { hooks })
         }
+        HookName::BatchRedisRequests => BatchRedisHook::build(state),
+        HookName::DynamicRateLimiter => limiters.legacy(),
         // the logger resolver hands out this same build for the token accounting
-        HookName::DynamicRateLimiterV3 => {
-            let hook: Arc<dyn ProxyCallback> = limiters.v3();
-            Ok(Some(hook))
-        }
+        HookName::DynamicRateLimiterV3 => limiters.v3(),
         // the arm reads litellm_settings.azure_content_safety_params, never its HookArgs
-        HookName::AzureContentSafety => {
-            let hook: Arc<dyn ProxyCallback> = azure_content_safety::build(state)?;
-            Ok(Some(hook))
-        }
+        HookName::AzureContentSafety => azure_content_safety::build(state)?,
         // the arm reads litellm_settings.prompt_injection_params, never its HookArgs
-        HookName::DetectPromptInjection => {
-            let hook: Arc<dyn ProxyCallback> = prompt_injection::build(state)?;
-            Ok(Some(hook))
-        }
+        HookName::DetectPromptInjection => prompt_injection::build(state)?,
         // callback_settings.lakera_prompt_injection, or the callback_args of the legacy item that lists it
-        HookName::LakeraPromptInjection => {
-            let hook: Arc<dyn ProxyCallback> = lakera::build(state, args).await?;
-            Ok(Some(hook))
-        }
+        HookName::LakeraPromptInjection => lakera::build(state, args).await?,
         // AporiaGuardrail() is built without params, so the arm never reads its HookArgs
-        HookName::AporiaPromptInjection => {
-            let hook: Arc<dyn ProxyCallback> = aporia::build(state)?;
-            Ok(Some(hook))
-        }
+        HookName::AporiaPromptInjection => aporia::build(state)?,
         // callback_settings.presidio, or the callback_args of the legacy item that lists it
-        HookName::Presidio => Ok(Some(presidio::build(state, args).await?)),
+        HookName::Presidio => presidio::build(state, args).await?,
         HookName::VectorStorePreCallHook => {
-            Err(HookError::from(RegistryError::UnavailableAdapter {
+            return Err(HookError::from(RegistryError::UnavailableAdapter {
                 name: <&str>::from(name).to_owned(),
-            }))
+            }));
         }
-    }
+    };
+    Ok(Some(hook))
 }

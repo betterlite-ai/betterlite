@@ -244,7 +244,8 @@ pub fn router_from_generic(error: GenericError) -> RouterError {
     let class = match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => class.clone(),
+        | FailureCause::Hop { class, .. }
+        | FailureCause::Context { class, .. } => class.clone(),
         FailureCause::Passthrough(passthrough) => plain_error(&passthrough.to_string()),
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
