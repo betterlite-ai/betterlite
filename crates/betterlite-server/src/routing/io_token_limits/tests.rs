@@ -2,7 +2,7 @@
 
 use super::token_attempt;
 use crate::routes::tests::{empty_config, snapshot_over, state_for};
-use crate::state::audit_sink::Slot;
+use crate::server::steps::start_limits;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
@@ -36,7 +36,7 @@ async fn server_drains_shared_counters() {
     config.sections.model_rate_limits.enforce_model_rate_limits = true;
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     let runtime = state.token_limits.as_ref().unwrap();
     let client = Arc::new(state.shared.client.clone());
     let counter =
@@ -67,7 +67,7 @@ async fn server_drains_shared_counters() {
 async fn abandoned_startup_retires() {
     let state = state_for(&empty_config());
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
+    start_limits(&state, &tasks).await;
     yield_now().await;
     drop(state);
     advance(Duration::from_secs(1)).await;

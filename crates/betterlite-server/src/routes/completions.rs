@@ -30,7 +30,8 @@ use tokio::sync::OnceCell;
 
 use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::pre_call::step_port::PreCall;
 use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
@@ -39,6 +40,7 @@ use crate::state::ServerState;
 use self::answer::completion_answer;
 use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
+use self::cached::{store_completion, storing};
 use self::error::{failure_answer, internal_failure, render, request_failure};
 use self::failed::{call_failed, step_failure};
 use self::stepped::{StepRequest, stepped_completion};
@@ -47,6 +49,7 @@ use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
 mod answer;
 mod blocked;
 mod bridge;
+mod cached;
 mod error;
 mod failed;
 mod options;
@@ -82,6 +85,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
         step: pre_call_step(state),
+        cache: Arc::new(OnceCell::new()),
         failure: Arc::new(OnceCell::new()),
     })
 }
@@ -97,6 +101,7 @@ struct CompletionState {
     // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
     step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    cache: CacheStepSlot,
     // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
     failure: FailureSlot,
 }
@@ -205,7 +210,7 @@ async fn completions(
         stepped: None,
         exit: None,
     };
-    Box::pin(execute(&state, request, &deployment, call)).await
+    Box::pin(execute(&state, request, &deployment, call, None)).await
 }
 
 async fn execute(
@@ -213,15 +218,11 @@ async fn execute(
     request: CompletionRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
+    attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
     let include = call.include_call_id;
     let asked_model = request.model.clone();
     let streaming = request.stream == Some(true);
-    let logging = call.stepped.as_ref().map(|step| &step.logging);
-    call.exit = match SuccessExit::for_step(&state.state, logging, streaming).await {
-        Ok(exit) => exit,
-        Err(error) => return internal_failure(&error.to_string(), call.id, include),
-    };
     let failure = match step_failure(state, &call).await {
         Ok(failure) => failure,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
@@ -234,7 +235,7 @@ async fn execute(
     let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, &call, exits).await;
+            return streaming::render(storing(stream, attempt), deployment, &call, exits).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
@@ -249,6 +250,7 @@ async fn execute(
             return Box::pin(hook_answer(error, streaming, deployment, call)).await;
         }
     };
+    store_completion(attempt.as_deref(), &result);
     // common_request_processing._override_openai_response_model answers the model the client named
     if let Some(model) = asked_model {
         result.response.model = Some(model);

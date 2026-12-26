@@ -12,6 +12,7 @@ use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::assistants::records::{AssistantDeleted, AssistantObject, AssistantPage};
 use betterlite_prompts::arguments::json::Json;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 
 use crate::api::api_boundaries::{
@@ -56,6 +57,7 @@ pub struct AssistantReadDelete<Dispatch> {
     pub dispatch: Dispatch,
     pub limits: ApiLimits,
     pub settings: Settings,
+    pub secrets: LiveSecrets,
 }
 
 impl<Dispatch> AssistantReadDelete<Dispatch>
@@ -70,7 +72,7 @@ where
         check_limits(&self.limits, input)?;
         let flag = requested_flag(input)
             .map_err(|(flag, class)| AssistantReadDeleteError::InvalidFlag { flag, class })?;
-        let (call, asynchronous_client) = self.resolve(input, flag)?;
+        let (call, asynchronous_client) = self.resolve(input, flag).await?;
         if input.entry == AssistantWrapper::Sync && asynchronous_client {
             return Ok(AssistantReadDeleteResult {
                 call,
@@ -104,7 +106,7 @@ where
         Ok(AssistantReadDeleteResult { call, step })
     }
 
-    fn resolve(
+    async fn resolve(
         &self,
         input: &AssistantReadDeleteInput,
         flag: Option<bool>,
@@ -124,9 +126,9 @@ where
             "openai" => AssistantProviderCall::OpenAi(Box::new(resolution::openai(
                 input, &settings, &options, timeout,
             ))),
-            "azure" => AssistantProviderCall::Azure(Box::new(resolution::azure(
-                input, &settings, &options, timeout,
-            ))),
+            "azure" => AssistantProviderCall::Azure(Box::new(
+                resolution::azure(input, &settings, &options, &self.secrets, timeout).await?,
+            )),
             _ => {
                 return Err(AssistantReadDeleteError::Unsupported {
                     provider: input.provider.clone(),

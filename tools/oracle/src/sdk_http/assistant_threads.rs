@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
 
@@ -72,10 +73,12 @@ impl CallKind for Call {
         let resources = resources(env);
         let azure = azure_endpoints::Settings::default();
         let sources = NoSources;
+        let secrets = case_secrets(env);
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
         let threads = AssistantThreads {
             transport: Arc::new(outbound_client(env)?),
             resources: &resources,
+            secrets: &secrets,
             azure: &azure,
             environment: env,
             sources: &sources,

@@ -64,6 +64,7 @@ where
         .map(|client| client.class.kinds().client);
     let records = AssistantRecords {
         settings: dispatcher.resources.clone(),
+        secrets: dispatcher.secrets.clone(),
         azure: dispatcher.azure.clone(),
         environment: dispatcher.environment,
         sources: &dispatcher.sources,
@@ -99,6 +100,7 @@ where
         },
         limits: dispatcher.limits,
         settings: dispatcher.resources.clone(),
+        secrets: dispatcher.secrets.clone(),
     };
     match facade.run(&input).await {
         Ok(result) => step(result.step),
