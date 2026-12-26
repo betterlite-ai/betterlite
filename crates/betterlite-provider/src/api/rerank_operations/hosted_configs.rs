@@ -79,26 +79,26 @@ impl BaseRerankConfig for HostedConfig {
         &self,
         request: EnvironmentRequest<'_>,
     ) -> Result<Headers, Self::Error> {
-        match self {
-            Self::Fireworks => Ok(fireworks::validate_environment(
+        let Self::Azure(azure) = self else {
+            return fireworks::validate_environment(
                 request.headers,
                 request.api_key,
                 &FireworksEnv::default(),
-            )?),
-            Self::Azure(azure) => {
-                let params: Option<Object> = serde_json::to_value(request.litellm_params)
-                    .and_then(serde_json::from_value)?;
-                Ok(validate_environment(&ValidateEnvironmentRequest {
-                    headers: request.headers.clone(),
-                    api_key: request.api_key,
-                    params: params.as_ref(),
-                    environment: &BTreeMap::new(),
-                    global_api_key: azure.key.as_ref(),
-                    refresh_enabled: false,
-                    sources: &NoSources,
-                })?)
-            }
-        }
+            )
+            .map_err(HostedError::Fireworks);
+        };
+        let params: Option<Object> =
+            serde_json::to_value(request.litellm_params).and_then(serde_json::from_value)?;
+        validate_environment(&ValidateEnvironmentRequest {
+            headers: request.headers.clone(),
+            api_key: request.api_key,
+            params: params.as_ref(),
+            environment: &BTreeMap::new(),
+            global_api_key: azure.key.as_ref(),
+            refresh_enabled: false,
+            sources: &NoSources,
+        })
+        .map_err(HostedError::Foundry)
     }
 
     fn get_complete_url(
