@@ -4,11 +4,15 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
+use betterlite_anthropic::cache_plan::parse_prompt;
+use betterlite_anthropic::cache_prediction_targets::scope::cache_scope;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::cache_observer::CacheObservation;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -31,13 +35,21 @@ use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 struct Recorded {
-    id: Option<String>,
+    event: Arc<LoggerEvent>,
     call: Arc<SuccessCall>,
 }
 
 #[derive(Default)]
 pub(crate) struct Recorder {
     calls: Mutex<Vec<Recorded>>,
+}
+
+impl Recorder {
+    fn only_call(&self) -> Recorded {
+        let mut calls = self.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        calls.pop().unwrap()
+    }
 }
 
 #[async_trait]
@@ -55,10 +67,7 @@ impl CallbackLogger for Recorder {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.calls.lock().unwrap().push(Recorded {
-            id: event.payload.litellm_call_id.clone(),
-            call,
-        });
+        self.calls.lock().unwrap().push(Recorded { event, call });
         Ok(())
     }
 }
@@ -94,7 +103,10 @@ async fn messages_success_log_once_with_original_reply(#[case] guarded: bool) {
     assert_eq!(answer.json()["id"], "rewritten");
     let calls = fixture.recorder.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].id.as_deref(), Some(CALL_ID));
+    assert_eq!(
+        calls[0].event.payload.litellm_call_id.as_deref(),
+        Some(CALL_ID)
+    );
     assert!(calls[0].call.upstream.is_none());
     assert_eq!(
         calls[0].call.call_details.get("cache_hit"),
@@ -176,32 +188,71 @@ fn gateway_data(model: &str, base: &str) -> JsonMap {
     data
 }
 
+fn cache_creation_reply() -> String {
+    let mut body = provider_body();
+    body["usage"]["cache_creation_input_tokens"] = JsonValue::from(100_i64);
+    body["usage"]["cache_creation"] =
+        serde_json::from_str(r#"{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":0}"#)
+            .unwrap();
+    serde_json::to_string(&body).unwrap()
+}
+
 #[tokio::test]
 async fn messages_success_log_native_includes_the_upstream_exchange() {
+    let model = "claude-3-haiku-20240307";
     let upstream = serve(
         reply(
-            "201 Created",
+            "200 OK",
             &[("content-type", "application/json")],
-            &serde_json::to_string(&provider_body()).unwrap(),
+            &cache_creation_reply(),
         ),
         Duration::ZERO,
     )
     .unwrap();
     let base = format!("http://{}", upstream.address);
+    let mut data = gateway_data(&format!("anthropic/{model}"), &base);
+    data["messages"][0]["content"] = serde_json::from_str(
+        r#"[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]"#,
+    )
+    .unwrap();
     let mut fixture = harness(full_reply());
     let server = Arc::clone(&fixture.server);
     install_gateway(&mut fixture, &server);
-    let data = gateway_data("anthropic/claude-3-haiku-20240307", &base);
     let answer = dispatched(&fixture, &data).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
     let sent = upstream.finish().unwrap();
-    let calls = fixture.recorder.calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].id.as_deref(), Some(CALL_ID));
-    let exchange = calls[0].call.upstream.as_ref().unwrap();
-    assert_eq!(exchange.status_code, 201);
-    assert_eq!(exchange.request.url.as_str(), format!("{base}/v1/messages"));
-    assert_eq!(exchange.request.body, sent.body.as_bytes());
+    let Recorded { event, mut call } = fixture.recorder.only_call();
+    assert_eq!(event.payload.litellm_call_id.as_deref(), Some(CALL_ID));
+    assert!(matches!(
+        call.call_details.get("first_api_call_start_time"),
+        Some(Json::Text(_))
+    ));
+    let pair = Arc::make_mut(Arc::make_mut(&mut call).upstream.as_mut().unwrap());
+    assert_eq!(pair.request.url.as_str(), format!("{base}/v1/messages"));
+    assert_eq!(pair.request.body, sent.body.as_bytes());
+    assert_eq!(pair.status_code, 200);
+    // The observer accepts only the native HTTPS origin. The local fixture supplies its response.
+    pair.request.url = "https://api.anthropic.com/v1/messages".parse().unwrap();
+    let prefix = parse_prompt(&sent.body).unwrap();
+    let scope = cache_scope("caller-1", "deployment-1", "sk-provider", model);
+    let key = format!("prompt-cache-observation:{scope}:{}", prefix.fingerprint);
+    assert_cache_creation(&server, &key, event, call).await;
+}
+
+async fn assert_cache_creation(
+    server: &ServerState,
+    key: &str,
+    event: Arc<LoggerEvent>,
+    call: Arc<SuccessCall>,
+) {
+    let cache = server.shared.proxy_logging.internal_usage_cache();
+    let hook = prompt_cache_hook(Arc::clone(&cache));
+    hook.async_log_success_call(event, call).await.unwrap();
+    let Some(Json::Text(stored)) = cache.async_get_cache(key, true).await else {
+        panic!("missing cache observation");
+    };
+    let observation: CacheObservation = serde_json::from_str(&stored).unwrap();
+    assert_eq!(observation.cached_tokens, 100);
 }
 
 #[tokio::test]
@@ -230,7 +281,10 @@ async fn messages_success_log_bridge_uses_the_served_message_without_an_exchange
     );
     let calls = fixture.recorder.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].id.as_deref(), Some(CALL_ID));
+    assert_eq!(
+        calls[0].event.payload.litellm_call_id.as_deref(),
+        Some(CALL_ID)
+    );
     assert!(calls[0].call.upstream.is_none());
     let logged: JsonValue = serde_json::to_value(&calls[0].call.response).unwrap();
     assert_eq!(logged["choices"][0]["message"]["content"], "bridged");

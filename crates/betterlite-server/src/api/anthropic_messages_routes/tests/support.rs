@@ -379,7 +379,9 @@ fn logging_init() -> LoggingInit {
         stream: Some(false),
         litellm_trace_id: Some("trace-1".to_owned()),
         kwargs: IndexMap::new(),
-        litellm_params: IndexMap::new(),
+        litellm_params: serde_json::from_str(
+            r#"{"litellm_metadata":{"user_api_key_hash":"caller-1","model_info":{"id":"deployment-1"}}}"#,
+        ).unwrap(),
         callback_dynamic_params: IndexMap::new(),
         trusted_callback_vars: Vec::new(),
         standard_built_in_tools_params: IndexMap::new(),

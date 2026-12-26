@@ -28,6 +28,7 @@ use self::prepare::Target;
 use super::host::{GatewayHost, logging_state};
 use super::{GatewayMessagesConfig, GatewaySetupError};
 
+mod logging;
 mod prepare;
 mod stream;
 mod vertex;
@@ -35,36 +36,24 @@ mod vertex;
 type PortError = Box<NativeMessagesFailure>;
 type Call = NativeMessagesCall<GatewayMessagesConfig>;
 
-// The generic router constructs a port without a request state.
-pub(crate) struct GatewayNativePort {
-    pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
+// The router has the bare host. The messages entry also carries the request's logging state.
+pub(super) struct GatewayNativePort<Host = Arc<GatewayHost>> {
+    pub(super) host: Result<Host, Arc<GatewaySetupError>>,
 }
 
-impl GatewayNativePort {
-    fn gateway(&self) -> Result<&Arc<GatewayHost>, MessagesFailure> {
-        self.host
-            .as_ref()
-            .map_err(|error| MessagesFailure::plain(error.to_string()))
-    }
+#[derive(Clone)]
+pub(super) struct NativeRequest {
+    pub(super) host: Arc<GatewayHost>,
+    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
-#[async_trait]
-impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
-    #[cfg_attr(test, mutants::skip)]
-    async fn execute(&self, call: Call) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        let host = self.gateway().map_err(MessagesFailure::into_native)?;
-        RequestPort {
+impl From<Arc<GatewayHost>> for NativeRequest {
+    fn from(host: Arc<GatewayHost>) -> Self {
+        Self {
             host,
             logging: None,
         }
-        .execute(call)
-        .await
     }
-}
-
-pub(super) struct RequestPort<'host> {
-    pub(super) host: &'host GatewayHost,
-    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 enum Reply<'config> {
@@ -73,8 +62,17 @@ enum Reply<'config> {
 }
 
 #[async_trait]
-impl NativeMessagesPort<GatewayMessagesConfig> for RequestPort<'_> {
+impl<Host> NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort<Host>
+where
+    Host: Clone + Send + Sync,
+    NativeRequest: From<Host>,
+{
     async fn execute(&self, call: Call) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+        let host = self
+            .host
+            .as_ref()
+            .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+        let request = NativeRequest::from(host.clone());
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config,
             NativeMessagesTarget::OpenAiLike { cache_control_ttl } => {
@@ -91,15 +89,16 @@ impl NativeMessagesPort<GatewayMessagesConfig> for RequestPort<'_> {
         let context = FailureContext {
             model: &call.model,
             provider: Some(provider),
-            redactor: &self.host.anthropic.redactor,
+            redactor: &request.host.anthropic.redactor,
         };
-        self.exchange(&call, config, &context)
+        request
+            .exchange(&call, config, &context)
             .await
             .map_err(|failure| *failure)
     }
 }
 
-impl RequestPort<'_> {
+impl NativeRequest {
     async fn exchange(
         &self,
         call: &Call,
@@ -108,12 +107,12 @@ impl RequestPort<'_> {
     ) -> Result<MessagesEntryResult, PortError> {
         let (request, reply) = match config {
             GatewayMessagesConfig::VertexAi => (
-                vertex::prepare(self.host, call).await?,
+                vertex::prepare(&self.host, call).await?,
                 Reply::Json("Vertex Messages"),
             ),
             GatewayMessagesConfig::Host(host) => {
                 let request =
-                    prepare::request(self.host, call, context, Target::Host(host)).await?;
+                    prepare::request(&self.host, call, context, Target::Host(host)).await?;
                 (request, Reply::Host(host))
             }
             GatewayMessagesConfig::Anthropic => {
@@ -121,7 +120,7 @@ impl RequestPort<'_> {
                     settings: &self.host.anthropic.settings,
                 };
                 let request =
-                    prepare::request(self.host, call, context, Target::Provider(&target)).await?;
+                    prepare::request(&self.host, call, context, Target::Provider(&target)).await?;
                 (request, Reply::Json("messages"))
             }
             GatewayMessagesConfig::GithubCopilot => {
@@ -129,7 +128,7 @@ impl RequestPort<'_> {
                     runtime: Arc::clone(&self.host.subscription),
                 };
                 let request =
-                    prepare::request(self.host, call, context, Target::Provider(&target)).await?;
+                    prepare::request(&self.host, call, context, Target::Provider(&target)).await?;
                 (request, Reply::Json("messages"))
             }
             GatewayMessagesConfig::Unbuilt(entry) => return Err(Box::new(not_built(entry))),
@@ -152,9 +151,7 @@ impl RequestPort<'_> {
                 headers: request.headers.clone(),
                 body: body.clone(),
             };
-            let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
-            held.upstream_request = Some(sent);
-            held.httpx_response = None;
+            logging::record(&self.host, state, sent, &call.custom_llm_provider)?;
         }
         self.host
             .anthropic

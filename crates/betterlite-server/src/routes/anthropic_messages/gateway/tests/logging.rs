@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -55,13 +56,28 @@ async fn gateway_logging_keeps_the_request_when_transport_fails() {
     let base = format!("http://{}", refused.address);
     let server = state_for(&anthropic_config(&base));
     let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
-    let logging = Arc::new(Mutex::new(logging_state()));
+    let mut state = logging_state();
+    state.request_logging.log_raw_request_response = true;
+    state
+        .callback_dynamic_params
+        .insert("turn_off_message_logging".to_owned(), Json::Bool(true));
+    let logging = Arc::new(Mutex::new(state));
     let data = anthropic_request(&base, "");
     let failure = error_of(dispatch.dispatch(data, Some(Arc::clone(&logging))).await);
     assert_eq!(failure.status(), 500);
     let held = logging.lock().unwrap();
     let request = held.upstream_request.as_ref().unwrap();
     assert_eq!(request.url.as_str(), format!("{base}/v1/messages"));
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    assert_eq!(
+        details["raw_request_typed_dict"]["raw_request_body"],
+        "redacted-by-litellm"
+    );
+    assert_eq!(
+        details["api_call_start_time"],
+        details["first_api_call_start_time"]
+    );
+    assert!(details["first_api_call_start_time"].is_string());
     assert!(held.httpx_response.is_none());
 }
 
@@ -168,4 +184,54 @@ async fn gateway_logging_host_transform_uses_the_supplied_state(#[case] supplied
             priced.as_bytes()
         );
     }
+}
+
+#[tokio::test]
+async fn gateway_logging_records_pre_call_details_and_preserves_the_first_start() {
+    let upstream = answering(MESSAGE);
+    let base = format!("http://{}", upstream.address);
+    let server = state_for(&anthropic_config(&base));
+    let dispatch = GatewayMessagesDispatch::new(&server, no_interceptors(), clock());
+    let mut state = logging_state();
+    state.request_logging.log_raw_request_response = true;
+    state.litellm_params.insert(
+        "metadata".to_owned(),
+        serde_json::from_str(r#"{"source":"test"}"#).unwrap(),
+    );
+    let first = Json::Text(state.start_time.to_rfc3339());
+    state
+        .model_call_details
+        .insert("first_api_call_start_time".to_owned(), first.clone());
+    let logging = Arc::new(Mutex::new(state));
+    let data = anthropic_request(&base, "");
+    let _answer = dispatch
+        .dispatch(data, Some(Arc::clone(&logging)))
+        .await
+        .unwrap();
+    let sent = upstream.finish().unwrap();
+    let held = logging.lock().unwrap();
+    let details: JsonValue = serde_json::to_value(&held.model_call_details).unwrap();
+    assert_pre_call(&details, &base, &sent.body);
+    assert_eq!(
+        held.model_call_details.get("first_api_call_start_time"),
+        Some(&first)
+    );
+}
+
+fn assert_pre_call(details: &JsonValue, base: &str, sent: &str) {
+    assert_eq!(details["input"][0]["role"], "user");
+    assert_eq!(details["input"][0]["content"], sent);
+    let args = &details["additional_args"];
+    let body: JsonValue = serde_json::from_str(sent).unwrap();
+    assert_eq!(args["complete_input_dict"], body);
+    assert_eq!(args["api_base"], format!("{base}/v1/messages"));
+    assert_eq!(args["headers"]["x-api-key"], "sk****am");
+    assert_eq!(details["litellm_params"]["api_base"], args["api_base"]);
+    assert_eq!(details["raw_request_typed_dict"]["raw_request_body"], body);
+    assert!(details["litellm_params"]["metadata"]["raw_request"].is_string());
+    assert!(details["api_call_start_time"].is_string());
+    assert_ne!(
+        details["api_call_start_time"],
+        details["first_api_call_start_time"]
+    );
 }
