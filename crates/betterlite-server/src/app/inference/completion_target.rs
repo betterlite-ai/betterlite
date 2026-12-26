@@ -93,7 +93,7 @@ impl From<CompletionError> for CallError {
 
 pub(crate) struct Client {
     pub(crate) calls: Arc<ChatCalls>,
-    metadata: SdkSuggestModel,
+    pub(crate) metadata: SdkSuggestModel,
     tables: CatalogTables,
     credentials: Credentials,
     defaults: OpenAiDefaults,
@@ -105,6 +105,11 @@ impl Client {
     pub(crate) fn from_server(state: &ServerState) -> Result<Self, SetupError> {
         let executor = direct_executor(&state.executor)?;
         let calls = ChatCalls::new(&state.config, Arc::new(executor), state).map_err(Box::new)?;
+        Ok(Self::over_calls(state, Arc::new(calls)))
+    }
+
+    // the router's chat target dispatches through the process's one ChatCalls, which holds the startup deployments
+    pub(crate) fn over_calls(state: &ServerState, calls: Arc<ChatCalls>) -> Self {
         let credentials = state.config.sections.openai_credentials.clone();
         let settings = &state.config.sections.resource_sdk_settings;
         let defaults = OpenAiDefaults {
@@ -118,8 +123,8 @@ impl Client {
             state.shared.client.clone(),
             state.shared.environment.clone(),
         );
-        Ok(Self {
-            calls: Arc::new(calls),
+        Self {
+            calls,
             metadata,
             tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
             credentials,
@@ -128,7 +133,7 @@ impl Client {
                 start: Instant::now(),
             }),
             redactor: Redactor::clone(&state.redactor),
-        })
+        }
     }
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {

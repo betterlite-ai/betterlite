@@ -68,7 +68,7 @@ impl ChatCalls {
         let counter = runtime_counter(
             config,
             &Arc::new(executor.client.clone()),
-            &state.shared.model_cost.load().catalog,
+            &executor.model_cost.load().catalog,
         )?;
         Ok(Self {
             executor,

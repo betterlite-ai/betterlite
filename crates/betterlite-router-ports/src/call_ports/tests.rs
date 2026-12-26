@@ -503,6 +503,8 @@ async fn messages_entry_wraps_midstream_fallback() {
         .generic_call(GenericRequest {
             call_type: String::from(ANTHROPIC_MESSAGES),
             args: request,
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();

@@ -327,7 +327,9 @@ fn generation(state: &Arc<ServerState>, pre_call: &Arc<FakePreCall>) -> GoogleGe
     GoogleGeneration {
         state: Arc::clone(state),
         pre_call: Arc::<FakePreCall>::clone(pre_call),
-        sdk_call: Arc::new(GoogleSdkCall::new(state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         generic: Arc::clone(&calls.generic),
     }
 }
@@ -879,7 +881,9 @@ async fn a_dispatch_finds_no_logging_state_once_it_is_lent_out() {
     let gemini = upstream("200 OK", &JSON_HEADERS, GEMINI_ANSWER);
     let state = configured(&gemini, "");
     let direct = DirectCall {
-        sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(&state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         entry: Entry::Await,
         logging: Arc::new(Mutex::new(None)),
     };
@@ -897,7 +901,9 @@ async fn a_dispatch_hands_the_logging_state_back_after_the_call() {
     let state = configured(&gemini, "");
     let logging = Arc::new(Mutex::new(Some(logging_state(LOGGING))));
     let direct = DirectCall {
-        sdk_call: Arc::new(GoogleSdkCall::new(&state, &BTreeMap::new()).unwrap()),
+        sdk_call: Arc::new(
+            GoogleSdkCall::new(&state, &BTreeMap::new(), Arc::clone(&state.executor)).unwrap(),
+        ),
         entry: Entry::Await,
         logging: Arc::clone(&logging),
     };

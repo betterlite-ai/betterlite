@@ -12,6 +12,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -139,7 +140,7 @@ impl MessagesRouting for RouterRouting {
         }
         let outcome = self
             .generic
-            .dispatch_generic_call_type(self.route_type, request)
+            .dispatch_generic_call_type(self.route_type, request, &AttemptScope::default())
             .await
             .map_err(generic_failure)?;
         routed(outcome)

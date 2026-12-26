@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::OnceCell;
 
+use crate::app::inference::failure_logging::FailureSlot;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
@@ -40,10 +41,12 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
 
-use self::cached::{Lookup, finished, looked_up};
+use self::cached::{Logged, Lookup, Served, finished, looked_up};
+use self::failed::{StepFailure, call_failed};
 use self::stepped::{StepRequest, answered, stepped_embedding};
 
 mod cached;
+mod failed;
 mod provider_route;
 mod read_through;
 mod stepped;
@@ -75,6 +78,7 @@ pub(crate) fn embedding_routes(
         read_through,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
     })
 }
 
@@ -86,6 +90,14 @@ struct EmbeddingState {
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
     cache: CacheStepSlot,
+    // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
+    failure: FailureSlot,
+}
+
+// what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
+struct StepParts {
+    attempt: Option<Box<CacheAttempt>>,
+    failure: Option<StepFailure>,
 }
 
 fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
@@ -136,8 +148,13 @@ async fn embeddings(
         started,
         include_call_id: false,
         stepped: None,
+        exit: None,
     };
-    execute(&state, request, &deployment, call, None).await
+    let bare = StepParts {
+        attempt: None,
+        failure: None,
+    };
+    execute(&state, request, &deployment, call, bare).await
 }
 
 async fn execute(
@@ -145,13 +162,17 @@ async fn execute(
     mut request: EmbeddingRequest,
     deployment: &ChatDeployment,
     mut call: RouteCall<'_>,
-    attempt: Option<Box<CacheAttempt>>,
+    parts: StepParts,
 ) -> Response {
     let requested = request.model.clone();
     let redactor = &state.executor.redactor;
-    let pending = match Box::pin(looked_up(attempt, &mut request)).await {
+    let pending = match Box::pin(looked_up(parts.attempt, &mut request)).await {
         Lookup::Answered(hit) => {
-            return Box::pin(answered(hit, requested, deployment, call, redactor)).await;
+            let served = Served {
+                answer: hit,
+                logged: Logged::CacheHit,
+            };
+            return Box::pin(answered(served, requested, deployment, call, redactor)).await;
         }
         Lookup::Call(kept) => kept,
     };
@@ -163,15 +184,17 @@ async fn execute(
     });
     match dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await {
         Ok(CallResult::Embedding(result)) => {
-            let merged = finished(pending, result);
-            Box::pin(answered(merged, requested, deployment, call, redactor)).await
+            let served = finished(pending, result);
+            Box::pin(answered(served, requested, deployment, call, redactor)).await
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt { entry: "embedding" };
-            dispatch_failure(unbuilt, call.id, Some(deployment), redactor)
+            let route = failed_route(unbuilt, redactor);
+            render(route, call.id, Some(deployment), None)
         }
         Err(CallFailure::Call(error)) => {
-            dispatch_failure(error, call.id, Some(deployment), redactor)
+            let failed = call_failed(error, deployment, call, parts.failure, redactor);
+            Box::pin(failed).await
         }
         Err(CallFailure::Hook(error)) => {
             let raised = hook_exception(error, RaisedAt::Handler);
@@ -180,47 +203,35 @@ async fn execute(
     }
 }
 
-fn dispatch_failure(
-    error: DispatchError,
-    call_id: &str,
-    deployment: Option<&ChatDeployment>,
-    redactor: &Redactor,
-) -> Response {
+// the route failure a dispatch error answers as
+fn failed_route(error: DispatchError, redactor: &Redactor) -> EmbeddingRoute {
     match error {
-        DispatchError::Embedding { source } => {
-            render(source.route(redactor), call_id, deployment, None)
+        DispatchError::Embedding { source } => source.route(redactor),
+        DispatchError::MissingDeployment { model_id } => {
+            route_error(&EmbeddingError::UnknownModel { model: model_id }, redactor)
         }
-        DispatchError::MissingDeployment { model_id } => render(
-            route_error(&EmbeddingError::UnknownModel { model: model_id }, redactor),
-            call_id,
-            deployment,
-            None,
-        ),
-        DispatchError::DeadlineExpired { .. } => {
-            let timeout = EmbeddingError::Http {
+        DispatchError::DeadlineExpired { .. } => route_error(
+            &EmbeddingError::Http {
                 source: HttpError::Timeout,
-            };
-            render(route_error(&timeout, redactor), call_id, deployment, None)
-        }
+            },
+            redactor,
+        ),
         DispatchError::Rules { source } => {
-            internal_message(&source.to_string(), call_id, deployment, redactor)
+            EmbeddingRoute::internal(redactor.redact_internal_details(&source.to_string()))
         }
         DispatchError::Chat { source } => {
-            internal_message(&source.to_string(), call_id, deployment, redactor)
+            EmbeddingRoute::internal(redactor.redact_internal_details(&source.to_string()))
         }
         DispatchError::Rejected { message, .. } => {
-            internal_message(&message, call_id, deployment, redactor)
+            EmbeddingRoute::internal(redactor.redact_internal_details(&message))
         }
         DispatchError::Native { source, .. } => {
-            internal_message(&source.to_string(), call_id, deployment, redactor)
+            EmbeddingRoute::internal(redactor.redact_internal_details(&source.to_string()))
         }
         DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
-        | DispatchError::MismatchedOperation { .. } => internal_message(
-            "the embedding call could not be dispatched",
-            call_id,
-            deployment,
-            redactor,
+        | DispatchError::MismatchedOperation { .. } => EmbeddingRoute::internal(
+            redactor.redact_internal_details("the embedding call could not be dispatched"),
         ),
     }
 }

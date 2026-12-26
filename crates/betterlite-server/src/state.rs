@@ -72,6 +72,7 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::routing_state::RoutingState;
 use crate::routing::{io_token_limits, routing_budgets};
@@ -272,11 +273,7 @@ impl ServerState {
     pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
         self.chat_calls
             .cell
-            .get_or_init(|| {
-                ChatCalls::new(&self.config, Arc::clone(&self.executor), self)
-                    .map(Arc::new)
-                    .map_err(Arc::new)
-            })
+            .get_or_init(|| slot::chat_calls(self).map_err(Arc::new))
             .clone()
     }
 

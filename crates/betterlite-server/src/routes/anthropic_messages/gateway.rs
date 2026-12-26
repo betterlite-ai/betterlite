@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::stream_facts::StreamFacts;
+use crate::app::inference::router_completion::RouterSeam;
 use crate::app::inference::router_routing::failure::class_failure;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::app::inference::sdk_hooks::messages::{pre_call, settle, status_class};
@@ -22,7 +23,6 @@ use betterlite_core::api::messages_native_call::records::{
 };
 use betterlite_core::api::messages_native_call::seams::MessagesNativeCallSeams;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
-use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_core::messages_selector_chain::MessagesSelectorChain;
 use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
@@ -54,6 +54,7 @@ mod context;
 mod entry_error;
 mod host;
 mod optional_params;
+mod parts;
 mod policies;
 mod port;
 mod projection;
@@ -123,28 +124,15 @@ impl GatewayMessagesDispatch {
         vertex_google: GoogleAuth,
         vertex_credential_clock: Arc<dyn CredentialClock>,
     ) -> Self {
-        let config = &state.config;
-        let host = host::build(state, clock, vertex_google, vertex_credential_clock)
-            .map(Arc::new)
-            .map_err(Arc::new);
+        let rows = parts::GatewayRows {
+            config: &state.config,
+            executor: Arc::clone(&state.executor),
+            calls: state.chat_calls(),
+        };
+        let built =
+            parts::gateway_parts(state, rows, clock, vertex_google, vertex_credential_clock);
         Self {
-            parts: Arc::new(GatewayParts {
-                settings: call_settings(config),
-                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
-                executor: Arc::clone(&state.executor),
-                host,
-                selector: gateway_selector(),
-                chat: state
-                    .chat_calls()
-                    .map(|calls| GatewayChatCompletion {
-                        calls,
-                        context: None,
-                    })
-                    .map_err(GatewaySetupError::Chat),
-                polyfill: context::GatewayPolyfill::new(config, &state.executor),
-                cache: cache::GatewayCache::new(config, &state.shared.environment),
-                redactor: Arc::clone(&state.redactor),
-            }),
+            parts: Arc::new(built),
             interceptors,
             callbacks: state.sdk_callbacks.clone(),
             logging: Arc::clone(&state.shared.proxy_logging),
@@ -195,9 +183,23 @@ pub(crate) struct GatewayRouterMessages {
 }
 
 impl GatewayRouterMessages {
-    pub(crate) fn new(state: &ServerState) -> Result<Self, Arc<GatewaySetupError>> {
+    // the seam's rows and ChatCalls, so a user_config row never resolves to a config.yaml deployment or its key
+    pub(crate) fn new(
+        state: &ServerState,
+        seam: &RouterSeam<'_>,
+    ) -> Result<Self, Arc<GatewaySetupError>> {
         let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
-        let parts = GatewayMessagesDispatch::new(state, Arc::from(Vec::new()), clock).parts;
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let rows = parts::GatewayRows {
+            config: seam.config,
+            executor: Arc::clone(&seam.calls.executor),
+            calls: Ok(Arc::clone(&seam.calls)),
+        };
+        let built = parts::gateway_parts(state, rows, clock, google, Arc::new(SystemClock));
+        let parts = Arc::new(built);
         let host = parts.host.clone()?;
         Ok(Self { parts, host })
     }
