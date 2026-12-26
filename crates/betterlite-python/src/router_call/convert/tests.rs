@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::startup::process_environment;
@@ -14,15 +16,24 @@ use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::details::RateLimitDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::retry_policy::policy::RetryPolicy;
+use betterlite_router::router_observations::counter::CounterSink as _;
+use betterlite_router::router_observations::keys::usage_keys;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_caches::reads::CooldownReads;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 use betterlite_sdk::router_passthrough::logging::HopError;
+use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use serde_json::Number;
 
@@ -31,7 +42,9 @@ use super::{
     batch_answer, field, generic_request, object_text,
 };
 use crate::completion::setup::outbound_client;
+use crate::router_call::assembly::Assembled;
 use crate::router_call::executors::generic_executors;
+use crate::router_call::native::with_callbacks;
 use crate::router_call::settings::entries::sanitized_entry;
 use crate::router_call::settings::parse::present;
 use crate::router_call::settings::{self, RouterConfig};

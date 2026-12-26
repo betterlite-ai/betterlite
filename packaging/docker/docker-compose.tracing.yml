@@ -8,6 +8,14 @@ services:
       target: runtime
       additional_contexts:
         dashboard: ../../target/dashboard/dist
+    # Secret references fail on a missing variable but accept an empty string.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$OPENAI_API_KEY" ]; then unset OPENAI_API_KEY; fi
+        exec "$$0" "$$@"
+      - /app/docker/prod_entrypoint.sh
     command: ["--config", "/app/tracing-config.yaml", "--port", "4000"]
     environment:
       LITELLM_MASTER_KEY: local-tracing-master-key

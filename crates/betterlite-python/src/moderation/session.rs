@@ -28,7 +28,6 @@ use rand::rngs::StdRng;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 // Which entry point asked, because main.py's sync and async moderation read the model differently.
@@ -70,11 +69,7 @@ impl TextSession {
             .map_err(|source| SessionError::Config {
                 source: Box::new(source),
             })?;
-        let executor = CompletionExecutor {
-            client: client.clone(),
-            bundled_catalog: Arc::clone(&catalog),
-            catalog: OnceCell::new(),
-        };
+        let executor = CompletionExecutor::new(client.clone(), Arc::clone(&model_cost));
         Ok(Self {
             defaults: openai_defaults(&environment),
             environment,
