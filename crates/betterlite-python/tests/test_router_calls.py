@@ -1,19 +1,28 @@
 import asyncio
 import json
+import logging
 from collections.abc import Iterator
 from http import HTTPStatus
 from typing import Final, NamedTuple
 
+import httpx
 import pytest
-from completion_server import GOOD_MODEL, STREAM_PARTS, stream_payload
+from completion_server import STREAM_PARTS, stream_payload
 from messages_server import METADATA, RESPONSE, STREAM_BYTES, MessagesServer
-from pydantic import JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 from test_native_router_call import RouterServer, prepare_env, router_for
 from typing_extensions import override
 
+from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._native import NativeError, NativeRouter
-from betterlite._router.calls import ChatSource, MessagesStream, RouterCalls, RouterStream
+from betterlite._router.calls import (
+    ChatSource,
+    MessagesStream,
+    RouterCalls,
+    RouterStream,
+    request_text,
+)
 from betterlite.exceptions import BadRequestError, InternalServerError, RateLimitError
 from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 
@@ -78,12 +87,15 @@ def test_calls_in_running_loop(live: Live) -> None:
     assert asynchronous.choices[0].message.content == "Hi"
     assert hidden(sync, "model_id") == "east"
     assert hidden(asynchronous, "api_base") == live.chat_url
+    headers = JSON_OBJECT.validate_python(hidden(asynchronous, "additional_headers"))
+    assert headers["x-litellm-request-prioritization-used"] is True
     assert "_hidden_params" not in asynchronous.model_dump()
 
 
 def test_calls_kwargs(live: Live, caplog: pytest.LogCaptureFixture) -> None:
-    result = live.router.completion(CHAT, PROMPT, logger_fn=print, timeout="10", client=None)
-    assert reply(result).model == GOOD_MODEL
+    with caplog.at_level(logging.WARNING, logger="LiteLLM"):
+        result = live.router.completion(CHAT, PROMPT, logger_fn=print, timeout="10", client=None)
+    assert reply(result).choices[0].message.content == "Hi"
     assert "logger_fn is not called" in caplog.text
     with pytest.raises(UnsupportedCallArgument, match="client"):
         live.router.completion(CHAT, PROMPT, client=live.messages)
@@ -95,11 +107,40 @@ def test_calls_kwargs(live: Live, caplog: pytest.LogCaptureFixture) -> None:
         asyncio.run(live.router.acompletion(CHAT, PROMPT, mock_response=ValueError("mock failure")))
 
 
+class Answer(BaseModel):
+    text: str
+
+
+def test_calls_json_arguments() -> None:
+    mock = ModelResponse(model=CHAT)
+    values: dict[str, CallValue] = {
+        "timeout": httpx.Timeout(10, connect=1),
+        "response_format": Answer,
+        "mock_response": mock,
+        "metadata": METADATA,
+        "priority": 0,
+        "stream": False,
+        "user": None,
+        "litellm_logging_obj": print,
+        "acompletion": True,
+    }
+    request = JSON_OBJECT.validate_json(request_text(CHAT, [], values))
+    assert request["timeout"] == {"connect": 1, "read": 10, "write": 10, "pool": 10}
+    assert request["mock_response"] == mock.model_dump(exclude_none=True)
+    response_format = JSON_OBJECT.validate_python(request["response_format"])
+    assert response_format["type"] == "json_schema"
+    assert request["metadata"] == METADATA
+    assert request["priority"] == 0
+    assert request["stream"] is False
+    assert "user" not in request
+    assert "litellm_logging_obj" not in request
+    assert "acompletion" not in request
+
+
 def check_chunks(chunks: list[ModelResponseStream]) -> None:
-    assert chunks[0].choices[0].delta.role == "assistant"
-    assert [part for chunk in chunks if (part := chunk.choices[0].delta.content)] == list(
-        STREAM_PARTS
-    )
+    deltas = [choice.delta for chunk in chunks for choice in chunk.choices]
+    assert deltas[0].role == "assistant"
+    assert [delta.content for delta in deltas if delta.content] == list(STREAM_PARTS)
     assert all(chunk.object == "chat.completion.chunk" for chunk in chunks)
 
 
@@ -170,12 +211,16 @@ def test_streams_fallback() -> None:
 
 
 async def follow_fallback(stream: RouterStream) -> list[JsonValue]:
-    return [hidden(stream, "model_id") async for _chunk in stream]
+    try:
+        return [hidden(stream, "model_id") async for _chunk in stream]
+    finally:
+        await stream.aclose()
 
 
 def test_streams_async_fallback() -> None:
-    stream = RouterStream(SwitchingSource())
-    assert asyncio.run(follow_fallback(stream)) == ["primary", "fallback"]
+    source = SwitchingSource()
+    assert asyncio.run(follow_fallback(RouterStream(source))) == ["primary", "fallback"]
+    assert source.closed
 
 
 def test_messages_response(live: Live) -> None:
@@ -245,20 +290,28 @@ def test_errors_batch_stream(live: Live) -> None:
     assert "stream" in str(item)
 
 
+def test_errors_batch_mock(live: Live) -> None:
+    errors = asyncio.run(
+        live.router.abatch_completion_one_model_multiple_requests(
+            CHAT, [PROMPT, FAIL], mock_response=ValueError("mock failure")
+        )
+    )
+    names = [type(item).__name__ for item in errors]
+    assert names == ["InternalServerError", "InternalServerError"]
+
+
 def test_calls_fastest(live: Live) -> None:
-    result = asyncio.run(
+    winner = asyncio.run(
         live.router.abatch_completion_fastest_response(f"missing, {CHAT}", PROMPT)
     )
-    winner = reply(result)
     assert winner.choices[0].message.content == "Hi"
     assert hidden(winner, FASTEST) is True
 
 
 async def fastest_stream(router: Calls) -> list[ModelResponseStream]:
-    result = await router.abatch_completion_fastest_response(
+    stream = await router.abatch_completion_fastest_response(
         [CHAT, "gpt-group"], PROMPT, stream=True
     )
-    stream = stream_of(result)
     assert hidden(stream, FASTEST) is True
     return [chunk async for chunk in stream]
 
@@ -295,6 +348,6 @@ def test_errors_streams() -> None:
     assert caught.value.num_retries == RETRIES
     assert caught.value.max_retries == LIMIT
     with pytest.raises(RateLimitError) as asynchronous:
-        asyncio.run(RouterStream(BrokenSource()).__anext__())
+        asyncio.run(follow_fallback(RouterStream(BrokenSource())))
     assert asynchronous.value.num_retries == RETRIES
     assert asynchronous.value.max_retries == LIMIT
