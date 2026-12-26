@@ -101,6 +101,7 @@ fn perplexity_deployment(api_key: Option<&str>) -> Deployment {
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 

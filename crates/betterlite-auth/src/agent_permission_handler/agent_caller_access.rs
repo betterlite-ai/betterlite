@@ -5,7 +5,6 @@ use super::reads::AgentTableReads;
 use crate::agent_access_groups::access::AgentAccess;
 use crate::agent_access_groups::reads::AccessGroupReads;
 use crate::agent_caller::caller_auth::agent_caller_auth;
-use crate::auth_model_patterns::access_groups::AccessGroupLookup;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod tests;
@@ -19,7 +18,7 @@ pub(crate) async fn access<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let Some(key) = auth else {
         return Ok(AgentAccess::Unrestricted);
