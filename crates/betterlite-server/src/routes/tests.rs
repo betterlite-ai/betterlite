@@ -51,7 +51,21 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 // a server whose startup handed over routed stores, as a lifespan with a read replica does
 #[must_use]
 pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Arc<ServerState> {
-    let (executor, mut memory) = executor_and_shared(config);
+    assembled(config, routed_db, BTreeMap::new())
+}
+
+// a server whose process environment holds these variables, which the callback builders read at startup
+#[must_use]
+pub(crate) fn state_in(config: &Config, environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    assembled(config, None, environment)
+}
+
+fn assembled(
+    config: &Config,
+    routed_db: Option<RoutedStores>,
+    environment: BTreeMap<String, String>,
+) -> Arc<ServerState> {
+    let (executor, mut memory) = executor_and_shared(config, environment);
     memory.routed_db = routed_db;
     Arc::new(ServerState::new(
         config,
@@ -60,14 +74,17 @@ pub(crate) fn state_over(config: &Config, routed_db: Option<RoutedStores>) -> Ar
     ))
 }
 
-// the executor and the in-memory Shared state_over builds, so a test can set a Shared field before the state exists
+// the executor and the in-memory Shared state_over builds over this process environment, so a test can set a Shared field before the state exists
 #[must_use]
-pub(crate) fn executor_and_shared(config: &Config) -> (ChatExecutor, Shared) {
+pub(crate) fn executor_and_shared(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+) -> (ChatExecutor, Shared) {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        BTreeMap::new(),
+        environment,
     )
     .unwrap();
     (executor, values)

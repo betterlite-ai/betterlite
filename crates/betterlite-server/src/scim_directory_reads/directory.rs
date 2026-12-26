@@ -1,5 +1,5 @@
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use super::error::ScimDirectoryError;
@@ -48,10 +48,10 @@ fn page<T>(query: &ScimListQuery, total_results: i64, resources: Vec<T>) -> List
 }
 
 async fn project_users(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     users: &[LiteLLMUserTable],
 ) -> Result<Vec<User>, ScimDirectoryError> {
-    let lookups = ScimLookups { store };
+    let lookups = ScimLookups { stores };
     let mut resources = Vec::with_capacity(users.len());
     for user in users {
         resources.push(
@@ -65,9 +65,10 @@ async fn project_users(
 }
 
 pub async fn list_users(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     query: &ScimListQuery,
 ) -> Result<ListResponse<User>, ScimDirectoryError> {
+    let store = stores.read_target();
     let predicate = user_predicate(query.filter.as_deref());
     let (offset, limit) = query.window();
     let users = rows::users_page(store, &predicate, offset, limit).await?;
@@ -75,19 +76,20 @@ pub async fn list_users(
     Ok(page(
         query,
         total_results,
-        project_users(store, &users).await?,
+        project_users(stores, &users).await?,
     ))
 }
 
 pub async fn list_groups(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     query: &ScimListQuery,
 ) -> Result<ListResponse<Group>, ScimDirectoryError> {
+    let store = stores.read_target();
     let conditions = team_where_conditions(query.filter.as_deref())?;
     let (offset, limit) = query.window();
     let teams = rows::teams_page(store, conditions.team_alias.as_deref(), offset, limit).await?;
     let total_results = rows::teams_count(store, conditions.team_alias.as_deref()).await?;
-    let lookups = ScimLookups { store };
+    let lookups = ScimLookups { stores };
     let mut resources = Vec::with_capacity(teams.len());
     for team in &teams {
         let members = lookups
@@ -98,8 +100,8 @@ pub async fn list_groups(
     Ok(page(query, total_results, resources))
 }
 
-pub async fn get_user(store: &PostgresStore, user_id: &str) -> Result<User, ScimDirectoryError> {
-    let lookups = ScimLookups { store };
+pub async fn get_user(stores: &RoutedStores, user_id: &str) -> Result<User, ScimDirectoryError> {
+    let lookups = ScimLookups { stores };
     let user = lookups.check_user_exists(user_id).await?;
     Ok(lookups
         .project_stored_user(&ScimUserSource::from(&user))
@@ -107,8 +109,8 @@ pub async fn get_user(store: &PostgresStore, user_id: &str) -> Result<User, Scim
         .user)
 }
 
-pub async fn get_group(store: &PostgresStore, team_id: &str) -> Result<Group, ScimDirectoryError> {
-    let lookups = ScimLookups { store };
+pub async fn get_group(stores: &RoutedStores, team_id: &str) -> Result<Group, ScimDirectoryError> {
+    let lookups = ScimLookups { stores };
     let team = lookups.check_team_exists(team_id).await?;
     Ok(lookups.project_stored_group(&team)?)
 }

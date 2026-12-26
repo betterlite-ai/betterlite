@@ -1,9 +1,11 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_core::agents::permissions::AgentObjectPermission;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use super::PermissionValue;
 use super::converted_record;
@@ -36,13 +38,13 @@ fn converted_record_carries_the_tool_search_flag() {
 #[tokio::test]
 async fn permission_writes_the_present_columns() {
     let database = Database::start().await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
     let requested = permission(r#"{"mcp_servers": ["srv"], "models": ["gpt-4o"]}"#);
-    let prepared = prepare(&store, Some(&requested), None)
+    let prepared = prepare(&stores, Some(&requested), None)
         .await
         .expect("the permission row is prepared")
         .expect("the permission is present");
-    let mut client = store.session().await.expect("a session");
+    let mut client = stores.writer.session().await.expect("a session");
     let tx = client.transaction().await.expect("a transaction");
     write_permission(&tx, &prepared)
         .await
@@ -76,13 +78,13 @@ async fn permission_writes_the_present_columns() {
 #[tokio::test]
 async fn permission_stores_tool_permissions_as_a_json_string() {
     let database = Database::start().await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
     let requested = permission(r#"{"mcp_tool_permissions": {"srv": ["t1"]}}"#);
-    let prepared = prepare(&store, Some(&requested), None)
+    let prepared = prepare(&stores, Some(&requested), None)
         .await
         .expect("the permission row is prepared")
         .expect("the permission is present");
-    let mut client = store.session().await.expect("a session");
+    let mut client = stores.writer.session().await.expect("a session");
     let tx = client.transaction().await.expect("a transaction");
     write_permission(&tx, &prepared)
         .await
@@ -104,20 +106,20 @@ async fn permission_stores_tool_permissions_as_a_json_string() {
 #[tokio::test]
 async fn permission_keeps_a_stored_column_the_update_leaves_out() {
     let database = Database::start().await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
     let first = permission(r#"{"mcp_servers": ["old"], "mcp_access_groups": ["group"]}"#);
-    let prepared = prepare(&store, Some(&first), None)
+    let prepared = prepare(&stores, Some(&first), None)
         .await
         .expect("the permission row is prepared")
         .expect("the permission is present");
-    let mut client = store.session().await.expect("a session");
+    let mut client = stores.writer.session().await.expect("a session");
     let tx = client.transaction().await.expect("a transaction");
     write_permission(&tx, &prepared)
         .await
         .expect("the permission row is written");
     tx.commit().await.expect("the transaction commits");
     let second = permission(r#"{"mcp_servers": ["new"]}"#);
-    let updated = prepare(&store, Some(&second), Some(&prepared.object_permission_id))
+    let updated = prepare(&stores, Some(&second), Some(&prepared.object_permission_id))
         .await
         .expect("the same row is prepared again")
         .expect("the permission is present");
@@ -146,13 +148,13 @@ async fn permission_keeps_a_stored_column_the_update_leaves_out() {
 #[tokio::test]
 async fn permission_write_rolls_back_with_the_transaction() {
     let database = Database::start().await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
     let requested = permission(r#"{"mcp_servers": ["srv"]}"#);
-    let prepared = prepare(&store, Some(&requested), None)
+    let prepared = prepare(&stores, Some(&requested), None)
         .await
         .expect("the permission row is prepared")
         .expect("the permission is present");
-    let mut client = store.session().await.expect("a session");
+    let mut client = stores.writer.session().await.expect("a session");
     let tx = client.transaction().await.expect("a transaction");
     write_permission(&tx, &prepared)
         .await
@@ -173,13 +175,13 @@ async fn permission_write_rolls_back_with_the_transaction() {
 #[tokio::test]
 async fn permission_writes_an_empty_record_twice() {
     let database = Database::start().await;
-    let store = database.store();
+    let stores = RoutedStores::writer_only(Arc::new(database.store()));
     let empty = permission("{}");
-    let prepared = prepare(&store, Some(&empty), None)
+    let prepared = prepare(&stores, Some(&empty), None)
         .await
         .expect("the empty permission is prepared")
         .expect("the permission is present");
-    let mut client = store.session().await.expect("a session");
+    let mut client = stores.writer.session().await.expect("a session");
     let tx = client.transaction().await.expect("a transaction");
     write_permission(&tx, &prepared)
         .await

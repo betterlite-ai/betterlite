@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use crate::aggregate_activity_routes;
 use crate::aggregate_activity_routes::state::AggregateActivityState;
@@ -79,14 +79,12 @@ pub fn is_registered_path(route: &str) -> bool {
 
 // Every daily activity route of the six resolvers, then the analytics router's cache activity route, as proxy_server includes them
 pub fn routes(
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     users: &Arc<UserLookup>,
     cache_activity: Router,
 ) -> Router {
-    let aggregate =
-        AggregateActivityState::new(database.as_ref().map(Arc::clone), Some(Arc::clone(users)));
-    let keys =
-        DailyActivityRouteState::new(database.as_ref().map(Arc::clone), Some(Arc::clone(users)));
+    let aggregate = AggregateActivityState::new(database.clone(), Some(Arc::clone(users)));
+    let keys = DailyActivityRouteState::new(database.clone(), Some(Arc::clone(users)));
     let export = ExportState {
         database,
         users: Arc::clone(users),
