@@ -676,3 +676,210 @@ fn settings_timeout_rejects_non_finite_seconds_by_name() {
         ("timeout", "a number or a string")
     );
 }
+
+#[test]
+fn settings_cooldown_options_reach_the_decision_policy() {
+    let parsed = parse_settings(
+        r#"{
+        "disable_cooldowns": true,
+        "allowed_fails": 2,
+        "litellm_allowed_fails": 7,
+        "cooldown_time": 60,
+        "allowed_fails_policy": {
+            "BadRequestErrorAllowedFails": 0,
+            "ContentPolicyViolationErrorAllowedFails": 1,
+            "AuthenticationErrorAllowedFails": 2,
+            "TimeoutErrorAllowedFails": 3,
+            "RateLimitErrorAllowedFails": 4,
+            "InternalServerErrorAllowedFails": 5,
+            "ServiceUnavailableErrorAllowedFails": 6,
+            "BadGatewayErrorAllowedFails": 7,
+            "NotFoundErrorAllowedFails": 8
+        }
+    }"#,
+    );
+    let section = &parsed.config.sections.cooldown_decisions;
+    assert!(section.disable_cooldowns);
+    assert_eq!(section.allowed_fails, 2);
+    assert_eq!(section.default_allowed_fails, 7);
+    assert_eq!(section.cooldown_time.to_bits(), 60.0_f64.to_bits());
+    let policy = section.allowed_fails_policy.as_ref().unwrap();
+    assert_eq!(policy.bad_request, Some(0));
+    assert_eq!(policy.content_policy_violation, Some(1));
+    assert_eq!(policy.authentication, Some(2));
+    assert_eq!(policy.timeout, Some(3));
+    assert_eq!(policy.rate_limit, Some(4));
+    assert_eq!(policy.internal_server, Some(5));
+    assert_eq!(policy.service_unavailable, Some(6));
+    assert_eq!(policy.bad_gateway, Some(7));
+    assert_eq!(policy.not_found, Some(8));
+}
+
+#[test]
+fn settings_global_allowed_fails_becomes_the_router_default() {
+    let parsed = parse_settings(r#"{"litellm_allowed_fails":0,"disable_cooldowns":false}"#);
+    let section = &parsed.config.sections.cooldown_decisions;
+    assert_eq!(section.allowed_fails, 0);
+    assert_eq!(section.default_allowed_fails, 0);
+    assert!(!section.disable_cooldowns);
+    assert_eq!(section.allowed_fails_policy, None);
+}
+
+#[test]
+fn settings_null_cooldown_keys_keep_the_defaults() {
+    let parsed = parse_settings(
+        r#"{"disable_cooldowns":null,"allowed_fails_policy":null,"litellm_allowed_fails":null}"#,
+    );
+    assert_eq!(
+        parsed.config.sections.cooldown_decisions,
+        parse_settings("{}").config.sections.cooldown_decisions
+    );
+}
+
+#[test]
+fn settings_cooldown_options_reject_wrong_types_by_name() {
+    assert_field_errors(&[
+        (
+            r#"{"disable_cooldowns":"true"}"#,
+            "disable_cooldowns",
+            "a boolean",
+        ),
+        (
+            r#"{"disable_cooldowns":0}"#,
+            "disable_cooldowns",
+            "a boolean",
+        ),
+        (
+            r#"{"allowed_fails_policy":[]}"#,
+            "allowed_fails_policy",
+            "a JSON object",
+        ),
+        (
+            r#"{"litellm_allowed_fails":false}"#,
+            "litellm_allowed_fails",
+            "a number",
+        ),
+    ]);
+    assert_unknown_setting(r#"{"disable_cooldowns":true,"other":2}"#, "other");
+    assert_unknown_setting(r#"{"other":2,"disable_cooldowns":0}"#, "other");
+    assert!(
+        invalid_settings(r#"{"allowed_fails_policy":{"Unknown":1}}"#)
+            .to_string()
+            .contains("Unknown")
+    );
+}
+
+struct AttemptClock;
+
+impl WrapperClock for AttemptClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z").unwrap()
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+fn callback_assembly() -> (Assembled, RouterCaches) {
+    use betterlite_router_ports::router_caches::scheduler::request_scheduler;
+    use pyo3_async_runtimes::tokio::get_runtime;
+
+    use crate::responses::tool_calls::NativeToolCalls;
+    use crate::router_call::assembly::{AssemblyInput, assemble};
+
+    let parsed = parse_settings(
+        r#"{"model_list":[
+            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o","tpm":100},"model_info":{"id":"first"}},
+            {"model_name":"g","litellm_params":{"model":"openai/gpt-4o-mini","tpm":100},"model_info":{"id":"second"}}
+        ]}"#,
+    );
+    let caches = RouterCaches::new(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let scheduler = request_scheduler(&parsed.config, None, Arc::new(|| 0.0_f64)).unwrap();
+    let assembled = assemble(AssemblyInput {
+        config: parsed,
+        client: outbound_client(&BTreeMap::new()).unwrap(),
+        caches: caches.clone(),
+        tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
+        scheduler,
+        clock: Arc::new(AttemptClock),
+        runtime: get_runtime().handle().clone(),
+    })
+    .unwrap();
+    (assembled, caches)
+}
+
+fn native_attempt(address: SocketAddr, id: &str) -> JsonObject {
+    let mut params = object(
+        r#"{
+        "model":"openai/gpt-4o", "api_key":"sk-test", "max_retries":0,
+        "messages":[{"role":"user","content":"hello"}],
+        "metadata":{"model_group":"g","deployment":"original"}
+    }"#,
+    );
+    let stamp = JsonObject::from([("id".to_owned(), Json::Text(id.to_owned()))]);
+    params.insert("model_info".to_owned(), Json::Object(stamp));
+    params.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{address}/v1")),
+    );
+    params
+}
+
+fn native_provider() -> Serving<Vec<Request>> {
+    let headers = [("content-type", "application/json")];
+    let limit = reply(
+        "429 Too Many Requests",
+        &headers,
+        r#"{"error":{"message":"rate limit reached","type":"invalid_request_error"}}"#,
+    );
+    let served = reply(
+        "200 OK",
+        &headers,
+        r#"{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4o",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#,
+    );
+    serve_each(vec![limit.clone(), served.clone(), served, limit]).unwrap()
+}
+
+#[tokio::test]
+async fn settings_native_targets_share_the_assembled_ports_and_observe_both_legs() {
+    let (assembled, caches) = callback_assembly();
+    let original = &assembled.completion.parts;
+    let observed = with_callbacks(&assembled, &caches);
+    let parts = &observed.parts;
+    assert!(Arc::ptr_eq(&original.routing, &parts.routing));
+    assert!(Arc::ptr_eq(&original.fallbacks, &parts.fallbacks));
+    assert_eq!(parts.async_target.name(), original.async_target.name());
+    assert_eq!(parts.sync_target.name(), original.sync_target.name());
+    let server = native_provider();
+    let first = native_attempt(server.address, "first");
+    let second = native_attempt(server.address, "second");
+    let reads = CooldownReads {
+        service: caches.cooldowns,
+    };
+    let counters = &caches.counters;
+    let now = AttemptClock.now().to_utc();
+    let first_usage = usage_keys("first", "original", now);
+    let second_usage = usage_keys("second", "original", now);
+    let provider = &parts.async_target;
+    let error = provider.call(first.clone(), None).await.unwrap_err();
+    assert!(matches!(error.class, ErrorClass::RateLimit(_)));
+    assert_eq!(reads.cooldown_list(&assembled.router), ["first"]);
+    assert_eq!(counters.failures_for_minute("first"), 1);
+    assert_eq!(counters.read(&first_usage.rpm), Some(1));
+    provider.call(second.clone(), None).await.unwrap();
+    assert_eq!(counters.successes_for_minute("second"), 1);
+    assert_eq!(counters.read(&second_usage.rpm), Some(1));
+    assert_eq!(counters.read(&second_usage.tpm), Some(3));
+    parts.sync_target.call(first, None).await.unwrap();
+    assert_eq!(counters.successes_for_minute("first"), 1);
+    assert_eq!(counters.read(&first_usage.rpm), Some(1));
+    assert_eq!(counters.read(&first_usage.tpm), None);
+    parts.sync_target.call(second, None).await.unwrap_err();
+    assert_eq!(counters.failures_for_minute("second"), 1);
+    assert_eq!(counters.read(&second_usage.rpm), Some(1));
+    assert_eq!(reads.cooling(&["second".to_owned()]).await, ["second"]);
+    assert_eq!(server.finish().unwrap().len(), 4);
+}

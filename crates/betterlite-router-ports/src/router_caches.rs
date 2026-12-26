@@ -1,3 +1,4 @@
+pub mod attempts;
 pub mod reads;
 pub mod scheduler;
 
@@ -27,6 +28,7 @@ pub enum RouterCachesError {
 }
 
 // Router.cache, the dual cache over the router's Redis or memory alone, with the counters and the cooldown service over it
+#[derive(Clone)]
 pub struct RouterCaches {
     pub local: Arc<RoutingValueStore>,
     pub counters: Arc<RouterCounters<RoutingStateStore>>,

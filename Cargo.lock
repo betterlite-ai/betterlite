@@ -4751,6 +4751,7 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-sdk",
  "betterlite-test-ports",
  "betterlite-tokenizer",
  "caseless",
