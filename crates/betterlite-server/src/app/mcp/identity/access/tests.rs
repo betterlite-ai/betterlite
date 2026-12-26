@@ -1,0 +1,307 @@
+#![cfg(test)]
+
+use crate::app::mcp::toolsets::cache::AuthToolsetCache;
+use crate::routes::tests::{empty_config, state_for};
+use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
+use betterlite_mcp::toolset_cache::invalidate::invalidate_toolset_cache;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[tokio::test]
+async fn invalidation() {
+    let state = state_for(&empty_config());
+    let cache = AuthToolsetCache {
+        cache: Arc::clone(&state.shared.auth_cache),
+    };
+    let key = "toolset_perms:docs";
+    let value = CacheValue::Permissions(BTreeMap::from([(
+        "server".to_owned(),
+        vec!["search".to_owned()],
+    )]));
+    cache.set(key, value.clone(), 60).await.unwrap();
+    assert_eq!(cache.get(key).await.unwrap(), Some(value));
+    invalidate_toolset_cache(&cache, Some("docs"));
+    assert_eq!(cache.get(key).await.unwrap(), None);
+}
+
+use super::LiveAccessibleSources;
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{ReplicaPair, state_over};
+use crate::state::ServerState;
+use betterlite_auth::admitted_user::{TeamLimits as _, UserReads};
+use betterlite_auth::auth_key_validation::constructed_identity;
+use betterlite_auth::managed_admission::managed_token;
+use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::source_auth::fixtures::admitted_subject;
+use betterlite_auth::ui_session_identity::UiSessionTeams;
+use betterlite_auth::user_roles::UserRole;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::access::RegistryReads;
+use betterlite_mcp::allowed_union::GrantSource as _;
+use betterlite_mcp::auth::object_permission_hydration::reads::{
+    CachedLink, ObjectPermissionReads as _,
+};
+use betterlite_mcp::ceilings::live::AdmissionMarkReads as _;
+use betterlite_mcp::oauth_identity_binding::ActiveUserEmail as _;
+use betterlite_mcp::registry::resolution::ServerAccessCheck as _;
+use betterlite_mcp::server_grants::RegistryGrantReads;
+use betterlite_mcp::ui_session::ContextServers as _;
+use betterlite_server_mcp::mcp::management_server_access::AccessibleServerSources as _;
+
+async fn load_docs(state: &Arc<ServerState>) -> String {
+    let registry = &state.shared.mcp_registry;
+    let config: JsonValue =
+        serde_json::from_str(r#"{"docs":{"url":"https://docs.test/mcp","transport":"http"}}"#)
+            .unwrap();
+    registry
+        .load_servers_from_config(&config, None)
+        .await
+        .unwrap();
+    let live = registry.servers.read().await;
+    let server = live.get_registry().into_iter().next().unwrap();
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("lookup".to_owned(), server.fields.name.clone());
+    server.fields.server_id.clone()
+}
+
+#[tokio::test]
+async fn admin_servers() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let id = load_docs(&state).await;
+    let callers = mcp.identity.callers.as_ref().unwrap();
+    let sources = &callers.sources;
+    let admin = constructed_identity(None, Some(UserRole::ProxyAdmin), None).unwrap();
+    let contexts = sources.effective_auth_contexts(&admin).await.unwrap();
+    assert_eq!(contexts.len(), 1);
+    let rows = sources.allowed_server_tables(&admin).await.unwrap();
+    let row = rows.first().unwrap();
+    assert_eq!(row.server_id, id);
+    assert!(row.is_config.0);
+    let ids = sources.allowed_servers(&admin).await.unwrap();
+    assert_eq!(ids.first(), Some(&id));
+    assert!(callers.server_access.can_access(&admin, &id).await.unwrap());
+    assert!(
+        !callers
+            .server_access
+            .can_access(&admin, "absent")
+            .await
+            .unwrap()
+    );
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    assert!(scope.admin_unscoped(Some(&admin)).await.unwrap());
+    assert!(!scope.admin_unscoped(None).await.unwrap());
+    assert!(!scope.has_database());
+    assert!(!UiSessionTeams::has_database(&sources.users));
+    assert!(sources.team_rpm_limits(&admin).await.is_none());
+}
+
+#[tokio::test]
+async fn registry_reads() {
+    let state = state_for(&empty_config());
+    let id = load_docs(&state).await;
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    let names = ["docs".to_owned()];
+    let ids = vec![id.clone()];
+    assert_eq!(
+        RegistryReads::expand_permission_list(&scope, &names).unwrap(),
+        ids
+    );
+    assert_eq!(scope.registry_server_ids().await, ids);
+    assert_eq!(
+        RegistryGrantReads::expand_permission_list(&scope, &names).await,
+        ids
+    );
+    let tools = vec!["lookup".to_owned()];
+    let permissions = BTreeMap::from([("docs".to_owned(), tools.clone())]);
+    assert_eq!(
+        scope
+            .expand_tool_permissions(Some(&permissions))
+            .await
+            .get(&id),
+        Some(&tools)
+    );
+    assert_eq!(scope.server_id_for_tool("lookup").unwrap(), Some(id));
+    let caller = admitted_subject(BTreeMap::new(), None, false).unwrap();
+    assert!(scope.admission_marks(&caller).admitted_user_subject);
+    assert!(
+        scope
+            .access(Some(&caller))
+            .await
+            .unwrap()
+            .server_ids
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn links() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    let ttl = scope.management_ttl();
+    assert_eq!(
+        ttl.to_bits(),
+        state.shared.auth_cache.management_object_ttl().to_bits()
+    );
+    for (name, expected) in [
+        ("", CachedLink::NoUsableLink),
+        ("__user_no_mcp_permission__", CachedLink::NoPermission),
+        ("__agent_no_mcp_permission__", CachedLink::NoPermission),
+        ("abc", CachedLink::Id("abc".to_owned())),
+    ] {
+        scope.store_link("mcp-link", name, ttl).await.unwrap();
+        assert_eq!(scope.cached_link("mcp-link").await.unwrap(), expected);
+    }
+    assert!(scope.team_permission("missing", true).await.is_err());
+    assert!(scope.permission("missing", true).await.is_err());
+    assert!(
+        sources
+            .users
+            .object_permission("missing", true)
+            .await
+            .is_err()
+    );
+    assert!(
+        scope
+            .user_object_permission_link("missing", true)
+            .await
+            .is_err()
+    );
+    assert!(sources.users.user_teams("missing", true).await.is_err());
+    assert!(scope.org_object_permission_link("missing").await.is_err());
+}
+
+const SEED: &str = r#"
+INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id,mcp_servers)
+VALUES ('team-policy', ARRAY['docs']),('agent-policy', ARRAY['docs']),('end-policy', ARRAY['docs']);
+INSERT INTO "LiteLLM_UserTable" (user_id,user_email,teams) VALUES ('alice','alice@example.com',ARRAY['writing']);
+INSERT INTO "LiteLLM_TeamTable" (team_id,members,members_with_roles,metadata,object_permission_id)
+VALUES ('writing',ARRAY['alice'],'[{"user_id":"alice","role":"user"}]','{"mcp_rpm_limit":{"docs":7}}','team-policy');
+INSERT INTO "LiteLLM_EndUserTable" (user_id,object_permission_id) VALUES ('client','end-policy');
+INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,object_permission_id,created_by,updated_by)
+VALUES ('bot','Bot','{}','agent-policy','alice','alice');
+"#;
+
+fn autonomous() -> UserAPIKeyAuth {
+    let agent = serde_json::from_str(r#"{"agent_id":"bot"}"#).unwrap();
+    let mut auth = managed_token(agent, None).unwrap();
+    let policy =
+        serde_json::from_str(r#"{"agent_id":"bot","agent_name":"Bot","agent_card_params":{}}"#)
+            .unwrap();
+    auth.attach_server_only_fields(ServerOnlyFields {
+        invoked_agent_id: None,
+        source_team_rpm_limits: None,
+        invoked_agent_policy: None,
+        managed_agent_policy: Some(policy),
+    });
+    auth
+}
+
+#[tokio::test]
+async fn grants() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SEED).await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let mcp = McpState::shared(&state);
+    let callers = mcp.identity.callers.as_ref().unwrap();
+    assert!(UserReads::has_database(&callers.users));
+    assert!(UiSessionTeams::has_database(&callers.users));
+    assert_eq!(
+        callers.active_user_email("alice").await.as_deref(),
+        Some("alice@example.com")
+    );
+    assert_eq!(
+        callers
+            .users
+            .user_teams("alice", true)
+            .await
+            .unwrap()
+            .unwrap(),
+        ["writing"]
+    );
+    subject_grants(&callers.sources).await;
+    pair.close().await;
+}
+
+async fn subject_grants(sources: &LiveAccessibleSources) {
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    assert!(scope.has_database());
+    assert!(data.rows.is_some());
+    assert_eq!(
+        scope
+            .agent_object_permission_link("bot")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("agent-policy")
+    );
+    assert_eq!(
+        scope
+            .end_user_entitlement("client")
+            .await
+            .unwrap()
+            .unwrap()
+            .object_permission_id
+            .as_deref(),
+        Some("end-policy")
+    );
+    let member = admitted_subject(
+        serde_json::from_str(r#"{"user_id":"alice"}"#).unwrap(),
+        None,
+        true,
+    )
+    .unwrap();
+    let limits = sources.team_rpm_limits(&member).await.unwrap();
+    assert_eq!(*limits.get("writing").unwrap().get("docs").unwrap(), 7);
+    assert_eq!(
+        scope.managed_servers(Some(&autonomous())).await.unwrap(),
+        ["docs"]
+    );
+}
+
+#[tokio::test]
+async fn toolsets() {
+    let pair = ReplicaPair::open().await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    let cache = &sources.access.cache;
+    let key = "toolset_perms:news";
+    let grants = BTreeMap::from([("docs".to_owned(), vec!["read".to_owned()])]);
+    cache
+        .set(key, CacheValue::Permissions(grants.clone()), 60)
+        .await
+        .unwrap();
+    let names = ["news".to_owned()];
+    assert_eq!(
+        scope.resolve_toolset_scope(&names, false).await.unwrap(),
+        grants
+    );
+    assert_eq!(
+        scope.resolve_toolset_grants(&names, false).await.unwrap(),
+        grants
+    );
+    cache.delete(key).await.unwrap();
+    assert_eq!(cache.get(key).await.unwrap(), None);
+    pair.close().await;
+}

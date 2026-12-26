@@ -1,0 +1,149 @@
+use super::{AuthToolsetCache, Scope, read, registry::union};
+use betterlite_auth::admitted_user::UserReads as _;
+use betterlite_auth::auth_cache::{WriteOptions, WriteTtl, keys::USER_NO_MCP_PERMISSION};
+use betterlite_auth::auth_key_lookup::permission::KeyPermissionLookup as _;
+use betterlite_auth::auth_org_lookup::error::OrgLookupError;
+use betterlite_auth::auth_org_lookup::organization::{OrgId, get_org_object};
+use betterlite_auth::auth_team_lookup::lookup::{TeamRequest, TeamSource};
+use betterlite_auth::auth_team_lookup::team::get_team_object;
+use betterlite_auth::central_auth_checks::input::EndUserFetch;
+use betterlite_mcp::allowed_union::{
+    CacheValue, ToolsetCache, UnionError, toolsets::ToolsetPermissions as _,
+};
+use betterlite_mcp::auth::object_permission_hydration::{
+    reads::{
+        CachedLink, EndUserEntitlement, ObjectPermission, ObjectPermissionReads, OrgPermissionLink,
+    },
+    record::AGENT_NO_PERMISSION_SENTINEL,
+};
+use betterlite_mcp::server_grants::ToolGrants;
+use std::time::Duration;
+impl ToolsetCache for AuthToolsetCache {
+    async fn get(&self, key: &str) -> Result<Option<CacheValue>, UnionError> {
+        read(self.cache.async_get_typed(key, false).await)
+    }
+    async fn set(&self, key: &str, value: CacheValue, ttl_secs: u64) -> Result<(), UnionError> {
+        let seconds = Duration::from_secs(ttl_secs).as_secs_f64();
+        let options = WriteOptions {
+            ttl: Some(WriteTtl { seconds }),
+            local_only: false,
+            refresh_ttl: false,
+        };
+        read(self.cache.async_set(Some(key), &value, options).await)
+    }
+    async fn delete(&self, key: &str) -> Result<(), UnionError> {
+        read(self.cache.async_delete_keys(&[key.to_owned()]).await)
+    }
+}
+impl ObjectPermissionReads for Scope<'_> {
+    type Error = UnionError;
+    fn has_database(&self) -> bool {
+        self.data.sources.access.stores.is_some()
+    }
+    fn management_ttl(&self) -> f64 {
+        let cache = &self.data.sources.access.cache;
+        cache.cache.management_object_ttl()
+    }
+    async fn cached_link(&self, key: &str) -> Result<CachedLink, Self::Error> {
+        let cache = &self.data.sources.access.cache.cache;
+        let Ok(Some(value)) = cache.async_get_typed::<String>(key, false).await else {
+            return Ok(CachedLink::NoUsableLink);
+        };
+        Ok(match value.as_str() {
+            USER_NO_MCP_PERMISSION | AGENT_NO_PERMISSION_SENTINEL => CachedLink::NoPermission,
+            "" => CachedLink::NoUsableLink,
+            _ => CachedLink::Id(value),
+        })
+    }
+    async fn store_link(&self, key: &str, value: &str, ttl: f64) -> Result<(), Self::Error> {
+        let cache = &self.data.sources.access.cache.cache;
+        let options = WriteOptions {
+            ttl: Some(WriteTtl { seconds: ttl }),
+            local_only: false,
+            refresh_ttl: false,
+        };
+        read(cache.async_set(Some(key), &value, options).await)
+    }
+    async fn permission(
+        &self,
+        id: &str,
+        fresh: bool,
+    ) -> Result<Option<ObjectPermission>, Self::Error> {
+        read(self.data.sources.users.permission(id, fresh).await)
+    }
+    async fn team_permission(
+        &self,
+        team_id: &str,
+        fresh: bool,
+    ) -> Result<Option<ObjectPermission>, Self::Error> {
+        let source = if fresh {
+            TeamSource::Writer
+        } else {
+            TeamSource::CacheThenDatabase
+        };
+        let request = TeamRequest {
+            team_id,
+            source,
+            team_id_upsert: false,
+        };
+        let teams = &self.data.sources.users.teams;
+        let row = read(get_team_object(teams, request).await)?;
+        Ok(row.team.fields.object_permission)
+    }
+    async fn org_object_permission_link(
+        &self,
+        org_id: &str,
+    ) -> Result<OrgPermissionLink, Self::Error> {
+        let org = &self.data.ports.org;
+        match get_org_object(org, OrgId::Text(org_id.to_owned()), false).await {
+            Ok(Some(row)) => Ok(row
+                .object_permission_id
+                .map_or(OrgPermissionLink::NoPermission, OrgPermissionLink::Named)),
+            Ok(None) | Err(OrgLookupError::NotFound { .. }) => Ok(OrgPermissionLink::NoPermission),
+            Err(error) => Err(UnionError::Failed(error.to_string())),
+        }
+    }
+    async fn end_user_entitlement(
+        &self,
+        end_user_id: &str,
+    ) -> Result<Option<EndUserEntitlement>, Self::Error> {
+        let request = EndUserFetch {
+            end_user_id,
+            key_end_user_budget_id: None,
+            token_end_user_max_budget: None,
+        };
+        let row = read(self.data.ports.fetches.end_user(request).await)?;
+        Ok(row.map(|user| EndUserEntitlement {
+            object_permission: user.object_permission,
+            object_permission_id: user.object_permission_id,
+        }))
+    }
+    async fn user_object_permission_link(
+        &self,
+        id: &str,
+        fresh: bool,
+    ) -> Result<Option<String>, Self::Error> {
+        let users = &self.data.sources.users;
+        let row = users
+            .user_by_id(id, fresh)
+            .await
+            .map_err(|_| UnionError::Failed("MCP user lookup failed".to_owned()))?;
+        Ok(row.and_then(|user| user.object_permission_id))
+    }
+    async fn agent_object_permission_link(&self, id: &str) -> Result<Option<String>, Self::Error> {
+        let Some(stores) = &self.data.sources.access.stores else {
+            return Ok(None);
+        };
+        let client = read(stores.read_target().session().await)?;
+        let sql = r#"SELECT object_permission_id FROM "LiteLLM_AgentsTable" WHERE agent_id = $1"#;
+        let row = read(client.query_opt(sql, &[&id]).await)?;
+        read(row.map(|record| record.try_get(0)).transpose()).map(Option::flatten)
+    }
+    async fn resolve_toolset_grants(
+        &self,
+        ids: &[String],
+        fresh: bool,
+    ) -> Result<ToolGrants, Self::Error> {
+        union(self).resolve_toolset_permissions(ids, fresh).await
+    }
+}

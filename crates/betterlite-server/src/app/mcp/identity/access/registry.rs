@@ -1,0 +1,136 @@
+use super::{AuthToolsetCache, Scope, read};
+use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::source_auth::source_identity;
+use betterlite_config::sections::mcp_toolset_storage::sql::MCPToolsetRepository;
+use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_mcp::access::{AccessReadError, RegistryReads, ServerAccess, ToolsetScope};
+use betterlite_mcp::allowed_union::{
+    GrantSource, ServerUnion, UnionError, toolsets::ToolsetPermissions as _,
+};
+use betterlite_mcp::ceilings::{
+    live::{AdmissionMarkReads, ExpansionReads},
+    reads::AdmissionMarks,
+    user::UserCeilings as _,
+};
+use betterlite_mcp::registry::{
+    permissions::PermissionExpansion as _,
+    servers::{RegistrySettings, ServerRegistry},
+    table::ServerTables as _,
+    tool_owner::ToolOwnerLookups as _,
+};
+use betterlite_mcp::server_grants::{RegistryGrantReads, ToolGrants};
+use betterlite_server_mcp::mcp::union_reads::LiveUnionReads;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use std::sync::PoisonError;
+// Grants can take another registry read lock. Release this one before awaiting them, even with a writer queued.
+// The union looks up ids without a client IP. The transport applies IP filtering when resolving the server.
+pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
+    let live = registry.servers.read().await;
+    let mut config = Vec::new();
+    let mut database = Vec::new();
+    for server in live.get_registry() {
+        if live.is_config_declared_server(&server.fields.server_id) {
+            config.push(server.clone());
+        }
+        if !live.server_table(server).is_config.0 {
+            database.push(server.clone());
+        }
+    }
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    ServerRegistry::new(settings, config, database)
+}
+type Reads<'a> = LiveUnionReads<'a, McpTableStore<'a>, MCPToolsetRepository<'a>>;
+pub(super) fn union<'a>(
+    view: Scope<'a>,
+) -> ServerUnion<'a, Reads<'a>, Scope<'a>, AuthToolsetCache> {
+    let data = view.data;
+    let access = &data.sources.access;
+    ServerUnion {
+        settings: access.union.clone(),
+        registry: &data.registry,
+        reads: LiveUnionReads {
+            submitted: data.rows.as_ref(),
+            toolsets: data.tools.as_ref(),
+        },
+        grants: view,
+        cache: access.cache.clone(),
+    }
+}
+impl GrantSource for Scope<'_> {
+    async fn managed_servers(
+        &self,
+        auth: Option<&UserAPIKeyAuth>,
+    ) -> Result<Vec<String>, UnionError> {
+        let Some(agent) = auth else {
+            return Ok(Vec::new());
+        };
+        read(self.session().access.managed_agent_servers(agent).await)
+    }
+    async fn access(&self, auth: Option<&UserAPIKeyAuth>) -> Result<ServerAccess, UnionError> {
+        read(self.session().access.server_access(auth, false).await)
+    }
+    async fn admin_unscoped(&self, auth: Option<&UserAPIKeyAuth>) -> Result<bool, UnionError> {
+        let session = self.session();
+        Ok(session.access.ceilings.admin_view_unscoped(auth).await)
+    }
+}
+impl RegistryReads for Scope<'_> {
+    fn expand_permission_list(&self, names: &[String]) -> Result<Vec<String>, AccessReadError> {
+        Ok(self.data.registry.expand_permission_list(names))
+    }
+    async fn resolve_toolset_scope(
+        &self,
+        ids: &[String],
+        fresh: bool,
+    ) -> Result<ToolsetScope, AccessReadError> {
+        union(self)
+            .resolve_toolset_permissions(ids, fresh)
+            .await
+            .map_err(|error| AccessReadError::Failed(error.to_string()))
+    }
+    fn server_id_for_tool(&self, name: &str) -> Result<Option<String>, AccessReadError> {
+        let data = self.data;
+        let live = &data.sources.access.registry;
+        let owners = live.owners.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(data
+            .registry
+            .server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio)
+            .map(|server| server.fields.server_id.clone()))
+    }
+}
+impl RegistryGrantReads for Scope<'_> {
+    async fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
+        ExpansionReads::expand_permission_list(self, ids)
+    }
+    async fn expand_tool_permissions(&self, tools: Option<&ToolGrants>) -> ToolGrants {
+        ExpansionReads::expand_tool_permissions(self, tools)
+    }
+    async fn registry_server_ids(&self) -> Vec<String> {
+        let servers = self.data.registry.get_registry();
+        servers
+            .into_iter()
+            .map(|server| server.fields.server_id.clone())
+            .collect()
+    }
+}
+impl ExpansionReads for Scope<'_> {
+    fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
+        self.data.registry.expand_permission_list(ids)
+    }
+    fn expand_tool_permissions(&self, tools: Option<&ToolGrants>) -> ToolGrants {
+        self.data.registry.expand_tool_permissions(tools)
+    }
+}
+impl AdmissionMarkReads for Scope<'_> {
+    fn admission_marks(&self, auth: &UserAPIKeyAuth) -> AdmissionMarks {
+        AdmissionMarks {
+            admitted_user_subject: key_identity(auth).mcp_admitted_user_subject,
+            explicit_grants_only: source_identity(auth).mcp_explicit_grants_only,
+        }
+    }
+}
