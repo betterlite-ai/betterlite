@@ -292,40 +292,81 @@ async fn status_model_lookup(#[case] model_id: Option<&str>, #[case] model: Opti
 
 // A missing reply means the gateway answers before any provider request.
 #[rstest]
-#[case::status_failure(Method::GET, "/videos/video_123", "", Some("404 Not Found"), 404)]
-#[case::create_failure(Method::POST, "/v1/videos", PROMPT, Some("400 Bad Request"), 400)]
-#[case::list_failure(Method::GET, "/videos", "", Some("404 Not Found"), 404)]
-#[case::unknown_status_provider(
-    Method::GET,
-    "/videos/video_123?custom_llm_provider=unknown",
-    "",
-    None,
-    400
+#[case::status_failure(
+    request(Method::GET, "/videos/video_123", ""),
+    Some(("404 Not Found", DEFAULTS)),
+    404,
+    None
 )]
-#[case::unknown_list_provider(Method::GET, "/videos?custom_llm_provider=unknown", "", None, 400)]
-#[case::malformed_body(Method::POST, "/videos", "{", None, 400)]
+// The pinned proxy attempts to validate the 404 error as a VideoObject.
+#[case::status_not_found(
+    request(
+        Method::GET,
+        &format!("/v1/videos/{}", encode_video_id_with_provider("video_123", "openai", Some("fixed"))),
+        ""
+    ),
+    Some(("404 Not Found", "")),
+    404,
+    None
+)]
+#[case::create_failure(
+    request(Method::POST, "/v1/videos", PROMPT),
+    Some(("400 Bad Request", DEFAULTS)),
+    400,
+    None
+)]
+#[case::list_failure(
+    request(Method::GET, "/videos", ""),
+    Some(("404 Not Found", DEFAULTS)),
+    404,
+    None
+)]
+#[case::unknown_status_provider(
+    hinted(Method::GET, "/videos/video_123", Some("other"), ""),
+    None,
+    400,
+    None
+)]
+#[case::unknown_status_query(
+    request(Method::GET, "/videos/video_123?custom_llm_provider=unknown", ""),
+    None,
+    400,
+    None
+)]
+#[case::unknown_list_provider(
+    request(Method::GET, "/v1/videos?custom_llm_provider=other", ""),
+    None,
+    400,
+    None
+)]
+#[case::missing_list_provider(request(Method::GET, "/videos", ""), None, 400, None)]
+#[case::malformed_body(request(Method::POST, "/videos", "{"), None, 400, Some("request_body"))]
 #[tokio::test]
 async fn error_envelopes(
-    #[case] method: Method,
-    #[case] path: &str,
-    #[case] body: &str,
-    #[case] reply: Option<&str>,
+    #[case] input: Request<Body>,
+    #[case] reply: Option<(&str, &str)>,
     #[case] status: u16,
+    #[case] param: Option<&str>,
 ) {
-    let defaults = if reply.is_some() { DEFAULTS } else { "" };
-    let (app, server) = fixture(reply.unwrap_or("200 OK"), REFUSAL, defaults);
+    let (upstream, defaults) = reply.unwrap_or(("200 OK", ""));
+    let (app, server) = fixture(upstream, REFUSAL, defaults);
     let expected = StatusCode::from_u16(status).unwrap();
-    let (headers, bytes) = send(app, request(method, path, body), expected).await;
+    let (headers, bytes) = send(app, input, expected).await;
+    error_fields(&bytes, "invalid_request_error", param, expected.as_str());
     let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(document.pointer("/error/code").unwrap(), expected.as_str());
     assert!(document.pointer("/error/message").is_some());
-    // The body is read before the processor starts, so a malformed one has no call id yet.
-    if body == "{" {
-        error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
-    } else {
+    // The body is read before the processor assigns a call id.
+    if param != Some("request_body") {
         assert!(headers.contains_key("x-litellm-call-id"));
     }
-    assert_eq!(captured(server).await.is_ok(), reply.is_some());
+    if reply.is_some() {
+        captured(server).await.unwrap();
+    } else {
+        assert!(matches!(
+            captured(server).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
 }
 
 #[rstest]

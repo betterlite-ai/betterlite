@@ -39,7 +39,10 @@ fn multipart(reference: &str) -> Request<Body> {
     multipart("; filename=\"ref.png\"\r\nContent-Type: image/png\r\n\r\nframe"),
     Some(NAMED_PART)
 )]
-#[case::empty_upload(multipart("; filename=\"\"\r\n\r\n"), None)]
+#[case::empty_upload(
+    multipart("; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n"),
+    None
+)]
 #[case::json_body(
     request(
         Method::POST,

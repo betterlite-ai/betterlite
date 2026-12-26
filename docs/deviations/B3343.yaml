@@ -3,4 +3,16 @@ deviations:
   - what: Video creation returns HTTP 422 naming any uploaded file field other than input_reference.
     why: The route can forward only the reference file. Rejecting unsupported uploads prevents silent loss of client data.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L83-L87
+  - what: An input_reference with both an empty filename and zero bytes is omitted and the creation request proceeds.
+    why: A browser sends this when no file was selected. LiteLLM leaves the raw form upload in the data when FastAPI supplies no file argument. Sending it fails with a coroutine TypeError and HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L83-L87
+  - what: An OpenAI video status lookup that receives a provider 404 returns 404 invalid_request_error.
+    why: B3337 preserves the provider status. LiteLLM validates the error document as a successful VideoObject and turns the validation exception into a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L447
+  - what: An unknown provider on a status request returns 400 invalid_request_error.
+    why: B3339 treats the caller's unsupported provider name as invalid input. LiteLLM turns the enum lookup failure into HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L1033-L1037
+  - what: An unknown provider on a list request returns 400 invalid_request_error.
+    why: B3340 rejects the unsupported provider before sending a request. LiteLLM turns the enum lookup failure into HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L812-L816
 kept_bugs: []
