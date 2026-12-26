@@ -245,7 +245,7 @@ async fn edit_route_recraft_edit_reads_its_key_and_base_and_posts_the_form() {
     assert!(sent.body.contains(&field("strength", "0.2")));
     assert!(sent.body.contains(&field("prompt", "repaint the door")));
     assert!(sent.body.contains(&field("n", "1")));
-    assert!(sent.body.contains(&field("style", "digital_illustration")));
+    assert!(!sent.body.contains(r#"name="style""#), "{}", sent.body);
     assert!(
         sent.body.contains("name=\"image\"; filename=\"image.png\""),
         "{}",
