@@ -3,8 +3,8 @@ use std::sync::Arc;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_vertex::gemini_embedding_records::error::GeminiEmbeddingError;
 use betterlite_vertex::multimodal_embedding_records::error::MultimodalEmbeddingError;
 use betterlite_vertex::vertex_image_policy::error::PredictionError;
@@ -75,16 +75,16 @@ pub enum VertexPredictError {
 
 pub struct VertexPredictLogger {
     cost: Arc<dyn CompletionCost>,
-    catalog: Arc<ModelCatalog>,
+    // the Lyria audio price comes from the map the store holds when the reply is logged
+    model_cost: Arc<CatalogStore>,
     counter: Option<Cl100kCounter>,
 }
 
 impl VertexPredictLogger {
     #[must_use]
-    pub fn new(cost: Arc<dyn CompletionCost>) -> Self {
-        let mut bundled = BundledCatalog::default();
+    pub fn new(cost: Arc<dyn CompletionCost>, model_cost: Arc<CatalogStore>) -> Self {
         Self {
-            catalog: bundled.get(),
+            model_cost,
             cost,
             counter: Cl100kCounter::bundled(),
         }
@@ -95,7 +95,7 @@ impl VertexPredictLogger {
         &self,
         input: VertexPredictInput<'_>,
     ) -> Result<HandlerOutcome, VertexPredictError> {
-        predict::predict(input, self.cost.as_ref(), &self.catalog)
+        predict::predict(input, self.cost.as_ref(), &self.model_cost.load().catalog)
     }
 
     // ast-grep-ignore: no-one-line-functions - B3642 calls this fixed name with the fixed input type

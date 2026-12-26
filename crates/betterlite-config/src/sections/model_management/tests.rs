@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use super::Settings;
+use super::{Settings, public_model_groups};
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::settings::JsonValue;
 
 fn load(source: &str) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = BTreeMap::new();
@@ -47,4 +48,20 @@ fn invalid_typed_settings_fail() {
     assert!(bad_members.to_string().contains("public_model_groups"));
     let bad_flag = load("general_settings:\n  infer_model_from_keys: enabled\n").unwrap_err();
     assert!(bad_flag.to_string().contains("infer_model_from_keys"));
+}
+
+#[test]
+fn a_stored_group_list_reads_like_the_config_list() {
+    let stored: JsonValue = serde_json::from_str(r#"["gpt-4o", "claude"]"#).unwrap();
+    assert_eq!(
+        public_model_groups(Some(&stored)).unwrap(),
+        Some(vec!["gpt-4o".to_owned(), "claude".to_owned()])
+    );
+    let cleared: JsonValue = serde_json::from_str("null").unwrap();
+    assert_eq!(public_model_groups(Some(&cleared)).unwrap(), None);
+    let wrong: JsonValue = serde_json::from_str("[7]").unwrap();
+    assert!(matches!(
+        public_model_groups(Some(&wrong)),
+        Err(ConfigError::InvalidScalar { path, .. }) if path == "litellm_settings.public_model_groups"
+    ));
 }

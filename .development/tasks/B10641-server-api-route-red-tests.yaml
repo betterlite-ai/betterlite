@@ -1,0 +1,66 @@
+id: B10641
+title: "Server API and route tests red on main since 12-25: batch, image edit, rerank, responses, auth patterns and routes"
+description: >-
+  main's scheduled run 51966913627 (https://github.com/betterlite-ai/betterlite/actions/runs/51966913627) at
+  88d53afcce3 fails these betterlite-server API and route tests, apart from the chat error key leak that B10637 fixes.
+  The panics include: can call blocking only when running on the multi-threaded runtime (embeddings success log, at
+  shared_ports/cache/reinit.rs), betterlite does not serve xai_mistral chat completions (anthropic_messages gateway),
+  the image edit providers answer a body with null data, and assertion mismatches in batch_read_routes, rerank
+  hosted_family, responses session_history and auth_route_patterns cache route auth. They first fail between 2026-12-25
+  21:17 UTC and 2026-12-26 15:17 UTC; the last green run was 51657116136 at ca3db2dd1 (2026-12-24 19:57 UTC), and most
+  merges since are lane and force merges that landed on lint alone. Find each cause in ca3db2dd1..88d53afcce3 and fix
+  it where it was introduced.
+
+
+  The failing tests: `api::batch_read_routes::tests::batch_output_file_rewrite::case_1_named_files` (betterlite-server); `api::batch_read_routes::tests::batch_output_file_rewrite::case_2_empty_files` (betterlite-server); `api::batch_read_routes::tests::batch_provider_fallback_uses_team_credentials` (betterlite-server); `api::image_routes::edit_providers::tests::edit_route_fal_edit_posts_json_with_the_uploads_as_data_urls` (betterlite-server); `api::image_routes::edit_providers::tests::edit_route_gemini_edit_answers_the_missing_config_error` (betterlite-server); `api::image_routes::edit_providers::tests::edit_route_recraft_edit_reads_its_key_and_base_and_posts_the_form` (betterlite-server); `api::rerank_routes::operations::hosted_family::tests::hosted_call_key_and_base_post_litellm_request::case_1_huggingface` (betterlite-server); `api::rerank_routes::operations::hosted_family::tests::hosted_call_key_and_base_post_litellm_request::case_2_azure_ai` (betterlite-server); `api::rerank_routes::operations::hosted_family::tests::hosted_call_key_and_base_post_litellm_request::case_3_fireworks_ai` (betterlite-server); `api::responses_routes::tests::session_history::session_history_never_replays_another_callers_cached_call` (betterlite-server); `api::responses_routes::tests::session_history::session_history_reads_a_truncated_turn_from_cold_storage` (betterlite-server); `api::responses_routes::tests::session_history::session_history_replays_the_stored_turn` (betterlite-server); `auth::auth_route_patterns::tests::cache_route_auth::every_route_refuses_a_request_without_a_key::case_1_ping` (betterlite-server); `auth::auth_route_patterns::tests::cache_route_auth::every_route_refuses_a_request_without_a_key::case_2_delete` (betterlite-server); `auth::auth_route_patterns::tests::cache_route_auth::every_route_refuses_a_request_without_a_key::case_3_redis_info` (betterlite-server); `auth::auth_route_patterns::tests::cache_route_auth::every_route_refuses_a_request_without_a_key::case_4_flushall` (betterlite-server); `routes::anthropic_messages::gateway::tests::xai_failure::messages_xai_failure_posts_on_the_given_state` (betterlite-server); `routes::chat::tests::call_hooks::a_during_call_refusal_answers_after_the_model_call` (betterlite-server); `routes::chat::tests::regional::regional_route_cases::case_02_minimax_stream` (betterlite-server); `routes::completions::tests::self_hosted::self_hosted_text_cases::case_5_hosted_vllm_text_stream_empty_options` (betterlite-server); `routes::embeddings::tests::success_log::embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit::case_1_unguarded_hook_ok` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10641.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/batch_read_routes/**
+    - crates/betterlite-server/src/api/batch_read_routes.rs
+    - crates/betterlite-server/src/api/image_routes/edit_providers/**
+    - crates/betterlite-server/src/api/image_routes/edit_providers.rs
+    - crates/betterlite-server/src/api/rerank_routes/**
+    - crates/betterlite-server/src/api/rerank_routes.rs
+    - crates/betterlite-server/src/api/responses_routes/**
+    - crates/betterlite-server/src/api/responses_routes.rs
+    - crates/betterlite-server/src/auth/auth_route_patterns/**
+    - crates/betterlite-server/src/auth/auth_route_patterns.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/**
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/routes/chat/call_hooks.rs
+    - crates/betterlite-server/src/routes/chat/tests/call_hooks.rs
+    - crates/betterlite-server/src/routes/chat/tests/regional.rs
+    - crates/betterlite-server/src/routes/completions/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/embeddings/**
+    - crates/betterlite-server/src/routes/embeddings.rs
+    - docs/deviations/B10641.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::batch_read_routes::/) | test(/^api::image_routes::edit_providers::/) | test(/^api::rerank_routes::/) | test(/^api::responses_routes::/) | test(/^auth::auth_route_patterns::/) | test(/^routes::anthropic_messages::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::chat::tests::call_hooks(::|$)/) | test(/^routes::chat::tests::regional(::|$)/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
