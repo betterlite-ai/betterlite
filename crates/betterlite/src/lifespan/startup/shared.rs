@@ -215,7 +215,6 @@ pub(super) fn shared(
     let prometheus_registry = prometheus_registry(prometheus_directory)?;
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
-    let counter = Arc::clone(&in_flight);
     // the periodic check starts from the seeded map's load time, as LiteLLM reads get_model_cost_map_loaded_at
     let reloads = PeriodicReloads::new(&resolved.cost_map.current.load().provenance, Utc::now());
     Ok(Shared {
@@ -234,7 +233,7 @@ pub(super) fn shared(
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
         legacy_providers: Arc::clone(&resolved.legacy_providers),
         prometheus_registry,
-        shutdown: Arc::new(ShutdownState::new(counter, drain)),
+        shutdown: Arc::new(ShutdownState::new(Arc::clone(&in_flight), drain)),
         in_flight,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
         model_reconcile_lock: ModelReconcileLock::default(),
