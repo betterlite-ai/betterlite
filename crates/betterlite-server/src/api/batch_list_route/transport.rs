@@ -16,6 +16,7 @@ use betterlite_core::api::batch_provider_list::{
     BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_core::api::resource_sdk_settings::live_chains::LiveChainError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::BatchesApi;
@@ -26,7 +27,7 @@ use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 pub(crate) struct ProviderInput {
     provider: BatchListProvider,
@@ -68,20 +69,13 @@ pub(crate) async fn list(
         .run(&provider_request(input))
         .await
         .map_err(ProviderError::Prepare)?;
-    let call = result.call;
-    let limits = ApiLimits::default();
-    let decode_limits = WireDecodeLimits {
-        max_json_bytes: limits.max_json_bytes,
-        max_event_bytes: limits.max_event_bytes,
-        max_items: limits.max_items,
-    };
-    execute_call(client, xai_settings, call, decode_limits).await
+    execute_call(client, xai_settings, secrets, result.call).await
 }
 async fn execute_call(
     client: &ProxiedClient,
     xai_settings: &XaiSettings,
+    secrets: &LiveSecrets,
     call: BatchProviderListCall,
-    decode_limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
     let BatchProviderListCall {
         window,
@@ -92,7 +86,7 @@ async fn execute_call(
             run_openai_list(client, window, *provider).await
         }
         BatchListProviderCall::Xai(provider) => {
-            run_xai_list(client, xai_settings, window, *provider, decode_limits).await
+            run_xai_list(client, xai_settings, secrets, window, *provider).await
         }
         BatchListProviderCall::Azure(_) => Err(ProviderError::Unsupported {
             provider: BatchListProvider::Azure.name().to_owned(),
@@ -137,23 +131,55 @@ fn openai_connection(
         client: None,
     }
 }
+async fn xai_variable(
+    secrets: &LiveSecrets,
+    name: &'static str,
+) -> Result<Option<SecretString>, ProviderError> {
+    secrets.secret_str(name).await.map_err(|source| {
+        let error = LiveChainError::Lookup { name, source };
+        ProviderError::Prepare(BatchProviderListError::Secret(error))
+    })
+}
+
 async fn run_xai_list(
     client: &ProxiedClient,
     settings: &XaiSettings,
+    secrets: &LiveSecrets,
     window: BatchListWindow,
     provider: XaiBatchListCall,
-    limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
     let timeout = window.timeout.duration().map_err(ProviderError::Timeout)?;
+    let api_base = if provider.api_base.is_none() {
+        xai_variable(secrets, "XAI_API_BASE")
+            .await?
+            .map(|text| text.expose_secret().to_owned())
+    } else {
+        None
+    };
+    let environment_key = if provider.api_key.is_none() && settings.xai_key.is_none() {
+        xai_variable(secrets, "XAI_API_KEY").await?
+    } else {
+        None
+    };
     let context = CallContext {
         api_base: provider.api_base.as_deref(),
         api_key: provider.api_key.as_ref(),
         timeout,
     };
+    let limits = ApiLimits::default();
     let response = XaiBatches {
         transport: client.clone(),
-        settings: settings.clone(),
-        limits,
+        settings: XaiSettings {
+            api_base,
+            environment_key,
+            xai_key: settings.xai_key.clone(),
+            generic_api_key: None,
+        },
+        limits: WireDecodeLimits {
+            max_json_bytes: limits.max_json_bytes,
+            max_event_bytes: limits.max_event_bytes,
+            max_items: limits.max_items,
+        },
     }
     .list_batches(context, window.after.as_deref(), window.limit)
     .await;

@@ -205,7 +205,7 @@ async fn run_provider_page(
     transport::list(
         &state.server.shared.client,
         &state.provider_settings,
-        &state.server.shared.live_secrets,
+        &state.secrets,
         &state.xai_settings,
         input,
     )
