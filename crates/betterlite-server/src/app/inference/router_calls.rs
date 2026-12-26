@@ -18,6 +18,8 @@ mod vector;
 use self::assistants::AssistantAdapter;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
+use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
+use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use std::sync::Arc;
 
@@ -143,8 +145,14 @@ fn single_and_table(
 ) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
     let calls = RouterSingleCalls::new(
         ports.generic.completion.clone(),
-        ports.blocking,
-        ports.checks,
+        Arc::new(BlockingFallbacksAdapter {
+            source: Arc::clone(&ports.source),
+            config: Arc::clone(&ports.fallbacks),
+        }),
+        Arc::new(PreCallChecksAdapter {
+            source: Arc::clone(&ports.source),
+            config: Arc::new(PreCallConfig::default()),
+        }),
         executors.clone(),
     )
     .map_err(RouterCallsError::Executors)?;
