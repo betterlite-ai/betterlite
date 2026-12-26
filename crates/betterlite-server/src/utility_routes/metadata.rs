@@ -2,25 +2,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::types::{Config, LiteLlmParams};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_router_ports::proxy_router::model_info::live_snapshot::LiveCostSnapshot;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::ExposeSecret;
 use serde_json::value::RawValue;
 
-use super::UtilityRouteError;
 use super::decode;
-use super::internal;
 
-// The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router's cost map and the bundled catalog
+// The tables get_llm_provider and get_model_info read, built once per request from the config, the installed router's cost map and the live cost map
 pub(super) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
-    // litellm.model_cost: the installed router's registered map, or the bundled asset with no router
+    // litellm.model_cost: the installed router's registered map, or the live cost map with no router
     pub(super) cost_map: Arc<ModelCostMap>,
     // the router's read caches, loaded before its map so a record cached there was built over this map or a newer one
     pub(super) live: Option<Arc<LiveCostSnapshot>>,
@@ -33,20 +32,20 @@ pub(super) struct MetadataState {
 }
 
 impl MetadataState {
+    // the request's one load of the store, so a swapped map reaches the next request without parsing the asset
+    #[must_use]
     pub(super) fn build(
         config: &Config,
-        catalog: Arc<ModelCatalog>,
+        snapshot: &CatalogSnapshot,
         router: Option<&ProxyRouter>,
-    ) -> Result<Self, UtilityRouteError> {
+    ) -> Self {
         let live = router.map(ProxyRouter::live_snapshot);
-        let cost_map = if let Some(installed) = router {
-            installed.cost_map_snapshot()
-        } else {
-            let bytes = (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
-            Arc::new(ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?)
-        };
-        Ok(Self {
-            catalog,
+        let cost_map = router.map_or_else(
+            || Arc::clone(&snapshot.cost_map),
+            ProxyRouter::cost_map_snapshot,
+        );
+        Self {
+            catalog: Arc::clone(&snapshot.catalog),
             cost_map,
             live,
             environment: environment_variables(config),
@@ -59,7 +58,7 @@ impl MetadataState {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::from(config),
-        })
+        }
     }
 
     #[must_use]

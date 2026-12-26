@@ -27,14 +27,8 @@ fn secret(value: &str) -> SecretString {
     SecretString::from(value.to_owned())
 }
 
-fn settings(
-    cohere_api_key: Option<&str>,
-    co_api_key: Option<&str>,
-    cohere_key: Option<&str>,
-) -> Settings {
+fn settings(cohere_key: Option<&str>) -> Settings {
     Settings {
-        cohere_api_key: cohere_api_key.map(secret),
-        co_api_key: co_api_key.map(secret),
         cohere_key: cohere_key.map(secret),
     }
 }
@@ -315,24 +309,24 @@ fn the_projection_ignores_instruction_and_unknown_params() {
 }
 
 #[rstest]
-#[case::long_alias_wins(None, "long", "short", "module", "long")]
-#[case::short_alias_next(None, "", "short", "module", "short")]
-#[case::module_key_last(None, "", "", "module", "module")]
-#[case::empty_module_key_last(None, "", "", "", "")]
-#[case::explicit_wins(Some("explicit"), "long", "short", "module", "explicit")]
-#[case::explicit_empty_key(Some(""), "long", "short", "module", "")]
-fn environment_resolves_the_key_chain(
+#[case::environment_key_before_the_module_key(None, Some("env"), Some("module"), "env")]
+#[case::module_key_last(None, None, Some("module"), "module")]
+#[case::empty_module_key_last(None, None, Some(""), "")]
+#[case::explicit_wins(Some("explicit"), Some("env"), Some("module"), "explicit")]
+#[case::explicit_empty_key(Some(""), Some("env"), Some("module"), "")]
+fn the_key_chain_is_passed_environment_then_module(
     #[case] explicit: Option<&str>,
-    #[case] long: &str,
-    #[case] short: &str,
-    #[case] module: &str,
+    #[case] environment: Option<&str>,
+    #[case] module: Option<&str>,
     #[case] expected: &str,
 ) {
     let supplied = explicit.map(secret);
+    let environment_key = environment.map(secret);
     let resolved = request_headers(
         &BTreeMap::new(),
         supplied.as_ref(),
-        &settings(Some(long), Some(short), Some(module)),
+        environment_key.as_ref(),
+        &settings(module),
     )
     .expect("the key chain resolves");
     let authorization = format!("Bearer {expected}");
@@ -341,19 +335,15 @@ fn environment_resolves_the_key_chain(
 
 #[test]
 fn environment_without_any_key_fails() {
-    let error = request_headers(&BTreeMap::new(), None, &settings(None, None, None))
+    let error = request_headers(&BTreeMap::new(), None, None, &settings(None))
         .expect_err("a missing key is refused");
     assert!(matches!(error, CohereRerankError::MissingApiKey));
 }
 
 #[test]
 fn environment_writes_the_cohere_defaults() {
-    let resolved = request_headers(
-        &BTreeMap::new(),
-        Some(&secret("k")),
-        &settings(None, None, None),
-    )
-    .expect("the defaults build");
+    let resolved = request_headers(&BTreeMap::new(), Some(&secret("k")), None, &settings(None))
+        .expect("the defaults build");
     assert_eq!(
         resolved,
         headers(&[
@@ -372,7 +362,7 @@ fn caller_headers_replace_the_cohere_defaults_including_authorization() {
         ("content-type", "text/plain"),
         ("x-trace", "abc"),
     ]);
-    let resolved = request_headers(&caller, Some(&secret("k")), &settings(None, None, None))
+    let resolved = request_headers(&caller, Some(&secret("k")), None, &settings(None))
         .expect("the caller headers merge");
     assert_eq!(
         resolved.get("Authorization").map(String::as_str),
@@ -392,7 +382,7 @@ fn caller_headers_replace_the_cohere_defaults_including_authorization() {
 #[test]
 fn a_lowercase_authorization_header_does_not_replace_the_default() {
     let caller = headers(&[("authorization", "Bearer caller")]);
-    let resolved = request_headers(&caller, Some(&secret("k")), &settings(None, None, None))
+    let resolved = request_headers(&caller, Some(&secret("k")), None, &settings(None))
         .expect("both header names survive");
     assert_eq!(
         resolved.get("Authorization").map(String::as_str),
@@ -465,7 +455,7 @@ fn the_plan_composes_the_v1_url_headers_and_body() {
     options.insert("max_chunks_per_doc".to_owned(), number(4));
     let caller = headers(&[("x-trace", "abc")]);
     let mapped = map_rerank_params(RerankVersion::V1, &options, &RerankParams::new());
-    let resolved = request_headers(&caller, Some(&secret("k")), &settings(None, None, None))
+    let resolved = request_headers(&caller, Some(&secret("k")), None, &settings(None))
         .expect("the headers build");
     let body =
         transform_rerank_request(RerankVersion::V1, "rerank-v3", &mapped).expect("the body builds");
@@ -487,7 +477,8 @@ fn the_plan_composes_the_v2_url_from_a_configured_base() {
     let resolved = request_headers(
         &BTreeMap::new(),
         None,
-        &settings(None, Some("env-key"), None),
+        Some(&secret("env-key")),
+        &settings(None),
     )
     .expect("the environment key builds");
     let body =
