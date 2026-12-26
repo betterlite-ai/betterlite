@@ -229,11 +229,13 @@ pub(super) async fn failure(call: &mut Call<'_>, error: Failure) -> Response {
     tracing::error!("litellm.proxy.proxy_server.create_file(): Exception occured - {error}");
     let status = match &error {
         Failure::Proxy(exception) => return fine_tuning_reply::exception_response(exception),
-        Failure::Http { status, .. } | Failure::GuardrailRaised { status, .. } => *status,
         Failure::Other(_)
         | Failure::ModifyResponse(_)
         | Failure::RejectedRequest { .. }
         | Failure::SensitiveDataRoute(_) => 500,
+        Failure::Http { status, .. }
+        | Failure::GuardrailRaised { status, .. }
+        | Failure::Provider { status, .. } => *status,
     };
     let mut exception = batch_error(i64::from(status), &error.to_string());
     openai_error_type_for(status).clone_into(&mut exception.error_type);

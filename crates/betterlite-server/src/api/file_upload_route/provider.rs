@@ -1,8 +1,7 @@
 use super::{Failure, internal};
 use async_trait::async_trait;
-use betterlite_azure::azure_files::client::auth::FileAuth;
-use betterlite_azure::azure_files::client::{Opened, SelectedClient};
-use betterlite_azure::azure_files::{self, Operation, Reply};
+use betterlite_azure::azure_files::client::{Opened, SelectedClient, auth::FileAuth};
+use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
 use betterlite_azure::endpoints::projection::ClientKind;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
 use betterlite_core::api::file_provider_write::{DeleteTarget, FileWriteProviders, UploadTarget};
@@ -86,16 +85,7 @@ impl FileWriteProviders for Providers {
             transport: self.0.clone(),
             boundaries: Uuid::new_v4,
         };
-        files.create_file(&client, &data).await.map_err(|error| {
-            if let FilesError::Status(status) = error {
-                Failure::Http {
-                    status: status.status,
-                    detail: status.message,
-                }
-            } else {
-                internal(error)
-            }
-        })
+        files.create_file(&client, &data).await.map_err(files_error)
     }
 
     fn delete(
@@ -119,12 +109,23 @@ impl Providers {
             client: selected,
             is_async: true,
         };
-        let reply = azure_files::call(&opened, &self.0, Operation::Create(data))
-            .await
-            .map_err(internal)?;
-        let Reply::Object(file) = reply else {
-            return Err(internal("expected file object"));
-        };
-        Ok(file)
+        match azure_files::call(&opened, &self.0, Operation::Create(data)).await {
+            Ok(Reply::Object(file)) => Ok(file),
+            Ok(Reply::Content(_) | Reply::Page(_) | Reply::Deleted(_)) => {
+                Err(internal("expected file object"))
+            }
+            Err(AzureFilesError::Files { source }) => Err(files_error(source)),
+            Err(error) => Err(internal(error)),
+        }
+    }
+}
+
+fn files_error(error: FilesError) -> Failure {
+    let FilesError::Status(details) = error else {
+        return internal(error);
+    };
+    Failure::Provider {
+        status: details.status,
+        message: details.message,
     }
 }
