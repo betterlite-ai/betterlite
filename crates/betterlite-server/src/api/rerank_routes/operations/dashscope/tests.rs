@@ -107,10 +107,12 @@ pub(crate) fn assert_post(server: Serving, path: &str, bearer: Option<&str>, bod
     assert_eq!(sent.line, format!("POST {path} HTTP/1.1"));
     let headers = sent.head.to_lowercase();
     assert!(headers.contains("content-type: application/json"));
-    let auth = headers
-        .lines()
-        .find_map(|line| line.strip_prefix("authorization: "));
-    assert_eq!(auth.map(str::trim_end), bearer);
+    let auth = sent.head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim())
+    });
+    assert_eq!(auth, bearer);
     let received: Json = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(received, serde_json::from_str::<Json>(body).unwrap());
 }
@@ -118,10 +120,10 @@ pub(crate) fn assert_post(server: Serving, path: &str, bearer: Option<&str>, bod
 const BODY: &str = r#"{"model":"qwen3-rerank","query":"q","documents":["a","b"],"top_n":1,"return_documents":false}"#;
 
 #[rstest]
-#[case::dashscope("dashscope", "local", "bearer local")]
-#[case::empty_dashscope("dashscope", "", "bearer")]
-#[case::cloud("qwencloud", "local", "bearer local")]
-#[case::platform("qwen_ai_platform", "local", "bearer local")]
+#[case::dashscope("dashscope", "local", "Bearer local")]
+#[case::empty_dashscope("dashscope", "", "Bearer")]
+#[case::cloud("qwencloud", "local", "Bearer local")]
+#[case::platform("qwen_ai_platform", "local", "Bearer local")]
 #[tokio::test]
 async fn explicit_credentials(#[case] brand: &str, #[case] key: &str, #[case] bearer: &str) {
     let server = upstream("200 OK", RESULTS);
@@ -148,14 +150,14 @@ async fn cloud_rotation() {
     deployment.answer(CLOUD_BASE, &format!("http://{}/v1", first.address));
     deployment.call("", 200).await;
     deployment.assert_reads(&[CLOUD_KEY, CLOUD_BASE]);
-    assert_post(first, "/v1/reranks", Some("bearer first"), BODY);
+    assert_post(first, "/v1/reranks", Some("Bearer first"), BODY);
 
     let second = upstream("200 OK", RESULTS);
     deployment.answer(CLOUD_KEY, "rotated");
     deployment.answer(CLOUD_BASE, &format!("http://{}/rerank/", second.address));
     deployment.call("", 200).await;
     deployment.assert_reads(&[CLOUD_KEY, CLOUD_BASE, CLOUD_KEY, CLOUD_BASE]);
-    assert_post(second, "/rerank", Some("bearer rotated"), BODY);
+    assert_post(second, "/rerank", Some("Bearer rotated"), BODY);
 }
 
 #[tokio::test]
@@ -170,7 +172,7 @@ async fn empty_platform_key() {
     deployment.answer(DASH_KEY, "fallback");
     deployment.call("", 200).await;
     deployment.assert_reads(&[PLATFORM_KEY, DASH_KEY]);
-    assert_post(server, "/reranks", Some("bearer fallback"), BODY);
+    assert_post(server, "/reranks", Some("Bearer fallback"), BODY);
 }
 
 #[rstest]

@@ -15,9 +15,11 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::BaseRerankConfig;
+use betterlite_provider::api::rerank_operations::choice::proxy::{FamilyChoice, family_choice};
 use betterlite_provider::api::rerank_operations::choice::{
-    FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
+    FamilyChoice as SharedChoice, map_with, optional_params, refusal, watsonx,
 };
+use betterlite_provider::api::rerank_operations::hosted_configs::{AzureAi, FireworksAi};
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
@@ -33,7 +35,9 @@ use crate::state::ServerState;
 
 use self::hosted::{HostedVllmConfig, map_hosted};
 
+mod dashscope;
 pub(super) mod hosted;
+mod hosted_family;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -143,18 +147,23 @@ impl<'call> ProxyOperations<'call> {
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
         match family_choice(request.config, request.provider) {
-            FamilyChoice::Family(kind) => {
+            FamilyChoice::Dashscope(brand) => dashscope::send(self, brand, request, logging).await,
+            FamilyChoice::AzureAi => hosted_family::send_azure(self, request, logging).await,
+            FamilyChoice::HuggingFace => hosted_family::send_hub(self, request, logging).await,
+            FamilyChoice::FireworksAi => self.send_selected(&FireworksAi, request, logging).await,
+            FamilyChoice::Shared(SharedChoice::Family(kind)) => {
                 let secrets = &self.context.server.shared.live_secrets;
                 // validate_environment reads its own names only when the dispatcher handed it no key
                 let key = send_key(kind, &request, secrets).await?;
                 let config = self.family(kind, key);
                 self.send_selected(&config, request, logging).await
             }
-            FamilyChoice::HostedVllm => {
+            FamilyChoice::Shared(SharedChoice::HostedVllm) => {
                 let config = self.hosted();
                 self.send_selected(&config, request, logging).await
             }
-            FamilyChoice::Nvidia => match select_rerank_config(request.model) {
+            FamilyChoice::Shared(SharedChoice::Nvidia) => match select_rerank_config(request.model)
+            {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
                     self.send_selected(&selected, request, logging).await
                 }
@@ -162,7 +171,7 @@ impl<'call> ProxyOperations<'call> {
                     self.send_selected(&selected, request, logging).await
                 }
             },
-            FamilyChoice::Refused(kind) => {
+            FamilyChoice::Shared(SharedChoice::Refused(kind)) => {
                 Err(Box::new(refusal(request.model, request.provider, kind)))
             }
         }
@@ -200,11 +209,17 @@ impl RerankOperations for ProxyOperations<'_> {
             return watsonx::map_options(self.client.clone(), params, model, provider);
         }
         match family_choice(config, provider) {
-            FamilyChoice::Family(kind) => {
+            FamilyChoice::Dashscope(brand) => dashscope::map(brand, params, model, provider),
+            FamilyChoice::AzureAi => map_with(&AzureAi::default(), params, model, provider),
+            FamilyChoice::HuggingFace => hosted_family::map_hub(params, model, provider),
+            FamilyChoice::FireworksAi => map_with(&FireworksAi, params, model, provider),
+            FamilyChoice::Shared(SharedChoice::Family(kind)) => {
                 map_with(&self.family(kind, None), params, model, provider)
             }
-            FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
-            FamilyChoice::Nvidia => match select_rerank_config(model) {
+            FamilyChoice::Shared(SharedChoice::HostedVllm) => {
+                map_hosted(&self.hosted(), params, model, provider)
+            }
+            FamilyChoice::Shared(SharedChoice::Nvidia) => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
                     map_with(&selected, params, model, provider)
                 }
@@ -212,7 +227,9 @@ impl RerankOperations for ProxyOperations<'_> {
                     map_with(&selected, params, model, provider)
                 }
             },
-            FamilyChoice::Refused(kind) => Err(Box::new(refusal(model, provider, kind))),
+            FamilyChoice::Shared(SharedChoice::Refused(kind)) => {
+                Err(Box::new(refusal(model, provider, kind)))
+            }
         }
     }
 

@@ -37,7 +37,7 @@ async fn hosted_explicit(
     let deployment = Deployment::new(model, &params, "");
     deployment.call("", 200).await;
     deployment.assert_reads(&[]);
-    assert_post(server, path, Some("bearer deployed"), body);
+    assert_post(server, path, Some("Bearer deployed"), body);
 }
 
 #[tokio::test]
@@ -48,7 +48,7 @@ async fn hosted_hub_live() {
     deployment.answer(SHORT_BASE, &format!("http://{}/v2", first.address));
     deployment.call("", 200).await;
     deployment.assert_reads(&[HUB_KEY, SHORT_BASE]);
-    assert_post(first, "/v2/rerank", Some("bearer live"), HUB_BODY);
+    assert_post(first, "/v2/rerank", Some("Bearer live"), HUB_BODY);
 
     let second = upstream("200 OK", HUB_REPLY);
     deployment.answer(HUB_KEY, "");
@@ -69,12 +69,12 @@ async fn hosted_hub_globals() {
     let deployment = Deployment::new(HUB, "      api_key: ''", &settings);
     deployment.call("", 200).await;
     deployment.assert_reads(&[]);
-    assert_post(server, "/rerank", Some("bearer global"), HUB_BODY);
+    assert_post(server, "/rerank", Some("Bearer global"), HUB_BODY);
 }
 
 #[rstest]
-#[case::live("vault", "bearer vault")]
-#[case::global("", "bearer global")]
+#[case::live("vault", "Bearer vault")]
+#[case::global("", "Bearer global")]
 #[tokio::test]
 async fn hosted_azure_live(#[case] answer: &str, #[case] auth: &str) {
     let server = upstream("200 OK", RESULTS);
@@ -112,7 +112,7 @@ async fn hosted_fireworks_chain() {
         "FIREWORKSAI_API_KEY",
         "FIREWORKS_AI_TOKEN",
     ]);
-    assert_post(server, "/v1/rerank", Some("bearer token"), FIRE_BODY);
+    assert_post(server, "/v1/rerank", Some("Bearer token"), FIRE_BODY);
 }
 
 #[tokio::test]
@@ -126,5 +126,5 @@ async fn hosted_bad_request() {
     let bytes = deployment.call("", 400).await;
     assert_eq!(error_text(&error_body(&bytes), "code"), "400");
     deployment.assert_reads(&[]);
-    assert_post(server, "/v2/rerank", Some("bearer deployed"), AZURE_BODY);
+    assert_post(server, "/v2/rerank", Some("Bearer deployed"), AZURE_BODY);
 }

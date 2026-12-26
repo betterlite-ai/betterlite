@@ -1,9 +1,12 @@
-use betterlite_config::sections::regional_host_keys::Settings as SectionSettings;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily, FamilyEnv};
 use betterlite_openai::dashscope_image::DashscopeImageConfig;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::error::SecretTextError;
+use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::dashscope_common::chat_shaped_rerank_base;
 
 use crate::dashscope_rerank::DashscopeRerankConfig;
 
@@ -14,28 +17,11 @@ const FAMILIES: [(ProviderId, DashscopeFamily); 3] = [
 ];
 
 // B2230 and B5360 name one of the three brands by the provider that was called
-fn family(provider: ProviderId) -> Option<DashscopeFamily> {
+#[must_use]
+pub fn family(provider: ProviderId) -> Option<DashscopeFamily> {
     FAMILIES
         .iter()
         .find_map(|row| (row.0 == provider).then_some(row.1))
-}
-
-// the environment the brand's B8171 and B8172 configs read, in the fields those parts take
-#[rustfmt::skip]
-fn family_env(brand: DashscopeFamily, settings: &SectionSettings) -> FamilyEnv {
-    let environment = &settings.environment;
-    let (base, brand_key, rerank_base, image_base) = match brand {
-        DashscopeFamily::Dashscope => (&environment.dashscope_base, None, &environment.dashscope_rerank_base, &environment.dashscope_image_base),
-        DashscopeFamily::QwenCloud => (&environment.qwencloud_base, environment.qwencloud_key.as_ref(), &environment.qwencloud_rerank_base, &environment.qwencloud_image_base),
-        DashscopeFamily::QwenAiPlatform => (&environment.qwen_ai_platform_base, environment.qwen_ai_platform_key.as_ref(), &environment.qwen_ai_platform_rerank_base, &environment.qwen_ai_platform_image_base),
-    };
-    FamilyEnv {
-        base: base.clone(),
-        brand_key: brand_key.cloned(),
-        fallback_key: environment.dashscope_api_key.clone(),
-        rerank_base: rerank_base.clone(),
-        image_base: image_base.clone(),
-    }
 }
 
 // the image config B5360's tag names: B8172's for the three brands, B8174's for ModelScope
@@ -132,17 +118,70 @@ impl RegionalImageKind {
     }
 }
 
-// B8171's rerank config for the three brands, from the provider the rerank selection named
+pub const EMPTY_ENV: FamilyEnv = FamilyEnv {
+    base: None,
+    brand_key: None,
+    fallback_key: None,
+    rerank_base: None,
+    image_base: None,
+};
+
 #[must_use]
-pub fn rerank_config(
-    provider: ProviderId,
-    settings: &SectionSettings,
-) -> Option<DashscopeRerankConfig> {
-    let brand = family(provider)?;
-    let config = dashscope_family::rerank_config(brand, &family_env(brand, settings));
-    Some(DashscopeRerankConfig {
+pub fn rerank_from_env(brand: DashscopeFamily, env: &FamilyEnv) -> DashscopeRerankConfig {
+    let config = dashscope_family::rerank_config(brand, env);
+    DashscopeRerankConfig {
         identity: config.identity,
         rerank_env_value: config.settings.env_value,
         default_rerank_url: config.settings.default_rerank_url,
-    })
+    }
+}
+
+async fn read(secrets: &LiveSecrets, name: &str) -> Result<Option<SecretString>, SecretTextError> {
+    secrets
+        .secret_str(name)
+        .await
+        .map_err(|source| SecretTextError::Lookup {
+            name: name.to_owned(),
+            source,
+        })
+}
+
+pub async fn rerank_config(
+    provider: ProviderId,
+    api_key: Option<&SecretString>,
+    api_base: Option<&str>,
+    secrets: &LiveSecrets,
+) -> Result<Option<DashscopeRerankConfig>, SecretTextError> {
+    let Some(brand) = family(provider) else {
+        return Ok(None);
+    };
+    let (key_name, base_name) = match brand {
+        DashscopeFamily::Dashscope => (None, "DASHSCOPE_API_BASE_RERANK"),
+        DashscopeFamily::QwenCloud => (Some("QWENCLOUD_API_KEY"), "QWENCLOUD_API_BASE_RERANK"),
+        DashscopeFamily::QwenAiPlatform => (
+            Some("QWEN_AI_PLATFORM_API_KEY"),
+            "QWEN_AI_PLATFORM_API_BASE_RERANK",
+        ),
+    };
+    let mut env = EMPTY_ENV;
+    // Only DashScope accepts an explicitly empty key.
+    let supplied = api_key.filter(|key| key_name.is_none() || !key.expose_secret().is_empty());
+    if supplied.is_none() {
+        if let Some(name) = key_name {
+            env.brand_key = read(secrets, name).await?;
+        }
+        if env.brand_key.is_none() {
+            env.fallback_key = read(secrets, "DASHSCOPE_API_KEY").await?;
+        }
+    }
+    // The config raises its own missing-key error before get_complete_url runs.
+    let key = supplied
+        .or(env.brand_key.as_ref())
+        .or(env.fallback_key.as_ref());
+    if key.is_some() && (api_base.is_none() || chat_shaped_rerank_base(api_base).is_some()) {
+        env.rerank_base = read(secrets, base_name)
+            .await?
+            .map(|base| base.expose_secret().to_owned());
+    }
+    Ok(Some(rerank_from_env(brand, &env)))
 }

@@ -1,15 +1,17 @@
 #![cfg(test)]
 
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
+use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use rstest::rstest;
 use secrecy::SecretString;
+use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{AzureAi, FireworksAi};
+use super::{AzureAi, FireworksAi, HostedError};
 use crate::api::rerank_contracts::{
-    BaseRerankConfig as _, EnvironmentRequest, Headers, Params, RerankLogging,
-    RerankProviderResponse, ResponseTransform,
+    BaseRerankConfig as _, EnvironmentRequest, Headers, MapCohereRerankParams, Params,
+    RerankLogging, RerankProviderResponse, ResponseTransform,
 };
 
 #[test]
@@ -83,6 +85,10 @@ fn fireworks_defaults() {
             .to_string()
             .contains("FIREWORKS_API_KEY")
     );
+}
+
+#[test]
+fn fireworks_reply_defaults() {
     let raw = RerankProviderResponse {
         status_code: 200,
         headers: Headers::new(),
@@ -150,4 +156,41 @@ fn azure_hidden_model(#[case] group: Option<&str>, #[case] model: Option<&str>) 
     let expected = model.map_or(Json::Null, |name| Json::Text(name.to_owned()));
     assert_eq!(reply.hidden_params.get("model"), Some(&expected));
     assert_eq!(reply.id.as_deref(), Some("id"));
+}
+
+#[test]
+fn azure_omitted_return_documents() {
+    let fields = [String::from("title")];
+    let docs = [RerankDocument::Text(String::from("example"))];
+    let mapped = AzureAi::default()
+        .map_cohere_rerank_params(MapCohereRerankParams {
+            non_default_params: &mut Params::new(),
+            model: "rerank",
+            drop_params: false,
+            query: "query",
+            documents: &docs,
+            custom_llm_provider: Some("azure_ai"),
+            top_n: None,
+            rank_fields: Some(&fields),
+            return_documents: None,
+            max_chunks_per_doc: Some(0),
+            max_tokens_per_doc: None,
+            instruction: None,
+        })
+        .unwrap();
+    let expected: Params = serde_json::from_str(
+        r#"{"documents":["example"],"query":"query","rank_fields":["title"],"max_chunks_per_doc":0}"#,
+    ).unwrap();
+    assert_eq!(mapped, expected);
+}
+
+#[rstest]
+#[case::absent(None)]
+#[case::relative(Some("relative/v1"))]
+#[tokio::test]
+async fn azure_requires_absolute_url(#[case] base: Option<&str>) {
+    let secrets = live_with_reader(Arc::default(), None, Arc::default());
+    let key = SecretString::from("explicit");
+    let result = AzureAi::for_send(base, Some(&key), None, &secrets).await;
+    assert!(matches!(result, Err(HostedError::Base(_))));
 }

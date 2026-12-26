@@ -2,9 +2,12 @@ use betterlite_core::api::rerank_provider_plan::call::ReturnDocuments as CoreRet
 use betterlite_core::api::rerank_provider_plan::dispatch::{OptionsRequest, Params, value_failure};
 use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
+
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
 
+pub mod proxy;
+mod tests;
 pub mod watsonx;
 
 use crate::api::rerank_contracts::{
@@ -26,35 +29,15 @@ pub enum FamilyRefusal {
     NotWired,
 }
 
-// LiteLLM's trailing else refuses the default Cohere config for every provider but cohere and the proxy
+// The Python SDK has no proxy operations and keeps its existing refusal for proxy-only configs.
 #[must_use]
-#[cfg_attr(test, mutants::skip)]
 pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
-    if provider == "together_ai" || provider == "bedrock" {
-        return FamilyChoice::Refused(FamilyRefusal::NotWired);
-    }
-    match config {
-        SelectedConfig::Cohere | SelectedConfig::CohereV2
-            if provider != "cohere" && provider != "litellm_proxy" =>
-        {
-            FamilyChoice::Refused(FamilyRefusal::Unsupported)
-        }
-        SelectedConfig::Cohere => FamilyChoice::Family(RerankConfig::Cohere),
-        SelectedConfig::CohereV2 => FamilyChoice::Family(RerankConfig::CohereV2),
-        SelectedConfig::Infinity => FamilyChoice::Family(RerankConfig::Infinity),
-        SelectedConfig::JinaAi => FamilyChoice::Family(RerankConfig::JinaAi),
-        SelectedConfig::Deepinfra => FamilyChoice::Family(RerankConfig::Deepinfra),
-        SelectedConfig::Voyage => FamilyChoice::Family(RerankConfig::Voyage),
-        SelectedConfig::HostedVllm => FamilyChoice::HostedVllm,
-        SelectedConfig::NvidiaRetrieval | SelectedConfig::NvidiaRanking => FamilyChoice::Nvidia,
-        SelectedConfig::AzureAi
-        | SelectedConfig::HuggingFace
-        | SelectedConfig::VertexAi
-        | SelectedConfig::FireworksAi
-        | SelectedConfig::Watsonx
-        | SelectedConfig::Dashscope
-        | SelectedConfig::Qwencloud
-        | SelectedConfig::QwenAiPlatform => FamilyChoice::Refused(FamilyRefusal::NotWired),
+    match proxy::family_choice(config, provider) {
+        proxy::FamilyChoice::Shared(choice) => choice,
+        proxy::FamilyChoice::AzureAi
+        | proxy::FamilyChoice::FireworksAi
+        | proxy::FamilyChoice::HuggingFace
+        | proxy::FamilyChoice::Dashscope(_) => FamilyChoice::Refused(FamilyRefusal::NotWired),
     }
 }
 
