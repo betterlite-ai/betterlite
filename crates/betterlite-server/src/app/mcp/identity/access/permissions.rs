@@ -123,12 +123,13 @@ impl ObjectPermissionReads for Scope<'_> {
         id: &str,
         fresh: bool,
     ) -> Result<Option<String>, Self::Error> {
-        let users = &self.data.sources.users;
-        let row = users
+        self.data
+            .sources
+            .users
             .user_by_id(id, fresh)
             .await
-            .map_err(|_| UnionError::Failed("MCP user lookup failed".to_owned()))?;
-        Ok(row.and_then(|user| user.object_permission_id))
+            .map(|row| row.and_then(|user| user.object_permission_id))
+            .map_err(|_| UnionError::Failed("MCP user lookup failed".to_owned()))
     }
     async fn agent_object_permission_link(&self, id: &str) -> Result<Option<String>, Self::Error> {
         let Some(stores) = &self.data.sources.access.stores else {

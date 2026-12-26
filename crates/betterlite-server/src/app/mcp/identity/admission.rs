@@ -89,17 +89,24 @@ impl UserReads for Users {
         id: &str,
         fresh: bool,
     ) -> Result<Option<Permission>, ReadFault> {
-        self.permission(id, fresh).await.map_err(|error| {
-            let chain = error.database_fault().as_ref().map(Chain::from_error);
-            chain.filter(|cause| cause.find_outage().is_some()).map_or(
-                ReadFault::Refused,
-                |cause| ReadFault::DatabaseUnavailable {
-                    message: database_unavailable_message(&cause),
-                },
-            )
-        })
+        self.permission(id, fresh).await.map_err(|e| read_fault(&e))
     }
 }
+
+fn read_fault(error: &PermissionError) -> ReadFault {
+    let Some(fault) = error.database_fault() else {
+        return ReadFault::Refused;
+    };
+    let chain = Chain::from_error(&fault);
+    if chain.find_outage().is_some() {
+        ReadFault::DatabaseUnavailable {
+            message: database_unavailable_message(&chain),
+        }
+    } else {
+        ReadFault::Refused
+    }
+}
+
 #[async_trait]
 impl UiSessionTeams for Users {
     fn has_database(&self) -> bool {

@@ -23,8 +23,8 @@ use betterlite_mcp::server_grants::{RegistryGrantReads, ToolGrants};
 use betterlite_server_mcp::mcp::union_reads::LiveUnionReads;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use std::sync::PoisonError;
-// Grants can take another registry read lock. Release this one before awaiting them, even with a writer queued.
-// The union looks up ids without a client IP. The transport applies IP filtering when resolving the server.
+
+// Release the registry lock before grant reads can reacquire it behind a queued writer.
 pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     let live = registry.servers.read().await;
     let mut config = Vec::new();
@@ -37,6 +37,7 @@ pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
             database.push(server.clone());
         }
     }
+    // The transport filters by client IP when resolving a server. The union looks up ids without one.
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,

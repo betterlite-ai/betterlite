@@ -69,11 +69,17 @@ fn unexpected_errors_cannot_trigger_fallback() {
 }
 
 use axum::body::Bytes;
+use betterlite_auth::admitted_user::ReadFault;
+use betterlite_auth::auth_prefetch::permission::lookup::PermissionError;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
+use betterlite_db::database_failures::deadline::DbLookupError;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::oauth_resource::base_url::RequestOrigin;
 use betterlite_server_mcp::mcp::admission_fallback::challenge::ChallengeContext;
 use betterlite_server_mcp::mcp::credential_write::WriteChecks as _;
 use betterlite_server_mcp::mcp::request_admission::{McpRequest, RequestAdmissionError};
+use rstest::rstest;
 
 #[tokio::test]
 async fn route_guard() {
@@ -133,4 +139,23 @@ async fn admission() {
     };
     let result = callers.admit_mcp_request(request).await;
     assert!(matches!(result, Err(RequestAdmissionError::Headers(_))));
+}
+
+#[rstest]
+#[case::unavailable(
+    ErrorType::Connect,
+    ReadFault::DatabaseUnavailable { message: TRANSIENT_MESSAGE.to_owned() }
+)]
+#[case::invalid_row(ErrorType::Data, ReadFault::Refused)]
+fn permission_errors(#[case] error_type: ErrorType, #[case] expected: ReadFault) {
+    let fault = DbError {
+        error_type,
+        message: "lookup failed".to_owned(),
+        code: None,
+        meta_code: None,
+        traceback_modules: Vec::new(),
+        cause: None,
+    };
+    let error = PermissionError::Lookup(DbLookupError::Database(fault));
+    assert_eq!(super::read_fault(&error), expected);
 }

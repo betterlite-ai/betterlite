@@ -4,6 +4,7 @@ use crate::app::mcp::toolsets::cache::AuthToolsetCache;
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_mcp::allowed_union::{CacheValue, ToolsetCache as _};
 use betterlite_mcp::toolset_cache::invalidate::invalidate_toolset_cache;
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -145,6 +146,26 @@ async fn registry_reads() {
     );
 }
 
+#[rstest]
+#[case::empty("", CachedLink::NoUsableLink)]
+#[case::user_absent("__user_no_mcp_permission__", CachedLink::NoPermission)]
+#[case::agent_absent("__agent_no_mcp_permission__", CachedLink::NoPermission)]
+#[case::named("abc", CachedLink::Id("abc".to_owned()))]
+#[tokio::test]
+async fn cached_links(#[case] value: &str, #[case] expected: CachedLink) {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let sources = &mcp.identity.callers.as_ref().unwrap().sources;
+    let data = sources.snapshot().await.unwrap();
+    let models = data.models();
+    let scope = &data.view(&models);
+    scope
+        .store_link("mcp-link", value, scope.management_ttl())
+        .await
+        .unwrap();
+    assert_eq!(scope.cached_link("mcp-link").await.unwrap(), expected);
+}
+
 #[tokio::test]
 async fn links() {
     let state = state_for(&empty_config());
@@ -158,15 +179,6 @@ async fn links() {
         ttl.to_bits(),
         state.shared.auth_cache.management_object_ttl().to_bits()
     );
-    for (name, expected) in [
-        ("", CachedLink::NoUsableLink),
-        ("__user_no_mcp_permission__", CachedLink::NoPermission),
-        ("__agent_no_mcp_permission__", CachedLink::NoPermission),
-        ("abc", CachedLink::Id("abc".to_owned())),
-    ] {
-        scope.store_link("mcp-link", name, ttl).await.unwrap();
-        assert_eq!(scope.cached_link("mcp-link").await.unwrap(), expected);
-    }
     assert!(scope.team_permission("missing", true).await.is_err());
     assert!(scope.permission("missing", true).await.is_err());
     assert!(
@@ -244,24 +256,15 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
     let scope = &data.view(&models);
     assert!(scope.has_database());
     assert!(data.rows.is_some());
-    assert_eq!(
-        scope
-            .agent_object_permission_link("bot")
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("agent-policy")
-    );
-    assert_eq!(
-        scope
-            .end_user_entitlement("client")
-            .await
-            .unwrap()
-            .unwrap()
-            .object_permission_id
-            .as_deref(),
-        Some("end-policy")
-    );
+    let user = scope
+        .user_object_permission_link("alice", true)
+        .await
+        .unwrap();
+    assert_eq!(user, None);
+    let agent = scope.agent_object_permission_link("bot").await.unwrap();
+    assert_eq!(agent.as_deref(), Some("agent-policy"));
+    let client = scope.end_user_entitlement("client").await.unwrap().unwrap();
+    assert_eq!(client.object_permission_id.as_deref(), Some("end-policy"));
     let member = admitted_subject(
         serde_json::from_str(r#"{"user_id":"alice"}"#).unwrap(),
         None,
