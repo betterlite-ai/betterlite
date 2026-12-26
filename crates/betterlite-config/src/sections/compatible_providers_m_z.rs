@@ -35,7 +35,6 @@ pub struct Settings {
     pub ovhcloud_key: Option<SecretString>,
     pub headers: Option<BTreeMap<String, String>>,
     pub drop_params: bool,
-    pub environment: BTreeMap<String, SecretString>,
 }
 
 impl Section for Raw {
@@ -73,7 +72,6 @@ impl Section for Raw {
             )?,
             headers,
             drop_params: globals.drop_params.unwrap_or(false),
-            environment: environment(lookup),
         })
     }
 }
@@ -96,37 +94,4 @@ where
                 .collect()
         })
         .transpose()
-}
-
-fn environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
-where
-    L: EnvironmentLookup,
-{
-    let prefixes = [
-        "MARITALK",
-        "OVHCLOUD",
-        "NEBIUS",
-        "WANDB",
-        "SAMBANOVA",
-        "SAIL",
-        "LLAMA",
-        "MOONSHOT",
-        "MORPH",
-        "NOVITA",
-        "NSCALE",
-        "V0",
-        "ZAI",
-    ];
-    prefixes
-        .into_iter()
-        .flat_map(|prefix| [format!("{prefix}_API_KEY"), format!("{prefix}_API_BASE")])
-        .chain([
-            String::from("NADIR_API_BASE"),
-            String::from("SCW_SECRET_KEY"),
-        ])
-        .filter_map(|name| {
-            let value = lookup.lookup(&name).filter(|value| !value.is_empty())?;
-            Some((name, SecretString::from(value)))
-        })
-        .collect()
 }

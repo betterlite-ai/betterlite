@@ -7,6 +7,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_provider_cancel::service::BatchProviderCancel;
 use betterlite_core::api::batch_provider_cancel::{BatchProviderCancelInput, CancelBatchCall};
+use betterlite_core::api::batch_provider_create::http::BatchTransport;
 use betterlite_core::api::batch_provider_list::{BatchProviderList, BatchProviderListInput};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
@@ -22,7 +23,7 @@ use super::convert::{
     list_payload, parse, section_settings,
 };
 use super::error::{ListingError, SessionError, listing_error};
-use super::transport::{CancelDispatch, ListTransport};
+use super::transport::ListTransport;
 
 // One Python batch listing session owns its environment snapshot, the section settings resolved once, and the pooled client.
 pub(crate) struct ListingCore {
@@ -70,8 +71,8 @@ impl ListingCore {
         }
     }
 
-    fn dispatch(&self) -> CancelDispatch {
-        CancelDispatch {
+    fn dispatch(&self) -> BatchTransport {
+        BatchTransport {
             client: self.client.clone(),
             xai: self.xai_profile.clone(),
             limits: self.decode_limits,

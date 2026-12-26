@@ -13,6 +13,7 @@ use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_auth::auth_model_patterns::view::{DeploymentView, ModelAccessView};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -292,7 +293,7 @@ impl TestApp {
     {
         let database = TestDatabase::start().await;
         let mut state = OrganizationCreateState {
-            database: Some(database.store()),
+            database: Some(RoutedStores::writer_only(database.store())),
             router_configured: true,
             view: Arc::new(DeploymentView::default()),
             max_recurse_depth: 5,

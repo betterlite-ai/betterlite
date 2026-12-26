@@ -12,8 +12,8 @@ use betterlite_server_management::customer_update::store::{
     CustomerUpdateStore, PostgresCustomerUpdateStore,
 };
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::state::CustomerUpdateRouteState;
 
@@ -21,8 +21,8 @@ use self::state::CustomerUpdateRouteState;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let store: Option<Arc<dyn CustomerUpdateStore>> =
-        cli_writer_store(state).map(|store| -> Arc<dyn CustomerUpdateStore> {
-            Arc::new(PostgresCustomerUpdateStore::new(store))
+        routed_stores(state).map(|stores| -> Arc<dyn CustomerUpdateStore> {
+            Arc::new(PostgresCustomerUpdateStore::new(stores))
         });
     http::mount(Arc::new(CustomerUpdateRouteState {
         store,
