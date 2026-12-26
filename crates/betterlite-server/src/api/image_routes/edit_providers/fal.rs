@@ -30,14 +30,9 @@ use secrecy::ExposeSecret as _;
 
 use super::super::ImageCalls;
 use super::super::operations::answer::answered;
-use super::super::operations::seam::{SecretNames, config_secrets};
+use super::super::operations::seam::{FAL_SECRETS, config_secrets};
 use super::super::success::now_seconds;
 use super::handler::{OwnedEdit, handled};
-
-const FAL_SECRETS: SecretNames<'static> = SecretNames {
-    keys: &["FAL_AI_API_KEY"],
-    base: "FAL_AI_API_BASE",
-};
 
 // get_fal_ai_image_edit_config's two configs through B2451's handler; the reply's provider fields wait here for the route's answer
 pub(super) struct FalEdits<'call> {

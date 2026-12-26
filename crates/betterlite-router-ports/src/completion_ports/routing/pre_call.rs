@@ -27,6 +27,7 @@ pub(super) async fn run_check(
     let router = adapter.source.current()?;
     let (spec, checks) = pre_call_parts(adapter, deployment)?;
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     let pre_call = PreCallChecks {
         deployment: &spec,
         request,
@@ -36,7 +37,7 @@ pub(super) async fn run_check(
     let cooldown_time = router.applied_settings().cooldown_time;
     let checked = pre_call.run_async(
         adapter.config.cooldown.as_ref(),
-        &router.catalog_queries(&snapshot).lookup,
+        &router.catalog_queries(&snapshot, &indexes).lookup,
         cooldown_time.unwrap_or(adapter.config.cooldown_time),
     );
     checked.await.map_err(|error| pre_call_error(&error, model))

@@ -31,6 +31,7 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericStream};
@@ -241,6 +242,7 @@ pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
         access: None,
         budget: None,
         services: Arc::new(Services),
+        strategy: RoutingStrategy::SimpleShuffle,
     })
 }
 

@@ -22,7 +22,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
-use super::errors::{RETRY_SKIPPED, integer, list, text};
+use super::errors::{integer, list, text};
 use super::routing::RoutingConfig;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -36,7 +36,8 @@ pub(super) struct RoutingView<'router> {
 
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let indexes = self.router.indexes_snapshot();
+        let group = indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
         let rows =
             members.flat_map(|member| get_all_deployments(self.snapshot, member, None, team_id));
@@ -115,7 +116,8 @@ pub(super) fn routing_scope(
     aliases: &BTreeMap<String, String>,
 ) -> Result<(RoutingGroups, BTreeSet<String>), RouterError> {
     // routing_strategy_args are not decoded per group yet, so each group selector runs on its strategy's defaults
-    let groups = router
+    let indexes = router.indexes_snapshot();
+    let groups = indexes
         .routing_groups
         .dispatch_groups(dispatch, &|_group| None)
         .map_err(|error| RouterError::from(error.to_string()))?;
@@ -158,8 +160,9 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
     }
 }
 
-pub(super) fn skipped_ids(request: &RequestMap) -> Vec<String> {
-    if let Some(Json::List(items)) = request.get(RETRY_SKIPPED) {
+// the ids a list field of the request names: the retry's skipped deployments, or a weighted failover's exclusions
+pub(super) fn listed_ids(request: &RequestMap, key: &str) -> Vec<String> {
+    if let Some(Json::List(items)) = request.get(key) {
         items
             .iter()
             .filter_map(|item| {
@@ -202,7 +205,8 @@ pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) ->
         .and_then(serde_json::from_value::<Weights>)
         .inspect_err(|error| tracing::warn!(%error, "ignoring undecodable _router_weights"))
         .ok()?;
-    let group = router
+    let indexes = router.indexes_snapshot();
+    let group = indexes
         .aliases
         .get(selection.0)
         .and_then(AliasTarget::resolved)

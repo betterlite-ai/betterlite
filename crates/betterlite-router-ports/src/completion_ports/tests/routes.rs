@@ -22,7 +22,7 @@ use super::support::{
 };
 use crate::completion_ports::errors::{RETRY_SKIPPED, sdk_deployment};
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
-use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
+use crate::completion_ports::routing_helpers::{RoutingView, listed_ids, routing_scope};
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) async fn pick(
@@ -63,12 +63,12 @@ fn provider_and_retry_candidates() {
     );
     assert_eq!(view.inferred_provider(""), None);
     let mut request = chat_request("chat");
-    assert!(skipped_ids(&request).is_empty());
+    assert!(listed_ids(&request, RETRY_SKIPPED).is_empty());
     request.insert(
         RETRY_SKIPPED.to_owned(),
         Json::List(vec![text("dep-a"), text("dep-b")]),
     );
-    assert_eq!(skipped_ids(&request), ["dep-a", "dep-b"]);
+    assert_eq!(listed_ids(&request, RETRY_SKIPPED), ["dep-a", "dep-b"]);
 }
 
 // Router._common_checks_available_deployment: an unknown model is litellm.BadRequestError(model, llm_provider "")

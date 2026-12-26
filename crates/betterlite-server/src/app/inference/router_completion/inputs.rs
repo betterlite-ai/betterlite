@@ -37,6 +37,7 @@ use crate::routing::router_core::model_rate_limit_check::ModelRateLimitPreCall;
 use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
 use crate::routing::strategy_dispatch::strategy_from_config;
+use crate::routing::tag_routing;
 use crate::state::ServerState;
 
 pub(super) struct Inputs {
@@ -147,6 +148,7 @@ impl Inputs {
                 .static_eligibility
                 .enable_pre_call_checks,
             drop_params: state.config.sections.drop_params.policy.global_drop_params,
+            tags: tag_routing::resolve(&state.config.sections.tag_routing),
             checks: vec![rate_limits],
             cooldown,
             cooldown_time: Seconds(state.config.sections.cooldown_decisions.cooldown_time),
@@ -176,6 +178,7 @@ impl Inputs {
             access,
             budget,
             services: Arc::clone(&self.services),
+            strategy: strategy_from_config(state.config.router_settings.routing_strategy),
         }
     }
 

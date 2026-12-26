@@ -28,7 +28,8 @@ type ReadResult = Result<Option<JsonObject>, ModelInfoError>;
 impl RouterModelInfo for RouterView {
     fn get_model_list(&self, model_name: &str) -> Result<Vec<RouterDeployment>, ModelInfoError> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let rows = queries
             .lookup
             .get_model_list(Some(model_name), None)
@@ -67,8 +68,9 @@ impl RouterModelInfo for RouterView {
 impl RequestedModelCatalog for RouterView {
     fn is_recognized_model(&self, model: &str) -> bool {
         let snapshot = self.router.catalog_snapshot();
+        let indexes = self.router.indexes_snapshot();
         self.router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .is_recognized_model(model)
     }
 
@@ -93,7 +95,8 @@ impl RequestedModelCatalog for RouterView {
 impl PolicyRouterView for RouterView {
     fn deployment_model_name(&self, model_id: &str) -> Option<String> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries.lookup.get_deployment(model_id).ok().flatten()?;
         Some(deployment.model_name.clone())
     }
@@ -107,14 +110,16 @@ impl PolicyRouterView for RouterView {
 impl KeepaliveRouter for RouterView {
     fn deployment_params(&self, model_id: &str) -> Option<KeepaliveParams> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let deployment = queries.lookup.get_deployment(model_id).ok().flatten()?;
         Some(keepalive_object(&deployment.litellm_params))
     }
 
     fn group_deployments(&self, model_name: Option<&str>) -> Vec<JsonValue> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let Ok(rows) = queries.lookup.get_model_list(model_name, None) else {
             return Vec::new();
         };

@@ -1,0 +1,102 @@
+kind: http_scenario
+name: fal-profile-collisions
+config: |-
+  model_list:
+    - model_name: fal-gpt-recraft
+      litellm_params:
+        model: fal_ai/openai/gpt-image-2/recraft
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+    - model_name: fal-recraft-flux
+      litellm_params:
+        model: fal_ai/fal-ai/recraft/flux-pro
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+    - model_name: fal-flux-ultra
+      litellm_params:
+        model: fal_ai/fal-ai/FLUX-PRO/v1.1-ultra
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+    - model_name: fal-generic
+      litellm_params:
+        model: fal_ai/fal-ai/some-model
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  FAL_AI_API_KEY: sk-fal-env
+steps:
+  # gpt-image-2 comes before recraft in the selector, so the GPT Image 2 profile posts under openai/ and splits the size
+  - name: gpt-image-before-recraft
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-gpt-recraft, prompt: a lighthouse, n: 1, size: "1024x1536"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/fal-1.png", width: 1024, height: 1536, content_type: image/png}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # recraft comes before flux-pro, so the model's last path part does not pick the profile
+  - name: recraft-before-flux-pro
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-recraft-flux, prompt: a lighthouse, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/fal-2.png", width: 1024}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # the selector lowercases the model, and flux-pro with ultra posts an aspect ratio to the v1.1 ultra endpoint
+  - name: flux-pro-ultra-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/fal-flux-ultra/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-flux-ultra, prompt: a lighthouse, size: "1792x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: [{url: "https://images.example/fal-3.png", width: 1792, height: 1024}], seed: 3, timings: {inference: 1}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}
+  # no deployment key, so the generic profile reads FAL_AI_API_KEY and posts to the base itself
+  - name: generic-posts-to-the-base
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-generic, prompt: a lighthouse, n: 1}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {images: ["https://images.example/fal-4.png", {b64_json: aGVsbG8=}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}

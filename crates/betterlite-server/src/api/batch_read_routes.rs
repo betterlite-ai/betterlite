@@ -190,7 +190,8 @@ impl Call<'_> {
     async fn authorize(&self, model_id: &str) -> Result<(), TuningError> {
         let resolved = self.route.server.shared.router.get().and_then(|router| {
             let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let indexes = router.indexes_snapshot();
+            let queries = router.catalog_queries(&snapshot, &indexes);
             queries.lookup.resolve_model_name(Some(model_id)).ok()?
         });
         let model = resolved.as_deref().unwrap_or(model_id);

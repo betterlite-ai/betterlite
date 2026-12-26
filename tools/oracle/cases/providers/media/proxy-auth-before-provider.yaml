@@ -1,0 +1,53 @@
+kind: http_scenario
+name: proxy-auth-before-provider
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: fal-vision
+      litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query", "api_base": "{{upstream}}", "api_key": "oracle-fal-key"}
+    - model_name: recraft-image
+      litellm_params: {"model": "recraft/recraftv3", "api_base": "{{upstream}}", "api_key": "oracle-recraft-key"}
+    - model_name: bfl-image
+      litellm_params: {"model": "black_forest_labs/flux-pro-1.1"}
+env:
+  BFL_API_KEY: oracle-bfl-key
+  BFL_API_BASE: "{{upstream}}"
+steps:
+  # the proxy key check answers 401 before any media provider receives the call or its credential
+  - name: fal-chat-without-a-key
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json"}
+      body: {"model": "fal-vision", "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}]}
+    upstream: []
+    compare: &unauthorized
+      headers: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: fal-chat-with-a-wrong-key
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer sk-not-the-master"}
+      body: {"model": "fal-vision", "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}]}
+    upstream: []
+    compare: *unauthorized
+  - name: recraft-generation-without-a-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {"content-type": "application/json"}
+      body: {"model": "recraft-image", "prompt": "a lighthouse"}
+    upstream: []
+    compare: *unauthorized
+  - name: bfl-generation-with-a-wrong-key
+    request:
+      method: POST
+      path: /images/generations
+      headers: {"content-type": "application/json", "authorization": "Bearer sk-not-the-master"}
+      body: {"model": "bfl-image", "prompt": "a lighthouse"}
+    upstream: []
+    compare: *unauthorized

@@ -124,8 +124,9 @@ fn cool_first<'cache>(
         requested_model_group: None,
     };
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     Box::pin(caches.cooldowns.cool_deployment(
-        &router.catalog_queries(&snapshot).lookup,
+        &router.catalog_queries(&snapshot, &indexes).lookup,
         CooldownSource::Callback(&attempt),
     ))
 }

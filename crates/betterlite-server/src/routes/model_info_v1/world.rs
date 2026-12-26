@@ -90,7 +90,8 @@ impl RequestWorld {
             return Ok((Vec::new(), Vec::new()));
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let rows = snapshot
             .models
             .iter()
@@ -114,7 +115,8 @@ impl RequestWorld {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let found = queries.lookup.get_deployment(model_id).map_err(|error| {
             ModelInfoError::message(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         })?;

@@ -1,0 +1,148 @@
+kind: http_scenario
+name: video-create-status-content
+config: |-
+  model_list:
+    - model_name: runway-video
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+    - model_name: fal-video
+      litellm_params:
+        model: fal_ai/fal-ai/kling-video/v2.5-turbo/pro/text-to-video
+        api_base: "{{upstream}}"
+        api_key: sk-fal
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+    disable_cooldowns: true
+env: {}
+steps:
+  # a prompt alone goes to Runway's text_to_video with the size as a ratio and the seconds as a whole duration
+  - name: runway-create-v1
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-video, prompt: a lighthouse at dusk, seconds: "5", size: 1280x720}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: PENDING, createdAt: "2026-01-02T03:04:05.000Z"}
+    capture:
+      - {name: runway_id, pointer: /body/id}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version, content-type]
+  # the id carries the provider and model, so the status read finds the deployment and reads the task under its key
+  - name: runway-status-bare
+    request:
+      method: GET
+      path: /videos/${capture.runway_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: SUCCEEDED, createdAt: "2026-01-02T03:04:05.000Z", completedAt: "2026-01-02T03:05:00.000Z", progress: 1, output: ["{{upstream}}/artifacts/runway-1.mp4"]}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version]
+  # the content read takes the task's first output and downloads it without the Runway credential
+  - name: runway-content-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.runway_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream: &runway_download
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: task-runway-1, status: SUCCEEDED, output: ["{{upstream}}/artifacts/runway-1.mp4"]}
+      - status: 200
+        headers: {content-type: video/mp4}
+        body: runway-movie
+    compare: &download
+      body: whole
+      headers: [content-type, content-disposition]
+      upstream_headers: [authorization, x-runway-version]
+  - name: runway-content-bare
+    request:
+      method: GET
+      path: /videos/${capture.runway_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream: *runway_download
+    compare: *download
+  # Fal queues the prompt under the full model path; a 16:9 size gives both the resolution and the aspect ratio
+  - name: fal-create-bare
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: fal-video, prompt: a lighthouse at dusk, seconds: "5", size: 1280x720}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {request_id: fal-req-1, status: IN_QUEUE}
+    capture:
+      - {name: fal_id, pointer: /body/id}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /created_at, why: the Fal create reply is stamped from each proxy's own clock}
+  # a queued job reads only the status URL under the model's two-part queue path
+  - name: fal-status-in-progress-bare
+    request:
+      method: GET
+      path: /videos/${capture.fal_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {request_id: fal-req-1, status: IN_PROGRESS}
+    compare: &status
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+  # a completed job reads its result once more under the same key before it answers completed
+  - name: fal-status-completed-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.fal_id}
+      headers: {authorization: Bearer sk-test}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {request_id: fal-req-1, status: COMPLETED}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {video: {url: "{{upstream}}/files/fal-1.mp4"}}
+    compare: *status
+  # the content read takes the result's video URL and downloads it without the Fal key
+  - name: fal-content-bare
+    request:
+      method: GET
+      path: /videos/${capture.fal_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream: &fal_download
+      - status: 200
+        headers: {content-type: application/json}
+        body: {video: {url: "{{upstream}}/files/fal-1.mp4", content_type: video/mp4}}
+      - status: 200
+        headers: {content-type: video/mp4}
+        body: fal-movie
+    compare: *download
+  - name: fal-content-v1
+    request:
+      method: GET
+      path: /v1/videos/${capture.fal_id}/content
+      headers: {authorization: Bearer sk-test}
+    upstream: *fal_download
+    compare: *download

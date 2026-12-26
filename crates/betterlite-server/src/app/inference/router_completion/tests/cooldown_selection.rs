@@ -80,7 +80,8 @@ async fn cool(state: &Arc<ServerState>, deployment_id: &str, seconds: f64) {
     let cooling = {
         let router = state.shared.router.get().unwrap();
         let snapshot = router.catalog_snapshot();
-        let lookup = router.catalog_queries(&snapshot).lookup;
+        let indexes = router.indexes_snapshot();
+        let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
         runtime
             .cooldowns
             .cool_deployment(&lookup, CooldownSource::Direct(&call))

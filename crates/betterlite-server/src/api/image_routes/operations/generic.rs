@@ -18,6 +18,7 @@ use super::seam::{RouteImageOperations, not_supported};
 
 mod aiml;
 mod dashscope;
+mod fal;
 mod recraft;
 mod runway;
 mod stability;
@@ -40,6 +41,10 @@ pub(super) async fn send(
     }
     if matches!(request.config, ImageGenerationConfigTag::Aiml(_)) {
         let config = aiml::resolved_config(operations, request).await?;
+        return generated(operations, request, &config).await;
+    }
+    if let ImageGenerationConfigTag::FalAi(model) = &request.config {
+        let config = fal::resolved_config(operations, request, model).await?;
         return generated(operations, request, &config).await;
     }
     match image_kind(&request.config) {

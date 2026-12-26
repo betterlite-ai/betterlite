@@ -1,0 +1,102 @@
+kind: http_scenario
+name: fal-chat-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: fal-vision
+      litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query", "api_base": "{{upstream}}", "api_key": "oracle-fal-key"}
+    - model_name: fal-env
+      litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query"}
+# FalAIChatConfig reads FAL_AI_API_KEY and FAL_AI_API_BASE only for a deployment that names neither, and never the OpenAI key
+env:
+  FAL_AI_API_KEY: oracle-fal-env-key
+  FAL_AI_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-key
+steps:
+  # the prompt and the one image go out flat, reasoning_effort becomes reasoning, and the caller's extra header rides under the Fal key
+  - name: fal-v1-chat-completions
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: &vision {"model": "fal-vision", "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}], "temperature": 0.5, "reasoning_effort": "low", "extra_headers": {"x-trace": "oracle-trace"}}
+    upstream: &answer [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"output": "A cat on a sofa.", "reasoning": "fur and a cushion", "finish_reason": "stop", "usage_info": {"input_tokens": 12, "output_tokens": 5}}}]
+    compare: &chat
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-trace]
+      ignore:
+        - {pointer: /id, why: "LiteLLM mints a chat completion id for every Fal answer, so each side names its own"}
+        - {pointer: /created, why: the Fal transform stamps the answer from its own clock}
+        - {pointer: /choices/0/provider_specific_fields, why: "betterlite always writes the empty map its shared choice type carries, and the Fal transform never sets one"}
+        - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite always writes the refusal holder its shared message type carries, and the Fal transform never sets one"}
+  - name: fal-chat-completions
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *vision
+    upstream: *answer
+    compare: *chat
+  - name: fal-engines-chat-completions
+    request:
+      method: POST
+      path: /engines/fal-vision/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *vision
+    upstream: *answer
+    compare: *chat
+  - name: fal-openai-deployments-chat-completions
+    request:
+      method: POST
+      path: /openai/deployments/fal-vision/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *vision
+    upstream: *answer
+    compare: *chat
+  # a deployment without a key or base takes both from the variables, and a reply without a finish reason reads as stop
+  - name: fal-env-key-and-base
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fal-env", "messages": [{"role": "user", "content": [{"type": "text", "text": "Count the cats."}, {"type": "image_url", "image_url": {"url": "https://images.example/cats.png"}}]}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"output": "Two.", "usage_info": {"input_tokens": 7, "output_tokens": 1}}}]
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: "LiteLLM mints a chat completion id for every Fal answer, so each side names its own"}
+        - {pointer: /created, why: the Fal transform stamps the answer from its own clock}
+        - {pointer: /choices/0/provider_specific_fields, why: "betterlite always writes the empty map its shared choice type carries, and the Fal transform never sets one"}
+        - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite always writes the refusal holder its shared message type carries, and the Fal transform never sets one"}
+  # a text-only message fails the transform before anything is sent
+  - name: fal-text-only-message-400
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fal-vision", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: []
+    compare:
+      headers: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # an upstream refusal keeps the provider's status
+  - name: fal-upstream-401
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *vision
+    upstream: [{"status": 401, "headers": {"content-type": "application/json"}, "body": {"detail": "invalid key"}}]
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}

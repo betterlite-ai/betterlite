@@ -34,7 +34,8 @@ impl Routes {
 
 impl Resolver for Catalog {
     fn resolve(&self, id: &str) -> Option<String> {
-        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let indexes = self.router.indexes_snapshot();
+        let lookup = self.router.catalog_queries(&self.snapshot, &indexes).lookup;
         lookup
             .resolve_model_name(Some(id))
             .inspect_err(|source| tracing::warn!(%source,"character model lookup failed"))
@@ -45,12 +46,14 @@ impl Resolver for Catalog {
 
 impl VideoRouteView for Catalog {
     fn is_recognized_model(&self, model: &str) -> bool {
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&self.snapshot, &indexes);
         queries.is_recognized_model(model)
     }
 
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&self.snapshot, &indexes);
         queries
             .map_team_model(Some(model), team_id)
             .inspect_err(|source| tracing::warn!(%source,"team model lookup failed"))
@@ -89,7 +92,8 @@ impl Catalog {
         team: Option<&str>,
         specific: bool,
     ) -> Option<&'call ChatDeployment> {
-        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let indexes = self.router.indexes_snapshot();
+        let lookup = self.router.catalog_queries(&self.snapshot, &indexes).lookup;
         let group;
         let rows = if specific {
             self.snapshot.models.as_slice()

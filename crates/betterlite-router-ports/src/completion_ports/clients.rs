@@ -9,6 +9,7 @@ use betterlite_router::deployment_clients::guard::{DeploymentSlot as GuardSlot, 
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
+use betterlite_router::weighted_failover::EXCLUDED_DEPLOYMENT_IDS;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
@@ -209,6 +210,7 @@ impl DeploymentClients for ClientsAdapter {
         let key = router_metadata_key(text(request, "original_function"));
         update_request(deployment, request, key, RequestUpdateMode::Completion);
         request.shift_remove(RETRY_SKIPPED);
+        request.shift_remove(EXCLUDED_DEPLOYMENT_IDS);
         Ok(())
     }
 

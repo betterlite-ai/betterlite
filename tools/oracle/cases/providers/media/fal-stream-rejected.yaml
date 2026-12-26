@@ -1,0 +1,51 @@
+kind: http_scenario
+name: fal-stream-rejected
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: fal-vision
+      litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query", "api_base": "{{upstream}}", "api_key": "oracle-fal-key"}
+    - model_name: fal-keyless
+      litellm_params: {"model": "fal_ai/fal-ai/moondream3-preview/query", "api_base": "{{upstream}}"}
+# no FAL_AI_API_KEY, so the keyless deployment shows the stream refusal comes before the key read
+env: {}
+steps:
+  # _complete_fal_ai answers 400 for a stream before the handler builds or sends anything
+  - name: fal-v1-stream-refused
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: &streamed {"model": "fal-vision", "stream": true, "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}]}
+    upstream: []
+    compare: &refused
+      headers: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - name: fal-chat-completions-stream-refused
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *streamed
+    upstream: []
+    compare: *refused
+  - name: fal-keyless-stream-refused
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fal-keyless", "stream": true, "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}]}
+    upstream: []
+    compare: *refused
+  # without a stream the same keyless deployment fails on the missing key instead
+  - name: fal-keyless-chat-missing-key
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fal-keyless", "messages": [{"role": "user", "content": [{"type": "text", "text": "What is in the picture?"}, {"type": "image_url", "image_url": {"url": "https://images.example/cat.png"}}]}]}
+    upstream: []
+    compare: *refused

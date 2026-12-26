@@ -225,15 +225,16 @@ async fn hook_ports_model_groups_read_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
     let ports = installed_ports(Arc::clone(&handle));
     let mut router = router_from_config(&router_config(), bool::default());
-    router.aliases.insert(
+    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
+    indexes.aliases.insert(
         String::from("unsupported-alias"),
         AliasTarget::Unsupported(Json::Null),
     );
-    router.aliases.insert(
+    indexes.aliases.insert(
         String::from("empty-alias"),
         AliasTarget::Name(String::new()),
     );
-    router.aliases.insert(
+    indexes.aliases.insert(
         String::from("missing-model-alias"),
         AliasTarget::Item {
             model: None,
@@ -260,7 +261,8 @@ async fn hook_ports_health_reports_a_malformed_alias_error() {
     let handle = Arc::new(RouterHandle::default());
     let ports = installed_ports(Arc::clone(&handle));
     let mut router = router_from_config(&router_config(), bool::default());
-    router.aliases.insert(
+    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
+    indexes.aliases.insert(
         String::from("broken-alias"),
         AliasTarget::Item {
             model: Some(Json::Text(String::from("chat"))),

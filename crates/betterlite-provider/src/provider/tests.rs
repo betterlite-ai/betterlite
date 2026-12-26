@@ -98,7 +98,6 @@ fn client() -> ProxiedClient {
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
-#[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]
 async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] name: &str) {
@@ -173,6 +172,19 @@ fn legacy_slugs_select_a_legacy_provider(#[case] slug: &str, #[case] legacy: Leg
         Provider::from_slug(slug, &composition).unwrap().name(),
         "legacy"
     );
+}
+
+// No family asked before the media one answers these slugs, so they reach MediaProviders.
+#[rstest]
+#[case::fal_ai("fal_ai", MediaProviders::FalAi)]
+#[case::black_forest_labs("black_forest_labs", MediaProviders::BlackForestLabs)]
+#[case::recraft("recraft", MediaProviders::Recraft)]
+#[case::topaz("topaz", MediaProviders::Topaz)]
+#[case::runwayml("runwayml", MediaProviders::Runwayml)]
+fn media_slugs_reach_the_media_family(#[case] slug: &str, #[case] member: MediaProviders) {
+    let provider = Provider::from_slug(slug, &azure_composition()).unwrap();
+    assert_eq!(provider.name(), "media_providers");
+    assert_eq!(provider, Provider::MediaProviders(member));
 }
 
 #[test]

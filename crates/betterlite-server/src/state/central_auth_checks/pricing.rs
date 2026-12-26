@@ -72,9 +72,10 @@ impl PricingCatalog for RouterPricing {
             return Ok(Vec::new());
         };
         let snapshot = router.router.catalog_snapshot();
+        let indexes = router.router.indexes_snapshot();
         let rows = router
             .router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &indexes)
             .lookup
             .get_model_list(Some(model), None)
             .map_err(|error| {

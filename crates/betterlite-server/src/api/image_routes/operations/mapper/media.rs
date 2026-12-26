@@ -1,10 +1,13 @@
 use betterlite_config::sections::compatible_image_credentials::Host;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::bfl::generation::{
     SUPPORTED_OPENAI_PARAMS as BFL_PARAMS, map_openai_params as map_bfl_params,
 };
+use betterlite_core::api::media_providers::{FalImageConfig, FalMapping};
 use betterlite_core::api::recraft::generation::RecraftImageGenerationConfig;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::compatible_image_hosts::options as compatible;
 use betterlite_openai::local_servers::xinference_image;
 
@@ -58,5 +61,35 @@ impl MediaMapper {
                 })
             }
         }
+    }
+}
+
+// the Fal profile the model picked, over the bundled cost map that GPT Image 2's quality reads
+pub(in crate::api::image_routes::operations) struct FalMapper<'catalog> {
+    pub(in crate::api::image_routes::operations) config: FalImageConfig,
+    pub(in crate::api::image_routes::operations) catalog: &'catalog ModelCatalog,
+}
+
+impl OptionalParamsMapper for FalMapper<'_> {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        let names = self.config.supported_openai_params();
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        optional_params: Params,
+        model: &str,
+        drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        let call = FalMapping {
+            model,
+            drop_params,
+            catalog: self.catalog,
+        };
+        merged(non_default_params, &optional_params, |given, mapped| {
+            self.config.map_openai_params(given, mapped, call)
+        })
     }
 }

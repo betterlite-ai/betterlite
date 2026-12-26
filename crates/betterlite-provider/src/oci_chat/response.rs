@@ -84,7 +84,7 @@ pub fn transform_response(
     })
 }
 
-fn empty_response(ids: &dyn IdSource) -> ChatResponse {
+pub(crate) fn empty_response(ids: &dyn IdSource) -> ChatResponse {
     ChatResponse {
         id: format!("chatcmpl-{}", ids.next_id()),
         object: String::from("chat.completion"),
