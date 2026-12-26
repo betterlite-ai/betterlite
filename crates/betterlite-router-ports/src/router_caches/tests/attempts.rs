@@ -90,6 +90,7 @@ impl CallTarget for Provider {
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         assert_eq!(request.get("model"), Some(&Json::Text("chat".to_owned())));
+        assert!(!request.contains_key("retry"));
         if model_info_id(&request) == Some(FIRST) || request.contains_key("fail") {
             return Err(self.failure.clone());
         }
@@ -98,10 +99,10 @@ impl CallTarget for Provider {
 
     async fn retry(
         &self,
-        request: RequestMap,
+        mut request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        assert!(request.contains_key("retry"));
+        assert_eq!(request.shift_remove("retry"), Some(Json::Bool(true)));
         self.call(request, logging).await
     }
 }

@@ -27,7 +27,7 @@ FAILURE: TypeAdapter[Failure] = TypeAdapter(Failure)
 TEXT: TypeAdapter[str] = TypeAdapter(str)
 
 
-@pytest.fixture
+@pytest.fixture(autouse=False)
 def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[CompletionServer]:
     with CompletionServer() as server:
         monkeypatch.setenv("OPENAI_API_BASE", server.url)

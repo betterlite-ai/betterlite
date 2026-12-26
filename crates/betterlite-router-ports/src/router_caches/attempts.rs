@@ -26,7 +26,6 @@ use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use chrono::{DateTime, Utc};
-use futures_util::future::BoxFuture;
 
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -35,6 +34,11 @@ use crate::router_source::RouterSource;
 pub enum AttemptLeg {
     Async,
     Sync,
+}
+
+enum Entry {
+    Call,
+    Retry,
 }
 
 pub struct DeploymentCallbacks {
@@ -57,9 +61,7 @@ impl CallTarget for DeploymentCallbacks {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let params = attempt_params(&request);
-        self.observe(&params, self.inner.call(request, logging))
-            .await
+        self.observe(request, logging, Entry::Call).await
     }
 
     async fn retry(
@@ -67,9 +69,7 @@ impl CallTarget for DeploymentCallbacks {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let params = attempt_params(&request);
-        self.observe(&params, self.inner.retry(request, logging))
-            .await
+        self.observe(request, logging, Entry::Retry).await
     }
 }
 
@@ -94,18 +94,23 @@ fn attempt_params(request: &RequestMap) -> RequestMap {
 impl DeploymentCallbacks {
     async fn observe(
         &self,
-        params: &RequestMap,
-        call: BoxFuture<'_, Result<CallOutcome, CallError>>,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        entry: Entry,
     ) -> Result<CallOutcome, CallError> {
+        let params = attempt_params(&request);
         let start = self.clock.now();
-        let result = call.await;
+        let result = match entry {
+            Entry::Call => self.inner.call(request, logging).await,
+            Entry::Retry => self.inner.retry(request, logging).await,
+        };
         let end = self.clock.now();
         if let Ok(router) = self.source.current() {
             match &result {
-                Ok(answer) => self.success(&router, params, answer, end.to_utc()),
+                Ok(answer) => self.success(&router, &params, answer, end.to_utc()),
                 Err(error) => {
                     let times = CallTimes { start, end };
-                    self.failure(&router, params, error, times).await;
+                    self.failure(&router, &params, error, times).await;
                 }
             }
         }
