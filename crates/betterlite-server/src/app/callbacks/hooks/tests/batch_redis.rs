@@ -141,9 +141,11 @@ async fn configured_builds_one_batch_redis_hook_for_the_name() {
         "litellm_settings:\n  callbacks: [batch_redis_requests, prometheus, batch_redis_requests]\n",
     );
     let hooks = configured_hooks(&state).await.unwrap();
-    let [(first, listed), (second, again)] = hooks.as_slice() else {
+    let [(first, listed), (middle, metrics), (second, again)] = hooks.as_slice() else {
         panic!("both positions of the name get the hook");
     };
+    assert_eq!(middle, "prometheus");
+    assert_eq!(metrics.class_name(), "PrometheusLogger");
     assert_eq!([first, second], ["batch_redis_requests"; 2]);
     assert!(Arc::ptr_eq(listed, again));
     assert_eq!(listed.class_name(), "_PROXY_BatchRedisRequests");
