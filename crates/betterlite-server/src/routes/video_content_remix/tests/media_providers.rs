@@ -463,12 +463,30 @@ async fn artifact_timeout_status() {
             )],
             "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
         ),
+        reply(
+            "504 Gateway Timeout",
+            &[("content-type", "text/plain; charset=utf.16le")],
+            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        reply(
+            "504 Gateway Timeout",
+            &[("content-type", "text/plain; charset=utf.16be")],
+            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
+        ),
+        reply(
+            "504 Gateway Timeout",
+            &[("content-type", "text/plain; charset=\"utf\u{2011}16le\"")],
+            "Request timed out",
+        ),
         reply("504 Gateway Timeout", &[], "upstream failure"),
     ])
     .unwrap();
     let url = format!("http://{}/movie", artifact.address);
     let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
     let queue = serve_each(vec![
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
@@ -521,10 +539,16 @@ async fn artifact_timeout_status() {
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     let response = app.oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(artifact.finish().unwrap().len(), 8);
-    assert_eq!(queue.finish().unwrap().len(), 8);
+    assert_eq!(artifact.finish().unwrap().len(), 11);
+    assert_eq!(queue.finish().unwrap().len(), 11);
 }
 
 #[tokio::test]

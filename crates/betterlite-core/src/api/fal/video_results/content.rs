@@ -139,7 +139,11 @@ fn normalized_parameter(part: &[u8]) -> Option<Vec<u8>> {
         .and_then(|rest| rest.strip_suffix(b"\""));
     let quoted = enclosed.is_some();
     let label = enclosed.unwrap_or(trimmed);
-    let alias = utf16_alias(from_utf8(label.trim_ascii()).ok()?)?;
+    let label_bytes = label.trim_ascii();
+    if !label_bytes.is_ascii() {
+        return None;
+    }
+    let alias = utf16_alias(from_utf8(label_bytes).ok()?)?;
     let mut normalized = Vec::with_capacity(part.len());
     normalized.extend_from_slice(&name);
     normalized.push(b'=');
@@ -160,8 +164,8 @@ fn utf16_alias(label: &str) -> Option<&'static str> {
         .filter(|part| !part.is_empty())
         .collect();
     match parts.as_slice() {
-        ["utf", "16", "le"] | ["utf", "16le"] => Some("utf-16le"),
-        ["utf", "16", "be"] | ["utf", "16be"] => Some("utf-16be"),
+        ["utf", "16", "le"] | ["utf", "16le"] | ["utf.16le"] => Some("utf-16le"),
+        ["utf", "16", "be"] | ["utf", "16be"] | ["utf.16be"] => Some("utf-16be"),
         _ => None,
     }
 }
