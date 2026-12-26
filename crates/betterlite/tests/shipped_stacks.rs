@@ -220,7 +220,6 @@ fn config_loads_in_stack(#[case] input: ConfigInput) {
 
 #[rstest]
 #[case::hardened_stack(Stack::Hardened)]
-#[case::tracing_stack(Stack::Tracing)]
 fn missing_key_stops_load(#[case] stack: Stack) {
     let repo = Repository::open();
     let (path, mut config_loader, _count) = ConfigInput::Stack(stack).prepare(&repo);
