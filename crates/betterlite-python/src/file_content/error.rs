@@ -69,7 +69,9 @@ pub(crate) fn failure_for(error: &FileContentError<DispatchError>) -> Failure {
         FileContentError::Unsupported { .. }
         | FileContentError::UnsupportedStreaming { .. }
         | FileContentError::SyncVertexStreaming => return rejected_provider(error),
-        FileContentError::Timeout(_) | FileContentError::UnknownProvider { .. } => {
+        FileContentError::Timeout(_)
+        | FileContentError::UnknownProvider { .. }
+        | FileContentError::Secret(_) => {
             return Failure::Value(error.to_string());
         }
         FileContentError::Reply => return Failure::Runtime(error.to_string()),

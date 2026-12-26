@@ -78,6 +78,7 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-
 mutants = "0.0.4"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 quick-xml.workspace = true
+rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 regex.workspace = true
 rust_decimal.workspace = true
 rustix = { version = "1.1.6", features = ["fs"] }
@@ -113,6 +114,7 @@ betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-router-ports = { path = "../betterlite-router-ports" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }

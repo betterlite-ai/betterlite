@@ -41,47 +41,23 @@ fn decode(
     (result, recorder.calls)
 }
 
-fn key_error(primary: Option<&str>, secondary: Option<&str>) -> Result<String, VoyageRerankError> {
-    api_key(None, |name| match name {
-        "VOYAGE_API_KEY" => primary.map(str::to_owned),
-        "VOYAGE_AI_API_KEY" => secondary.map(str::to_owned),
-        "VOYAGE_AI_TOKEN" => Some("third".to_owned()),
-        _ => None,
-    })
-}
-
 #[rstest::rstest]
-#[case::primary(Some("first"), None, "first")]
-#[case::secondary(None, Some("second"), "second")]
-#[case::precedence(Some("first"), Some("second"), "first")]
-#[case::empty_primary_falls_through(Some(""), Some("second"), "second")]
-#[case::empty_secondary(Some(""), Some(""), "")]
-fn key_resolution_uses_only_the_two_aliases(
-    #[case] primary: Option<&str>,
-    #[case] secondary: Option<&str>,
+#[case::environment_key(None, Some("env"), "env")]
+#[case::empty_environment_key_as_given(None, Some(""), "")]
+#[case::explicit_empty_key_is_accepted(Some(""), Some("env"), "")]
+#[case::explicit_key_skips_the_environment(Some("supplied"), Some("env"), "supplied")]
+fn the_key_is_the_passed_one_then_the_environment_answer(
+    #[case] explicit: Option<&str>,
+    #[case] environment_key: Option<&str>,
     #[case] expected: &str,
 ) {
-    assert_eq!(key_error(primary, secondary).expect("key"), expected);
+    assert_eq!(api_key(explicit, environment_key).expect("key"), expected);
 }
 
 #[test]
-fn token_alias_alone_resolves_to_no_key() {
-    let error = api_key(None, |name| {
-        (name == "VOYAGE_AI_TOKEN").then(|| "third".to_owned())
-    })
-    .expect_err("token alias is ignored");
+fn no_key_and_no_environment_answer_is_missing() {
+    let error = api_key(None, None).expect_err("nothing answers");
     assert!(matches!(error, VoyageRerankError::MissingApiKey));
-}
-
-#[test]
-fn explicit_empty_key_is_accepted() {
-    assert_eq!(api_key(Some(""), |_| None).expect("explicit"), "");
-}
-
-#[test]
-fn explicit_key_skips_the_environment() {
-    let key = api_key(Some("supplied"), |_| Some("env".to_owned())).expect("key");
-    assert_eq!(key, "supplied");
 }
 
 #[test]

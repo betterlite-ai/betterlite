@@ -6,6 +6,7 @@ use axum::extract::Extension;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_models::decisions::Json as JsonValue;
@@ -34,7 +35,7 @@ use crate::organization_create::access::{DatabaseUserLookup, OrgAccessError, ver
 use crate::organization_create::caller::OrgCaller;
 
 pub(crate) struct Engine {
-    pub(crate) store: Option<Arc<PostgresStore>>,
+    pub(crate) stores: Option<RoutedStores>,
     pub(crate) budget: Option<Arc<dyn BudgetStore>>,
     pub(crate) defaults: MemberDefaults,
     pub(crate) reset: BudgetResetSettings,

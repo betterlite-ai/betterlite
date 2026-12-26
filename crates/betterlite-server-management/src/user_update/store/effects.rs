@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::spend_writes::invalidation::invalidate_spend_counter;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::{KeyUserWrites, UserUpdate};
@@ -50,7 +49,7 @@ fn prisma_row(row: &LiteLLMUserTable, with_password: bool) -> Result<JsonData, U
 #[async_trait]
 impl UserUpdateEffects for PostgresUserUpdates {
     fn database_connected(&self) -> bool {
-        self.store.is_some()
+        self.stores.is_some()
     }
 
     fn new_user_id(&self) -> String {
@@ -113,13 +112,8 @@ impl UserUpdateEffects for PostgresUserUpdates {
         values: &mut Row,
         existing_id: Option<&str>,
     ) -> Result<Option<String>, UserUpdateError> {
-        let store = self.database()?;
+        let client = self.database()?.client();
         let registry: [&MCPServer; 0] = [];
-        let client = PrismaClient {
-            writer: store.as_ref(),
-            reader: store.as_ref(),
-            availability: &self.availability,
-        };
         update_object_permission(values, existing_id, Some(client), &registry)
             .await
             .map_err(UserUpdateError::from)

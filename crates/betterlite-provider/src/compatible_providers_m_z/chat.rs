@@ -10,7 +10,7 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use self::params::Reasoning;
-use super::identity::{self, Purpose};
+use super::identity;
 use super::support::{parse_url, prepared, rejected, sensitive};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
@@ -19,6 +19,7 @@ use crate::prepared::body::{
     headers::{mark_sensitive, sdk_accept, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
+use crate::provider::credentials::Purpose;
 use crate::regional_host_dispatch::compatible_gateway::{
     flatten_extra, gpt_complete_url, standard_parameters,
 };

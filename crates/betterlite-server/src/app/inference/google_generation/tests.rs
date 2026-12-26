@@ -43,12 +43,12 @@ use tracing::subscriber::set_default;
 
 use super::GoogleGeneration;
 use super::direct::DirectCall;
-use super::pipeline::{VERSION, logged_model_id};
+use super::pipeline::VERSION;
 use crate::api::genai_routes::ports::{
     GenaiRoutesState, TokenCountRequest, TokenCountResponse, TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
-use crate::api::llm_api_exception::LlmApiFailure;
+use crate::api::llm_api_exception::{LlmApiFailure, logged_model_id};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_calls::router_calls;
@@ -298,7 +298,7 @@ fn configured(gemini: &Serving, extra: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )

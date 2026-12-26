@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::super::gateway::service_failure;
+use super::super::platform::live_platform_environment;
 use super::super::runtime;
 use super::super::{BedrockChat, BedrockChatPrepared, transform::Inputs, wire};
 use super::catalog;
@@ -226,14 +227,13 @@ async fn platform_sigv4_without_api_key() {
 async fn missing_workspace() {
     let mut inputs = deployment();
     inputs.model = "claude_platform/claude-sonnet-4-5".to_owned();
-    let shared = Arc::get_mut(inputs.anthropic.as_mut().unwrap()).unwrap();
+    let shared = inputs.anthropic.as_ref().unwrap();
     shared
-        .bedrock
-        .as_mut()
-        .unwrap()
-        .platform
+        .secrets
         .environment
-        .anthropic_aws_workspace_id = None;
+        .lock()
+        .await
+        .remove("ANTHROPIC_AWS_WORKSPACE_ID");
     let (_, runtime, _) = inputs.bedrock().unwrap();
     let result = BedrockChat::Runtime
         .execute(&runtime.remote.client, &prepare(&inputs, false), &inputs)
@@ -531,6 +531,9 @@ async fn agentcore_arn_is_not_faked() {
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &inputs,
+        platform: &live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+            .await
+            .unwrap(),
     };
     let signed = wire::request(shared, &request).await.unwrap();
     assert!(
@@ -641,6 +644,9 @@ async fn assert_unsupported(inputs: &Deployment, fields: &str, name: &str) {
         chat: &inner.chat,
         call: &inner.completion,
         deployment: inputs,
+        platform: &live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+            .await
+            .unwrap(),
     };
     let Err(OperationError::Parameters {
         source: ParameterError::Unsupported { names, .. },

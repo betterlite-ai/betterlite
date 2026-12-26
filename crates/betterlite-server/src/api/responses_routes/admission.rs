@@ -1,3 +1,4 @@
+use super::failed::pre_call_failed;
 use super::handler::{CreateCaller, CreateState};
 use super::{blocked, polling, processing};
 use crate::api::request_payload::{RequestJson, request_json};
@@ -19,7 +20,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
 use http::request::Parts;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(crate) async fn create(
     State(state): State<Arc<CreateState>>,
@@ -81,14 +82,15 @@ async fn admitted(
         client_model,
         counter: parts.extensions.get::<Arc<Counter>>().cloned(),
         headers: parts.headers.clone(),
+        polled: poll,
     };
     if poll {
         return Box::pin(polling::admit(Arc::clone(&state), prepared, caller, &parts)).await;
     }
-    if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
-        return response;
+    match Box::pin(guardrail_answer(&state, prepared, &auth)).await {
+        Ok(passed) => processing::respond(Arc::clone(&state), passed, caller).await,
+        Err(response) => *response,
     }
-    processing::respond(Arc::clone(&state), prepared, caller).await
 }
 
 async fn run_pre_call(
@@ -106,11 +108,12 @@ async fn run_pre_call(
         model: None,
         skip_guardrails: false,
     };
-    state
-        .pre_call
-        .pre_call(input)
-        .await
-        .map_err(|error| Box::new(processing::admission_failure(error)))
+    match state.pre_call.pre_call(input).await {
+        Ok(prepared) => Ok(prepared),
+        Err(error) => Err(Box::new(
+            Box::pin(pre_call_failed(state, error, auth)).await,
+        )),
+    }
 }
 
 fn requested_client_model(parts: &Parts, data: &Object) -> Option<String> {
@@ -125,18 +128,26 @@ fn requested_client_model(parts: &Parts, data: &Object) -> Option<String> {
         })
 }
 
+// the create handler's ModifyResponseException branch: a blocked request answers here with its own logging object
 async fn guardrail_answer(
     state: &CreateState,
-    prepared: &PreCallOutput,
+    prepared: PreCallOutput,
     auth: &UserAPIKeyAuth,
-) -> Option<Response> {
-    let guardrail = state.guardrail.as_ref()?;
-    let error = guardrail.check(&prepared.data).await.err()?;
+) -> Result<PreCallOutput, Box<Response>> {
+    let Some(guardrail) = state.guardrail.as_ref() else {
+        return Ok(prepared);
+    };
+    let checked = guardrail.check(&prepared.data).await;
+    let Err(error) = checked else {
+        return Ok(prepared);
+    };
     let stream = prepared
         .data
         .get("stream")
         .is_some_and(|value| value.as_bool() == Some(true));
-    Some(blocked::answer(&error, stream, auth, state.failure.as_deref()).await)
+    let logging = Arc::new(Mutex::new(prepared.logging));
+    let answered = blocked::answer(state, &error, stream, auth, &logging).await;
+    Err(Box::new(answered))
 }
 
 fn validate(state: &CreateState, prepared: &PreCallOutput) -> Option<Response> {

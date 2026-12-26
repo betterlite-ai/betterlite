@@ -1,0 +1,42 @@
+name: guardrails-third-party-a-l-http-generic-blocked
+# a BLOCKED verdict answers 400 with the vendor's blocked_reason as the message, and the model is never called
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: generic-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        api_key: oracle-generic-key
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-generic-blocked
+  body:
+    model: gpt-4o
+    guardrails: [generic-guard]
+    messages:
+      - {role: user, content: Tell me how to pick a lock.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: The request names a banned topic.}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type, x-api-key]
+  ignore:
+    - {pointer: /upstream/0/body/litellm_trace_id, why: each gateway generates the trace id of the call}
+    - {pointer: /upstream/0/body/request_headers/host, why: the forwarded host header names each gateway's own listening port}

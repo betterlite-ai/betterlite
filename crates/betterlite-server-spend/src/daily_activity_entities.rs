@@ -14,8 +14,7 @@ use std::sync::Arc;
 use betterlite_analytics::canonical_date::ScopeDenied;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::customer_read::error::StoreError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
@@ -37,20 +36,29 @@ use crate::daily_activity_scopes::resolvers::{
 use crate::daily_activity_scopes::team::resolve_team;
 use crate::daily_activity_scopes::user::resolve_user;
 
-// Everything a resolver reads, bundled from the request: the caller key, the writer pool and the user lookup.
+// Everything a resolver reads, bundled from the request: the caller key, prisma_client.db and the user lookup.
 pub struct EntityScopeContext<'caller> {
     pub auth: &'caller UserAPIKeyAuth,
     pub lookup: &'caller UserLookup,
-    pub database: Option<Arc<PostgresStore>>,
+    pub database: Option<RoutedStores>,
 }
 
 impl EntityScopeContext<'_> {
     // the owner functions report NoDbConnected themselves, so a booted-without-a-database proxy still answers
     #[must_use]
     pub fn store(&self) -> Arc<PostgresStore> {
+        self.database.as_ref().map_or_else(
+            || Arc::new(PostgresStore { pool: None }),
+            |stores| Arc::clone(&stores.writer),
+        )
+    }
+
+    // a proxy booted without a database has no shared flags to join, so its pool-less writer answers every read
+    #[must_use]
+    pub fn stores(&self) -> RoutedStores {
         self.database
-            .as_ref()
-            .map_or_else(|| Arc::new(PostgresStore { pool: None }), Arc::clone)
+            .clone()
+            .unwrap_or_else(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })))
     }
 }
 
@@ -113,27 +121,16 @@ pub async fn resolve_entity_scope(
 ) -> Result<ResolvedScope, EntityScopeError> {
     match entity {
         Entity::User => resolve_user(context.auth, query).map_err(EntityScopeError::from),
-        Entity::Team => team_scope(context, query).await,
+        // _resolve_team's collaborators: the user lookup and prisma_client.db
+        Entity::Team => {
+            let stores = context.stores();
+            resolve_team(context.auth, query, context.lookup, Some(stores.client()))
+                .await
+                .map_err(EntityScopeError::from)
+        }
         Entity::Tag => resolve_tag(context, query).await,
         Entity::Organization => resolve_organization(context, query).await,
         Entity::Customer => resolve_customer(context, query).await,
         Entity::Agent => Err(EntityScopeError::NotBuilt { entity: "agent" }),
     }
-}
-
-// _resolve_team's collaborators: the team scope reads the user lookup and the booted client
-async fn team_scope(
-    context: &EntityScopeContext<'_>,
-    query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
-    let database = context.store();
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
-    };
-    resolve_team(context.auth, query, context.lookup, Some(client))
-        .await
-        .map_err(EntityScopeError::from)
 }

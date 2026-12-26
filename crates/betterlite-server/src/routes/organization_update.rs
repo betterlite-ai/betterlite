@@ -38,10 +38,9 @@ use crate::state::shared::routed_stores;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let stores = routed_stores(state);
-    let store = stores.as_ref().map(|routed| Arc::clone(&routed.writer));
-    let jwt: Option<Arc<dyn JwtMappingSource>> = stores.map(|routed| {
+    let jwt: Option<Arc<dyn JwtMappingSource>> = stores.as_ref().map(|routed| {
         let mappings: Arc<dyn JwtMappingSource> = Arc::new(DatabaseJwtMappings {
-            stores: routed,
+            stores: routed.clone(),
             default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
             tracker: Arc::new(DbLookupStallTracker {
                 clock: DatabaseClock,
@@ -51,12 +50,14 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         });
         mappings
     });
-    let budget_store: Option<Arc<dyn BudgetStore>> = store.as_ref().map(|writer| {
-        let budget: Arc<dyn BudgetStore> = Arc::new(PostgresBudgetStore::new(Arc::clone(writer)));
+    let budget_store: Option<Arc<dyn BudgetStore>> = stores.as_ref().map(|routed| {
+        let budget: Arc<dyn BudgetStore> = Arc::new(PostgresBudgetStore {
+            stores: routed.clone(),
+        });
         budget
     });
     http::mount(Arc::new(OrganizationUpdateState {
-        database: store,
+        database: stores,
         access: Arc::new(LegacyAccess),
         nested_budget: Arc::new(NestedBudgetAdapter),
         budget: Arc::new(BudgetAdapter {

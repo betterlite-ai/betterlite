@@ -1,14 +1,23 @@
 use super::super::call::GenericParams;
 use super::super::dispatch::value_failure;
 use super::super::selection::SelectedConfig;
-use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
+use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::resolution::ResolvedModel;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 type Chain = (Option<SecretString>, Option<String>);
+type Read<T> = Result<T, Box<RawException>>;
 const COHERE_BASE: &str = "https://api.cohere.com";
 const TOGETHER_BASE: &str = "https://api.together.ai/v1";
 const NVIDIA_BASE: &str = "https://ai.api.nvidia.com";
+const FIREWORKS_KEYS: [&str; 4] = [
+    "FIREWORKS_API_KEY",
+    "FIREWORKS_AI_API_KEY",
+    "FIREWORKSAI_API_KEY",
+    "FIREWORKS_AI_TOKEN",
+];
+const VOYAGE_KEYS: [&str; 2] = ["VOYAGE_API_KEY", "VOYAGE_AI_API_KEY"];
 const INFINITY_BASE_ERROR: &str =
     "Invalid api base. api_base=None. Set in call or via `INFINITY_API_BASE` env var.";
 const TOGETHER_KEY_ERROR: &str =
@@ -26,98 +35,117 @@ pub(super) struct Branches<'request> {
     pub(super) resolved: &'request ResolvedModel,
     pub(super) generic: &'request GenericParams,
     pub(super) settings: &'request RerankSettings,
-    pub(super) environment: &'request Environment,
+    pub(super) secrets: &'request LiveSecrets,
 }
+// Each branch reads a name only after every value before it in LiteLLM's `or` chain came back unset
 impl Branches<'_> {
-    pub(super) fn select(&self) -> Result<Chain, Box<RawException>> {
+    pub(super) async fn select(&self) -> Read<Chain> {
         match self.provider {
-            "cohere" | "litellm_proxy" => Ok(self.cohere()),
-            "azure_ai" => Ok(self.azure_ai()),
-            "infinity" => self.infinity(),
-            "together_ai" => self.together_ai(),
-            "jina_ai" => self.jina_ai(),
-            "nvidia_nim" => self.nvidia_nim(),
-            "bedrock" => Ok(self.bedrock()),
-            "hosted_vllm" => self.hosted_vllm(),
-            "deepinfra" => self.deepinfra(),
-            "fireworks_ai" => Ok(self.fireworks_ai()),
-            "voyage" => Ok(self.voyage()),
-            other => self.other(other),
+            "cohere" | "litellm_proxy" => self.cohere().await,
+            "azure_ai" => Ok((
+                self.dynamic_key(),
+                self.global_base(Some("AZURE_AI_API_BASE")).await?,
+            )),
+            "infinity" => self.infinity().await,
+            "together_ai" => self.together_ai().await,
+            "jina_ai" => self.jina_ai().await,
+            "nvidia_nim" => self.nvidia_nim().await,
+            "bedrock" => Ok((
+                self.dynamic_key(),
+                self.global_base(Some("BEDROCK_API_BASE")).await?,
+            )),
+            "hosted_vllm" => {
+                self.required_local(
+                    "HOSTED_VLLM_API_KEY",
+                    "HOSTED_VLLM_API_BASE",
+                    HOSTED_VLLM_BASE_ERROR,
+                )
+                .await
+            }
+            "deepinfra" => {
+                self.required_local(
+                    "DEEPINFRA_API_KEY",
+                    "DEEPINFRA_API_BASE",
+                    DEEPINFRA_BASE_ERROR,
+                )
+                .await
+            }
+            "fireworks_ai" => {
+                self.keyed_local(&FIREWORKS_KEYS, "FIREWORKS_AI_API_BASE")
+                    .await
+            }
+            "voyage" => self.keyed_local(&VOYAGE_KEYS, "VOYAGE_API_BASE").await,
+            other => self.other(other).await,
         }
     }
-    fn cohere(&self) -> Chain {
-        (
-            self.dynamic_key().or_else(|| self.settings.api_key.clone()),
-            self.base_with_global(self.environment.cohere_api_base.as_ref(), Some(COHERE_BASE)),
-        )
+    async fn cohere(&self) -> Read<Chain> {
+        let key = self.dynamic_key().or_else(|| self.settings.api_key.clone());
+        let base = self.global_base(Some("COHERE_API_BASE")).await?;
+        Ok((key, base.or_else(|| Some(COHERE_BASE.to_owned()))))
     }
-    fn azure_ai(&self) -> Chain {
-        (
-            self.dynamic_key(),
-            self.base_with_global(self.environment.azure_ai_api_base.as_ref(), None),
-        )
-    }
-    fn infinity(&self) -> Result<Chain, Box<RawException>> {
-        let base = self.base_with_global(self.environment.infinity_api_base.as_ref(), None);
-        let api_base = self.required_base(base, INFINITY_BASE_ERROR)?;
+    async fn infinity(&self) -> Read<Chain> {
+        let base = self.global_base(Some("INFINITY_API_BASE")).await?;
+        let api_base = self.required(base, INFINITY_BASE_ERROR)?;
         // the branch computes a global key and then never sends it
         Ok((self.dynamic_key(), Some(api_base)))
     }
-    fn together_ai(&self) -> Result<Chain, Box<RawException>> {
-        let key = self.together_key();
-        let base = self.base_with_global(None, Some(TOGETHER_BASE));
-        self.keyed((key, base), TOGETHER_KEY_ERROR)
-    }
-    fn jina_ai(&self) -> Result<Chain, Box<RawException>> {
-        let Some(api_key) = self.resolved.api_key.clone() else {
-            return Err(Box::new(value_failure(
-                JINA_KEY_ERROR,
-                self.model,
-                self.provider,
-            )));
+    // the TOGETHERAI_API_KEY read sits between litellm.togetherai_api_key and litellm.api_key
+    async fn together_ai(&self) -> Read<Chain> {
+        let passed = self
+            .dynamic_key()
+            .or_else(|| self.settings.togetherai_api_key.clone());
+        let key = match passed {
+            Some(found) => Some(found),
+            None => self
+                .read(&["TOGETHERAI_API_KEY"])
+                .await?
+                .or_else(|| self.settings.api_key.clone()),
         };
-        let base = self.base_with_global(self.environment.bedrock_api_base.as_ref(), None);
+        let api_key = self.required(key, TOGETHER_KEY_ERROR)?;
+        let base = self.global_base(None).await?;
+        Ok((
+            Some(api_key),
+            base.or_else(|| Some(TOGETHER_BASE.to_owned())),
+        ))
+    }
+    // jina_ai and nvidia_nim raise on a missing key before they read their base name
+    async fn jina_ai(&self) -> Read<Chain> {
+        let api_key = self.required(self.resolved.api_key.clone(), JINA_KEY_ERROR)?;
+        let base = self.global_base(Some("BEDROCK_API_BASE")).await?;
         Ok((Some(api_key), base))
     }
-    fn nvidia_nim(&self) -> Result<Chain, Box<RawException>> {
-        let key = self.resolved.api_key.clone();
-        let base = self.nvidia_base();
-        self.keyed((key, base), NVIDIA_KEY_ERROR)
+    async fn nvidia_nim(&self) -> Read<Chain> {
+        let api_key = self.required(self.resolved.api_key.clone(), NVIDIA_KEY_ERROR)?;
+        // the rerank branch ignores the resolved and global bases
+        let base = self
+            .base_or(
+                &[self.generic.api_base.as_deref()],
+                Some("NVIDIA_NIM_API_BASE"),
+            )
+            .await?;
+        Ok((Some(api_key), base.or_else(|| Some(NVIDIA_BASE.to_owned()))))
     }
-    fn bedrock(&self) -> Chain {
-        (
-            self.dynamic_key(),
-            self.base_with_global(self.environment.bedrock_api_base.as_ref(), None),
-        )
+    // `dynamic_api_key or optional_params.api_key or get_secret_str(KEY...)`, then the base chain
+    async fn keyed_local(&self, key_names: &[&str], base_name: &str) -> Read<Chain> {
+        let key = match self.dynamic_key() {
+            Some(found) => Some(found),
+            None => self.read(key_names).await?,
+        };
+        let base = self.local_base(Some(base_name)).await?;
+        Ok((key, base))
     }
-    fn hosted_vllm(&self) -> Result<Chain, Box<RawException>> {
-        let base = self.local_base(self.environment.hosted_vllm_api_base.as_ref());
-        let api_base = self.required_base(base, HOSTED_VLLM_BASE_ERROR)?;
-        Ok((self.hosted_key(), Some(api_base)))
+    // hosted_vllm and deepinfra read the key name, then the base name, and raise without a base after both
+    async fn required_local(&self, key_name: &str, base_name: &str, error: &str) -> Read<Chain> {
+        let (key, base) = self.keyed_local(&[key_name], base_name).await?;
+        let api_base = self.required(base, error)?;
+        Ok((key, Some(api_base)))
     }
-    fn deepinfra(&self) -> Result<Chain, Box<RawException>> {
-        let base = self.local_base(self.environment.deepinfra_api_base.as_ref());
-        let api_base = self.required_base(base, DEEPINFRA_BASE_ERROR)?;
-        Ok((self.deepinfra_key(), Some(api_base)))
-    }
-    fn fireworks_ai(&self) -> Chain {
-        (
-            self.fireworks_key(),
-            self.local_base(self.environment.fireworks_ai_api_base.as_ref()),
-        )
-    }
-    fn voyage(&self) -> Chain {
-        (
-            self.voyage_key(),
-            self.local_base(self.environment.voyage_api_base.as_ref()),
-        )
-    }
-    fn other(&self, other: &str) -> Result<Chain, Box<RawException>> {
+    async fn other(&self, other: &str) -> Read<Chain> {
         if self.config == SelectedConfig::Cohere || self.config == SelectedConfig::CohereV2 {
             let unsupported = format!("Unsupported provider: {other}");
             return Err(Box::new(value_failure(&unsupported, self.model, other)));
         }
-        Ok((self.dynamic_key(), self.local_base(None)))
+        Ok((self.dynamic_key(), self.local_base(None).await?))
     }
     fn dynamic_key(&self) -> Option<SecretString> {
         self.resolved
@@ -125,72 +153,45 @@ impl Branches<'_> {
             .clone()
             .or_else(|| self.generic.api_key.clone())
     }
-    fn together_key(&self) -> Option<SecretString> {
-        self.dynamic_key()
-            .or_else(|| self.settings.togetherai_api_key.clone())
-            .or_else(|| self.environment.togetherai_api_key.clone())
-            .or_else(|| self.settings.api_key.clone())
-    }
-    fn hosted_key(&self) -> Option<SecretString> {
-        self.dynamic_key()
-            .or_else(|| self.environment.hosted_vllm_api_key.clone())
-    }
-    fn deepinfra_key(&self) -> Option<SecretString> {
-        self.dynamic_key()
-            .or_else(|| self.environment.deepinfra_api_key.clone())
-    }
-    fn fireworks_key(&self) -> Option<SecretString> {
-        self.dynamic_key()
-            .or_else(|| self.environment.fireworks_api_key.clone())
-            .or_else(|| self.environment.fireworks_ai_api_key.clone())
-            .or_else(|| self.environment.fireworksai_api_key.clone())
-            .or_else(|| self.environment.fireworks_ai_token.clone())
-    }
-    fn voyage_key(&self) -> Option<SecretString> {
-        self.dynamic_key()
-            .or_else(|| self.environment.voyage_api_key.clone())
-            .or_else(|| self.environment.voyage_ai_api_key.clone())
-    }
-    fn keyed(&self, chain: Chain, error: &str) -> Result<Chain, Box<RawException>> {
-        let (key, base) = chain;
-        key.map_or_else(
-            || Err(Box::new(value_failure(error, self.model, self.provider))),
-            |api_key| Ok((Some(api_key), base)),
-        )
-    }
-    fn required_base(
-        &self,
-        base: Option<String>,
-        error: &str,
-    ) -> Result<String, Box<RawException>> {
-        base.map_or_else(
+    fn required<T>(&self, value: Option<T>, error: &str) -> Read<T> {
+        value.map_or_else(
             || Err(Box::new(value_failure(error, self.model, self.provider))),
             Ok,
         )
     }
-    fn base_with_global(&self, env: Option<&String>, literal: Option<&str>) -> Option<String> {
-        first_text(&[
+    // `dynamic_api_base or optional_params.api_base or litellm.api_base or get_secret(NAME)`
+    async fn global_base(&self, name: Option<&str>) -> Read<Option<String>> {
+        let passed = [
             self.resolved.api_base.as_deref(),
             self.generic.api_base.as_deref(),
             self.settings.api_base.as_deref(),
-            env.map(String::as_str),
-            literal,
-        ])
+        ];
+        self.base_or(&passed, name).await
     }
-    fn local_base(&self, env: Option<&String>) -> Option<String> {
-        first_text(&[
+    // `dynamic_api_base or optional_params.api_base or get_secret_str(NAME)`
+    async fn local_base(&self, name: Option<&str>) -> Read<Option<String>> {
+        let passed = [
             self.resolved.api_base.as_deref(),
             self.generic.api_base.as_deref(),
-            env.map(String::as_str),
-        ])
+        ];
+        self.base_or(&passed, name).await
     }
-    fn nvidia_base(&self) -> Option<String> {
-        // the rerank branch ignores the resolved and global bases
-        first_text(&[
-            self.generic.api_base.as_deref(),
-            self.environment.nvidia_nim_api_base.as_deref(),
-            Some(NVIDIA_BASE),
-        ])
+    async fn base_or(&self, passed: &[Option<&str>], name: Option<&str>) -> Read<Option<String>> {
+        match (first_text(passed), name) {
+            (Some(base), _) => Ok(Some(base)),
+            (None, Some(variable)) => Ok(self
+                .read(&[variable])
+                .await?
+                .map(|value| value.expose_secret().to_owned())),
+            (None, None) => Ok(None),
+        }
+    }
+    // a lookup error raises inside rerank's try block, so it reaches the except block as a ValueError would
+    async fn read(&self, names: &[&str]) -> Read<Option<SecretString>> {
+        self.secrets
+            .first_str(names)
+            .await
+            .map_err(|error| Box::new(value_failure(&error.to_string(), self.model, self.provider)))
     }
 }
 fn first_text(values: &[Option<&str>]) -> Option<String> {

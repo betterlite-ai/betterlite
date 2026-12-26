@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::Router;
+use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
@@ -55,6 +56,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),
             redactor,
+            ptu_cost_attribution: load_ptu_cost_flag(
+                &state.shared.secrets,
+                &state.shared.environment,
+            ),
         }),
         calls,
         router_slot: Some(Arc::clone(&state.shared.router_views)),

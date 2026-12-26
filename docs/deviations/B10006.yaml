@@ -1,0 +1,26 @@
+task: B10006
+deviations:
+  - what: A custom_provider_map handler gets logging_obj, encoding, client and logger_fn as None, and its print_verbose writes to the LiteLLM logger at debug level without printing when set_verbose is on.
+    why: >-
+      betterlite has no Python Logging object, tiktoken encoding or HTTP client to hand over, and set_verbose is not a
+      setting the server reads. The arguments a handler reads to make its call (model, messages or input, api_key,
+      api_base, optional_params, headers, timeout) are LiteLLM's.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5016-L5033"
+  - what: The litellm_params a handler gets holds only the async flag, api_key, api_base and custom_llm_provider.
+    why: >-
+      LiteLLM's get_litellm_params dict carries the router's whole call state (metadata, model_info, the proxy request
+      and more), which betterlite keeps in Rust and never builds as one Python dict; a handler that reads another key
+      with .get() gets None.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7284-L7295"
+  - what: A handler call that runs past the deployment's timeout ends with a timeout error.
+    why: >-
+      LiteLLM passes timeout to the handler but never bounds the call itself, and the embedded interpreter's pool needs
+      a deadline for every job, so each acompletion, aembedding and each step of an astreaming iterator gets the
+      deployment timeout.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5016-L5033"
+  - what: A stream request on /v1/completions to a custom_provider_map deployment fails, where LiteLLM streams the handler's chunks as text completion frames.
+    why: >-
+      The handler's chunks run through the CustomStreamWrapper loop the regional providers share, and the completion
+      route's stream reader takes only a provider's SSE body or Bedrock frames so far; /v1/chat/completions streams the same handler.
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5034-L5040"
+kept_bugs: []

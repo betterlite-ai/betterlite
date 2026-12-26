@@ -160,13 +160,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         roster: &[Member],
         budget_id: &str,
     ) -> Result<(), TeamUpdateError> {
-        membership::backfill_member_budgets(
-            team_id,
-            roster,
-            budget_id,
-            self.stores.map(|stores| &stores.writer),
-        )
-        .await
+        membership::backfill_member_budgets(team_id, roster, budget_id, self.stores).await
     }
 
     async fn evict_member_caches(

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use tokio::runtime::Builder;
@@ -84,7 +85,7 @@ fn run_pre_call(
         outcome = Some(runtime.block_on(harness.admission.pre_call(
             admission_key,
             data,
-            CallType::Acompletion,
+            HookCallType::Known(CallType::Acompletion),
             stash,
         )));
     });

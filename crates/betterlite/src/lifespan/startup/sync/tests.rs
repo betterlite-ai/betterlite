@@ -9,16 +9,19 @@ use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::disk::Clock;
 use betterlite_config::types::Config;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::server_registries::PassThroughState;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -56,13 +59,29 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
     let aws =
         AwsCredentialChain::from_environment(environment.clone(), client, Arc::clone(&secrets))
             .unwrap();
+    // one cost map service over the executor's store, as resolve builds it
+    let cost_map = catalog_service(
+        &config.sections.catalog_source,
+        Arc::clone(&chat.model_cost),
+    );
+    let fetch =
+        Arc::new(HttpFetch::new(config.litellm_settings.proxy_trust, &environment).unwrap());
+    let live_environment = Arc::new(AsyncMutex::new(environment.clone()));
+    let live_secrets = LiveSecrets {
+        lookup: Arc::clone(&secrets),
+        environment: Arc::clone(&live_environment),
+    };
     Resolved {
         secrets,
-        references: environment.clone(),
-        environment: Arc::new(AsyncMutex::new(environment)),
+        environment: live_environment,
+        live_secrets,
+        references: environment,
         chat,
+        legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
+        cost_map,
+        fetch,
     }
 }
 

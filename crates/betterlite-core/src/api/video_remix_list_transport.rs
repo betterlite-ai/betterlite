@@ -5,6 +5,7 @@ pub mod error;
 mod fields;
 mod list;
 mod logging;
+pub mod openai;
 pub mod records;
 mod remix;
 mod response;

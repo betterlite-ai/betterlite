@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_types,
-    reason = "the spend producer, pass-through logging, MCP area, router completion and SSO slots start empty and their owners fill each once"
+    reason = "the spend producer, pass-through logging, MCP area, router completion, strategy registration and SSO slots start empty and their owners fill each once"
 )]
 
 pub mod general_settings;
@@ -48,8 +48,8 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::reload::CatalogService;
+use betterlite_models::source::CatalogStore;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
@@ -68,6 +68,7 @@ use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::policy_runtime::PolicyRuntime;
+use betterlite_server_ops::reload_routes::ports::{CatalogReload, ReloadConfigStore};
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
@@ -87,6 +88,8 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
+use crate::routing::strategy_registration::LiveStrategies;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::shared_ports::agents::SharedAgents;
 use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
 use crate::spend::runtime::SpendRuntimeSlot;
@@ -109,6 +112,10 @@ pub struct SharedModelSync {
     pub model_read_through: Option<Arc<dyn ModelReadThrough>>,
     pub cost_map: Arc<CatalogService>,
     pub beta_headers: Arc<BetaConfigLoader>,
+    // the timer's own cost map source, so a manual reload is the one every cost read sees
+    pub catalog_reload: Arc<dyn CatalogReload>,
+    // the LiteLLM_Config rows the reload routes write; None without a database
+    pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
     pub spend_lock: Arc<PodLockManager<RedisLockCache>>,
     // the server's logging wiring sets its service pipeline here, which the lock manager's events wait on
     pub lock_events: Arc<OnceLock<Arc<ServicePipeline>>>,
@@ -136,12 +143,15 @@ pub struct SharedGuardrails {
 }
 
 pub struct Shared {
-    pub bundled_catalog: Arc<ModelCatalog>,
+    // the executor's live cost map, which model_sync.cost_map swaps; a per-call reader loads it once per request
+    pub model_cost: Arc<CatalogStore>,
     pub client: ProxiedClient,
     pub http: ProxiedClient,
     pub aws_credentials: AwsCredentialChain,
     pub environment: BTreeMap<String, String>,
     pub python_hooks: Arc<PythonHooks>,
+    // the custom_provider_map handlers and the legacy settings start loaded once
+    pub legacy_providers: Arc<LegacyProviders>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub in_flight: Arc<InFlightRequests>,
@@ -195,10 +205,15 @@ pub struct Shared {
     pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
     pub mcp_area: OnceLock<Arc<McpState>>,
     pub router_completion: OnceLock<AssembledCompletion>,
+    // the router's strategy registries, which server start fills and the deployment sync shares
+    pub strategies: StrategiesSlot,
     // the lifespan's live spend log row count, read on each /sso/get/ui_settings request
     pub spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub sso: OnceLock<SharedSso>,
 }
+
+// the strategy registration slot, empty until server start registers the loaded config
+pub type StrategiesSlot = Arc<OnceLock<Arc<LiveStrategies>>>;
 
 pub(crate) struct CacheEvents(pub(crate) &'static str);
 
@@ -238,4 +253,13 @@ pub(crate) fn routed_stores(state: &Arc<ServerState>) -> Option<RoutedStores> {
         .routed_db
         .clone()
         .or_else(|| cli_writer_store(state).map(RoutedStores::writer_only))
+}
+
+// the same stores for wiring that holds only Shared: a database handed over without routing serves as the writer alone
+#[must_use]
+pub(crate) fn shared_stores(shared: &Shared) -> Option<RoutedStores> {
+    shared
+        .routed_db
+        .clone()
+        .or_else(|| shared.db.clone().map(RoutedStores::writer_only))
 }
