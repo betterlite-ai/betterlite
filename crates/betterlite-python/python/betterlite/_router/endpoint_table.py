@@ -147,25 +147,31 @@ def answer_from(
                 return text_stream(stream, arguments)
             return stream
         case str():
-            model = MODELS.get(kind)
-            if model is None:
-                plain = JSON.validate_json(value)
-                match plain:
-                    case dict():
-                        plain.pop("_hidden_params", None)
+            return json_answer(kind, value)
+
+
+def json_answer(kind: str, value: str) -> BaseModel | JsonValue:
+    model = MODELS.get(kind)
+    if model is None:
+        plain = JSON.validate_json(value)
+        match plain:
+            case dict():
+                plain.pop("_hidden_params", None)
+            case list() | bool() | float() | str() | int() | None:
                 return plain
-            fields = JSON_OBJECT.validate_json(value)
-            if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
-                return text_from_chat(model_response(REPLY.validate_json(value)))
-            hidden = fields.pop("_hidden_params", None)
-            result = model.model_validate(fields)
-            private: dict[str, CallValue] | None = result.__pydantic_private__
-            if private is not None and hidden is not None:
-                private["_hidden_params"] = (
-                    HiddenParams.model_validate(hidden)
-                    if model is u.TextCompletionResponse else JSON_OBJECT.validate_python(hidden)
-                )
-            return result
+        return plain
+    fields = JSON_OBJECT.validate_json(value)
+    if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
+        return text_from_chat(model_response(REPLY.validate_json(value)))
+    hidden = fields.pop("_hidden_params", None)
+    result = model.model_validate(fields)
+    private: dict[str, CallValue] | None = result.__pydantic_private__
+    if private is not None and hidden is not None:
+        private["_hidden_params"] = (
+            HiddenParams.model_validate(hidden)
+            if model is u.TextCompletionResponse else JSON_OBJECT.validate_python(hidden)
+        )
+    return result
 
 
 @dataclass(frozen=True)

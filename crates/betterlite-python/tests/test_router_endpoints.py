@@ -4,7 +4,8 @@ import inspect
 import io
 import json
 import threading
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FunctionType, MethodType
@@ -44,9 +45,9 @@ from vector_server import (
     search_payload,
 )
 
-from betterlite._completion.arguments import JSON_OBJECT, SessionLike
+from betterlite._completion.arguments import JSON, JSON_OBJECT, SessionLike
 from betterlite._native import NativeRouter, NativeRouterEndpoints
-from betterlite._responses import stream as response_stream
+from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as ResponseStream
 from betterlite._router.calls import native_errors
 from betterlite._router.endpoint_table import BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
@@ -275,7 +276,7 @@ def test_calls_vector_search() -> None:
 async def read_events(router: RouterEndpoints) -> list[str]:
     stream = await router.aresponses(model="public", input="hi", stream=True)
     match stream:
-        case response_stream.BaseResponsesAPIStreamingIterator():
+        case ResponseStream():
             events = [event async for event in stream]
             await stream.aclose()
             return [str(item.get("delta")) for item in events if item.get("delta") is not None]
@@ -288,7 +289,7 @@ def test_calls_response_stream() -> None:
         router = router_for(server.url, GOOD_MODEL)
         assert asyncio.run(read_events(router)) == list(DELTAS)
         match router.responses(model="public", input="hi", stream=True):
-            case response_stream.BaseResponsesAPIStreamingIterator() as stream:
+            case ResponseStream() as stream:
                 deltas = [e.get("delta") for e in stream if e.get("delta") is not None]
                 assert deltas == list(DELTAS)
                 stream.close()
@@ -363,32 +364,42 @@ def test_calls_create_resources() -> None:
 class ProviderError(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         status = int(self.path.split("/")[1])
-        error = {"message": "rejected", "type": "invalid_request_error", "code": "denied",
-                 "param": "input"}
+        payload: dict[str, JsonValue] = {
+            "error": {
+                "message": "rejected", "type": "invalid_request_error",
+                "code": "denied", "param": "input",
+            },
+        }
+        content = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(json.dumps({"error": error}).encode())
+        self.wfile.write(content)
 
 
-@pytest.mark.parametrize("status", [400, 429])
-def test_calls_provider_error(status: int) -> None:
+@contextmanager
+def rejecting_provider(status: int) -> Iterator[RouterEndpoints]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
-            router = router_for(f"http://127.0.0.1:{server.server_port}/{status}", GOOD_MODEL)
-            limited = status == HTTPStatus.TOO_MANY_REQUESTS
-            expected = RateLimitError if limited else BadRequestError
-            with pytest.raises(expected) as raised:
-                asyncio.run(router.aembedding("public", ["hi"]))
-            assert raised.value.status_code == status
-            assert raised.value.type == ("throttling_error" if limited else "invalid_request_error")
-            assert raised.value.code == ("429" if limited else "denied")
-            assert raised.value.param == "input"
+            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}", GOOD_MODEL)
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize("status", [400, 429])
+def test_calls_provider_error(status: int) -> None:
+    limited = status == HTTPStatus.TOO_MANY_REQUESTS
+    expected = RateLimitError if limited else BadRequestError
+    with rejecting_provider(status) as router, pytest.raises(expected) as raised:
+        asyncio.run(router.aembedding("public", ["hi"]))
+    assert raised.value.status_code == status
+    assert raised.value.type == ("throttling_error" if limited else "invalid_request_error")
+    assert raised.value.code == ("429" if limited else "denied")
+    assert raised.value.param == "input"
 
 
 def test_calls_responses_error() -> None:
@@ -420,6 +431,20 @@ def test_calls_hidden_params() -> None:
 def test_calls_bytes(kind: str) -> None:
     content = b"\x00\xff"
     assert answer_from(kind, content) is content
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected"),
+    [
+        ('{"data":[],"_hidden_params":{"model_id":"east"}}', '{"data":[]}'),
+        ('[{"data":[]}]', '[{"data":[]}]'),
+        ("false", "false"),
+        ("null", "null"),
+    ],
+)
+def test_calls_plain_json(wire: str, expected: str) -> None:
+    answer = answer_from("allm_passthrough_route", wire)
+    assert answer == JSON.validate_json(expected)
 
 
 def test_calls_container() -> None:
