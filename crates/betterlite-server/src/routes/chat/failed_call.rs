@@ -27,6 +27,8 @@ use super::failure::{DispatchRaised, dispatch_failure, raised};
 use super::headers::failure_headers;
 use super::{CallContext, ChatRouteState, PreparedChat, Stepped};
 
+mod tests;
+
 // chat_completion's except branches for what ended the routed call: a call hook's error or the call's own
 pub(super) async fn call_failed(
     failure: CallFailure<DispatchError>,
@@ -188,11 +190,14 @@ fn raised_failure(
     let (status, error_type, param, message) = match raised {
         DispatchRaised::Route(route) => {
             let failed = route.failure(redactor, Provider::error_body(deployment));
-            let message = route.to_string();
-            let redacted = redactor.redact_internal_details(&message);
+            let message = redactor.redact_internal_details(&route.to_string());
             call.errors
-                .log_normalized_error(&route, &redacted, failed.status);
-            (failed.status, failed.error_type, failed.param, message)
+                .log_normalized_error(&route, &message, failed.status);
+            let error_type = redactor.redact_internal_details(&failed.error_type);
+            let param = failed
+                .param
+                .map(|value| redactor.redact_internal_details(&value));
+            (failed.status, error_type, param, message)
         }
         DispatchRaised::Status(rejected) => (
             rejected.status,
