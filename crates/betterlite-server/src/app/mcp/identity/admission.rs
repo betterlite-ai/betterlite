@@ -48,7 +48,11 @@ pub struct Users {
 }
 #[async_trait]
 impl KeyPermissionLookup for Users {
-    async fn permission(&self, id: &str, fresh: bool) -> Result<Option<Grant>, PermissionError> {
+    async fn permission(
+        &self,
+        object_permission_id: &str,
+        check_db_only: bool,
+    ) -> Result<Option<Grant>, PermissionError> {
         let stores = self.teams.database.as_ref().map(|db| PermissionStores {
             normal: db.permission_reader.as_ref(),
             writer: db.permission_writer.as_ref(),
@@ -57,20 +61,18 @@ impl KeyPermissionLookup for Users {
             cache: self.teams.permission_cache.as_ref(),
             stores,
         };
-        get_object_permission(&source, id, fresh).await
+        get_object_permission(&source, object_permission_id, check_db_only).await
     }
 }
 impl UserReads for Users {
     fn has_database(&self) -> bool {
         self.lookup.store.is_some()
     }
-    async fn user_by_id(&self, id: &str, fresh: bool) -> Result<Option<User>, ReadFault> {
+    async fn user_by_id(&self, user_id: &str, fresh: bool) -> Result<Option<User>, ReadFault> {
         let request = UserLookupRequest {
-            user_id: Some(id),
-            sso_user_id: None,
-            user_email: None,
-            user_id_upsert: false,
+            user_id: Some(user_id),
             check_db_only: Some(fresh),
+            ..UserLookupRequest::default()
         };
         self.lookup.get_user_object(request).await.map_err(|error| {
             if matches!(error, LookupError::Unavailable(_)) {
@@ -82,8 +84,12 @@ impl UserReads for Users {
             }
         })
     }
-    async fn object_permission(&self, id: &str, fresh: bool) -> Result<Option<Grant>, ReadFault> {
-        self.permission(id, fresh)
+    async fn object_permission(
+        &self,
+        object_permission_id: &str,
+        fresh: bool,
+    ) -> Result<Option<Grant>, ReadFault> {
+        self.permission(object_permission_id, fresh)
             .await
             .map_err(|error| read_fault(&error))
     }
@@ -108,8 +114,12 @@ impl UiSessionTeams for Users {
     fn has_database(&self) -> bool {
         UserReads::has_database(self)
     }
-    async fn user_teams(&self, id: &str, fresh: bool) -> Result<Option<Vec<String>>, LookupError> {
-        self.lookup.user_teams(id, fresh).await
+    async fn user_teams(
+        &self,
+        user_id: &str,
+        fresh: bool,
+    ) -> Result<Option<Vec<String>>, LookupError> {
+        self.lookup.user_teams(user_id, fresh).await
     }
 }
 async fn rejection(denied: Denied) -> AuthFailure {

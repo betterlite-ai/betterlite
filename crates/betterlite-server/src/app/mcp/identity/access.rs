@@ -77,9 +77,9 @@ impl Access {
         }
     }
     fn rows(&self) -> Option<McpTableStore<'_>> {
-        self.stores.as_ref().and_then(|stores| {
-            McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None)).ok()
-        })
+        let client = self.stores.as_ref()?.client();
+        let publish = redis_config_change_publisher(None);
+        McpTableStore::new(Some(client), publish).ok()
     }
 }
 #[derive(Clone)]
@@ -234,7 +234,7 @@ impl AccessibleServerSources for LiveAccessibleSources {
     ) -> Result<Vec<McpServerTable>, Self::Error> {
         let data = self.snapshot().await?;
         let models = data.models();
-        union(&data.view(&models)).allowed_tables(Some(auth)).await
+        Box::pin(union(&data.view(&models)).allowed_tables(Some(auth))).await
     }
 }
 impl ContextServers for LiveAccessibleSources {
@@ -242,8 +242,9 @@ impl ContextServers for LiveAccessibleSources {
         let failed = |error: UnionError| SessionReadError::Failed(error.to_string());
         let data = self.snapshot().await.map_err(failed)?;
         let models = data.models();
-        Ok(union(&data.view(&models))
-            .allowed_servers(Some(auth), None)
+        let view = data.view(&models);
+        let servers = union(&view);
+        Ok(Box::pin(servers.allowed_servers(Some(auth), None))
             .await
             .map_err(failed)?)
     }
@@ -261,7 +262,7 @@ impl ServerAccess for LiveAccessibleSources {
         let models = data.models();
         let view = data.view(&models);
         let session = view.session();
-        session.can_access_mcp_server(auth, server_id, self).await
+        Box::pin(session.can_access_mcp_server(auth, server_id, self)).await
     }
 }
 impl ServerAccessCheck for LiveServerAccess {

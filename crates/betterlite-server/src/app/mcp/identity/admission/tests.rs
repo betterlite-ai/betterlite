@@ -268,12 +268,8 @@ async fn route_guard() {
         serde_json::from_str(r#"{"allowed_routes":["/other"]}"#).unwrap(),
     ))
     .unwrap();
-    let result = mcp
-        .identity
-        .gateway
-        .admit_write(&key, "/mcp/credentials")
-        .await;
-    result.unwrap_err();
+    let check = mcp.identity.gateway.admit_write(&key, "/mcp/credentials");
+    Box::pin(check).await.unwrap_err();
 }
 
 #[tokio::test]
@@ -316,7 +312,7 @@ async fn admission() {
         admission,
         registry: &mcp.core.registry.servers,
     };
-    let result = callers.admit_mcp_request(request).await;
+    let result = Box::pin(callers.admit_mcp_request(request)).await;
     assert!(matches!(result, Err(RequestAdmissionError::Headers(_))));
 }
 

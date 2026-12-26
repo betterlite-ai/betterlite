@@ -22,8 +22,8 @@ use betterlite_mcp::registry::{
 use betterlite_mcp::server_grants::{RegistryGrantReads, ToolGrants};
 use betterlite_server_mcp::mcp::union_reads::LiveUnionReads;
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use std::future::ready;
 use std::sync::PoisonError;
-
 // Release the registry lock before grant reads can reacquire it behind a queued writer.
 pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     let live = registry.servers.read().await;
@@ -46,9 +46,7 @@ pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     ServerRegistry::new(settings, config, database)
 }
 type Reads<'view> = LiveUnionReads<'view, McpTableStore<'view>, MCPToolsetRepository<'view>>;
-pub(super) fn union<'view>(
-    view: Scope<'view>,
-) -> ServerUnion<'view, Reads<'view>, Scope<'view>, AuthToolsetCache> {
+pub(super) fn union(view: Scope<'_>) -> ServerUnion<'_, Reads<'_>, Scope<'_>, AuthToolsetCache> {
     let data = view.data;
     let access = &data.sources.access;
     ServerUnion {
@@ -105,26 +103,33 @@ impl RegistryReads for &View<'_> {
     }
 }
 impl RegistryGrantReads for &View<'_> {
-    async fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
-        ExpansionReads::expand_permission_list(self, ids)
+    fn expand_permission_list(
+        &self,
+        identifiers: &[String],
+    ) -> impl Future<Output = Vec<String>> + Send {
+        ready(ExpansionReads::expand_permission_list(self, identifiers))
     }
-    async fn expand_tool_permissions(&self, tools: Option<&ToolGrants>) -> ToolGrants {
-        ExpansionReads::expand_tool_permissions(self, tools)
+    fn expand_tool_permissions(
+        &self,
+        tool_permissions: Option<&ToolGrants>,
+    ) -> impl Future<Output = ToolGrants> + Send {
+        let expanded = ExpansionReads::expand_tool_permissions(self, tool_permissions);
+        ready(expanded)
     }
-    async fn registry_server_ids(&self) -> Vec<String> {
+    fn registry_server_ids(&self) -> impl Future<Output = Vec<String>> + Send {
         let servers = self.data.registry.get_registry();
-        servers
+        let ids = servers
             .into_iter()
-            .map(|server| server.fields.server_id.clone())
-            .collect()
+            .map(|server| server.fields.server_id.clone());
+        ready(ids.collect::<Vec<_>>())
     }
 }
 impl ExpansionReads for &View<'_> {
-    fn expand_permission_list(&self, ids: &[String]) -> Vec<String> {
-        self.data.registry.expand_permission_list(ids)
+    fn expand_permission_list(&self, identifiers: &[String]) -> Vec<String> {
+        self.data.registry.expand_permission_list(identifiers)
     }
-    fn expand_tool_permissions(&self, tools: Option<&ToolGrants>) -> ToolGrants {
-        self.data.registry.expand_tool_permissions(tools)
+    fn expand_tool_permissions(&self, tool_permissions: Option<&ToolGrants>) -> ToolGrants {
+        self.data.registry.expand_tool_permissions(tool_permissions)
     }
 }
 impl AdmissionMarkReads for &View<'_> {

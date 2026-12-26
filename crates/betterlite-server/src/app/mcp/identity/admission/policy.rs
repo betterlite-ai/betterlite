@@ -115,12 +115,8 @@ impl WriteChecks for Gateway {
         let state = self.server().ok_or(WriteDenied::Rejected)?;
         let policy = Policy::new(&state, &request, auth).ok_or(WriteDenied::Rejected)?;
         let gates = policy.gates();
-        gates
-            .route_allowed(auth, &request)
-            .map_err(|_| WriteDenied::Rejected)?;
-        gates
-            .common_checks(auth, &request)
-            .await
-            .map_err(|_| WriteDenied::Rejected)
+        let rejected = |_denial| WriteDenied::Rejected;
+        gates.route_allowed(auth, &request).map_err(rejected)?;
+        gates.common_checks(auth, &request).await.map_err(rejected)
     }
 }

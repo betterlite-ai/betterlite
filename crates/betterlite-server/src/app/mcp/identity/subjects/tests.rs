@@ -88,5 +88,5 @@ async fn credential_read() {
     let state = state_over(&empty_config(), Some(stores));
     let mcp = McpState::shared(&state);
     let credential = mcp.identity.credentials.oauth_credential("u", "s").await;
-    assert!(credential.is_err());
+    credential.unwrap_err();
 }

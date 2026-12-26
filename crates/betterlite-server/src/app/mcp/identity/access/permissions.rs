@@ -26,8 +26,7 @@ impl ToolsetCache for AuthToolsetCache {
         let seconds = Duration::from_secs(ttl_secs).as_secs_f64();
         let options = WriteOptions {
             ttl: Some(WriteTtl { seconds }),
-            local_only: false,
-            refresh_ttl: false,
+            ..WriteOptions::default()
         };
         read(self.cache.async_set(Some(key), &value, options).await)
     }
@@ -59,24 +58,24 @@ impl ObjectPermissionReads for &View<'_> {
         let cache = &self.data.sources.access.cache.cache;
         let options = WriteOptions {
             ttl: Some(WriteTtl { seconds: ttl }),
-            local_only: false,
-            refresh_ttl: false,
+            ..WriteOptions::default()
         };
         read(cache.async_set(Some(key), &value, options).await)
     }
     async fn permission(
         &self,
-        id: &str,
-        fresh: bool,
+        object_permission_id: &str,
+        check_db_only: bool,
     ) -> Result<Option<ObjectPermission>, Self::Error> {
-        read(self.data.sources.users.permission(id, fresh).await)
+        let users = &self.data.sources.users;
+        read(users.permission(object_permission_id, check_db_only).await)
     }
     async fn team_permission(
         &self,
         team_id: &str,
-        fresh: bool,
+        check_db_only: bool,
     ) -> Result<Option<ObjectPermission>, Self::Error> {
-        let source = if fresh {
+        let source = if check_db_only {
             TeamSource::Writer
         } else {
             TeamSource::CacheThenDatabase
@@ -118,12 +117,12 @@ impl ObjectPermissionReads for &View<'_> {
             object_permission_id: user.object_permission_id,
         }))
     }
-    async fn user_object_permission_link(&self, id: &str, fresh: bool) -> Result<Link, UnionError> {
-        let lookup = self.data.sources.users.user_by_id(id, fresh);
+    async fn user_object_permission_link(&self, user_id: &str, check_db_only: bool) -> LinkResult {
+        let lookup = self.data.sources.users.user_by_id(user_id, check_db_only);
         let user = lookup.await.map_err(link_error)?;
         Ok(user.and_then(|row| row.object_permission_id))
     }
-    async fn agent_object_permission_link(&self, agent_id: &str) -> Result<Link, UnionError> {
+    async fn agent_object_permission_link(&self, agent_id: &str) -> LinkResult {
         let Some(stores) = &self.data.sources.access.stores else {
             return Ok(None);
         };
@@ -136,14 +135,16 @@ impl ObjectPermissionReads for &View<'_> {
     }
     async fn resolve_toolset_grants(
         &self,
-        ids: &[String],
-        fresh: bool,
+        toolset_ids: &[String],
+        check_db_only: bool,
     ) -> Result<ToolGrants, Self::Error> {
-        union(self).resolve_toolset_permissions(ids, fresh).await
+        union(self)
+            .resolve_toolset_permissions(toolset_ids, check_db_only)
+            .await
     }
 }
 
-type Link = Option<String>;
+type LinkResult = Result<Option<String>, UnionError>;
 
 pub(super) fn link_error(fault: ReadFault) -> UnionError {
     UnionError::Failed(match fault {

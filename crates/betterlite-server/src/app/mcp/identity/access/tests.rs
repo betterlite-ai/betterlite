@@ -179,14 +179,15 @@ async fn links() {
         ttl.to_bits(),
         state.shared.auth_cache.management_object_ttl().to_bits()
     );
-    assert!(scope.team_permission("missing", true).await.is_err());
-    assert!(scope.permission("missing", true).await.is_err());
-    assert!(
+    scope.team_permission("missing", true).await.unwrap_err();
+    scope.permission("missing", true).await.unwrap_err();
+    assert_eq!(
         sources
             .users
             .object_permission("missing", true)
             .await
-            .is_err()
+            .unwrap_err(),
+        ReadFault::Refused
     );
     assert_eq!(
         scope
@@ -196,8 +197,11 @@ async fn links() {
             .to_string(),
         "MCP user lookup refused"
     );
-    assert!(sources.users.user_teams("missing", true).await.is_err());
-    assert!(scope.org_object_permission_link("missing").await.is_err());
+    sources.users.user_teams("missing", true).await.unwrap_err();
+    scope
+        .org_object_permission_link("missing")
+        .await
+        .unwrap_err();
     assert_eq!(
         scope.agent_object_permission_link("bot").await.unwrap(),
         None
@@ -282,7 +286,7 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
         .await
         .unwrap();
     assert_eq!(editor.as_deref(), Some("team-policy"));
-    agent_grants(scope).await;
+    Box::pin(agent_grants(scope)).await;
     let client = scope.end_user_entitlement("client").await.unwrap().unwrap();
     assert_eq!(client.object_permission_id.as_deref(), Some("end-policy"));
     let member = admitted_subject(
@@ -292,7 +296,13 @@ async fn subject_grants(sources: &LiveAccessibleSources) {
     )
     .unwrap();
     let limits = sources.team_rpm_limits(&member).await.unwrap();
-    assert_eq!(*limits.get("writing").unwrap().get("docs").unwrap(), 7);
+    assert_eq!(
+        limits,
+        BTreeMap::from([(
+            "writing".to_owned(),
+            BTreeMap::from([("docs".to_owned(), 7_i64)])
+        )])
+    );
 }
 
 async fn agent_grants(scope: &View<'_>) {
