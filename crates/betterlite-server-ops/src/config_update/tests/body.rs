@@ -83,6 +83,16 @@ fn keeps_the_raw_router_settings_separate_from_the_typed_model() {
 #[case::routing_strategy("routing_strategy", "1")]
 #[case::strategy_args("routing_strategy_args", "[]")]
 #[case::routing_groups("routing_groups", r#""g""#)]
+#[case::group_entry("routing_groups", "[1]")]
+#[case::group_entry_as_a_list("routing_groups", r#"[["g", ["m"], "simple-shuffle"]]"#)]
+#[case::group_without_models(
+    "routing_groups",
+    r#"[{"group_name": "g", "routing_strategy": "simple-shuffle"}]"#
+)]
+#[case::priority_map_missing_a_model(
+    "routing_groups",
+    r#"[{"group_name": "g", "models": ["m", "n"], "routing_strategy": "priority", "model_priorities": {"m": 1}}]"#
+)]
 #[case::retry_policy("retry_policy", r#""two""#)]
 #[case::group_retry_policy("model_group_retry_policy", r#"{"g": 2}"#)]
 #[case::affinity("model_group_affinity_config", r#"{"g": "m"}"#)]
@@ -134,13 +144,41 @@ fn rejects_a_missing_or_non_object_body() {
     drop(decode_config_update(br#"{"general_settings": []}"#).unwrap_err());
 }
 
-#[test]
-fn a_non_object_body_is_a_value_error_at_the_body_location() {
-    let error = decode_config_update(b"[]").unwrap_err();
+#[rstest]
+#[case::non_object_body("[]", "value_error", r#"["body"]"#)]
+#[case::group_without_models(
+    r#"{"router_settings": {"routing_groups": [{"group_name": "g", "routing_strategy": "simple-shuffle"}]}}"#,
+    "missing",
+    r#"["body", "router_settings", "routing_groups", 0, "models"]"#
+)]
+#[case::priority_map_missing_a_model(
+    r#"{"router_settings": {"routing_groups": [{"group_name": "g", "models": ["m", "n"], "routing_strategy": "priority", "model_priorities": {"m": 1}}]}}"#,
+    "value_error",
+    r#"["body", "router_settings", "routing_groups", 0]"#
+)]
+fn a_body_issue_names_its_type_and_location(
+    #[case] body: &str,
+    #[case] issue_type: &str,
+    #[case] loc: &str,
+) {
+    let error = decode_config_update(body.as_bytes()).unwrap_err();
     let issue = serde_json::to_value(&error).expect("the issue serializes");
     assert_eq!(
         issue.get("type").and_then(JsonValue::as_str),
-        Some("value_error")
+        Some(issue_type)
     );
-    assert_eq!(issue.get("loc"), Some(&parsed(r#"["body"]"#)));
+    assert_eq!(issue.get("loc"), Some(&parsed(loc)));
+}
+
+#[test]
+fn a_routing_group_dumps_only_its_sent_declared_fields() {
+    let decoded = decode_config_update(
+        br#"{"router_settings": {"routing_groups": [{"group_name": "g", "models": ["m"], "routing_strategy": "priority", "routing_strategy_args": null, "model_priorities": {"m": 1}, "note": "x"}]}}"#,
+    )
+    .unwrap();
+    let typed = router_settings::typed_settings(decoded.router_settings.as_ref().unwrap()).unwrap();
+    let expected = object(
+        r#"{"routing_groups": [{"group_name": "g", "models": ["m"], "routing_strategy": "priority", "model_priorities": {"m": 1}}]}"#,
+    );
+    assert_eq!(typed, expected);
 }
