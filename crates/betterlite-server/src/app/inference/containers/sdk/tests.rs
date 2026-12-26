@@ -1,20 +1,19 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use crate::app::inference::containers::tests::provider;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::container_file_endpoints::call::{
     ContainerFileCall, DEFAULT_PROVIDER, DEFAULT_TIMEOUT_SECONDS,
 };
 use betterlite_core::api::container_file_endpoints::handler::ContainerConfigLookup as _;
 use betterlite_core::api::container_router_calls::types::{
-    ContainerReply, ContainerRouteType, ContainerSdkError,
+    ContainerCallArgs, ContainerCallError, ContainerCalls as _, ContainerReply, ContainerRouteType,
+    ContainerSdkError,
 };
 use betterlite_http::proxy::pool::PoolError;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
@@ -22,6 +21,7 @@ use betterlite_openai::containers::container_file_http::transport::ClientSource 
 use betterlite_openai::containers::costs::ContainerCosts as _;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
+use betterlite_sdk::router_container::DirectContainer;
 use betterlite_sdk::router_container::sdk::ContainerSdk as _;
 use betterlite_sdk::router_container::stack::{SessionIds, logging_state};
 use indexmap::IndexMap;
@@ -29,8 +29,8 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 
-use super::files::{direct_list, direct_upload, file_logging};
-use super::{SessionPrice, Upstream};
+use super::{SessionPrice, Upstream, collection_timeout, create_logging};
+use crate::app::inference::containers::tests::provider;
 use crate::routes::tests::{empty_config, state_for};
 
 #[test]
@@ -43,16 +43,21 @@ fn cost_scales_with_sessions() {
 fn transport_uses_call_deadline() {
     let state = state_for(&empty_config());
     let upstream = Upstream::new(&state);
-    let client = upstream.client(Some(Duration::from_secs(17))).unwrap();
+    let timeout = collection_timeout(Some(17.25_f64)).unwrap();
+    let client = upstream.client(timeout).unwrap();
     let pool = client.transport;
     assert_eq!(
         pool.async_client(None).unwrap().deadline,
-        Duration::from_secs(17)
+        Duration::from_millis(17_250)
     );
     assert!(matches!(pool.blocking_client(None), Err(PoolError::Closed)));
-    let fallback = upstream.pool(None).unwrap();
+    let fallback = upstream.client(None).unwrap().transport;
     assert_eq!(
-        upstream.pool(Some(Duration::ZERO)).unwrap().deadline,
+        upstream
+            .client(Some(Duration::ZERO))
+            .unwrap()
+            .transport
+            .deadline,
         fallback.deadline
     );
     assert!(!fallback.deadline.is_zero());
@@ -117,13 +122,12 @@ async fn file_sdk_preserves_json() {
 fn logging_preserves_correlation() {
     let state = state_for(&empty_config());
     let upstream = Upstream::new(&state);
-    let route = ContainerRouteType::Create;
-    let logging = upstream.logging(route, Some("call_1")).unwrap();
+    let client = upstream.client(None).unwrap();
+    let logging = create_logging(&client, Some("call_1")).unwrap();
     let record = logging.into_inner().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(record.call_type, "create_container");
     assert_eq!(record.litellm_call_id, "call_1");
     let name = ContainerRouteType::ListFiles.name();
-    let client = upstream.client(None).unwrap();
     let generated = logging_state(
         name,
         Some("call_2"),
@@ -139,14 +143,37 @@ fn logging_preserves_correlation() {
     assert_eq!(raw.litellm_call_id, "call_2");
 }
 
-#[test]
-fn rejects_negative_timeout() {
-    let state = state_for(&empty_config());
-    let upstream = Upstream::new(&state);
-    let route = ContainerRouteType::List;
-    let logging = upstream.logging(route, None).unwrap();
-    let result = upstream.collection(&logging, Some(-1.0_f64));
-    let Err(ContainerSdkError::Argument { key, expected }) = result else {
+#[tokio::test]
+async fn create_keeps_hidden_params() {
+    let upstream = Upstream::new(&state_for(&empty_config()));
+    let direct = DirectContainer {
+        sdk: Arc::new(upstream),
+    };
+    let fields = serde_json::from_str(
+        r#"{"name":"box","mock_response":{"id":"cntr_box","object":"container","created_at":1,"status":"running"}}"#,
+    ).unwrap();
+    let args = ContainerCallArgs { fields, file: None };
+    let ContainerReply::Json(answer) = direct.call(ContainerRouteType::Create, args).await.unwrap()
+    else {
+        panic!("expected a JSON container");
+    };
+    assert_eq!(answer["id"], "cntr_box");
+    assert!(answer["_hidden_params"].is_object());
+}
+
+#[tokio::test]
+async fn rejects_negative_timeout() {
+    let upstream = Upstream::new(&state_for(&empty_config()));
+    let direct = DirectContainer {
+        sdk: Arc::new(upstream),
+    };
+    let fields = serde_json::from_str(
+        r#"{"timeout":-1,"mock_response":{"object":"list","data":[],"has_more":false}}"#,
+    )
+    .unwrap();
+    let args = ContainerCallArgs { fields, file: None };
+    let result = direct.call(ContainerRouteType::List, args).await;
+    let Err(ContainerCallError::Sdk(ContainerSdkError::Argument { key, expected })) = result else {
         panic!("invalid timeout must fail before dispatch");
     };
     assert_eq!(key, "timeout");
@@ -179,15 +206,13 @@ fn configured_credentials(#[case] settings: &str, #[case] auth: &str) {
 #[rstest]
 #[case::list(
     ContainerRouteType::ListFiles,
-    "list_container_files",
     "GET",
     r#"{"object":"list","data":[],"has_more":false}"#
 )]
-#[case::upload(ContainerRouteType::UploadFile,"upload_container_file","POST",r#"{"id":"cfile_1","object":"container.file","container_id":"cntr_1","bytes":12,"created_at":25,"path":"/a.txt","source":"user"}"#)]
+#[case::upload(ContainerRouteType::UploadFile,"POST",r#"{"id":"cfile_1","object":"container.file","container_id":"cntr_1","bytes":12,"created_at":25,"path":"/a.txt","source":"user"}"#)]
 #[tokio::test]
-async fn explicit_file_logging(
+async fn explicit_file_requests(
     #[case] route: ContainerRouteType,
-    #[case] expected: &str,
     #[case] method: &str,
     #[case] document: &str,
 ) {
@@ -196,20 +221,17 @@ async fn explicit_file_logging(
     let mut call = file_call();
     call.mock_response = None;
     call.api_base = Some(base);
-    let logging = file_logging(&upstream, route, &mut call).unwrap();
     if route == ContainerRouteType::UploadFile {
         call.file = Some(upload());
-        let reply_file = direct_upload(&upstream, &call, &logging).await.unwrap();
+        let reply_file = upstream.upload_file(call).await.unwrap();
         assert_eq!(reply_file["id"], "cfile_1");
     } else {
         call.limit = Some(7);
-        let page = direct_list(&upstream, &call, &logging).await.unwrap();
+        call.after = Some("cfile_0".to_owned());
+        call.order = Some("asc".to_owned());
+        let page = upstream.list_files(call).await.unwrap();
         assert_eq!(page["object"], "list");
     }
-    check_file_log(
-        &logging.into_inner().unwrap_or_else(PoisonError::into_inner),
-        expected,
-    );
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
@@ -219,19 +241,10 @@ async fn explicit_file_logging(
     );
     if route == ContainerRouteType::ListFiles {
         assert!(sent.line.contains("limit=7"));
+        assert!(sent.line.contains("after=cfile_0"));
+        assert!(sent.line.contains("order=asc"));
     } else {
+        assert!(sent.body.contains("a.txt"));
         assert!(sent.body.contains("example"));
     }
-}
-
-fn check_file_log(record: &LoggingState, expected: &str) {
-    assert_eq!(record.call_type, expected);
-    assert_eq!(
-        record.litellm_params.get("litellm_call_id"),
-        Some(&Json::Text("file-call".to_owned()))
-    );
-    assert_eq!(
-        record.optional_params.get("container_id"),
-        Some(&Json::Text("cntr_1".to_owned()))
-    );
 }

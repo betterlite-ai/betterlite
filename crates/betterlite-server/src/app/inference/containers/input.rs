@@ -1,7 +1,4 @@
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
-use betterlite_core::api::container_resource_ops::ContainerOperationRequest;
-use betterlite_core::api::container_router_calls::types::ContainerSdkError;
 use betterlite_core::api::request_form::values::FormValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_openai::containers::container_file_http::ContainerFileUpload;
@@ -69,31 +66,4 @@ pub(super) fn upload(data: &ContainerRequestData) -> Option<ContainerFileUpload>
         content_type: file.content_type.clone(),
     };
     Some(ContainerFileUpload { file_data })
-}
-
-pub(super) fn resource_request(
-    call: &ContainerFileCall,
-) -> Result<ContainerOperationRequest<'_>, ContainerSdkError> {
-    let container_id = call
-        .container_id
-        .as_deref()
-        .ok_or_else(|| ContainerSdkError::Argument {
-            key: "container_id".to_owned(),
-            expected: "a string",
-        })?;
-    Ok(ContainerOperationRequest {
-        container_id,
-        timeout: call.timeout,
-        api_key: call.api_key.clone(),
-        api_base: call.api_base.as_deref(),
-        api_version: call.api_version.as_deref(),
-        custom_llm_provider: Some(&call.custom_llm_provider),
-        extra_headers: call.extra_headers.as_ref(),
-        extra_query: call.extra_query.as_ref(),
-        extra_body: None,
-        litellm_call_id: call.litellm_call_id.as_deref(),
-        litellm_metadata: None,
-        mock_response: call.mock_response.as_ref(),
-        extras: Some(&call.extra),
-    })
 }

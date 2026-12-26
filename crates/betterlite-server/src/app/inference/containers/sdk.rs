@@ -1,4 +1,3 @@
-mod files;
 mod tests;
 
 use std::sync::{Arc, Mutex};
@@ -8,10 +7,11 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_create_list::handler::GenericCollectionHandler;
 use betterlite_core::api::container_create_list::{
-    ContainerCallDeps, ContainerCreateCall, ContainerListCall, acreate_container, alist_containers,
+    ContainerCallDeps, ContainerCreateCall, ContainerListCall, acreate_container,
 };
-use betterlite_core::api::container_file_endpoints::call::ContainerFileCall;
-use betterlite_core::api::container_router_calls::types::ContainerRouteType::{Create, List};
+use betterlite_core::api::container_file_endpoints::call::{
+    ContainerFileCall, DEFAULT_TIMEOUT_SECONDS,
+};
 use betterlite_core::api::container_router_calls::types::{
     ContainerReply, ContainerRouteType, ContainerSdkError,
 };
@@ -26,11 +26,10 @@ use betterlite_sdk::router_container::stack::{
 };
 use betterlite_sdk::router_container::transport::AsyncTransport;
 use rust_decimal::Decimal;
-use serde::Serialize;
 
-use self::files::{direct_list, direct_upload, file_logging};
-use super::input::resource_request;
 use crate::state::ServerState;
+
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TIMEOUT_SECONDS);
 
 #[derive(Debug)]
 struct SessionPrice(Decimal);
@@ -58,7 +57,6 @@ impl ContainerCosts for SessionPrice {
 pub(super) struct Upstream {
     state: Arc<ServerState>,
     costs: Arc<dyn ContainerCosts>,
-    clock: SessionClock,
     timeout: f64,
 }
 
@@ -69,24 +67,21 @@ fn argument(key: &str, expected: &'static str) -> ContainerSdkError {
     }
 }
 
-enum CollectionRequest<'call> {
-    Create(&'call ContainerCreateCall),
-    List(&'call ContainerListCall),
+fn create_logging(
+    client: &ContainerClient,
+    id: Option<&str>,
+) -> Result<Mutex<LoggingState>, ContainerSdkError> {
+    let endpoint = ContainerRouteType::Create.name();
+    let name = endpoint.strip_prefix('a').unwrap_or(endpoint);
+    logging_state(name, id, &client.redactor, &SessionIds, &client.clock)
+        .map_err(|_error| argument("litellm_call_id", "a valid logging context"))
 }
 
-type Collection<'call> = (
-    GenericCollectionHandler<AsyncTransport, NoPreCall>,
-    ContainerCallDeps<'call>,
-);
-
-fn encode<T>(answer: T) -> Result<JsonValue, ContainerSdkError>
-where
-    T: Serialize,
-{
-    serde_json::to_value(answer).map_err(|error| {
-        tracing::error!(%error, "container reply encoding failed");
-        argument("reply", "a JSON value")
-    })
+fn collection_timeout(seconds: Option<f64>) -> Result<Option<Duration>, ContainerSdkError> {
+    seconds
+        .map(Duration::try_from_secs_f64)
+        .transpose()
+        .map_err(|_error| argument("timeout", "seconds"))
 }
 
 impl Upstream {
@@ -99,7 +94,6 @@ impl Upstream {
         Self {
             state: Arc::clone(state),
             costs: Arc::new(SessionPrice::from_state(state)),
-            clock: SessionClock::start(),
             timeout,
         }
     }
@@ -125,89 +119,18 @@ impl Upstream {
         )
     }
 
-    fn logging(
-        &self,
-        route: ContainerRouteType,
-        id: Option<&str>,
-    ) -> Result<Mutex<LoggingState>, ContainerSdkError> {
-        let endpoint = route.name();
-        let name = endpoint.strip_prefix('a').unwrap_or(endpoint);
-        logging_state(name, id, &self.state.redactor, &SessionIds, &self.clock)
-            .map_err(|_error| argument("litellm_call_id", "a valid logging context"))
-    }
-
-    fn pool(&self, timeout: Option<Duration>) -> Result<AsyncTransport, ContainerSdkError> {
+    fn client(&self, timeout: Option<Duration>) -> Result<ContainerClient, ContainerSdkError> {
         let deadline = match timeout.filter(|duration| !duration.is_zero()) {
             Some(duration) => duration,
             None => Duration::try_from_secs_f64(self.timeout)
                 .map_err(|_error| argument("timeout", "seconds"))?,
         };
-        Ok(AsyncTransport {
-            client: self.state.shared.client.clone(),
-            deadline,
-        })
-    }
-
-    fn collection<'call>(
-        &'call self,
-        logging: &'call Mutex<LoggingState>,
-        seconds: Option<f64>,
-    ) -> Result<Collection<'call>, ContainerSdkError> {
-        let timeout = seconds
-            .map(Duration::try_from_secs_f64)
-            .transpose()
-            .map_err(|_error| argument("timeout", "seconds"))?;
-        let handler = GenericCollectionHandler {
-            source: self.pool(timeout)?,
-            hook: NoPreCall,
-        };
-        let deps = ContainerCallDeps {
-            logging,
-            redactor: &self.state.redactor,
-            request_timeout_seconds: self.timeout,
-        };
-        Ok((handler, deps))
-    }
-
-    async fn send_collection(
-        &self,
-        request: CollectionRequest<'_>,
-    ) -> Result<JsonValue, ContainerSdkError> {
-        let (route, id, timeout) = match request {
-            CollectionRequest::Create(call) => (Create, &call.litellm_call_id, call.timeout),
-            CollectionRequest::List(call) => (List, &call.litellm_call_id, call.timeout),
-        };
-        let logging = self.logging(route, id.as_deref())?;
-        let (handler, deps) = self.collection(&logging, timeout)?;
-        match request {
-            CollectionRequest::Create(call) => {
-                let answer = acreate_container(&handler, &self.configs(), deps, call)
-                    .await
-                    .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-                let mut reply = encode(&answer)?;
-                if let JsonValue::Object(fields) = &mut reply {
-                    fields.insert(
-                        "_hidden_params".to_owned(),
-                        JsonValue::Object(answer.hidden_params),
-                    );
-                }
-                Ok(reply)
-            }
-            CollectionRequest::List(call) => {
-                let page = alist_containers(&handler, &self.configs(), deps, call)
-                    .await
-                    .map_err(|failure| ContainerSdkError::Class(failure.class))?;
-                encode(page)
-            }
-        }
-    }
-
-    // Each SDK client keeps the requested deadline on the shared HTTP pool.
-    fn client(&self, timeout: Option<Duration>) -> Result<ContainerClient, ContainerSdkError> {
-        let transport = self.pool(timeout)?;
         Ok(ContainerClient {
             configs: self.configs(),
-            transport,
+            transport: AsyncTransport {
+                client: self.state.shared.client.clone(),
+                deadline,
+            },
             timeout_seconds: self.timeout,
             redactor: Arc::clone(&self.state.redactor),
             clock: SessionClock::start(),
@@ -217,12 +140,39 @@ impl Upstream {
 
 #[async_trait]
 impl ContainerSdk for Upstream {
+    // The SDK's public JSON skips hidden_params, which the proxy needs until it builds cost headers.
     async fn create(&self, call: ContainerCreateCall) -> Result<JsonValue, ContainerSdkError> {
-        self.send_collection(CollectionRequest::Create(&call)).await
+        let client = self.client(collection_timeout(call.timeout)?)?;
+        let logging = create_logging(&client, call.litellm_call_id.as_deref())?;
+        let handler = GenericCollectionHandler {
+            source: client.transport,
+            hook: NoPreCall,
+        };
+        let deps = ContainerCallDeps {
+            logging: &logging,
+            redactor: &client.redactor,
+            request_timeout_seconds: client.timeout_seconds,
+        };
+        let answer = acreate_container(&handler, &client.configs, deps, &call)
+            .await
+            .map_err(|failure| ContainerSdkError::Class(failure.class))?;
+        let mut reply = serde_json::to_value(&answer).map_err(|error| {
+            tracing::error!(%error, "container reply encoding failed");
+            argument("reply", "a JSON value")
+        })?;
+        if let JsonValue::Object(fields) = &mut reply {
+            fields.insert(
+                "_hidden_params".to_owned(),
+                JsonValue::Object(answer.hidden_params),
+            );
+        }
+        Ok(reply)
     }
 
     async fn list(&self, call: ContainerListCall) -> Result<JsonValue, ContainerSdkError> {
-        self.send_collection(CollectionRequest::List(&call)).await
+        self.client(collection_timeout(call.timeout)?)?
+            .list(call)
+            .await
     }
 
     async fn retrieve(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
@@ -241,19 +191,12 @@ impl ContainerSdk for Upstream {
         self.client(call.timeout)?.file_call(endpoint, call).await
     }
 
-    async fn list_files(
-        &self,
-        mut call: ContainerFileCall,
-    ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = file_logging(self, ContainerRouteType::ListFiles, &mut call)?;
-        direct_list(self, &call, &logging).await
+    async fn list_files(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
+        self.client(call.timeout)?.list_files(call).await
     }
 
-    async fn upload_file(
-        &self,
-        mut call: ContainerFileCall,
-    ) -> Result<JsonValue, ContainerSdkError> {
-        let logging = file_logging(self, ContainerRouteType::UploadFile, &mut call)?;
-        direct_upload(self, &call, &logging).await
+    async fn upload_file(&self, call: ContainerFileCall) -> Result<JsonValue, ContainerSdkError> {
+        let timeout = call.timeout.unwrap_or(UPLOAD_TIMEOUT);
+        self.client(Some(timeout))?.upload_file(call).await
     }
 }
