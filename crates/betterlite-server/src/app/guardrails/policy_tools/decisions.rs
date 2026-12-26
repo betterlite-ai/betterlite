@@ -13,6 +13,7 @@ use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::judge_primitives::target::JudgeVia;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_server_guardrails::guardrail_dispatch::decisions::GuardDecisions;
 use betterlite_server_guardrails::guardrail_dispatch::decisions::error::GuardDecisionsError;
 use betterlite_server_inference::judge_targets::dispatcher::JudgeResolver;
@@ -124,11 +125,11 @@ impl RouterGuardDecisions {
             .and_then(serde_json::from_value)
             .map_err(DecideFault::Arguments)?;
         let adecisions = <&str>::from(CallType::Adecisions);
-        let outcome = Box::pin(
-            self.calls
-                .generic
-                .dispatch_generic_call_type(adecisions, request),
-        )
+        let outcome = Box::pin(self.calls.generic.dispatch_generic_call_type(
+            adecisions,
+            request,
+            &AttemptScope::default(),
+        ))
         .await
         .map_err(DecideFault::Router)?;
         let response = openai_decision(outcome).map_err(DecideFault::Router)?;

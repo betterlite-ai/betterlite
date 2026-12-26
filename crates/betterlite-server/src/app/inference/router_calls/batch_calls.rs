@@ -12,17 +12,19 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use super::CallExecutors;
 use super::batch_retrieve::batch_lists;
 use super::error::RouterCallsError;
+use crate::app::inference::router_completion::RouterSeam;
 use crate::state::ServerState;
 use crate::state::request_setup::snapshot;
 
 // B8353's batch, file and vector store create calls over the single calls' parts and executors; a cancel reads the server's credential list as it is at each call.
 pub(super) fn batch_calls(
-    state: &Arc<ServerState>,
+    state: &ServerState,
+    seam: &RouterSeam<'_>,
     generic: RouterGenericParts,
     executors: CallExecutors,
 ) -> Result<RouterBatchCalls, RouterCallsError> {
-    let lists = batch_lists(state)?;
-    let handle = Arc::clone(&state.shared.router);
+    let lists = batch_lists(state, seam)?;
+    let handle = Arc::clone(&seam.router);
     let source: Arc<dyn RouterSource> = handle;
     let registry = Arc::clone(&state.shared.credentials);
     let credentials = BatchCredentialsAdapter {
