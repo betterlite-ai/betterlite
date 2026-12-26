@@ -45,12 +45,8 @@ impl SearchSteps {
         key: &UserAPIKeyAuth,
     ) -> Result<Json, ProxyHookError> {
         let server = &self.client.server;
-        let input = route_input(
-            "asearch",
-            &data,
-            auth_is_proxy_admin(key),
-            server.shared.cli.user_model.as_deref(),
-        );
+        let user_model = server.shared.cli.user_model.as_deref();
+        let input = route_input("asearch", &data, auth_is_proxy_admin(key), user_model);
         if !input.has_api_key_or_base.0 {
             merge_overrides(&mut data);
         }
@@ -58,6 +54,10 @@ impl SearchSteps {
         let Some(router) = server.shared.router.get() else {
             let direct = self.client.direct(request).await;
             return direct.map_err(|error| self.failure(&error.class));
+        };
+        let rejected = |status, detail: &str| ProxyHookError::Http {
+            status,
+            detail: detail.to_owned(),
         };
         match plan_messages_route(&input, Some(self.routing.as_ref())) {
             MessagesRoute::Router { .. } => {
@@ -67,20 +67,12 @@ impl SearchSteps {
                 self.routed(&router, request, key).await
             }
             MessagesRoute::Direct => self.client.direct(request).await,
-            MessagesRoute::Blocked => {
-                return Err(ProxyHookError::Http {
-                    status: 403,
-                    detail: "the search model is blocked".to_owned(),
-                });
-            }
+            MessagesRoute::Blocked => return Err(rejected(403, "the search model is blocked")),
             MessagesRoute::MissingModel
             | MessagesRoute::NotFound
             | MessagesRoute::A2aAgent
             | MessagesRoute::UserConfig => {
-                return Err(ProxyHookError::Http {
-                    status: 400,
-                    detail: "invalid search destination".to_owned(),
-                });
+                return Err(rejected(400, "invalid search destination"));
             }
         }
         .map_err(|error| self.failure(&error.class))

@@ -299,16 +299,19 @@ fn install_tools(state: &ServerState, tools: Vec<SearchToolEntry>) {
 }
 
 async fn send(app: Router, path: &str, body: Option<&str>) -> (StatusCode, Bytes) {
-    let request = match body {
-        Some(text) => Request::post(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(text.to_owned())),
-        None => Request::get(path).body(Body::empty()),
-    }
-    .unwrap();
+    let request = body
+        .map_or_else(
+            || Request::get(path).body(Body::empty()),
+            |text| {
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(text.to_owned()))
+            },
+        )
+        .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     (status, bytes)
 }
 

@@ -110,7 +110,7 @@ fn arguments(attempt: SearchAttempt) -> Result<SearchRequest, RouterError> {
     let timeout = parameter(&mut params, "timeout")?
         .map(Duration::try_from_secs_f64)
         .transpose()
-        .map_err(|_| invalid("timeout"))?;
+        .map_err(|_out_of_range| invalid("timeout"))?;
     let options = SearchOptions {
         max_results: parameter(&mut params, "max_results")?,
         search_domain_filter: parameter(&mut params, "search_domain_filter")?,
@@ -153,9 +153,10 @@ where
     let Some(value) = params.shift_remove(name) else {
         return Ok(None);
     };
+    // A decoder error can include the supplied credential. Report only the parameter name.
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
-        .map_err(|_| invalid(name))
+        .map_err(|_decode_error| invalid(name))
 }
 
 fn invalid(field: &str) -> RouterError {

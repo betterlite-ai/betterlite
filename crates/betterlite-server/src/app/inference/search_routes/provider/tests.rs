@@ -47,7 +47,10 @@ fn separates_search_options() {
     assert_eq!(request.options.max_results, None);
     assert_eq!(request.options.search_domain_filter, Some(Vec::new()));
     assert_eq!(request.options.country.as_deref(), Some("US"));
-    assert_eq!(request.extra_headers.get("x-test").unwrap(), "sent");
+    assert_eq!(
+        request.extra_headers.get("x-test").map(String::as_str),
+        Some("sent")
+    );
     assert!(!request.kwargs.contains_key("model_group_retry_policy"));
     assert_eq!(request.kwargs.len(), 1);
     assert_eq!(
