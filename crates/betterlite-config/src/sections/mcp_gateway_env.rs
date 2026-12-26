@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use betterlite_env::flag;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
@@ -13,11 +15,17 @@ pub const INCLUDE_CLIENT_ID_VARIABLE: &str = "GENERIC_INCLUDE_CLIENT_ID";
 const DEFAULT_SERVER_NAME: &str = "litellm-mcp-server";
 const DEFAULT_SERVER_DESCRIPTION: &str = "MCP Server for LiteLLM";
 
-// the MCP gateway reads only environment variables here, so the section holds no YAML keys
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
-    #[serde(skip)]
-    _unused: (),
+    #[serde(default, rename = "mcp_servers")]
+    _servers: BTreeMap<String, Box<Server>>,
+}
+
+// The registry and ID-JAG check read the original server settings from the loaded document.
+#[derive(Debug, Deserialize)]
+struct Server {
+    #[serde(flatten)]
+    _settings: IgnoredAny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

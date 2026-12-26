@@ -3,6 +3,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_mcp::credential_contracts::token_endpoint_auth::TokenEndpointAuthMethod;
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::McpSettings;
 
@@ -12,11 +15,11 @@ fn settings(variables: &[(&str, &str)]) -> McpSettings {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let config = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: environment,
     }
     .load("{}")
     .unwrap();
-    McpSettings::new(&config, &environment)
+    McpSettings::new(&config, config.sections.auth_cache.gateway_memory_ttl)
 }
 
 #[test]
@@ -79,4 +82,47 @@ fn settings_count_empty_values_as_unset() {
 fn settings_drop_a_proxy_base_url_that_is_not_http() {
     let read = settings(&[("PROXY_BASE_URL", "ftp://proxy.example.com")]);
     assert_eq!(read.proxy_base_url, None);
+}
+
+#[rstest]
+#[case::absent("", TokenEndpointAuthMethod::ClientSecretBasic)]
+#[case::post("true", TokenEndpointAuthMethod::ClientSecretPost)]
+#[case::enabled("1", TokenEndpointAuthMethod::ClientSecretPost)]
+#[case::basic("false", TokenEndpointAuthMethod::ClientSecretBasic)]
+fn sso_client_uses_the_configured_secret_and_flag(
+    #[case] include: &str,
+    #[case] auth: TokenEndpointAuthMethod,
+) {
+    let read = settings(&[
+        ("GENERIC_TOKEN_ENDPOINT", "https://idp.example/token"),
+        ("GENERIC_CLIENT_ID", "client"),
+        ("GENERIC_CLIENT_SECRET", "secret"),
+        ("GENERIC_INCLUDE_CLIENT_ID", include),
+    ]);
+    let client = read.sso_client.unwrap();
+    assert_eq!(client.client_secret.expose_secret(), "secret");
+    assert_eq!(client.auth_method, auth);
+}
+
+#[rstest]
+#[case::id("", "secret")]
+#[case::secret("client", "")]
+fn incomplete_sso_credentials_are_disabled(#[case] id: &str, #[case] secret: &str) {
+    let read = settings(&[
+        ("GENERIC_TOKEN_ENDPOINT", "https://idp.example/token"),
+        ("GENERIC_CLIENT_ID", id),
+        ("GENERIC_CLIENT_SECRET", secret),
+    ]);
+    assert!(read.sso_client.is_none());
+}
+
+#[test]
+fn zero_toolset_lifetime_is_preserved() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let settings = McpSettings::new(&config, 0.0_f64);
+    assert_eq!(settings.toolset_ttl_secs, 0);
 }
