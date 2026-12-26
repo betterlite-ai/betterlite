@@ -9,7 +9,7 @@ use crate::proxy_logging::translations::registry::{
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
-use crate::server::connections::{Background, serve_until_stopped};
+use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::server::listener::{ListenerOptions, Listening};
 use crate::shutdown::build_shutdown_signal;
@@ -54,12 +54,17 @@ async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
     let handoff = &inputs.config.sections.budget_admission_handoff;
     let reservations = !handoff.disable_budget_reservation;
-    let config = inputs.config;
-    let chat = inputs.chat;
-    let shared = shared_from_startup(&config, &chat, inputs.startup, &tasks, reservations).await?;
+    let shared = shared_from_startup(
+        &inputs.config,
+        &inputs.chat,
+        inputs.startup,
+        &tasks,
+        reservations,
+    )
+    .await?;
     Ok(Prepared {
-        config,
-        chat,
+        config: inputs.config,
+        chat: inputs.chat,
         host: inputs.host,
         port: inputs.port,
         listener: inputs.listener,
@@ -130,12 +135,6 @@ async fn bind(host: &str, port: u16) -> Result<TcpListener, ServerError> {
     TcpListener::bind((host, port))
         .await
         .map_err(|source| ServerError::Bind { address, source })
-}
-
-struct Bound<'host> {
-    host: &'host str,
-    socket: TcpListener,
-    listening: Listening,
 }
 
 async fn serve(

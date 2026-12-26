@@ -47,12 +47,12 @@ use url::Url;
 
 use super::chat_setup::chat_executor;
 use super::component::serve_component;
-use super::connections::{Background, CONNECTION_DRAIN_TIMEOUT, serve_connection};
+use super::connections::{Background, Bound, CONNECTION_DRAIN_TIMEOUT, serve_connection};
 use super::filter::ComponentRoutes;
 use super::inputs::{ServerInputs, StartupOutputs};
 use super::listener::{ListenerError, ListenerOptions, Listening, RequestLimit, TlsFiles};
 use super::shared_state::{shared_from_process, shared_from_startup};
-use super::{Bound, OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, run, serve};
+use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, run, serve};
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_logging::state::install_semantic_filter;

@@ -157,6 +157,12 @@ pub(super) async fn serve_connection(
     }
 }
 
+pub(super) struct Bound<'host> {
+    pub(super) host: &'host str,
+    pub(super) socket: TcpListener,
+    pub(super) listening: Listening,
+}
+
 // the work that outlives the connections: refresh tasks finish first, since they send through the outbound client
 pub(crate) struct Background {
     pub(crate) outbound: ProxiedClient,
