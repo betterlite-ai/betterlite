@@ -10,7 +10,9 @@ use betterlite_core::api::container_file_endpoints::call::{
     ContainerFileCall, DEFAULT_PROVIDER, DEFAULT_TIMEOUT_SECONDS,
 };
 use betterlite_core::api::container_file_endpoints::handler::ContainerConfigLookup as _;
-use betterlite_core::api::container_router_calls::types::{ContainerRouteType, ContainerSdkError};
+use betterlite_core::api::container_router_calls::types::{
+    ContainerReply, ContainerRouteType, ContainerSdkError,
+};
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -95,6 +97,11 @@ async fn file_sdk_preserves_json() {
     let mut call = file_call();
     let list = upstream.list_files(call.clone()).await.unwrap();
     assert_eq!(list["object"], "list");
+    let routed = upstream
+        .file_call(ContainerRouteType::ListFiles.name(), call.clone())
+        .await
+        .unwrap();
+    assert_eq!(routed, ContainerReply::Json(list));
     let file = r#"{"id":"cfile_1","object":"container.file","container_id":"cntr_1","bytes":12,"created_at":25,"path":"/a.txt","source":"user"}"#;
     call.mock_response = Some(serde_json::from_str(file).unwrap());
     let missing = upstream.upload_file(call.clone()).await;

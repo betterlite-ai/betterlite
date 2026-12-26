@@ -30,27 +30,28 @@ use betterlite_openai::containers::container_file_http::{
 use betterlite_sdk::router_container::stack::{Decoder, NoPreCall};
 use betterlite_sdk::router_container::transport::AsyncTransport;
 
-use super::{Function, Upstream, argument, encode, resource_request};
+use super::Function::{Explicit, Generated};
+use super::{Upstream, argument, encode, resource_request};
 
 pub(super) async fn generated(
     sdk: &Upstream,
     endpoint: &str,
     call: &ContainerFileCall,
 ) -> Result<ContainerReply, ContainerSdkError> {
-    let logging = sdk.logging(
-        Function::Generated(endpoint),
-        call.litellm_call_id.as_deref(),
-    )?;
+    let logging = sdk.logging(Generated(endpoint), call.litellm_call_id.as_deref())?;
     let handler = GenericContainerHandler {
         clients: sdk.pool(call.timeout)?,
         logging: NoPreCall,
     };
-    let endpoints = ContainerFileEndpoints::new(&handler, &Decoder, &sdk.configs, &sdk.redactor)
-        .map_err(|_error| argument("endpoint", "a container file operation"))?;
-    let reply = endpoints
+    ContainerFileEndpoints::new(&handler, &Decoder, &sdk.configs, &sdk.redactor)
+        .map_err(|_error| argument("endpoint", "a container file operation"))?
         .acontainer_file_call(endpoint, call, &logging, sdk.timeout)
         .await
-        .map_err(|failure| ContainerSdkError::Class(failure.class))?;
+        .map_err(|failure| ContainerSdkError::Class(failure.class))
+        .and_then(file_reply)
+}
+
+fn file_reply(reply: ContainerFileReply) -> Result<ContainerReply, ContainerSdkError> {
     match reply {
         ContainerFileReply::Bytes(bytes) => Ok(ContainerReply::Bytes(bytes)),
         ContainerFileReply::Raw(value) => Ok(ContainerReply::Json(value)),
@@ -66,7 +67,7 @@ pub(super) fn file_logging(
     route: ContainerRouteType,
     call: &mut ContainerFileCall,
 ) -> Result<Mutex<LoggingState>, ContainerSdkError> {
-    let logging = sdk.logging(Function::Explicit(route), call.litellm_call_id.as_deref())?;
+    let logging = sdk.logging(Explicit(route), call.litellm_call_id.as_deref())?;
     if let Some(id) = call.litellm_call_id.take() {
         call.extra
             .insert("litellm_call_id".to_owned(), Json::Text(id));
