@@ -257,9 +257,10 @@ fn check_embedding_fields(body: &str) {
         data.get("input_type"),
         Some(&Json::Text("query".to_owned()))
     );
+    // The OpenAI client merges extra_body over the named request fields.
     assert_eq!(
         data.get("dimensions"),
-        Some(&serde_json::from_str::<Json>("1").unwrap())
+        Some(&serde_json::from_str::<Json>("2").unwrap())
     );
 }
 
@@ -828,4 +829,17 @@ fn endpoint_malformed_reply() {
         super::NativeErrorPayload::from_generic_error(&rejected).status_code,
         Some(400)
     );
+}
+
+#[test]
+fn endpoint_video_decode_error() {
+    let (result, line, _body) =
+        resource("video_list", r#"{"model":"openai/sora-2"}"#, "{", "200 OK");
+    assert!(line.starts_with("GET /v1/videos "));
+    let Err(error) = result else {
+        panic!("expected invalid video list JSON")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "InternalServerError");
+    assert_eq!(payload.status_code, Some(500));
 }
