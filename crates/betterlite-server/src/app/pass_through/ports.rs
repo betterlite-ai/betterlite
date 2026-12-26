@@ -83,7 +83,7 @@ impl PassThroughPorts {
         let logging = Arc::clone(&shared.proxy_logging);
         let router = Arc::clone(&shared.config_sync.pass_through.credentials);
         let handler = counter.handler;
-        let routes = inputs.routes;
+        let factory = inputs.routes;
         Self {
             hooks: Arc::new(HooksAdapter { logging }),
             deployment_lookup: Arc::new(PassthroughLookup {
@@ -107,7 +107,7 @@ impl PassThroughPorts {
                 state: Arc::clone(state),
             }),
             credentials: Arc::new(CredentialAdapter { router }),
-            relay: Arc::new(RelayAdapter { routes }),
+            relay: Arc::new(RelayAdapter { routes: factory }),
             count_tokens: Arc::new(CountTokensAdapter { handler }),
             settings: Arc::clone(&shared.general_settings),
         }
