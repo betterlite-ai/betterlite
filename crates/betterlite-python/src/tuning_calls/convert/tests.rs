@@ -153,7 +153,7 @@ fn error_value_errors_stay_python_value_errors() {
 #[case::read(|error| TuningFailure::Read(FineTuningReadError::Secret(error)))]
 #[case::cancel(|error| TuningFailure::Cancel(FineTuningCancelError::Secret(error)))]
 fn lookup_failure_is_an_exception(#[case] wrap: fn(LiveChainError) -> TuningFailure) {
-    let error = LiveChainError {
+    let error = LiveChainError::Lookup {
         name: "AZURE_API_KEY",
         source: SecretLookupError::EnvironmentVariableMissing {
             name: "private-detail".to_owned(),
