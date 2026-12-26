@@ -1,0 +1,201 @@
+kind: http_scenario
+name: upload-file-upload-route
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-test}
+  files_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-provider
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: assistants
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: assistants-output
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants_output"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants_output}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: batch-output
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "batch_output"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: batch_output}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: fine-tune
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "fine-tune"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: fine-tune}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: fine-tune-results
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "fine-tune-results"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: fine-tune-results}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: vision
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "vision"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: vision}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: user-data
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "user_data"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: user_data}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: evals
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "evals"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: evals}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: messages
+    request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "messages"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "litellm_metadata", text: "{\"tag\":\"ignored\"}"}
+          - {name: "litellm_metadata[tag]", text: "kept"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: messages}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

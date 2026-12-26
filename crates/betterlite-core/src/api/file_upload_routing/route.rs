@@ -26,6 +26,7 @@ use crate::api::file_storage_service::projection::StoredFile;
 use crate::api::file_storage_service::service::{
     StorageUpload, StorageUploadDeps, upload_file_to_storage_backend,
 };
+use crate::api::file_upload_route::Purpose;
 use crate::api::model_credentials::CredentialSource;
 
 pub const FILE_UPLOAD_CONTEXT: &str = "file upload";
@@ -97,7 +98,7 @@ pub async fn route_create_file<Catalog, Grants, Providers, Repo, Balancer>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
     Repo: FileContentRepository,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
 {
@@ -109,8 +110,9 @@ where
         return Err(RouteError::Policy(UploadPolicyError::from(refusal)));
     }
     let upload = &request.upload;
+    let purpose = upload_purpose(upload).map_err(UploadPolicyError::Proxy)?;
     let selection = ExecutedSelection {
-        purpose: upload.purpose.wire_name(),
+        purpose: purpose.name,
         model: request.model,
         target_model_names: request.target_model_names,
         principal: request.principal,
@@ -128,7 +130,7 @@ where
         content: &upload.file.data,
         filename: upload.file.filename.as_deref(),
         content_type: upload.file.content_type.as_deref(),
-        purpose: files_purpose(upload.purpose),
+        purpose: purpose.kind,
         target_storage,
         target_model_names: &targets,
     };
@@ -145,8 +147,8 @@ async fn provider_upload<Catalog, Grants, Providers, Repo, Balancer>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
-    Repo: FileContentRepository,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
+    Repo: Sync,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
 {
     if let Some(model) = request.model {
@@ -204,7 +206,7 @@ async fn model_upload<Catalog, Grants, Providers, RouterError>(
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
-    Providers: FileWriteProviders,
+    Providers: FileWriteProviders<Logger: Send, Client: Send>,
     RouterError: Error + 'static,
 {
     let (principal, model) = (call.principal, call.model);
@@ -218,6 +220,9 @@ where
     let mut upload = call.upload;
     upload.custom_llm_provider = Some(Some(provider.clone()));
     apply_kwargs(&mut upload.params, &credentials);
+    if let Some(key) = router.and_then(|catalog| catalog.provider_secret(model, None)) {
+        upload.params.api_key = Some(key);
+    }
     let mut file = write.create_file(ClientKind::Asynchronous, &upload).await?;
     if !file.id.is_empty() {
         let encoded = encode_file_id_with_model(&file.id, model, RoutingIdType::File);
@@ -240,6 +245,20 @@ fn managed_hook_missing() -> ProxyException {
     })
 }
 
+fn upload_purpose<Logger, Client>(
+    upload: &UploadInput<Logger, Client>,
+) -> Result<Purpose<'_>, Box<ProxyException>> {
+    if let Some(fields) = &upload.extra_body
+        && let Some(name) = fields.get("purpose")
+    {
+        return Purpose::try_from(name.as_str());
+    }
+    Ok(Purpose {
+        name: upload.purpose.wire_name(),
+        kind: files_purpose(upload.purpose),
+    })
+}
+
 // the CreateFileRequest purposes as OpenAIFilesPurpose, the storage record's field
 const fn files_purpose(purpose: CreatePurpose) -> FilesPurpose {
     match purpose {
@@ -251,7 +270,7 @@ const fn files_purpose(purpose: CreatePurpose) -> FilesPurpose {
 }
 
 // dict.update of a credential map into the request, for the GenericLiteLLMParams fields acreate_file reads
-fn apply_kwargs<Logger, Client>(params: &mut WriteParams<Logger, Client>, kwargs: &JsonObject) {
+pub fn apply_kwargs<Logger, Client>(params: &mut WriteParams<Logger, Client>, kwargs: &JsonObject) {
     for (name, value) in kwargs {
         let text = match value {
             Json::Text(text) => Some(text.clone()),
