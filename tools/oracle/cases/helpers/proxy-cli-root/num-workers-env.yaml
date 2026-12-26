@@ -1,0 +1,5 @@
+kind: helper
+name: num-workers-env
+call: {"b8375": {"operation": "num_workers_env", "args": ["--skip_server_startup"], "env": {"NUM_WORKERS": "3"}}}
+env: {"NUM_WORKERS": "3"}
+compare: {ignore: []}

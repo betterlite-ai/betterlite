@@ -8,6 +8,7 @@ use betterlite_openai::cohere_chat_v2::CohereV2ConfigError;
 use betterlite_openai::cohere_chat_v2::reply::ReplyError as CohereV2ReplyError;
 use betterlite_openai::cohere_embedding::CohereEmbeddingError;
 use betterlite_openai::cohere_rerank::CohereRerankError;
+use betterlite_openai::deepinfra::rerank::RerankError as DeepinfraRerankError;
 use betterlite_openai::embedding::EmbeddingError;
 use betterlite_openai::host_rerank::error::HostRerankError;
 use betterlite_openai::infinity_embedding::error::InfinityEmbeddingError;
@@ -77,6 +78,8 @@ pub enum FamilyError {
     #[error(transparent)]
     CohereRerank(#[from] CohereRerankError),
     #[error(transparent)]
+    DeepinfraRerank(#[from] DeepinfraRerankError),
+    #[error(transparent)]
     HostRerank(#[from] HostRerankError),
     #[error(transparent)]
     VoyageRerank(#[from] VoyageRerankError),
@@ -107,6 +110,7 @@ impl From<FamilyError> for OperationError {
             | FamilyError::JinaEmbedding(_)
             | FamilyError::InfinityEmbedding(_)
             | FamilyError::CohereRerank(_)
+            | FamilyError::DeepinfraRerank(_)
             | FamilyError::HostRerank(_)
             | FamilyError::VoyageRerank(_) => Self::UnsupportedOperation {
                 provider: String::from("embedding_rerank"),

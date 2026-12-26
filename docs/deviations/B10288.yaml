@@ -1,0 +1,15 @@
+task: B10288
+deviations:
+  - what: Router settings from the config file or database are validated and clear cached group and model-info state, but the live ProxyRouter keeps its build-time RouterSettings, routing strategy selection, LAR-1 thresholds, optional pre-call checks and routing groups; apply_updated_strategy_args is a no-op.
+    why: ProxyRouter stores these fields without interior mutability and RouterHandle::install refuses a handle that already holds a router, so this port cannot change them after construction.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7749
+  - what: Routers built from database deployments omit fallback_access_check, fallback_budget_check and auto_router_capability_limit, so no access or budget hook is attached at router construction.
+    why: RouterParts has no fields for these hooks; RouterBuild.fallback_budget_check has no target in the router.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7489-L7493
+  - what: Deployment upserts and deletes do not maintain adaptive routing or warn on credential mismatches.
+    why: ProxyRouter has no adaptive routing registry or credential mismatch warning hook, so CatalogEffects::participates_in_adaptive returns false, finalize_adaptive and warn_credential_mismatch do nothing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9972-L9978
+  - what: Deployment upserts and deletes do not register or unregister per-deployment max_budget and budget_duration limits.
+    why: ProxyRouter exposes no router deployment budget limiter service, so CatalogEffects::registered and released cannot synchronize the router budget registry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10248-L10268
+kept_bugs: []

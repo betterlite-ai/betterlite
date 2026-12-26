@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
-use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
 
-use super::environ::Workers;
+use super::environ::{Workers, restore_oidc_tokens};
 use super::error::OverlayError;
 use super::pass_through::{
     PassThroughInstaller, install_pass_through_endpoints, publish_pass_through,
@@ -21,8 +21,10 @@ use super::reload::{
     apply_stored_rows, finish_reload, prepare_reload, reload_stores, resolve_reload,
 };
 use super::rows::fetch_db_rows;
+use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
 use super::state::{OverlayDatabase, OverlayState};
+use super::tracebacks::follow_tracebacks;
 
 pub struct OverlayParts {
     pub state: Arc<Mutex<OverlayState>>,
@@ -31,6 +33,8 @@ pub struct OverlayParts {
     pub environment: Arc<Mutex<BTreeMap<String, String>>>,
     pub installer: Arc<dyn PassThroughInstaller>,
     pub workers: Arc<Workers>,
+    // the stored environment_variables reach os.environ here, so the spend traceback policy is re-read after each write
+    pub tracebacks: watch::Sender<TracebackPolicy>,
 }
 
 pub enum Mutation {
@@ -88,33 +92,46 @@ impl ConfigOverlayPort for OverlayPortAdapter {
 async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
     let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
-    let mut locked = parts.state.lock().await;
-    reload_stores(&mut locked, &file_config)?;
-    let store_model_in_db = locked.config.store_model_in_db;
-    drop(locked);
+    let store_model_in_db = {
+        let locked = parts.state.lock().await;
+        let live = locked.live_config();
+        let mut config = live.lock().await;
+        reload_stores(&mut config, &file_config)?;
+        let stored_flag = config.store_model_in_db;
+        drop(config);
+        drop(locked);
+        stored_flag
+    };
     let stored = match parts.database.as_ref().filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
-    let written = apply_stored_rows(&mut state, stored, &mut shared);
-    let pending = prepare_reload(&mut state, &file_config, &parts.source, &shared);
+    let written = apply_stored_rows(&mut state, stored, &mut shared).await;
+    let pending = prepare_reload(&mut state, &file_config, &parts.source, &shared).await;
     drop(state);
     let merged = {
         let mut current = parts.environment.lock().await;
         current.extend(written);
         current.clone()
     };
-    let resolved = resolve_reload(pending?, merged, &parts.workers).await?;
-    let mut settled = parts.state.lock().await;
-    Ok(finish_reload(&mut settled, resolved))
+    follow_tracebacks(&parts.tracebacks, &merged);
+    let (resolved_config, oidc_cache) = resolve_reload(pending?, merged, &parts.workers).await?;
+    let settled = parts.state.lock().await;
+    restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
+    let live = settled.live_config();
+    let mut config = live.lock().await;
+    let finished = finish_reload(&mut config, resolved_config);
+    drop(config);
+    drop(settled);
+    Ok(finished)
 }
 
 // _serve_pass_through_endpoints, with the state guard gone before the installer runs
 async fn run_serve(parts: &OverlayParts, endpoints: &[JsonValue]) -> Result<(), OverlayError> {
-    let mut state = parts.state.lock().await;
-    publish_pass_through(&mut state, endpoints)?;
+    let state = parts.state.lock().await;
+    publish_pass_through(&state, endpoints).await?;
     drop(state);
     validate_db_endpoints(endpoints)?;
     install_pass_through_endpoints(endpoints, parts.installer.as_ref()).await
@@ -138,7 +155,7 @@ fn port_error(error: &OverlayError, step: ConfigOverlayPortError) -> ConfigOverl
     };
     tracing::error!(error = %message, "the config overlay failed");
     if let OverlayError::Database { source } = error
-        && is_native_transport_error(source)
+        && is_row_transport_failure(source)
     {
         return ConfigOverlayPortError::DatabaseUnavailable;
     }

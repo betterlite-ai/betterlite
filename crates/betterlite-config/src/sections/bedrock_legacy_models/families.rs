@@ -6,6 +6,22 @@ use serde_json::Number;
 // AI21's penalty blocks are free-form objects, kept in the class dictionary as given.
 pub type Penalty = IndexMap<String, Json>;
 
+// A penalty slot holds AI21's free-form block or OpenAI's bare number, whichever the deployment set.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PenaltyValue {
+    Block(Penalty),
+    Number(Number),
+}
+
+// A stop slot holds the Bedrock list or OpenAI's single string, whichever the deployment set.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum StopValue {
+    One(String),
+    Many(Vec<String>),
+}
+
 #[derive(Debug, Clone, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ai21Values {
@@ -20,7 +36,7 @@ pub struct Ai21Values {
     #[serde(rename = "frequencePenalty")]
     pub frequence_penalty: Option<Penalty>,
     #[serde(rename = "presencePenalty")]
-    pub presence_penalty: Option<Penalty>,
+    pub presence_penalty: Option<PenaltyValue>,
     #[serde(rename = "countPenalty")]
     pub count_penalty: Option<Penalty>,
 }
@@ -50,7 +66,7 @@ pub struct MistralValues {
     pub temperature: Option<Number>,
     pub top_p: Option<Number>,
     pub top_k: Option<Number>,
-    pub stop: Option<Vec<String>>,
+    pub stop: Option<StopValue>,
 }
 
 #[derive(Debug, Clone, Default, Eq, PartialEq, Deserialize, Serialize)]

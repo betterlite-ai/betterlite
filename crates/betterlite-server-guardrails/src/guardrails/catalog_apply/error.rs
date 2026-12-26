@@ -3,10 +3,9 @@ use std::io::Error as IoError;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
-use serde::Serialize;
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -144,9 +143,9 @@ const fn failure_status(failure: &GuardrailFailure) -> u16 {
 
 fn hook_status(error: &ProxyHookError) -> u16 {
     match error {
-        ProxyHookError::Http { status, .. } | ProxyHookError::GuardrailRaised { status, .. } => {
-            *status
-        }
+        ProxyHookError::Http { status, .. }
+        | ProxyHookError::GuardrailRaised { status, .. }
+        | ProxyHookError::Provider { status, .. } => *status,
         ProxyHookError::Proxy(exception) => proxy_code_status(&exception.code),
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
@@ -195,6 +194,7 @@ fn hook_response(error: &ProxyHookError) -> Response {
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => error.to_string(),
     };
     proxy_error(status, &message, INTERNAL_TYPE, None, &status.to_string())
@@ -219,11 +219,6 @@ fn proxy_error(
     };
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status_code, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 fn detail_response(status: StatusCode, detail: &str) -> Response {

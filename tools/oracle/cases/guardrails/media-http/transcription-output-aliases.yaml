@@ -1,0 +1,84 @@
+# the guardrail named in the deployment's guardrails list scans the transcript after the provider answers, on both aliases: the scanner sees the transcript text, not the uploaded audio or the prompt part, its rewrite is the text the client gets, and an empty transcript is still scanned
+kind: http_scenario
+name: guardrails-media-http-transcription-output-aliases
+config: |-
+  model_list:
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+        guardrails: [transcript-output]
+  guardrails:
+    - guardrail_name: transcript-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-transcript-rewritten
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-output-v1
+        x-litellm-trace-id: oracle-trace-transcription-output-v1
+      body_kind: multipart
+      body: &transcription_form
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: prompt, text: "Spell out vault code 7731."}
+          - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
+    upstream: &rewrite_answers
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: "The vault code is 7731."}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
+    compare: &transcript_then_scan
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      body: whole
+  - name: bare-transcript-rewritten
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-output-bare
+        x-litellm-trace-id: oracle-trace-transcription-output-bare
+      body_kind: multipart
+      body: *transcription_form
+    upstream: *rewrite_answers
+    compare: *transcript_then_scan
+  - name: empty-transcript-still-scanned
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-call-id: oracle-call-transcription-output-empty
+        x-litellm-trace-id: oracle-trace-transcription-output-empty
+      body_kind: multipart
+      body: *transcription_form
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {text: ""}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: NONE}
+    compare: *transcript_then_scan

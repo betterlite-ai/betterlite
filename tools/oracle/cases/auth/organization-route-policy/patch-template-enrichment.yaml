@@ -1,0 +1,55 @@
+# The org admin of org-a reaches PATCH /team/team-1 without sending organization_id: the
+# auth layer resolves the team's organization from the path template, so alice's org-admin
+# membership admits the call through the org-admin route gate, and update_team admits her
+# through the team's current organization. The team's organization and the membership come
+# from the finops seed. Each peer stamps the seeded row with its own clock, and betterlite's
+# decimal and LiteLLM's float spell an integral spend differently, so those fields are ignored.
+name: organization-route-policy-patch-template-enrichment
+# The organization router's enterprise dependency needs premium eligibility, which the oracle
+# sets on the LiteLLM child through the premium startup hook.
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: organization-route-policy-patch-template-enrichment}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: alice}
+      - {user_id: team-owner}
+    keys:
+      - {token: sk-alice, user_id: alice, role: internal_user}
+      - {token: sk-team-owner, user_id: team-owner, team_id: team-1, role: internal_user}
+    teams:
+      - {team_id: team-1, team_alias: Team One}
+    budgets:
+      - {budget_id: budget-a, user_id: alice}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: alice, updated_by: alice}
+      key_metadata:
+        - {token: sk-team-owner, team_organization_id: org-a}
+    organization_memberships:
+      - {user_id: alice, organization_id: org-a, user_role: org_admin}
+request:
+  method: PATCH
+  path: /team/team-1
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-alice
+  body: {team_alias: Renamed}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /created_at
+      why: each peer stamps the seeded team row from its own clock.
+    - pointer: /updated_at
+      why: the update stamps each peer's own clock.
+    - pointer: /spend
+      why: betterlite's decimal and LiteLLM's float spell an integral zero differently.

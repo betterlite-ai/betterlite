@@ -1,0 +1,62 @@
+task: B791
+deviations:
+  - what: >-
+      The proxy-admin projection's debug log records only how many team and key rows the aggregate
+      query returned, never the rows themselves; LiteLLM logs the whole row list, which carries
+      every key's token hash and each team and key record field.
+    why: >-
+      A debug line that writes every stored token hash into the log is a credential leak that no
+      working setup can rely on; the counts report the same event without the secrets.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1203-L1205
+  - what: >-
+      Key rows are projected for the response through one serialization path, the stored row's
+      typed JSON form; LiteLLM first tries pydantic v2's model_dump() and falls back to v1's dict()
+      when that call raises.
+    why: >-
+      betterlite has a single typed key row, so a dictionary is not a fallback path here; both
+      LiteLLM branches produce the same dictionary of declared fields, which is what betterlite
+      emits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1263-L1267
+  - what: >-
+      A V1 user or admin user_info object carries the fields of LiteLLM's declared
+      LiteLLM_UserTable model; LiteLLM's Postgres client dumps the whole Prisma row model, so its
+      objects also carry the five null relation keys litellm_organization_table,
+      invitations_created, invitations_updated, invitations_user and verified_subjects, and every
+      loaded organization membership carries the Prisma row's organization relation instead of
+      the declared model's user_email field.
+    why: >-
+      betterlite's row type is the declared model, which does not name those Prisma relations, and
+      a relation that was not included is always null; clients that read the declared fields see
+      the same values, and the HTTP oracle case ignores exactly those five pointers (its seeded
+      user has no organization membership, so no membership row is compared).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4986-L4989
+  - what: >-
+      Model-budget spend comes from B8481's shared budget services, which expose their spend counter
+      reader over the one limiter cache with or without a settlement backend. Until the composition
+      root installs those services, the projection reads the database-backed spend logs instead, and
+      a deployment with neither services nor a database reports current_spend 0 for every budget
+      model.
+    why: >-
+      No code installs BudgetServices yet; both paths answer the same stored spend once that
+      installer lands, and an in-memory deployment without services has no spend counter for the
+      projection to read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L992-L998
+kept_bugs:
+  - what: >-
+      disable_master_key_return only hides the master key when the setting is the literal boolean
+      true; a string "true", a 1 or any other truthy value keeps it in the response.
+    why: >-
+      LiteLLM tests the setting with `is True`, and a setup whose general_settings carry the value
+      as a string therefore keeps receiving the master key; betterlite's config section matches the
+      exact value so those setups behave the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1256-L1260
+  - what: >-
+      The team list that feeds key-alias enrichment is the same list object the target's own team
+      rows are appended to, so a key on a team the user belongs to gets that team's alias even when
+      the B813 list-team answer did not include the team.
+    why: >-
+      _get_user_info_teams binds team_list to the teams_1 list and appends the extra rows to it,
+      then the response builder passes teams_1 to _process_keys_for_user_info; a working UI reads
+      the alias from that merged list, and the oracle case v1-self-default records the alias Beta
+      for a key on an appended team.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L839-L876

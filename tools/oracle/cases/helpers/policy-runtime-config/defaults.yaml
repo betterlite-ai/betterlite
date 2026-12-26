@@ -1,0 +1,18 @@
+kind: helper
+name: defaults
+call:
+  b9320:
+    config:
+      policies:
+        bare: {}
+        described:
+          description: base guardrails
+          inherit: bare
+          guardrails: null
+      policy_attachments:
+        - policy: bare
+        - scope: "*"
+        - policy: described
+          default: false
+env: {}
+compare: {ignore: []}

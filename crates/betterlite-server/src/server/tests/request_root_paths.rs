@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::future::pending;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Json;
@@ -13,6 +12,7 @@ use axum::http::{Extensions, Method, Request, StatusCode, header};
 use axum::middleware::from_fn;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_root_paths::Settings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -29,6 +29,7 @@ use crate::middleware::request_root_paths::{
 };
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use tokio_util::task::TaskTracker;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -270,7 +271,7 @@ fn scalar_root_layer_is_installed_without_a_prefix_list() {
     assert!(RootPaths::from_settings(&settings("/proxy", &["/tenant-a"])).is_some());
 }
 
-fn server_application(source: &str) -> Router {
+async fn server_application(source: &str) -> Router {
     let environment = BTreeMap::new();
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -278,13 +279,11 @@ fn server_application(source: &str) -> Router {
     .load(source)
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .unwrap()
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    app
 }
 
 #[rstest]
@@ -296,7 +295,7 @@ async fn root_path_middleware_is_installed_by_the_server_for_any_root_setting(
     #[case] source: &str,
     #[case] expected: StatusCode,
 ) {
-    let application = server_application(source);
+    let application = server_application(source).await;
     let request = Request::builder()
         .uri("/tenant-a/health/liveliness")
         .body(Body::empty())
@@ -312,7 +311,8 @@ async fn get_status(application: &Router, uri: &str) -> StatusCode {
 
 #[tokio::test]
 async fn scalar_root_server_answers_both_the_prefixed_and_the_plain_path() {
-    let application = server_application("general_settings:\n  SERVER_ROOT_PATH: /tenant-a\n");
+    let application =
+        server_application("general_settings:\n  SERVER_ROOT_PATH: /tenant-a\n").await;
     assert_eq!(
         get_status(&application, "/tenant-a/health/liveliness").await,
         StatusCode::OK

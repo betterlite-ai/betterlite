@@ -1,0 +1,51 @@
+# model_group_alias_settings sends the whole alias map on every add, edit and remove, and {} once the last alias is gone; ModelGroupAliasPanel reads it back from the callbacks route's router_settings.model_group_alias. An empty map is not null, so it is stored and clears the router's aliases.
+name: ui-routing-settings-model-group-alias-set-and-empty
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &callbacks /get/config/callbacks, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: &update /config/update, headers: *admin, body: {router_settings: {model_group_alias: {gpt-4o: route-smart}}}}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /router_settings/model_group_alias/gpt-4o
+          reference: route-smart
+          rust: route-smart
+          why: the panel reads the alias back from the callbacks route's router_settings
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18139-L18153
+  # a second alias: the full map again
+  - request: {method: POST, path: *update, headers: *admin, body: {router_settings: {model_group_alias: {gpt-4o: route-smart, gpt-4o-mini: route-fast}}}}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  # remove gpt-4o
+  - request: {method: POST, path: *update, headers: *admin, body: {router_settings: {model_group_alias: {gpt-4o-mini: route-fast}}}}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  # remove the last alias
+  - request: {method: POST, path: *update, headers: *admin, body: {router_settings: {model_group_alias: {}}}}
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: /router/settings, headers: *admin, body: null}
+    compare: *same

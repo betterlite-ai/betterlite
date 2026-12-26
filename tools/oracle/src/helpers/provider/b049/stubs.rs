@@ -38,7 +38,7 @@ impl OidcClock for NoTraffic {
 
 pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoTraffic),
         azure_tokens: Arc::new(NoTraffic),
         clock: Arc::new(NoTraffic),

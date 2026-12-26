@@ -1,0 +1,13 @@
+# With ENABLE_SSO_DEBUG=true and no provider, the debug login answers null and the debug callback the 400 page that says no data came back.
+name: sso-status-debug-enabled-callback-without-provider
+config: |
+  general_settings:
+    master_key: sk-b8771-debug-no-provider
+env:
+  ENABLE_SSO_DEBUG: "true"
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/debug/login, headers: {}, body: null}
+    compare: &page {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/debug/callback?code=debug-code&state=debug-state, headers: {}, body: null}
+    compare: *page

@@ -1,0 +1,20 @@
+kind: helper
+name: dictionary-defaults-pin-group-id
+call:
+  microsoft_group_values:
+    function: dictionary_defaults
+    default_team_params:
+      team_id: configured-team
+      team_alias: Configured
+      models: [gpt-4o]
+      max_budget: 12.5
+      budget_duration: 30d
+      tpm_limit: 100
+      team_member_permissions: [/key/generate, /team/info]
+      organization_id: org-configured
+      metadata:
+        owner: sso
+    team_id: group-1
+    team_name: Group One
+env: {}
+compare: {ignore: []}

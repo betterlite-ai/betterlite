@@ -1,0 +1,12 @@
+kind: helper
+name: jwt-provisioning-user-upsert-disabled
+call:
+  jwt_provisioning:
+    # the upsert flag is off and no row exists, so the run keeps the claim id and creates nothing
+    fields:
+      user_id_jwt_field: sub
+      user_email_jwt_field: email
+      user_id_upsert: false
+    claims: {sub: a@example.com, email: a@example.com}
+env: {}
+compare: {ignore: []}

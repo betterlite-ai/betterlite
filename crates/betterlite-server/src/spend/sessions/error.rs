@@ -1,10 +1,10 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 
 use super::ports::SessionsStoreError;
-use super::query::SessionQueryIssues;
+use super::query::SessionQueryIssue;
 
 const NO_DATABASE_DETAIL: &str = "Database not connected";
 
@@ -14,18 +14,12 @@ pub enum SessionsError {
     Identity(#[source] serde_json::Error),
     // FastAPI rejects an unparsable or missing query parameter before the endpoint runs
     #[error("the session query does not match the declared types")]
-    Validation(SessionQueryIssues),
+    Validation(DetailBody<Vec<SessionQueryIssue>>),
     #[error("Database not connected")]
     NoDatabase,
     // any other failure becomes HTTPException(500, detail=str(e))
     #[error(transparent)]
     Store(#[from] SessionsStoreError),
-}
-
-// HTTPException(status_code=500, detail="...") renders as {"detail": "..."}
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 impl IntoResponse for SessionsError {

@@ -1,5 +1,6 @@
 pub mod adaptive_persistence;
 pub mod anthropic_runtime;
+pub mod audit_sink;
 pub mod auth_admission;
 pub mod auth_backend_dispatch;
 pub mod auth_cached_sessions;
@@ -25,10 +26,13 @@ pub mod auth_route_policy;
 pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod azure_runtime;
+mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
+pub mod chat_calls;
 pub mod cost_service;
+pub mod creation_defaults;
 pub mod credentials;
 pub mod current_spend;
 pub mod custom_auth;
@@ -47,6 +51,7 @@ pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_context;
 pub mod key_rotation;
+pub mod logging_wiring;
 pub mod master_database_auth;
 pub mod model_grant_intersection;
 pub mod model_read_through;
@@ -68,25 +73,34 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::app::inference::router_calls::slot;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::routing_state::RoutingState;
+use crate::routing::{io_token_limits, routing_budgets};
+use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use std::sync::Arc;
-use std::sync::Mutex;
+use betterlite_redact::secret::Redactor;
+use std::sync::{Arc, Mutex};
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
+    pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
+    pub routing_budgets: Arc<routing_budgets::Slot>,
+    pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
+    pub audit_sink: audit_sink::Slot,
     pub auth_admission: auth_admission::Slot,
     pub auth_backend_dispatch: auth_backend_dispatch::Slot,
     pub auth_cached_sessions: auth_cached_sessions::Slot,
@@ -115,12 +129,16 @@ pub struct ServerState {
     pub budget_admission_handoff: budget_admission_handoff::Slot,
     pub callback_loggers: callback_loggers::Slot,
     pub central_auth_checks: central_auth_checks::Slot,
+    pub chat_calls: chat_calls::Slot,
     pub cost_service: cost_service::Slot,
+    // the user and team defaults every create reads, which a stored litellm_settings row replaces
+    pub creation_defaults: Arc<creation_defaults::CreationDefaults>,
     pub credentials: credentials::Slot,
     pub current_spend: current_spend::Slot,
     pub custom_auth: custom_auth::Slot,
     pub end_user_identity: end_user_identity::Slot,
     pub entity_model_access: entity_model_access::Slot,
+    pub health: health::HealthSlot,
     pub identity_store: identity_store::Slot,
     pub jwt_auth: jwt_auth::Slot,
     pub jwt_db_teams: jwt_db_teams::Slot,
@@ -133,6 +151,7 @@ pub struct ServerState {
     pub jwt_verification: jwt_verification::Slot,
     pub key_context: key_context::Slot,
     pub key_rotation: key_rotation::Slot,
+    pub logging: logging_wiring::Slot,
     pub master_database_auth: master_database_auth::Slot,
     pub model_grant_intersection: model_grant_intersection::Slot,
     pub model_read_through: model_read_through::Slot,
@@ -144,6 +163,7 @@ pub struct ServerState {
     pub request_body_safety: request_body_safety::Slot,
     pub request_intake: request_intake::Slot,
     pub request_setup: request_setup::Slot,
+    pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
@@ -161,15 +181,25 @@ impl ServerState {
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
+        let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
+        let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
             executor,
+            redactor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
+            routing_budgets: Arc::new(routing_budgets::Slot::new()),
+            token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the routing counter cache is unavailable");
+                })
+                .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
-            anthropic_runtime: anthropic_runtime::Slot::new(config, &shared),
+            anthropic_runtime,
+            audit_sink: audit_sink::Slot::new(config, &shared),
             auth_admission: auth_admission::Slot::new(config, &shared),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
@@ -194,16 +224,19 @@ impl ServerState {
             auth_route_policy: auth_route_policy::Slot::new(config, &shared),
             auth_tag_budgets: auth_tag_budgets::Slot::new(config, &shared),
             auth_tenant_budgets: auth_tenant_budgets::Slot::new(config, &shared),
-            azure_runtime: azure_runtime::Slot::new(config),
+            azure_runtime: azure_runtime::Slot::new(config, &shared),
             budget_admission_handoff: budget_admission_handoff::Slot::new(config, &shared),
             callback_loggers: callback_loggers::Slot::new(config, &shared),
             central_auth_checks: central_auth_checks::Slot::new(config, &shared),
+            chat_calls: chat_calls::Slot::default(),
             cost_service: cost_service::Slot::new(config, &shared),
+            creation_defaults: Arc::new(creation_defaults::CreationDefaults::new(config, &shared)),
             credentials: credentials::Slot::new(config, &shared),
             current_spend: current_spend::Slot::new(config, &shared),
             custom_auth: custom_auth::Slot::new(config, &shared),
             end_user_identity: end_user_identity::Slot::new(config, &shared),
             entity_model_access: entity_model_access::Slot::new(config, &shared),
+            health: health::HealthSlot::new(config, &shared),
             identity_store: identity_store::Slot::new(config, &shared),
             jwt_auth: jwt_auth::Slot::new(config, &shared),
             jwt_db_teams: jwt_db_teams::Slot::new(config, &shared),
@@ -216,6 +249,7 @@ impl ServerState {
             jwt_verification: jwt_verification::Slot::new(config, &shared),
             key_context: key_context::Slot::new(config, &shared),
             key_rotation: key_rotation::Slot::new(config, &shared),
+            logging: logging_wiring::Slot::new(config, &shared),
             master_database_auth: master_database_auth::Slot::new(config, &shared),
             model_grant_intersection: model_grant_intersection::Slot::new(config, &shared),
             model_read_through: model_read_through::Slot::new(config, &shared),
@@ -227,6 +261,7 @@ impl ServerState {
             request_body_safety: request_body_safety::Slot::new(config, &shared),
             request_intake: request_intake::Slot::new(config, &shared),
             request_setup: request_setup::Slot::new(config, &shared),
+            sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),
@@ -235,6 +270,28 @@ impl ServerState {
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
+        }
+    }
+
+    // built on first use, since a fixture may still take the executor through Arc::get_mut after ServerState::new
+    pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
+        self.chat_calls
+            .cell
+            .get_or_init(|| slot::chat_calls(self).map_err(Arc::new))
+            .clone()
+    }
+
+    #[must_use]
+    pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: None,
+            regional: self.regional_runtime.runtime.as_ref().ok(),
+            self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
+            subscription: Some(&self.subscription_runtime),
+            azure: &self.azure_runtime.composition,
+            logging: None,
+            legacy: Some(&self.shared.legacy_providers),
+            system_messages_first: false,
         }
     }
 }

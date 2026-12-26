@@ -1,0 +1,9 @@
+kind: helper
+name: user-prompt-empty
+call:
+  b3253:
+    function: user_prompt
+    attack_examples: []
+    description: ""
+env: {}
+compare: {ignore: []}

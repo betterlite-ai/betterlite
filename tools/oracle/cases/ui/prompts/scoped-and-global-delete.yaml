@@ -1,0 +1,115 @@
+# Prompt deletion from the two places the page offers it: a table row sends its own environment and removes only that one, the info view sends no query and removes every environment.
+# The prompt has development, staging and production versions; the info view with no environment serves production while it exists.
+name: ui-prompts-scoped-and-global-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-prompts-scoped-and-global-delete}
+upstream: []
+database: {}
+steps:
+  # a new prompt saves in the editor's initial development environment
+  - request:
+      method: POST
+      path: /prompts
+      headers: &page {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        prompt_id: release_notes
+        litellm_params:
+          prompt_integration: dotprompt
+          prompt_id: release_notes
+          dotprompt_content: "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    product: string\noutput:\n  format: text\n---\n\nUser: Write release notes for {{product}}."
+        prompt_info: {prompt_type: db, environment: development}
+    compare: &spec
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  # the edit view saves the same text in staging and in production
+  - request:
+      method: PUT
+      path: /prompts/release_notes
+      headers: *page
+      body:
+        prompt_id: release_notes
+        litellm_params: &published
+          prompt_integration: dotprompt
+          prompt_id: release_notes
+          dotprompt_content: "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    product: string\noutput:\n  format: text\n---\n\nUser: Write short release notes for {{product}}."
+        prompt_info: {prompt_type: db, environment: staging}
+    compare: *spec
+  - request:
+      method: PUT
+      path: /prompts/release_notes
+      headers: *page
+      body:
+        prompt_id: release_notes
+        litellm_params: *published
+        prompt_info: {prompt_type: db, environment: production}
+    compare: *spec
+  - request: &list {method: GET, path: /prompts/list, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+        - {pointer: /prompts/1/created_at, why: *clock}
+        - {pointer: /prompts/1/updated_at, why: *clock}
+        - {pointer: /prompts/2/created_at, why: *clock}
+        - {pointer: /prompts/2/updated_at, why: *clock}
+  # the staging row's delete button sends that row's environment and no body
+  - request: {method: DELETE, path: /prompts/release_notes?environment=staging, headers: *page, body: null}
+    compare: &bare
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request: *list
+    compare: &two_rows
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+        - {pointer: /prompts/1/created_at, why: *clock}
+        - {pointer: /prompts/1/updated_at, why: *clock}
+  # staging has no history left, while production keeps its own
+  - request: {method: GET, path: /prompts/release_notes/versions?environment=staging, headers: *page, body: null}
+    compare: &missing
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]
+  - request: {method: GET, path: /prompts/release_notes/versions?environment=production, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: *clock}
+        - {pointer: /prompts/0/updated_at, why: *clock}
+  # the info view with no environment serves production and lists the two environments left
+  - request: &info {method: GET, path: /prompts/release_notes/info, headers: *page, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: *clock}
+        - {pointer: /prompt_spec/updated_at, why: *clock}
+  # the info view's delete sends the base id with no environment, so development and production both go
+  - request: &delete_all {method: DELETE, path: /prompts/release_notes, headers: *page, body: null}
+    compare: *bare
+  - request: *list
+    compare: *bare
+  - request: *info
+    compare: *missing
+  - request: {method: GET, path: /prompts/release_notes/versions, headers: *page, body: null}
+    compare: *missing
+  # a second delete of the same prompt finds nothing
+  - request: *delete_all
+    compare: *missing

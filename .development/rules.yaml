@@ -77,7 +77,7 @@ rules:
   - id: one-responsibility-per-file
     title: One file, one responsibility
     statement: >-
-      Each file owns one responsibility and is named after it: a wire format, a route, an auth check, a retry policy. A file that mixes two gets split along the seam. Source files stay under 300 lines and tests.rs files under 1000, functions under 40 lines, cognitive complexity 15, 5 arguments, nesting depth 4 and one boolean parameter.
+      Each file owns one responsibility and is named after it: a wire format, a route, an auth check, a retry policy. A file that mixes two gets split along the seam. Source files stay under 300 lines and tests.rs files under 1000, functions under 40 lines, cognitive complexity 15, 5 arguments, nesting depth 4 and one boolean parameter. The limits count the code as rustfmt lays it out: a change never adds #[rustfmt::skip] to pack statements onto fewer lines, and code that outgrows a limit gets split.
     why: A file that does three things gets changed for three reasons, and every change risks the other two.
     enforced_by: [file-size, clippy]
     reviewed: true

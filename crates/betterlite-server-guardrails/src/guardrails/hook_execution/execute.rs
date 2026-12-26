@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::router_guardrail_selection::error::GuardrailSelectionError;
@@ -14,6 +15,7 @@ use super::own_hook::run_own_hook;
 use super::sensitive_route::SensitiveRouting;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, PreCallReturn, ProxyCallback};
+use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::AppliedGuardrailRecorder;
 
@@ -52,7 +54,7 @@ pub enum HookPath {
 #[derive(Clone, Copy)]
 pub struct CallContext<'call> {
     pub user_api_key_dict: Option<&'call UserAPIKeyAuth>,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
 }
 
 pub struct HookCall<'call> {
@@ -177,16 +179,22 @@ impl HookExecution {
 pub fn process_pre_call_response(
     response: PreCallReturn,
     data: &mut JsonMap,
-    call_type: CallType,
+    call_type: HookCallType,
 ) -> Result<(), ProxyHookError> {
     match response {
         PreCallReturn::Unchanged => Ok(()),
-        PreCallReturn::Data(replacement) => {
+        PreCallReturn::Data(mut replacement) => {
+            for key in ["metadata", "litellm_metadata"] {
+                carry_records(data, &mut replacement, key);
+            }
             *data = replacement;
             Ok(())
         }
         PreCallReturn::Text(message) => {
-            if matches!(call_type, CallType::Completion | CallType::TextCompletion) {
+            if matches!(
+                call_type,
+                HookCallType::Known(CallType::Completion | CallType::TextCompletion)
+            ) {
                 let model = data.get("model").and_then(JsonValue::as_str);
                 return Err(ProxyHookError::RejectedRequest {
                     message,
@@ -199,5 +207,50 @@ pub fn process_pre_call_response(
                 detail: JsonValue::Object(detail).to_string(),
             })
         }
+    }
+}
+
+// Skip only the record prefix that the callback copied before the decorator ran.
+fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
+    let Some(value) = data
+        .get_mut(key)
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|fields| fields.remove(RECORDS_KEY))
+    else {
+        return;
+    };
+
+    let recorded = record_list(value);
+    if recorded.is_empty() {
+        return;
+    }
+    let bucket = replacement.entry(key.to_owned()).or_insert(JsonValue::Null);
+    if !bucket.is_object() {
+        *bucket = JsonValue::Object(JsonMap::new());
+    }
+    let Some(fields) = bucket.as_object_mut() else {
+        return;
+    };
+    let mut existing = fields
+        .remove(RECORDS_KEY)
+        .map(record_list)
+        .unwrap_or_default();
+    let copied = existing
+        .iter()
+        .zip(&recorded)
+        .take_while(|(old, new)| old == new)
+        .count();
+    existing.extend(recorded.into_iter().skip(copied));
+    fields.insert(RECORDS_KEY.to_owned(), JsonValue::Array(existing));
+}
+
+fn record_list(value: JsonValue) -> Vec<JsonValue> {
+    match value {
+        JsonValue::Null => Vec::new(),
+        JsonValue::Array(entries) => entries,
+        single @ (JsonValue::Object(_)
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)) => vec![single],
     }
 }

@@ -1,0 +1,1 @@
+{"vault_addr":"https://vault.example","vault_token":null,"approle_role_id":"role","approle_secret_id":"secret","vault_namespace":"","client_cert":null,"client_key":""}

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use betterlite_config::types::ProxyTrust;
 use futures_util::future::ready;
 use futures_util::{StreamExt as _, stream};
 use h2::server::handshake;
+use http::{HeaderValue, Response, StatusCode};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Url};
 use rstest::rstest;
@@ -21,6 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use crate::error::HttpError;
+use crate::proxy::StreamResponse;
 use crate::proxy::limits::TransportLimits;
 use crate::proxy::outbound::{OutboundRequest, RequestBody};
 use crate::proxy::tests::{default_client, kind, reply, serve};
@@ -293,4 +296,61 @@ async fn http_pool_tests_behavior(#[case] scenario: Scenario, #[case] expected: 
         }
     };
     assert_eq!(observed, expected);
+}
+
+#[tokio::test]
+async fn into_parts_keeps_the_status_headers_body_and_lease() {
+    let server = serve(
+        reply(
+            &["201 Created", "x-marker: kept", "content-length: 3"],
+            b"abc",
+        ),
+        Duration::ZERO,
+    )
+    .await;
+    let client = default_client();
+    let request = OutboundRequest {
+        method: Method::GET,
+        url: server.base.clone(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::from_secs(5),
+    };
+    let (head, lease, body) = client.send(request).await.unwrap().into_parts();
+    assert_eq!(head.status(), StatusCode::CREATED);
+    assert_eq!(head.headers().get("x-marker").unwrap(), "kept");
+    let chunks: Vec<Vec<u8>> = body.map(|chunk| chunk.unwrap()).collect().await;
+    assert_eq!(chunks, vec![b"abc".to_vec()]);
+    drop(lease);
+}
+
+#[tokio::test]
+async fn from_stream_serves_the_supplied_head_and_bytes() {
+    let server = serve(reply(&["200 OK", "content-length: 0"], b""), Duration::ZERO).await;
+    let client = default_client();
+    let request = OutboundRequest {
+        method: Method::GET,
+        url: server.base.clone(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        deadline: Duration::from_secs(5),
+    };
+    let (origin, lease, drained) = client.send(request).await.unwrap().into_parts();
+    assert_eq!(origin.status(), StatusCode::OK);
+    drop(drained);
+    let mut head = Response::new(());
+    *head.status_mut() = StatusCode::ACCEPTED;
+    head.headers_mut()
+        .insert("x-made", HeaderValue::from_static("yes"));
+    let body = stream::iter(vec![
+        Ok::<Vec<u8>, io::Error>(b"ab".to_vec()),
+        Ok(b"c".to_vec()),
+    ]);
+    let response = StreamResponse::from_stream(head, lease, body);
+    let buffered = response.buffered(16).await.unwrap();
+    assert_eq!(buffered.status, 202_u16);
+    assert_eq!(buffered.headers.get("x-made").unwrap(), "yes");
+    assert_eq!(buffered.body, b"abc");
 }

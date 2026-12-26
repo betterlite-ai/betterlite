@@ -1,0 +1,157 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use http::header::AUTHORIZATION;
+use rstest::rstest;
+
+use super::chat_operation;
+use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use crate::compatible_providers::Compatible;
+use crate::compatible_providers::tests::live_credentials::{catalog, config, embedding, entry};
+use crate::operation::OperationRequest;
+use crate::prepared::PreparedRequest;
+use crate::prepared::deployment::Deployment;
+use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gateway::tests::live_gigachat::{asked, live_runtime, manager};
+
+const NO_SETTINGS: &str = "model_list: []\n";
+const GLOBAL_KEY: &str = "litellm_settings:\n  api_key: sk-global\n";
+const MESSAGES: &str = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+
+// the URL and Authorization header a bare m_z request carries
+fn url_and_authorization(prepared: &PreparedRequest) -> (String, String) {
+    let (PreparedRequest::Chat(sent)
+    | PreparedRequest::Stream(sent)
+    | PreparedRequest::Embedding(sent)) = prepared
+    else {
+        panic!("a bare m_z request");
+    };
+    let authorization = sent
+        .http
+        .headers
+        .get(AUTHORIZATION)
+        .map(|value| value.to_str().expect("a text header").to_owned())
+        .unwrap_or_default();
+    (sent.http.url.to_string(), authorization)
+}
+
+// one call prepared after Compatible's credential stage, as the route runs it
+async fn sent(slug: &str, request: &OperationRequest, mut call: Deployment) -> (String, String) {
+    let adapter = Compatible::from_slug(slug).expect("a compatible host");
+    let prepared = Provider::Compatible(adapter)
+        .prepare_with_secrets(request, &mut call, &catalog())
+        .await
+        .expect("the prepared call");
+    url_and_authorization(&prepared)
+}
+
+// _complete_maritalk's `or` stops at litellm.maritalk_key; with nothing set the manager's MARITALK_API_KEY is sent
+#[rstest]
+#[case::own_key(
+    "litellm_settings:\n  maritalk_key: sk-maritalk\n",
+    "Bearer sk-maritalk",
+    &["MARITALK_API_BASE"]
+)]
+#[case::nothing_set(
+    NO_SETTINGS,
+    "Bearer vault-maritalk",
+    &["MARITALK_API_KEY", "MARITALK_API_BASE"]
+)]
+#[tokio::test]
+async fn live_maritalk_reads_its_variable_only_without_its_own_key(
+    #[case] source: &str,
+    #[case] expected: &str,
+    #[case] names: &[&str],
+) {
+    let reader = manager(&[("MARITALK_API_KEY", "vault-maritalk")]);
+    let runtime = live_runtime(&config(source), &reader, None, BTreeMap::new());
+    let call = entry("sabia", None, &runtime);
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+
+    let (url, authorization) = sent("maritalk", &request, call).await;
+
+    assert_eq!(authorization, expected);
+    assert_eq!(url, "https://chat.maritaca.ai/api/chat/completions");
+    assert_eq!(asked(&reader), names);
+}
+
+#[tokio::test]
+async fn live_ovhcloud_chat_asks_its_variable_before_the_litellm_key() {
+    let reader = manager(&[]);
+    let runtime = live_runtime(&config(GLOBAL_KEY), &reader, None, BTreeMap::new());
+    let call = entry("ovh-model", None, &runtime);
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+
+    let (_, authorization) = sent("ovhcloud", &request, call).await;
+
+    assert_eq!(authorization, "Bearer sk-global");
+    assert_eq!(asked(&reader), ["OVHCLOUD_API_KEY", "OVHCLOUD_API_BASE"]);
+}
+
+// the Nebius embedding arm reads litellm.api_key before NEBIUS_API_KEY
+#[tokio::test]
+async fn live_nebius_embedding_a_litellm_key_leaves_the_variable_unasked() {
+    let reader = manager(&[("NEBIUS_API_KEY", "vault-nebius")]);
+    let hosted_keys = Some(vec![String::from("NEBIUS_API_KEY")]);
+    let runtime = live_runtime(&config(GLOBAL_KEY), &reader, hosted_keys, BTreeMap::new());
+    let mut call = entry("nebius-embed", None, &runtime);
+    call.api_base = String::from("https://nebius.test/v1");
+
+    let (_, authorization) = sent("nebius", &embedding("nebius-embed"), call).await;
+
+    assert_eq!(authorization, "Bearer sk-global");
+    assert!(asked(&reader).is_empty());
+}
+
+#[tokio::test]
+async fn live_sambanova_embedding_without_a_base_sends_to_the_manager_base() {
+    let reader = manager(&[("SAMBANOVA_API_BASE", "http://vault.example/v1")]);
+    let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
+
+    let (url, authorization) = sent(
+        "sambanova",
+        &embedding("sambanova-embed"),
+        entry("sambanova-embed", Some("sk-deployment"), &runtime),
+    )
+    .await;
+
+    assert_eq!(url, "http://vault.example/v1/embeddings");
+    assert_eq!(authorization, "Bearer sk-deployment");
+    assert_eq!(asked(&reader), ["SAMBANOVA_API_BASE"]);
+}
+
+// _complete_nadir reads a base chain and no key name
+#[tokio::test]
+async fn live_nadir_chat_asks_for_its_base_and_no_key() {
+    let reader = manager(&[]);
+    let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
+    let call = entry("nadir-model", Some("sk-deployment"), &runtime);
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+
+    let (url, authorization) = sent("nadir", &request, call).await;
+
+    assert_eq!(url, "https://api.getnadir.com/v1/chat/completions");
+    assert_eq!(authorization, "Bearer sk-deployment");
+    assert_eq!(asked(&reader), ["NADIR_API_BASE"]);
+}
+
+// the setup wizard and the Python binding prepare without the regional runtime, so no stage runs and nothing is read
+#[test]
+fn custom_without_stage_maritalk_sends_its_own_key_to_the_public_base() {
+    let reader = manager(&[("MARITALK_API_KEY", "vault-maritalk")]);
+    let runtime = live_runtime(&config(NO_SETTINGS), &reader, None, BTreeMap::new());
+    let mut call = entry("sabia", Some("sk-deployment"), &runtime);
+    call.regional = None;
+    let request = OperationRequest::Chat(Box::new(chat_operation(&call, MESSAGES)));
+
+    let prepared = Compatible::from_slug("maritalk")
+        .expect("a compatible host")
+        .prepare(&request, &call, &catalog())
+        .expect("the prepared call");
+
+    let (url, authorization) = url_and_authorization(&prepared);
+    assert_eq!(url, "https://chat.maritaca.ai/api/chat/completions");
+    assert_eq!(authorization, "Bearer sk-deployment");
+    assert!(asked(&reader).is_empty());
+}

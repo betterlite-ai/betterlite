@@ -37,6 +37,8 @@ description: >-
   key with 401 "Invalid proxy server token passed".
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/scim_directory_reads.rs
     - crates/betterlite-server/src/scim_directory_reads/**
@@ -51,6 +53,7 @@ scope:
     - tools/oracle/cases/helpers/scim-eq-filter/**
     - tools/oracle/cases/management/scim-directory/**
     - tools/oracle/fuzz/corpus/helper_case/scim-eq-filter-*
+    - crates/betterlite-server-management/src/scim_projections/lookups.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1556-L1658

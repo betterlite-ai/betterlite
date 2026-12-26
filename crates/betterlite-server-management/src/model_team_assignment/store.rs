@@ -10,6 +10,7 @@ use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::config_sync::publish::{PublishChange, publish_config_change};
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use betterlite_redis::redis_cache::RedisCache;
@@ -176,26 +177,24 @@ fn owned_by_team(model_info: Option<&str>, team_id: &str) -> bool {
         .is_some_and(|stored| matches!(stored, Json::Text(found) if found == team_id))
 }
 
-fn deployment_from_row(
+pub(crate) fn deployment_from_row(
     row: &ProxyModelTable,
 ) -> Result<StoredDeployment, ModelTeamAssignmentError> {
     let encode = |source: serde_json::Error| ModelTeamAssignmentError::Row { source };
     let encoded = serde_json::to_string(&row.fields).map_err(encode)?;
     let mut deployment: StoredDeployment = serde_json::from_str(&encoded).map_err(encode)?;
-    mirror_pricing(&mut deployment);
+    mirror_pricing_fields(&deployment.litellm_params, &mut deployment.model_info);
     Ok(deployment)
 }
 
-fn mirror_pricing(deployment: &mut StoredDeployment) {
+// Deployment.__init__ mirrors every non-null price from litellm_params onto model_info.
+pub(crate) fn mirror_pricing_fields(params: &JsonObject, info: &mut JsonObject) {
     for field in MIRRORED_PRICING_FIELDS {
-        if let Some(price) = deployment
-            .litellm_params
+        if let Some(price) = params
             .get(field)
             .filter(|price| !matches!(price, Json::Null))
         {
-            deployment
-                .model_info
-                .insert(field.to_owned(), price.clone());
+            info.insert(field.to_owned(), price.clone());
         }
     }
 }
@@ -223,7 +222,7 @@ fn row_write(model: &PreparedModel) -> Result<RowWrite, ModelTeamAssignmentError
     Ok(RowWrite(record))
 }
 
-fn update_write(update: &PreparedUpdate) -> Result<RowWrite, ModelTeamAssignmentError> {
+pub(crate) fn update_write(update: &PreparedUpdate) -> Result<RowWrite, ModelTeamAssignmentError> {
     let mut record: BTreeMap<String, JsonData> = BTreeMap::new();
     record.insert(
         "model_name".to_owned(),

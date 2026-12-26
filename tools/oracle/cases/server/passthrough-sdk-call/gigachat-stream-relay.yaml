@@ -1,0 +1,29 @@
+name: passthrough-sdk-call-gigachat-stream-relay
+config: |
+  model_list:
+    - model_name: gigachat-oracle
+      litellm_params: {model: gigachat/GigaChat-2, api_base: "{{upstream}}"}
+      model_info: {id: oracle-gigachat-1}
+  router_settings: {num_retries: 0}
+env:
+  GIGACHAT_ACCESS_TOKEN: oracle-gigachat-token
+# the passthrough stream relays the upstream bytes unchanged, with the upstream headers merged under the proxy's own
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream, x-request-id: gc-oracle-1}
+    events:
+      - '{"choices":[{"delta":{"role":"assistant","content":"Hi"},"index":0}],"created":1700000000,"model":"GigaChat-2","object":"chat.completion"}'
+      - "[DONE]"
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b101-gigachat-stream-relay}
+  body:
+    model: gigachat-oracle
+    messages: [{role: user, content: hi}]
+    stream: true
+compare:
+  headers: [content-type, x-request-id, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

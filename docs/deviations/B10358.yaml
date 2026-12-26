@@ -1,0 +1,6 @@
+task: B10358
+deviations:
+  - what: A token refresh retires the serving pool's sessions in place and lets each session in use finish its query before it is dropped.
+    why: LiteLLM swaps in a whole new client and kills the old engine once its queries drain or after 90 seconds with a warning; the deadpool Pool every PostgresStore clone shares cannot be swapped, and no working setup relies on a query being cut off after 90 seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L282-L296
+kept_bugs: []

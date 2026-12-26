@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -16,7 +14,7 @@ use super::support::{
     Reply, TestApp, admin_caller, assert_number, key_caller, master_caller, parsed,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const DEFAULT_BODY: &str = r#"{"organization_alias":"acme"}"#;
@@ -121,14 +119,8 @@ async fn assert_inherited_budget_row(app: &TestApp, budget_id: &str) {
         budget["allowed_models"],
         JsonData::Array(vec![JsonData::String(String::from("gpt-4"))])
     );
-    // the jsonified mapping columns are stored as JSON text, like every LiteLLM Prisma Json write
-    let JsonData::String(model_max_budget) = &budget["model_max_budget"] else {
-        panic!("model_max_budget is jsonified into the row");
-    };
-    assert_eq!(
-        serde_json::from_str::<JsonData>(model_max_budget).unwrap(),
-        parsed(r#"{"gpt-4":9}"#)
-    );
+    // the mapping column is stored as a JSON object, the way Prisma's Json column holds it
+    assert_eq!(budget["model_max_budget"], parsed(r#"{"gpt-4":9}"#));
 }
 
 fn assert_inherited_budget_table(reply: &Reply) {
@@ -337,17 +329,9 @@ async fn production_router_reaches_the_creation_handler() {
     }
     .load("general_settings:\n  database_url: postgresql://seed:seed@127.0.0.1:1/betterlite\n")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(key_caller(
-        Some("u1"),
-        Some("internal_user"),
-        &[],
-    )));
+    let application = router(state_for(&config), Router::new(), Router::new()).layer(Extension(
+        key_caller(Some("u1"), Some("internal_user"), &[]),
+    ));
     let response = application
         .oneshot(
             Request::post("/organization/new")

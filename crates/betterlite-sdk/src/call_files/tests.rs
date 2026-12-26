@@ -3,6 +3,9 @@
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
+use betterlite_core::api::skills::transport::{SkillFileError, SkillFileSource as _};
+
+use super::skill_files::SkillFiles;
 use super::{
     BLOB_KEY, CONTENT_TYPE_KEY, CallFile, CallFilesError, FILE_KEY, NAME_KEY, files_from_payload,
 };
@@ -331,4 +334,89 @@ fn call_files_refuse_a_content_type_that_is_not_text() {
     let error = files_from_payload(&request, &mut blobs).unwrap_err();
 
     assert!(matches!(error, CallFilesError::InvalidMarker { key } if key == "image"));
+}
+
+#[test]
+fn request_files_resolve_markers() {
+    let items = vec![
+        marker(Some("a.txt"), Some(0), None),
+        marker(Some("b.bin"), Some(1), Some("application/pdf")),
+    ];
+    let files = SkillFiles::new(vec![b"one".to_vec(), b"two".to_vec()]);
+    let resolved = files.resolve("anthropic", &items).unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].name, "a.txt");
+    assert_eq!(resolved[0].content_type, None);
+    assert_eq!(resolved[0].bytes, b"one");
+    assert_eq!(resolved[1].name, "b.bin");
+    assert_eq!(resolved[1].content_type.as_deref(), Some("application/pdf"));
+    assert_eq!(resolved[1].bytes, b"two");
+    let second = files.resolve("any-provider", &[]).unwrap();
+    assert!(second.is_empty());
+}
+
+#[test]
+fn request_files_default_name_and_ignore_the_provider() {
+    let items = vec![marker(None, Some(0), Some("text/plain"))];
+    let files = SkillFiles::new(vec![b"one".to_vec()]);
+    let resolved = files.resolve("some-provider", &items).unwrap();
+    assert_eq!(resolved[0].name, "file");
+    assert_eq!(resolved[0].content_type.as_deref(), Some("text/plain"));
+    assert_eq!(resolved[0].bytes, b"one");
+    let again = files.resolve("other", &items).unwrap();
+    assert_eq!(again[0].bytes, Vec::<u8>::new());
+}
+
+#[test]
+fn request_files_reject_plain_values() {
+    let items = vec![object(vec![(NAME_KEY, text("a.txt"))]), text("b.txt")];
+    let files = SkillFiles::new(Vec::new());
+    let error = files.resolve("anthropic", &items).unwrap_err();
+    assert_eq!(error, SkillFileError);
+}
+
+#[test]
+fn request_files_reject_objects_without_a_marker() {
+    let items = vec![object(vec![(NAME_KEY, text("a.txt"))])];
+    let files = SkillFiles::new(Vec::new());
+    let error = files.resolve("anthropic", &items).unwrap_err();
+    assert_eq!(error, SkillFileError);
+}
+
+#[test]
+fn request_files_reject_a_missing_blob() {
+    let items = vec![marker(Some("a.txt"), None, None)];
+    let files = SkillFiles::new(vec![b"one".to_vec()]);
+    let error = files.resolve("anthropic", &items).unwrap_err();
+    assert_eq!(error, SkillFileError);
+}
+
+#[test]
+fn request_files_reject_an_unknown_blob() {
+    let items = vec![marker(Some("a.txt"), Some(2), None)];
+    let files = SkillFiles::new(vec![b"one".to_vec()]);
+    let error = files.resolve("anthropic", &items).unwrap_err();
+    assert_eq!(error, SkillFileError);
+}
+
+#[test]
+fn request_files_reject_a_duplicate_blob() {
+    let items = vec![
+        marker(Some("a.txt"), Some(0), None),
+        marker(Some("b.txt"), Some(0), None),
+    ];
+    let files = SkillFiles::new(vec![b"one".to_vec()]);
+    let error = files.resolve("anthropic", &items).unwrap_err();
+    assert_eq!(error, SkillFileError);
+}
+
+#[test]
+fn request_files_reject_a_non_text_name() {
+    let marker_value = object(vec![(
+        FILE_KEY,
+        object(vec![(NAME_KEY, count(7)), (BLOB_KEY, count(0))]),
+    )]);
+    let files = SkillFiles::new(vec![b"one".to_vec()]);
+    let error = files.resolve("anthropic", &[marker_value]).unwrap_err();
+    assert_eq!(error, SkillFileError);
 }

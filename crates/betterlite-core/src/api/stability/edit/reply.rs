@@ -1,5 +1,6 @@
 use betterlite_logging::langfuse_assembly::usage::cost_value;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -16,6 +17,22 @@ const OUTPUT_COST_PER_IMAGE: &str = "output_cost_per_image";
 // B2225 get_model_info hands over the model's metadata record; an unmapped model has none
 pub trait ModelInfoLookup {
     fn model_info(&self, model: &str) -> Option<JsonObject>;
+}
+
+// get_model_info(model, custom_llm_provider="stability") over the bundled catalog: the entry under the model or its stability/ name, as its price fields
+pub struct CatalogPrices<'catalog> {
+    pub catalog: &'catalog ModelCatalog,
+}
+
+impl ModelInfoLookup for CatalogPrices<'_> {
+    fn model_info(&self, model: &str) -> Option<JsonObject> {
+        let lookup = &self.catalog.lookup;
+        let prefixed = format!("stability/{model}");
+        let canonical = lookup.get(model).or_else(|| lookup.get(&prefixed))?;
+        let entry = self.catalog.entries.get(&**canonical)?;
+        let prices = serde_json::to_value(&entry.prices).ok()?;
+        serde_json::from_value(prices).ok()
+    }
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_config::loader::startup::process_environment;
+use betterlite_core::model_catalog_fetch::header_pairs;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::revision::git_blob_id;
 use betterlite_models::source::{CatalogProvenance, SourceKind};
@@ -12,7 +13,6 @@ use serde_json::value::RawValue;
 use super::{Runtime, catalog_settings};
 use crate::model_info::convert::{self, RuntimeEntries};
 use crate::model_info::error::ModelInfoError;
-use crate::model_info::fetch::header_pairs;
 use crate::model_info::git_blob_id as native_git_blob_id;
 use crate::model_info::map::finalize;
 use crate::native_api::bundled_model_cost_json;

@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "KeyManagementRoutes": {
+      "description": "Enum for key management routes",
+      "enum": [
+        "/key/generate",
+        "/key/update",
+        "/key/delete",
+        "/key/regenerate",
+        "/key/service-account/generate",
+        "/key/{key_id}/regenerate",
+        "/key/block",
+        "/key/unblock",
+        "/key/bulk_update",
+        "/team/key/bulk_update",
+        "/key/{key_id}/reset_spend",
+        "/key/access_group_assignment",
+        "/auto_router/manage",
+        "/key/info",
+        "/key/health",
+        "/key/list",
+        "/key/aliases",
+        "/team/daily/activity",
+        "/team/daily/activity/aggregated",
+        "/spend/logs",
+        "/spend/logs/v2"
+      ],
+      "title": "KeyManagementRoutes",
+      "type": "string"
+    }
+  },
+  "description": "Default parameters applied to every /team/new call for fields not explicitly provided in the request.\n`models` is the exception: it only applies to teams automatically created by LiteLLM via SSO Groups.",
+  "properties": {
+    "models": {
+      "default": [],
+      "description": "Default list of models for teams automatically created via SSO Groups",
+      "items": {
+        "type": "string"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "max_budget": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default maximum budget (in USD) for new teams, when not explicitly provided",
+      "title": "Max Budget"
+    },
+    "budget_duration": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default budget duration for new teams, when not explicitly provided (e.g. '24h', '7d', '30d')",
+      "title": "Budget Duration"
+    },
+    "tpm_limit": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default tpm limit for new teams, when not explicitly provided",
+      "title": "Tpm Limit"
+    },
+    "rpm_limit": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default rpm limit for new teams, when not explicitly provided",
+      "title": "Rpm Limit"
+    },
+    "team_member_permissions": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/KeyManagementRoutes"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default permissions granted to members of newly created teams (e.g. /key/generate, /key/update, /key/delete). /key/info and /key/health are always included.",
+      "title": "Team Member Permissions"
+    },
+    "organization_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Default organization for new teams created without an explicit organization",
+      "title": "Organization Id"
+    }
+  },
+  "title": "DefaultTeamSSOParams",
+  "type": "object"
+}

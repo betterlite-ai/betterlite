@@ -1,0 +1,30 @@
+kind: helper
+name: key-patch-policy-creator-after-reassignment
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed}
+    existing: {token: hashed, user_id: owner, created_by: creator}
+    caller: {user_id: creator, user_role: null, team_id: null}
+    settings: null
+    teams: []
+    orgs: []
+    router: null
+    database: null
+    denies: [key_admin_access]
+    normalize_mcp: null
+calls:
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed}
+      existing: {token: hashed, user_id: creator, created_by: creator}
+      caller: {user_id: creator, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+env: {}
+compare: {ignore: []}

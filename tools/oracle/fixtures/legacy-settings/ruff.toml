@@ -1,0 +1,4 @@
+extend = "../../../../ruff.toml"
+
+[lint.per-file-ignores]
+"legacy_settings_handler.py" = ["INP001"] # custom_handler imports this file through PYTHONPATH, so its directory is not a package

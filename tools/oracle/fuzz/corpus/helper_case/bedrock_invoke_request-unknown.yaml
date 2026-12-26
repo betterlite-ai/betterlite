@@ -1,0 +1,10 @@
+kind: helper
+name: bedrock-invoke-request-unknown
+call:
+  bedrock_invoke_request:
+    transform:
+      requests:
+        - model: qwen2.5-coder
+          messages: [{role: user, content: hello}]
+env: {}
+compare: {ignore: []}

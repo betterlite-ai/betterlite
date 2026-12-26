@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-azure-seed
+call: {b10542: {calls: [{model: my-gpt5-deployment, custom_llm_provider: azure, base_model: gpt-5}]}}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,18 @@
+task: B8542
+deviations:
+  - what: Starting the proxy replaces the running betterlite binary instead of locating a Python scripts directory.
+    why: betterlite is a native executable; the arguments and fallback instructions retain compatibility.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/setup_wizard.py#L607-L620
+  - what: SIGINT at a line prompt uses the process default rather than printing the cancellation message.
+    why: A wizard-specific process-wide signal handler would change shutdown for the rest of the CLI. EOF and selector cancellation still print the message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/setup_wizard.py#L226-L231
+  - what: Config files are atomically replaced with owner-only temporary files; destination symlinks are replaced rather than followed.
+    why: Avoid exposing credentials through broad file permissions and prevent a failed write from truncating existing credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/setup_wizard.py#L247
+  - what: Non-terminal wizard sessions use the number-based selector even when a controlling terminal exists.
+    why: Scripted input must reach the injected reader instead of unexpectedly taking over a separate controlling terminal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/setup_wizard.py#L276-L285
+  - what: Wizard credential probes use a 30-second request deadline.
+    why: Bound an interactive wait while retaining the same completion message, token limit and false-on-error result.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7147-L7165
+kept_bugs: []

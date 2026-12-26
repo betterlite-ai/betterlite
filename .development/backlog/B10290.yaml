@@ -1,0 +1,13 @@
+id: B10290
+milestone: M8 platform
+title: Background job ports for deployment sync, object reloads, auth invalidation, PTU, capture rate, spend reports and tuning
+status: done
+depends_on: [B8372, B8381, B8384, B8611]
+file: tasks/B10290-background-job-ports.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4077

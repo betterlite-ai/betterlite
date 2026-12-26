@@ -1,0 +1,13 @@
+id: B10491
+milestone: M8 platform
+title: GET /v1/models and /v1/models/{model_id} list the live router's models as LiteLLM does, paused models hidden
+status: todo
+depends_on: [B10490, B8635, B10456, B10412, B10324, B10366]
+file: tasks/B10491-model-routes-full-listing.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -20,13 +20,13 @@ use betterlite_server_management::team_member_resets::service::{
 use betterlite_server_management::team_member_resets::value::ResetTarget;
 use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod adapter;
 mod error;
@@ -74,9 +74,9 @@ impl ResetState {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let tasks = TaskTracker::new();
-    let database = cli_writer_store(state).map(|store| {
+    let database = routed_stores(state).map(|stores| {
         Arc::new(PostgresMemberResets::new(
-            store,
+            &stores,
             state.config.sections.database_failures.deadline_seconds,
             tasks.clone(),
         ))
@@ -91,7 +91,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         database,
         access,
-        invalidation: Arc::new(GatewaySpendReset::new(&state.config)),
+        invalidation: Arc::new(GatewaySpendReset::new(state)),
         defaults: BudgetDefaults,
     });
     Router::new()

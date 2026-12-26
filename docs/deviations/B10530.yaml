@@ -1,0 +1,6 @@
+task: B10530
+deviations:
+  - what: A unified during-call guardrail skips a route type CallTypes does not name. LiteLLM's UnifiedLLMGuardrails.async_moderation_hook raises ValueError on CallTypes(call_type) for it and fails the request (read from the source at the pin, not run).
+    why: LiteLLM's own unified pre-call hook treats the same unmapped call type as nothing to check (L221-L225); the during-call hook raising instead is a bug.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L221-L272
+kept_bugs: []

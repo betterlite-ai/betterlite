@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Map, Value};
 use url::Url;
 
 use crate::speech::result::read_error_body;
+use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_transport::sdk::{
     ClientConstructor, RawCompletion, SdkArguments, SdkError, TextCompletionSdk, status_error,
 };
@@ -93,9 +94,26 @@ fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
 
 impl HttpCompletionSdk {
     fn prepare(&self, data: &Map<String, Value>) -> Result<Prepared, SdkError> {
+        // create(**data) has no keyword for a guided param, so one outside extra_body is the TypeError Python raises
+        if let Some(name) = data
+            .keys()
+            .find(|key| EXTRA_BODY_PARAMS.contains(&key.as_str()))
+        {
+            let class = match self.kind {
+                ClientKind::Asynchronous => "AsyncCompletions",
+                ClientKind::Sync => "Completions",
+            };
+            return Err(SdkError::Other {
+                message: format!("{class}.create() got an unexpected keyword argument '{name}'"),
+            });
+        }
         let mut payload = data.clone();
         // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
+        // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
+        if let Some(Value::Object(fields)) = payload.remove("extra_body") {
+            payload.extend(fields);
+        }
         let url = Url::parse(&format!(
             "{}/completions",
             self.base_url.trim_end_matches('/')
@@ -118,6 +136,7 @@ impl HttpCompletionSdk {
             AUTHORIZATION,
             header_value("authorization", self.authorization.expose_secret())?,
         );
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &self.organization {
             headers.insert(
                 HeaderName::from_static("openai-organization"),

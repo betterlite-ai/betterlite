@@ -4,6 +4,7 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::ErrorObject;
 use betterlite_error::envelope::ErrorResponse;
 use betterlite_error::envelope::WireField;
@@ -12,7 +13,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio_postgres::error::DbError as DriverDbError;
 
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 pub(super) const DB_UNAVAILABLE: &str = "the gateway activity database is unavailable";
 const CACHED_PLAN_MESSAGE: &str = "cached plan must not change result type";
@@ -27,11 +28,6 @@ pub(super) enum ActivityError {
     DbNotConnected,
     #[error("the gateway activity query failed")]
     Store(#[source] DbError),
-}
-
-#[derive(Debug, Serialize)]
-struct DetailBody {
-    detail: &'static str,
 }
 
 #[derive(Debug, Serialize)]

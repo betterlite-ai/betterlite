@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::member::MemberRole;
@@ -112,7 +111,7 @@ fn payload_all_fields_and_defaults() {
         user_id: "u1".to_owned(),
         user_email: Some("u1@example.com".to_owned()),
         user_alias: Some("alias".to_owned()),
-        user_role: Some(UserRole::InternalUser),
+        user_role: Some("internal_user".to_owned()),
         team_id: Some("t0".to_owned()),
         max_budget: Some(Amount(Decimal::new(125, 1))),
         spend: Amount(Decimal::new(35, 1)),

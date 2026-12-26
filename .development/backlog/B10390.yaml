@@ -1,0 +1,13 @@
+id: B10390
+milestone: M8 platform
+title: The production SpendLogsPort runs LiteLLM's spend logs job over the installed spend runtime, with a Postgres guardrail rollup sink
+status: done
+depends_on: [B10389, B10381, B10291, B1744, B1747, B1749, B3688, B1699, B1746, B1706, B1734, B069, B714]
+file: tasks/B10390-production-spend-logs-port.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4246

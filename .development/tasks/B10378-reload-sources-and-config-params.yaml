@@ -1,0 +1,146 @@
+id: B10378
+title: Reload sources and the cached config params, made once after the database opens
+description: >-
+  B10298's cut (12-17) moved ReloadSources to B10375, and B10375 is split: this part makes the values the periodic
+  reload job, B8613's object store and B10380's deployment sync all take, so each exists once. LiteLLM's
+  ProxyConfig.check_periodic_reloads (proxy_server.py L8578-L8586) refetches the module-level litellm.model_cost from
+  litellm.model_cost_map_url, and _check_and_reload_anthropic_beta_headers (L8636) calls reload_beta_headers_config,
+  which clears the one module-level _BETA_HEADERS_CONFIG (anthropic_beta_headers_manager.py L186-L197). betterlite-server-ops
+  stands for those reaches with `ReloadSources { clock, cost_map, beta_headers }` (periodic_reloads/sources.rs), and
+  nothing builds one in production. B8613's object store takes "the ReloadSources start made for the job bodies" and
+  the config_params B10298's builders share, so both must exist before B10372's sync step runs.
+
+
+  Builder. In crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs write `pub fn reload_sources(inputs:
+  ReloadSourceInputs<'_>) -> Result<ReloadBuild, ReloadSourcesError>` over a plain inputs struct (the config, the
+  resolved environment map, the chat executor's ProxiedClient). It makes:
+
+  - one `Arc<CatalogService>` (betterlite-models reload.rs) with `source:
+  CatalogSource::from_settings(settings.local, &settings.url)` from the config's catalog_source section
+  (LITELLM_LOCAL_MODEL_COST_MAP and LITELLM_MODEL_COST_MAP_URL, betterlite-config sections/catalog_source.rs),
+  `bundled: Mutex::new(BundledCatalog::default())`, `clock` over `Utc::now`, `registrations:
+  Arc::new(NoRuntimeRegistrations)` and an empty `CatalogStore`. Write that recipe once, as `pub fn
+  catalog_service(settings: &catalog_source::Settings) -> Arc<CatalogService>` in betterlite-server-ops
+  periodic_reloads/sources.rs, because B10375's in-memory server values build the same service from below the
+  betterlite crate;
+
+  - one `Arc<BetaConfigLoader>` (betterlite-core api/anthropic_beta_config.rs) from the Anthropic gateway's own
+  recipe, `beta_config(config, client)` in betterlite-provider anthropic_dispatch/gateway/runtime.rs (L188-L194), made
+  `pub` here and called over the executor's client, so the recipe exists once. B10375 makes the gateway runtime take
+  this Arc in place of its own, so LiteLLM's one beta config cache stays one;
+
+  - `ReloadSources` with `clock: Arc::new(SystemClock)` (betterlite-db gateway_request_tracking.rs L23), `cost_map`
+  a `CatalogServiceSource` (periodic_reloads/sources.rs) over that CatalogService, `FetchLimits::default()`, an
+  `Arc<HttpFetch>` from `HttpFetch::new(&environment)` and `Arc::new(TokioSleep)` (both in betterlite-core
+  model_catalog_fetch.rs, where B10298 moved them) and a `JitterFactory` this module defines, and `beta_headers` the
+  same loader Arc.
+
+  No production `JitterSource` exists for betterlite-models' fetch_policy::retry trait (betterlite-python's reload
+  passes a zero jitter), so write `CatalogJitter`, a `JitterFactory` whose `create()` answers a source that draws a
+  Decimal in [0, 1) at one-millionth steps from a `StdRng` seeded from `SysRng` (rand, already a dependency). Floats
+  are denied, so draw an integer below 1_000_000 and divide as a Decimal. `ReloadBuild` holds `sources:
+  ReloadSources`, `cost_map: Arc<CatalogService>` and `beta_headers: Arc<BetaConfigLoader>`, so B10375 can hand the two
+  instances to the server. `HttpFetch::new`'s FetchError becomes `ReloadSourcesError::Fetch` with the source kept.
+
+
+  Start. Right after B10298's database step opens the database, and before B10372's sync step when that is merged,
+  start calls reload_sources once and B10299's `config_params(&sync_values, database)` (sync_wiring/values.rs) once,
+  with the loading step's SyncValues and the opened `DatabaseHandle` (None without DATABASE_URL, which config_params
+  already answers with a handle that has no pool). The step lives in crates/betterlite/src/lifespan/startup/model_sync.rs
+  as a function over plain values (no Runner), so a test can call it. A ReloadSourcesError stops startup as a
+  StepError named `reload_sources`.
+
+
+  Started. started() (startup/handoff.rs) sits at clippy's 40-line limit, so these values reach Started as one field,
+  `pub model_sync: ModelSync`, a struct in crates/betterlite/src/lifespan/started/model_sync.rs (`pub mod model_sync;`
+  in started.rs) with `reload_sources: ReloadSources`, `cost_map: Arc<CatalogService>`, `beta_headers:
+  Arc<BetaConfigLoader>` and `config_params: Arc<CachedConfigParams>`. started() gains exactly the one `model_sync`
+  line, carried there through `Booted`. B10379 and B10380 add their fields to this struct, never new Started fields.
+  B8613's object store takes `reload_sources` and `config_params` from the same locals before they move into the
+  group.
+
+
+  Tests in lifespan/sync_wiring/reload_sources/tests.rs (names start with `reload_sources_`):
+  `reload_sources_share_one_instance` (the ReloadSources beta_headers source and the build's beta_headers Arc point at
+  one loader, checked with `std::ptr::addr_eq` on `Arc::as_ptr`; with LITELLM_LOCAL_MODEL_COST_MAP set to True, so
+  nothing reaches the network, the cost map source reloads into the build's CatalogService, whose `current.load()`
+  then holds the reloaded snapshot);
+  `reload_sources_local_cost_map_adopts_the_bundled_catalog` (with LITELLM_LOCAL_MODEL_COST_MAP set to True,
+  refetch_cost_map answers `ReloadOutcome::Reloaded` with `SourceKind::Local` and no network); and
+  `reload_sources_jitter_stays_below_one` (an rstest over a few seeds: every draw is at least zero and below one).
+  In betterlite-server-ops periodic_reloads/tests/sources.rs, `catalog_service_follows_the_source_settings`, an
+  rstest: local true gives `CatalogSource::Local`, and local false with a URL gives `CatalogSource::Remote` with that
+  URL.
+  In lifespan/startup/model_sync/tests.rs (declared from startup/model_sync.rs; names start with
+  `handoff_model_sync_reloads_`), driven through B10298's start_handoff helper (lifespan/tests/handoff_support.rs):
+  with a database, Started.model_sync's reload_sources.beta_headers and beta_headers are one loader and config_params
+  is present; without one, start still builds both, and a `ConfigParams::read` through config_params answers an
+  error, since its handle has no pool.
+scope:
+  paths:
+    - "crates/betterlite-python/src/model_info/state/tests.rs"
+    - "crates/betterlite/src/lifespan/startup/loading.rs"
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources/**
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/model_sync.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/**
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/sources.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests/sources.rs
+    - crates/betterlite-core/src/model_catalog_fetch.rs
+    - crates/betterlite-core/src/model_catalog_fetch/**
+    - crates/betterlite-python/src/model_info/fetch.rs
+    - crates/betterlite-python/src/model_info/reload.rs
+    - crates/betterlite-python/src/model_info/state.rs
+    - crates/betterlite-python/src/model_info/lookup.rs
+    - crates/betterlite-python/src/model_info/reload/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8578-L8586
+    why: check_periodic_reloads, the job these sources serve.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8588-L8635
+    why: The cost map reload refetches litellm.model_cost from litellm.model_cost_map_url.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_beta_headers_manager.py#L186-L197
+    why: The beta header reload clears one module-level config, so one loader serves the job and the provider.
+dod:
+  - text: reload_sources builds ReloadSources over one CatalogService from the catalog_source section, HttpFetch over the resolved environment, TokioSleep, a random unit-interval jitter, the gateway SystemClock and one BetaConfigLoader that the build also returns.
+    proof: [reload-sources, catalog-service]
+  - text: start makes the reload sources and the cached config params once, right after the database step, and Started.model_sync holds them, with started() gaining only the model_sync line.
+    proof: [handoff-reloads, lifespan-regression]
+checks:
+  optional: []
+  commands:
+    - id: reload-sources
+      why: the builder is missing, builds a second loader or catalog service, or its jitter leaves the unit interval
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::sync_wiring::reload_sources::tests::reload_sources_/)'
+    - id: catalog-service
+      why: the catalog service recipe is missing from server-ops or ignores the catalog_source settings
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^periodic_reloads::tests::sources::catalog_service_follows_the_source_settings/)'
+    - id: handoff-reloads
+      why: start does not make the reload sources and config params, makes them twice, or Started lacks the group
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::tests::handoff_model_sync_reloads_/)'
+    - id: lifespan-regression
+      why: the new step or the Started field broke B10298's start, stop or hand-off tests
+      run: >-
+        grep -q 'pub model_sync: ModelSync' crates/betterlite/src/lifespan/started.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Making the Anthropic gateway runtime read this BetaConfigLoader and handing the CatalogService and loader to the server through Shared: B10375."
+  - "The object store that takes these values at B10372's sync step: B8613. The sync step itself: B10372."
+  - "The periodic reload job's registration (register_jobs): B10387. The ReloadRowsPort it reads: B10382."
+  - "The request path reading a reloaded cost map: ChatExecutor keeps the bundled catalog it was built with (betterlite-openai chat/execution.rs bundled_catalog), so a reload changes only the CatalogService; no task owns a live catalog yet."
+pitfalls:
+  - "betterlite-models has its own JitterSource trait (fetch_policy::retry); betterlite-db migration_ledger and betterlite-redis config_sync each define another with the same name, so import the fetch_policy one."
+  - "A second BetaConfigLoader anywhere in start would make the periodic beta reload clear a cache no request reads, since LiteLLM keeps one _BETA_HEADERS_CONFIG."
+  - "started() is at 40 lines; B10372 adds its config_sync line too, so add only the model_sync line and carry every other value inside the group."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

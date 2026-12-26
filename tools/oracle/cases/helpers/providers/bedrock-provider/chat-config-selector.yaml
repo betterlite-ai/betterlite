@@ -1,0 +1,16 @@
+kind: helper
+name: bedrock-provider-chat-config-selector
+env: {}
+call: {"bedrock_provider": {"model": "amazon.titan", "provider": "config", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "invoke/anthropic.claude-v2", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "meta.x", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "llama.x", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "cohere.x", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "ai21.x", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "twelvelabs.x", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "amazon.nova", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "agentcore/test", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "mantle/claude", "provider": "config", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "qwen3.x", "provider": "config", "drops": [], "params": {}}}
+compare: {ignore: []}

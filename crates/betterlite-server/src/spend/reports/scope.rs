@@ -1,10 +1,9 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
-
-use super::error::TextDetail;
 
 // _SPEND_REPORT_SCOPE_COLUMNS: only these three columns may select a scoped report, and the value is always bound as $3
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,7 +25,13 @@ impl ScopeError {
             Self::Forbidden(scope_name) => {
                 let detail =
                     format!("Not authorized to view spend for a {scope_name} other than your own");
-                (StatusCode::FORBIDDEN, Json(TextDetail { detail: &detail })).into_response()
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(DetailBody {
+                        detail: detail.as_str(),
+                    }),
+                )
+                    .into_response()
             }
             Self::Missing(scope_name) => {
                 let detail = format!(
@@ -34,7 +39,9 @@ impl ScopeError {
                 );
                 (
                     StatusCode::BAD_REQUEST,
-                    Json(TextDetail { detail: &detail }),
+                    Json(DetailBody {
+                        detail: detail.as_str(),
+                    }),
                 )
                     .into_response()
             }

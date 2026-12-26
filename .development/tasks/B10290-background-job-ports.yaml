@@ -1,0 +1,84 @@
+id: B10290
+title: Background job ports for deployment sync, object reloads, auth invalidation, PTU, capture rate, spend reports and tuning
+description: >-
+  B8372's `register_background_jobs` (crates/betterlite/src/background_jobs.rs) takes `BackgroundJobInputs`
+  (background_jobs/inputs.rs), and most of its ports have no production impl, so the lifespan cannot register the jobs
+  LiteLLM's initialize_scheduled_background_jobs starts. This task writes the ports that sit over values crates/betterlite
+  already owns or over merged job code, in crates/betterlite/src/background_jobs/adapters.rs and
+  background_jobs/adapters/** (the skeleton declares the module). B10291 writes the spend exports and the job bodies in
+  parallel.
+
+
+  Router handle. `BackgroundJobInputs.router` is a by-value `RouterHandle`, and RouterHandle is not Clone, while every
+  other holder of the one handle has an `Arc<RouterHandle>`. Change the field to `router: Arc<RouterHandle>` in
+  inputs.rs and update background_jobs/tests/support.rs, which builds `RouterHandle::default()`, to
+  `Arc::new(RouterHandle::default())`.
+
+
+  Ports, each a struct with a `new` over the shared values it is given:
+
+  - `SyncSteps` implements `DeploymentSyncSteps` over one `Arc<DeploymentSync>` and the `DatabaseHandle`:
+  add_deployment calls DeploymentSync's add_deployment with the store, start_config_sync calls its start_config_sync
+  with the usage Redis (Option<Arc<RedisCache>>).
+
+  - `ObjectReloads` implements `DbObjectReloads` over one `Arc<DbObjectSync>`: each method calls the DbObjectSync
+  method of the same name.
+
+  - `AuthPubSub` implements `AuthInvalidation` over the same Arc<DeploymentSync>: start calls start_auth_invalidation.
+
+  - `PtuRollup` implements `PtuRollupJobs` over betterlite-server-management's `ScheduledPtuRollup::registration`
+  (jobs/ptu/task.rs).
+
+  - `CaptureRate` implements `CaptureRateJobs` over betterlite-models' `compute_capture_rate` (capture_rate/compute.rs)
+  and the store.
+
+  - `SpendReports` implements `SpendReportSpawner` over betterlite-server's `SpendJobRunner` (alerting/spend_report_jobs.rs),
+  spawning each job on the TaskTracker it is given.
+
+  - `TuningBaseline` implements `TuningGate` over startup_checks' `enforce_tuning_baseline`; its `TuningBaselineStore`
+  has no production impl, so write the Postgres one here.
+
+
+  Tests in adapters/tests.rs drive each port over recording or Postgres-backed values: the sync steps reach
+  DeploymentSync, the reloads reach DbObjectSync, the PTU registration answers None without a PTU config, the capture
+  rate reads seeded spend rows, the spend report job runs on the tracker, and the tuning gate refuses a database below
+  the baseline with the error B8372's tests expect.
+scope:
+  paths:
+    - "crates/betterlite/src/startup_checks/error.rs"
+    - "crates/betterlite/src/deployment_sync.rs"
+    - "crates/betterlite/Cargo.toml"
+    - crates/betterlite/src/background_jobs/inputs.rs
+    - crates/betterlite/src/background_jobs/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters.rs
+    - crates/betterlite/src/background_jobs/adapters/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10992
+    why: initialize_scheduled_background_jobs, the jobs these ports start.
+dod:
+  - text: BackgroundJobInputs carries the one Arc<RouterHandle>, and B8372's registration tests still pass.
+    proof: [job-adapters, job-registration]
+  - text: The deployment sync, object reload, auth invalidation, PTU, capture rate, spend report and tuning ports have production impls.
+    proof: [job-adapters]
+checks:
+  optional: []
+  commands:
+    - id: job-adapters
+      why: a port calls the wrong DeploymentSync or DbObjectSync method, a job is never spawned, or the tuning gate lets a short database through
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::/)'
+    - id: job-registration
+      why: the Arc change broke B8372's registration tests
+      run: grep -q 'pub router.*Arc<RouterHandle>' crates/betterlite/src/background_jobs/inputs.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "SpendExports and the BackgroundJobHandles job bodies: B10291. ConfigParams: B10288."
+  - "Building DeploymentSync, DbObjectSync and BackgroundJobInputs: B10298."
+pitfalls:
+  - "DeploymentSyncSteps::start_config_sync is sync and must not await; DeploymentSync spawns the subscriber itself."
+  - "The spend report jobs must run on the TaskTracker the server drains at shutdown, or a weekly report started before SIGTERM is cut off mid-send."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

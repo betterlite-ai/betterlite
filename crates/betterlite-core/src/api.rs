@@ -294,6 +294,7 @@ pub mod topaz;
 pub mod transcription_call;
 pub mod transcription_protocol;
 pub mod upload_filename;
+pub mod user_router_ports;
 pub mod vector_context_shaping;
 pub mod vector_endpoint_access;
 pub mod vector_file_contracts;

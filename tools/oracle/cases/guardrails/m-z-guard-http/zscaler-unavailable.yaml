@@ -1,0 +1,43 @@
+name: guardrails-m-z-guard-http-zscaler-unavailable
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: zscaler-guard
+      litellm_params:
+        guardrail: zscaler_ai_guard
+        mode: pre_call
+        api_base: "{{upstream}}/v1/detection/execute-policy"
+        api_key: oracle-zscaler-key
+        policy_id: 7
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-zscaler-unavailable
+  body:
+    model: chat
+    guardrails: [zscaler-guard]
+    messages:
+      - {role: user, content: What is the capital of France?}
+upstream:
+  - status: 503
+    headers: {content-type: application/json}
+    body: {error: zscaler unavailable}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /error/message
+      why: the message is the JSON of the user-facing error, and its reason is httpx's own error text for the status, since raise_for_status fires before _handle_response; another HTTP client does not reproduce that wording or the URL it names
+    - pointer: /error/provider_specific_fields/reason
+      why: the reason is httpx's own error text for the status, since raise_for_status fires before _handle_response; another HTTP client does not reproduce that wording or the URL it names, and error_type stays compared

@@ -1,16 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::time::Duration;
 
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
+use betterlite_openai::request::is_credential_header;
 use futures_util::stream::BoxStream;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
@@ -51,36 +52,49 @@ pub trait GeminiPost: Send + Sync {
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request>;
 }
 
+pub type CallerHeaders = [(String, SecretString)];
+
+const NO_CALLER_HEADERS: &CallerHeaders = &[];
+
 impl GeminiPost for ProxiedClient {
     fn post<'request>(&'request self, request: PostRequest<'request>) -> PostFuture<'request> {
-        Box::pin(async move { buffered(self, &request).await })
+        Box::pin(buffered(self, request, NO_CALLER_HEADERS))
     }
 
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
+        request.open_stream(self, NO_CALLER_HEADERS)
+    }
+}
+
+impl<'request> PostRequest<'request> {
+    #[must_use]
+    pub fn open_stream(
+        self,
+        client: &'request ProxiedClient,
+        supplied: &'request CallerHeaders,
+    ) -> OpenFuture<'request> {
         Box::pin(async move {
-            let mut response = self
-                .send_following(build_outbound(&request, self.limits.read_timeout)?)
-                .await
-                .map_err(send_error)?;
-            let headers = mem::take(response.response.headers_mut());
-            let status = response.response.status().as_u16();
-            Ok(OpenedReply {
-                status,
-                headers,
-                body: response.body_stream(),
-            })
+            let stream = send(client, &self, supplied).await?;
+            Ok(opened(stream))
         })
     }
 }
 
-async fn buffered(
+fn opened(mut stream: StreamResponse) -> OpenedReply {
+    OpenedReply {
+        status: stream.response.status().as_u16(),
+        headers: mem::take(stream.response.headers_mut()),
+        body: stream.body_stream(),
+    }
+}
+
+pub async fn buffered(
     client: &ProxiedClient,
-    request: &PostRequest<'_>,
+    request: PostRequest<'_>,
+    supplied: &CallerHeaders,
 ) -> Result<PostReply, PostError> {
-    let response = client
-        .send_following(build_outbound(request, client.limits.read_timeout)?)
-        .await
-        .map_err(send_error)?
+    let response = send(client, &request, supplied)
+        .await?
         .buffered(client.limits.body_bytes)
         .await
         .map_err(send_error)?;
@@ -91,49 +105,62 @@ async fn buffered(
     })
 }
 
-fn build_outbound(
+async fn send(
+    client: &ProxiedClient,
     request: &PostRequest<'_>,
-    handler_timeout: Duration,
-) -> Result<OutboundRequest, PostError> {
+    supplied: &CallerHeaders,
+) -> Result<StreamResponse, PostError> {
     let url = Url::parse(request.url).map_err(PostError::Url)?;
-    let headers = wire_headers(request.headers)?;
+    let headers = wire_headers(request.headers, supplied)?;
     let deadline = match request.timeout {
         ClientTimeout::Explicit(timeout) => timeout.total,
-        ClientTimeout::HandlerDefault => handler_timeout,
+        ClientTimeout::HandlerDefault => client.limits.read_timeout,
     };
-    Ok(OutboundRequest {
+    let outbound = OutboundRequest {
         method: Method::POST,
         url,
         query: Vec::new(),
         headers,
         body: RequestBody::Json(request.body.to_vec()),
         deadline,
-    })
+    };
+    client.send_following(outbound).await.map_err(send_error)
 }
 
-fn wire_headers(headers: &BTreeMap<String, SecretString>) -> Result<HeaderMap, PostError> {
+pub fn wire_headers(
+    headers: &BTreeMap<String, SecretString>,
+    supplied: &CallerHeaders,
+) -> Result<HeaderMap, PostError> {
     let mut map = HeaderMap::new();
-    for (name, secret) in headers {
+    let names: HashSet<&str> = supplied
+        .iter()
+        .map(|(name, _value)| name.as_str())
+        .collect();
+    let mut ordered: IndexMap<&str, &SecretString> = headers
+        .iter()
+        .filter(|(name, _value)| !names.contains(name.as_str()))
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    ordered.extend(supplied.iter().map(|(name, value)| (name.as_str(), value)));
+    for (name, secret) in ordered {
         let header =
             HeaderName::from_bytes(name.as_bytes()).map_err(|source| PostError::HeaderName {
-                name: name.clone(),
+                name: name.to_owned(),
                 source,
             })?;
         let mut value = HeaderValue::from_str(secret.expose_secret()).map_err(|source| {
             PostError::HeaderValue {
-                name: name.clone(),
+                name: name.to_owned(),
                 source,
             }
         })?;
-        // a Gemini key rides x-goog-api-key, which the pool's own credential list does not cover
-        let credential = matches!(
-            header.as_str(),
-            "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "x-goog-api-key"
-        );
-        if credential {
-            value.set_sensitive(true);
-        }
-        map.insert(header, value);
+        value.set_sensitive(is_credential_header(header.as_str()));
+        map.try_append(header, value)
+            .map_err(|_error| PostError::Send {
+                source: TransportError::HeadersTooLarge {
+                    limit: map.capacity(),
+                },
+            })?;
     }
     Ok(map)
 }

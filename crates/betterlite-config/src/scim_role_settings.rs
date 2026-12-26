@@ -1,6 +1,6 @@
+pub mod gateway;
 mod tests;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
-use crate::sections::Section;
 use crate::sections::settings::JsonValue;
 use serde::Deserialize;
 const ADMIN_GROUP_PATH: &str = "litellm_settings.scim_admin_group";
@@ -8,7 +8,7 @@ const INTERNAL_PARAMS_PATH: &str = "general_settings.default_internal_user_param
 const DEFAULT_ROLE_PATH: &str = "general_settings.default_internal_user_params.user_role";
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Raw {
+struct Standalone {
     litellm_settings: Option<LitellmSettings>,
     general_settings: Option<GeneralSettings>,
 }
@@ -17,6 +17,8 @@ struct Raw {
 struct LitellmSettings {
     scim_upsert_user: Option<JsonValue>,
     scim_admin_group: Option<JsonValue>,
+    default_internal_user_params: Option<JsonValue>,
+    default_team_params: Option<JsonValue>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -37,29 +39,33 @@ pub struct Settings {
     pub scim_admin_group: Option<String>,
     pub default_user_role: Option<ScimUserRole>,
 }
-impl Section for Raw {
-    type Settings = Settings;
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            scim_upsert_user: true,
+            scim_admin_group: None,
+            default_user_role: None,
+        }
+    }
+}
 
-    fn convert<L>(self, _lookup: &L) -> Result<Settings, ConfigError>
-    where
-        L: EnvironmentLookup,
-    {
-        let litellm = self.litellm_settings.unwrap_or_default();
-        let general = self.general_settings.unwrap_or_default();
+impl LitellmSettings {
+    fn roles(&self, default_user_role: Option<ScimUserRole>) -> Result<Settings, ConfigError> {
         Ok(Settings {
-            // bool(litellm_settings.get("scim_upsert_user", True)) keeps Python's truthiness for every present value
-            scim_upsert_user: litellm.scim_upsert_user.as_ref().is_none_or(is_set),
-            scim_admin_group: scim_admin_group(litellm.scim_admin_group.as_ref())?,
-            default_user_role: default_user_role(general.default_internal_user_params.as_ref())?,
+            scim_upsert_user: self.scim_upsert_user.as_ref().is_none_or(is_set),
+            scim_admin_group: scim_admin_group(self.scim_admin_group.as_ref())?,
+            default_user_role,
         })
     }
 }
-pub fn load_scim_role_settings<L>(source: &str, lookup: &L) -> Result<Settings, ConfigError>
+pub fn load_scim_role_settings<L>(source: &str, _lookup: &L) -> Result<Settings, ConfigError>
 where
     L: EnvironmentLookup,
 {
-    let (raw, _ignored) = parse_view::<Raw>(source)?;
-    Section::convert(raw, lookup)
+    let (raw, _ignored) = parse_view::<Standalone>(source)?;
+    let general = raw.general_settings.unwrap_or_default();
+    let role = default_user_role(general.default_internal_user_params.as_ref())?;
+    raw.litellm_settings.unwrap_or_default().roles(role)
 }
 // LiteLLM reads the group with litellm_settings.get("scim_admin_group") or None
 fn scim_admin_group(configured: Option<&JsonValue>) -> Result<Option<String>, ConfigError> {

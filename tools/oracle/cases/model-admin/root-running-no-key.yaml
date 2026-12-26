@@ -1,0 +1,17 @@
+# "/" is a public route, so home answers a caller without a key too.
+name: model-admin-root-running-no-key
+config: |
+  model_list: []
+env:
+  NO_DOCS: "true"
+request:
+  method: GET
+  path: /
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

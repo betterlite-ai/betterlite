@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "predict-unsupported-prompt-shape",
+  "call": {
+    "b3125": {
+      "mode": "ready",
+      "method": "POST",
+      "path": "/cost/predict-cache",
+      "headers": {},
+      "body": "{\"current_deployment_id\": \"current\", \"candidate_deployment_id\": \"candidate\", \"request\": {}}"
+    }
+  },
+  "calls": [
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "POST",
+        "path": "/cost/predict-cache",
+        "headers": {},
+        "body": "{\"current_deployment_id\": \"current\", \"candidate_deployment_id\": \"candidate\", \"request\": {\"messages\": []}}"
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

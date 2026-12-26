@@ -2,27 +2,28 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use betterlite_config::sections::mock_response::selection::{MockPlan, resolve_mock};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::source::CatalogStore;
 use betterlite_redact::secret::Redactor;
 use http::header::{ACCEPT, AUTHORIZATION};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use indexmap::IndexMap;
 use rand::rngs::StdRng;
 use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value};
 use thiserror::Error;
+use url::Url;
 use uuid::Uuid;
 
-use super::{client_mock, mock_model};
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::vertex::VertexChatDispatch;
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::response::ChatResponse;
-use crate::chat::{
-    ChatRequest, MockChatBuilder, MockEmbeddingBuilder, MockSettings, RequestError, mock_failure,
-};
+use crate::chat::{ChatRequest, MockChatBuilder, MockEmbeddingBuilder, MockSettings, RequestError};
+use crate::credentials::stream_options::apply_stream_options;
 use crate::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
@@ -92,8 +93,8 @@ pub struct ChatExecutor {
     pub mock_embedding: MockEmbeddingBuilder,
     // built once at startup and shared by every request that renders a provider error
     pub redactor: Redactor,
-    // the bundled model cost map, parsed once at startup; the server state reads it here instead of parsing it again
-    pub bundled_catalog: Arc<ModelCatalog>,
+    // the one live model cost map; a reload swaps it and every request loads it once per call
+    pub model_cost: Arc<CatalogStore>,
 }
 
 impl ChatExecutor {
@@ -105,19 +106,10 @@ impl ChatExecutor {
         if request.stream {
             return Err(ChatError::Streaming);
         }
-        let (client_response, client_tool_calls) =
-            client_mock(&request.passthrough, self.mock.permission)
-                .map_err(|source| ChatError::from(RequestError::Body { source }))?;
-        let resolved = resolve_mock(
-            self.mock.responses.get(&deployment.model_id),
-            client_response.as_ref(),
-            client_tool_calls.as_deref(),
-            request.choice_count,
-        );
-        if let Some(plan) = resolved {
-            return self.mocked_outcome(&plan, deployment, request);
+        if let Some(outcome) = mock::answer(self, deployment, request).await? {
+            return Ok(outcome);
         }
-        let outbound = self.outbound(deployment, request, "application/json")?;
+        let outbound = self.outbound(deployment, request)?;
         let started = Instant::now();
         let client = self.client_for(deployment);
         let upstream = client
@@ -142,38 +134,12 @@ impl ChatExecutor {
         })
     }
 
-    fn mocked_outcome(
-        &self,
-        plan: &MockPlan<'_>,
-        deployment: &ChatDeployment,
-        request: &ChatRequest,
-    ) -> Result<ChatOutcome, ChatError> {
-        let id = format!("chatcmpl-{}", (self.next_id)());
-        let response = (self.mock_chat)(
-            plan,
-            self.mock.usage,
-            mock_model(&deployment.litellm_model),
-            &id,
-            (self.clock)(),
-        )
-        .map_err(mock_failure)?;
-        Ok(ChatOutcome {
-            response: response.for_client(request.model.as_deref()),
-            upstream: UpstreamResponse {
-                status: 200,
-                headers: HeaderMap::new(),
-                body: Vec::new(),
-            },
-            upstream_time: Duration::ZERO,
-        })
-    }
-
     pub async fn stream(
         &self,
         deployment: &ChatDeployment,
         request: &ChatRequest,
     ) -> Result<StreamResponse, ChatError> {
-        let outbound = self.outbound(deployment, request, "text/event-stream")?;
+        let outbound = self.outbound(deployment, request)?;
         let client = self.client_for(deployment);
         let response = client
             .send_following(outbound)
@@ -202,10 +168,9 @@ impl ChatExecutor {
         &self,
         deployment: &ChatDeployment,
         request: &ChatRequest,
-        accept: &'static str,
     ) -> Result<OutboundRequest, ChatError> {
         let model = servable(deployment)?;
-        let body = serde_json::to_vec(&self.body(request, model)?)
+        let body = serde_json::to_vec(&self.body(deployment, request, model)?)
             .map_err(|source| ChatError::Encode { source })?;
         let mut headers = HeaderMap::new();
         let authorization = deployment.credential().ok_or(ChatError::MissingApiKey)?;
@@ -213,7 +178,7 @@ impl ChatExecutor {
             AUTHORIZATION,
             header_value(authorization.expose_secret(), "authorization")?,
         );
-        headers.insert(ACCEPT, HeaderValue::from_static(accept));
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &deployment.organization {
             headers.insert(
                 HeaderName::from_static("openai-organization"),
@@ -230,9 +195,15 @@ impl ChatExecutor {
         })
     }
 
-    fn body(&self, request: &ChatRequest, model: &str) -> Result<Map<String, Value>, ChatError> {
+    fn body(
+        &self,
+        deployment: &ChatDeployment,
+        request: &ChatRequest,
+        model: &str,
+    ) -> Result<Map<String, Value>, ChatError> {
+        let merged = merged_request(deployment, request);
         let Value::Object(mut requested) =
-            serde_json::to_value(request).map_err(|source| ChatError::Encode { source })?
+            serde_json::to_value(merged).map_err(|source| ChatError::Encode { source })?
         else {
             return Ok(Map::new());
         };
@@ -257,14 +228,7 @@ impl ChatExecutor {
         policy.map_params(model, &known, &mut optional, &self.catalog);
         if request.stream {
             optional.insert(String::from("stream"), Value::Bool(true));
-        }
-        if request.stream && !optional.contains_key("stream_options") {
-            let mut stream_options = Map::new();
-            stream_options.insert(String::from("include_usage"), Value::Bool(true));
-            optional.insert(
-                String::from("stream_options"),
-                Value::Object(stream_options),
-            );
+            optional = sdk_stream_options(optional, &deployment.endpoint)?;
         }
         optional.extend(forwarded);
         Ok(policy.request_body(model, messages, &optional))
@@ -280,6 +244,18 @@ fn servable(deployment: &ChatDeployment) -> Result<&str, ChatError> {
     }
 }
 
+// the OpenAI handler's streaming() adds get_stream_options over the base it posts to
+fn sdk_stream_options(
+    optional: Map<String, Value>,
+    endpoint: &Url,
+) -> Result<Map<String, Value>, ChatError> {
+    let mut options: IndexMap<String, JsonValue> = serde_json::from_value(Value::Object(optional))
+        .map_err(|source| ChatError::Encode { source })?;
+    apply_stream_options(&mut options, endpoint.as_str());
+    let encoded = serde_json::to_value(options).map_err(|source| ChatError::Encode { source })?;
+    serde_json::from_value(encoded).map_err(|source| ChatError::Encode { source })
+}
+
 fn header_value(text: &str, name: &str) -> Result<HeaderValue, ChatError> {
     HeaderValue::try_from(text).map_err(|source| ChatError::Http {
         source: TransportError::InvalidHeader {
@@ -289,5 +265,6 @@ fn header_value(text: &str, name: &str) -> Result<HeaderValue, ChatError> {
     })
 }
 
+mod mock;
 mod tests;
 mod transport_failure;

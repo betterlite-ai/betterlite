@@ -1,0 +1,19 @@
+kind: helper
+name: stream-log-assembly-logged-generate-content-body
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: generate_content
+    result:
+      id: discard
+    httpx_response:
+      status_code: 200
+      headers:
+        content-length: '209'
+      body: '{"responseId":"genai","candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"totalTokenCount":5}}'
+env: {}
+compare:
+  ignore:
+  - pointer: /value/response/created
+    why: LiteLLM stamps a converted chat response with the current time

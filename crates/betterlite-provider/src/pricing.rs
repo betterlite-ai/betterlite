@@ -1,12 +1,13 @@
 mod google;
 pub mod grounding;
 pub mod image;
+pub mod rerank;
 mod special;
 mod tests;
 
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
-    CharacterPriceRequest, ProviderPricePolicy, TokenPriceRequest, VertexRoute,
+    CharacterPriceRequest, ProviderPricePolicy, RerankPriceRequest, TokenPriceRequest, VertexRoute,
 };
 use betterlite_core::routes::CallType;
 use betterlite_models::token_cost::GenericCostResult;
@@ -32,5 +33,12 @@ impl ProviderPricePolicy for ProviderPricing {
         request: &CharacterPriceRequest<'_>,
     ) -> Result<GenericCostResult, PolicyError> {
         google::character_cost(request)
+    }
+
+    fn rerank_cost(
+        &self,
+        request: &RerankPriceRequest<'_>,
+    ) -> Result<GenericCostResult, PolicyError> {
+        rerank::rerank_price(request)
     }
 }

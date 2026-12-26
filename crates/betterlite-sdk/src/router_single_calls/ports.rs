@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::call_setup::RequestMap;
 use crate::router_completion::types::{
     Deployment, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
 };
@@ -19,5 +20,5 @@ pub trait BlockingFallbacks: Send + Sync {
 
 // B364's routing_strategy_pre_call_checks(deployment=deployment), raised when a deployment is over its limit before a blocking call reaches it.
 pub trait PreCallChecks: Send + Sync {
-    fn check(&self, deployment: &Deployment) -> Result<(), RouterError>;
+    fn check(&self, deployment: &Deployment, request: &RequestMap) -> Result<(), RouterError>;
 }

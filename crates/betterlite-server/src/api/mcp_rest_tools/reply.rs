@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::rest_access::error::RestDetail;
 use betterlite_mcp::wire_compat::errors::HttpException;
 use serde::Serialize;
@@ -84,7 +85,12 @@ impl ToolListReply {
                         issue_type: "bool_parsing",
                     })
                     .collect();
-                Self::json(422, &DetailBody { detail: &detail })
+                Self::json(
+                    422,
+                    &DetailBody {
+                        detail: detail.as_slice(),
+                    },
+                )
             }
             ModelError::Detail(status, detail) => Self::json(
                 status.as_u16(),
@@ -121,11 +127,6 @@ impl ToolListReply {
             Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
         }
     }
-}
-
-#[derive(Serialize)]
-pub struct DetailBody<'body, T: ?Sized> {
-    pub detail: &'body T,
 }
 
 #[derive(Serialize)]

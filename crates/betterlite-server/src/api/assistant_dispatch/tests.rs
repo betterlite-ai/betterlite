@@ -24,8 +24,11 @@ use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_openai::thread_runs::error::ThreadRunsError;
 use betterlite_openai::thread_runs::stream::{RunChunks, RunStream, RunStreamTransport};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::AssistantDispatcher;
 use super::body::{AssistantBodyError, decode_assistant_body};
@@ -157,6 +160,8 @@ struct Route<'route> {
 struct Fixtures<'settings> {
     settings: &'settings Settings,
     environment: BTreeMap<String, String>,
+    // the get_secret reader, over the same empty environment
+    secrets: LiveSecrets,
     resources: resource_sdk_settings::Settings,
     azure: azure_endpoints::Settings,
     catalog: ModelCatalog,
@@ -173,6 +178,10 @@ fn fixture(settings: &Settings) -> Fixtures<'_> {
     .expect("an empty config loads");
     Fixtures {
         settings,
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment.clone())),
+        },
         environment,
         resources: loaded.sections.resource_sdk_settings,
         azure: loaded.sections.azure_endpoints,
@@ -226,6 +235,7 @@ async fn dispatch(
     let dispatcher = AssistantDispatcher {
         settings: fixtures.settings,
         resources: &fixtures.resources,
+        secrets: &fixtures.secrets,
         azure: &fixtures.azure,
         environment: &fixtures.environment,
         sources: NoSources,

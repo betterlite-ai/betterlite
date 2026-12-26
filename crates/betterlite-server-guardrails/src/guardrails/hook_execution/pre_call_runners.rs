@@ -41,7 +41,10 @@ pub async fn process_guardrail_callback(
     let Some(guardrail) = callback.guardrail() else {
         return Ok(CallbackRun::Skipped);
     };
-    let event = if MCP_CALL_TYPES.contains(&context.call_type) {
+    let event = if MCP_CALL_TYPES
+        .iter()
+        .any(|call_type| context.call_type == *call_type)
+    {
         GuardrailEvent::PreMcpCall
     } else {
         GuardrailEvent::PreCall

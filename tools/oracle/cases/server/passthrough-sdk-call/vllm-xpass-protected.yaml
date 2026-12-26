@@ -1,0 +1,37 @@
+name: passthrough-sdk-call-vllm-xpass-protected
+config: |
+  model_list:
+    - model_name: vllm-oracle
+      litellm_params: {model: hosted_vllm/oracle-model, api_base: "{{upstream}}", api_key: oracle-vllm-key}
+  router_settings: {num_retries: 0}
+env: {}
+# with forward_headers false only x-pass- headers reach the upstream, prefix cut off; authorization and x-api-key are on the protected list, x-amz-date falls under the x-amz- prefix rule
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-vllm-oracle-xpass
+      object: chat.completion
+      created: 1700000000
+      model: oracle-model
+      choices: [{index: 0, message: {role: assistant, content: Hello from vLLM.}, finish_reason: stop}]
+      usage: {prompt_tokens: 1, completion_tokens: 4, total_tokens: 5}
+request:
+  method: POST
+  path: /vllm/v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-b101-vllm-xpass
+    x-pass-x-oracle-tag: tag-1
+    x-pass-authorization: Bearer client-secret
+    x-pass-x-api-key: client-key
+    x-pass-x-amz-date: "20260101T000000Z"
+  body:
+    model: vllm-oracle
+    messages: [{role: user, content: hi}]
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [x-oracle-tag, authorization, x-api-key, x-amz-date]
+  ignore: []

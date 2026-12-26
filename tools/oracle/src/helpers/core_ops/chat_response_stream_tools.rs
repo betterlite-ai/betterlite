@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream_tools::final_tools::queue_final_tool_completion;
 use betterlite_core::api::chat_response_stream_tools::items::{
@@ -78,6 +80,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
+        let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).or_value_error()?;
         let mut state = ChatStreamState::new(StreamSetup {
             model: &input.model,
             logging_context: input.logging_marker.clone(),
@@ -86,6 +89,7 @@ impl Helper for Op {
             custom_llm_provider: input.custom_llm_provider.as_deref(),
             litellm_metadata: input.litellm_metadata.clone(),
             limits: ApiLimits::default(),
+            cache: Arc::new(cache),
         })
         .or_value_error()?;
         let mut results = Vec::new();

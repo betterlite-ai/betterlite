@@ -17,6 +17,7 @@ use url::Url;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::logging;
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::{supplied_error, url_authorization};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -39,7 +40,8 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
     let call = resolve_call(platform, operation, deployment, catalog, stream)?;
-    let headers = headers(platform, &call, &runtime.hosted)?;
+    let mut headers = headers(platform, &call, &runtime.hosted, &operation.request)?;
+    url_authorization(&mut headers, deployment)?;
     let url = url(platform, &call)?;
     let mut body = match platform {
         // Fireworks fills stream_options inside its own transform, which reads the flag from the parameters
@@ -178,6 +180,8 @@ fn resolve_call(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    let request_headers = operation.request.supplied_headers();
+    let headers = request_headers.map_err(supplied_error)?;
     chat_call::completion_call(
         platform,
         deployment,
@@ -185,6 +189,7 @@ fn resolve_call(
         chat_call::Input {
             optional: &optional,
             messages: &messages,
+            headers: headers.as_ref(),
             stream,
         },
     )

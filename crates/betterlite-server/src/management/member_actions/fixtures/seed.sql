@@ -1,0 +1,4 @@
+INSERT INTO "LiteLLM_UserTable" (user_id,user_email,user_role,teams) VALUES ('first','first@example.com','internal_user',ARRAY['team']), ('second','second@example.com','internal_user',ARRAY['team']), ('admin','admin@example.com','internal_user',ARRAY['team']);
+INSERT INTO "LiteLLM_TeamTable" (team_id,members_with_roles,metadata) VALUES ('team','[{"user_id":"first","user_email":"first@example.com","role":"user"},{"user_id":"second","user_email":"second@example.com","role":"user"},{"user_id":"admin","role":"admin"}]','{"team_member_budget_id":"shared"}');
+INSERT INTO "LiteLLM_BudgetTable" (budget_id,max_budget,rpm_limit,allowed_models,created_by,updated_by) VALUES ('shared',50,10,ARRAY['model-a'],'seed','seed');
+INSERT INTO "LiteLLM_TeamMembership" (user_id,team_id,budget_id) VALUES ('first','team','shared'),('second','team','shared');

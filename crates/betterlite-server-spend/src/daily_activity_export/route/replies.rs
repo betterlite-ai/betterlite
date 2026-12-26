@@ -3,10 +3,11 @@ use axum::http::HeaderValue;
 use axum::http::StatusCode;
 use axum::http::header::ALLOW;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
-use crate::daily_activity_export::error::{DetailBody, ExportError};
+use crate::daily_activity_export::error::ExportError;
 use crate::daily_activity_export::query::QueryIssue;
 
 const NO_API_KEY_MESSAGE: &str = "Authentication Error, No api key passed in.";

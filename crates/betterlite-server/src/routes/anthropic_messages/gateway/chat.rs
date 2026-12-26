@@ -1,27 +1,28 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::GatewaySetupError;
 use super::chunk_source::GatewayChunkSource;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::state::ServerState;
+use crate::routing::router_weights::strip_untrusted_root_controls;
 use async_trait::async_trait;
-use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_router::deployment_identity::spec::DEFAULT_FLAGS;
 use futures_util::stream::BoxStream;
 use secrecy::SecretString;
 use thiserror::Error;
 
-// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
-const CALL_KEYS: [&str; 14] = [
+// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects, and the router's caching flag, which the response cache step owns as on the chat route
+const CALL_KEYS: [&str; 15] = [
+    "caching",
     "custom_llm_provider",
     "litellm_call_id",
     "litellm_metadata",
@@ -38,10 +39,9 @@ const CALL_KEYS: [&str; 14] = [
     "api_key",
 ];
 // a call control the chat call cannot apply is refused by name instead of reaching the provider body
-const REFUSED_KEYS: [&str; 10] = [
+const REFUSED_KEYS: [&str; 9] = [
     "api_version",
     "base_url",
-    "caching",
     "context_window_fallback_dict",
     "extra_headers",
     "max_retries",
@@ -73,6 +73,8 @@ pub(crate) struct GatewayChatCompletion {
 
 pub(super) struct ChatCallContext {
     pub(super) api_key: Option<SecretString>,
+    // the /v1/messages pre-call state, which an xAI failure posts on
+    pub(super) logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 enum CallMode {
@@ -88,17 +90,6 @@ struct ChatOverrides {
     timeout: Option<Duration>,
 }
 impl GatewayChatCompletion {
-    pub(super) fn new(
-        config: &Config,
-        executor: Arc<ChatExecutor>,
-        state: &ServerState,
-    ) -> Result<Self, GatewaySetupError> {
-        let calls = ChatCalls::new(config, executor, state).map_err(GatewaySetupError::Chat)?;
-        Ok(Self {
-            calls: Arc::new(calls),
-            context: None,
-        })
-    }
     async fn exchange(
         &self,
         arguments: &CompletionArguments,
@@ -128,6 +119,10 @@ impl GatewayChatCompletion {
         let input = ChatCallInput {
             deployment,
             request: &request,
+            logging: self
+                .context
+                .as_ref()
+                .and_then(|context| context.logging.as_deref()),
         };
         let exchange = match mode {
             CallMode::Complete => {
@@ -170,8 +165,12 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}
+            // the router hands over the deployment's whole model_info: its id picks the deployment and its default flags change no call
             Json::Object(info) => {
-                if let Some(name) = info.keys().find(|name| name.as_str() != "id") {
+                if let Some(name) = info
+                    .keys()
+                    .find(|name| name.as_str() != "id" && !DEFAULT_FLAGS.contains(&name.as_str()))
+                {
                     return Err(GatewayChatError::Request(RequestError::Unsupported {
                         name: format!("model_info.{name}"),
                     }));
@@ -193,7 +192,8 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
         }));
     }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
-    let request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
+    let mut request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
+    strip_untrusted_root_controls(&mut request.passthrough);
     Ok((request, ChatOverrides { api_base, timeout }))
 }
 

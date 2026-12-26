@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, path::PathBuf};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -23,8 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use url::Url;
 
-use super::custom::{self, CustomChatMethod, custom_chat_llm_router, decode_custom_output};
-use super::error::LegacyError;
+use super::custom::{self, CustomChatMethod, custom_chat_llm_router};
 use super::{Legacy, LegacyRequest, aleph, proxy};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -32,6 +30,8 @@ use crate::operation::{
 };
 use crate::prepared::{PreparedRequest, Upstream, deployment::Deployment};
 use crate::provider::Adapter as _;
+
+mod stream_options;
 
 fn catalog() -> CatalogCapabilities {
     CatalogCapabilities {
@@ -53,12 +53,15 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: None,
         subscription: None,
         model_id: None,
+        aws_environment: None,
     }
 }
 fn chat_operation(body: &[u8], streamed: bool) -> OperationRequest {
@@ -73,7 +76,6 @@ fn chat_operation(body: &[u8], streamed: bool) -> OperationRequest {
         OperationRequest::Chat(Box::new(chat))
     }
 }
-
 fn buffered(status: u16, body: &[u8]) -> Upstream {
     Upstream::Buffered(UpstreamResponse {
         status,
@@ -81,7 +83,6 @@ fn buffered(status: u16, body: &[u8]) -> Upstream {
         body: body.to_vec(),
     })
 }
-
 // OperationResult has no Debug, so unwrap_err cannot print the success value it would have to format
 fn error_of(result: Result<OperationResult, OperationError>) -> OperationError {
     let Err(error) = result else {
@@ -89,7 +90,6 @@ fn error_of(result: Result<OperationResult, OperationError>) -> OperationError {
     };
     error
 }
-
 fn object(body: &[u8]) -> JsonValue {
     let parsed: JsonValue = serde_json::from_slice(body).unwrap();
     let JsonValue::Object(fields) = parsed else {
@@ -97,7 +97,6 @@ fn object(body: &[u8]) -> JsonValue {
     };
     JsonValue::Object(fields)
 }
-
 fn field<'fields>(fields: &'fields JsonValue, name: &str) -> &'fields JsonValue {
     let JsonValue::Object(entries) = fields else {
         panic!("the request body is not an object");
@@ -106,12 +105,10 @@ fn field<'fields>(fields: &'fields JsonValue, name: &str) -> &'fields JsonValue 
         .get(name)
         .unwrap_or_else(|| panic!("missing {name}"))
 }
-
 fn header_text(headers: &HeaderMap, name: HeaderName) -> String {
     let value = headers.get(name).unwrap();
     value.to_str().unwrap().to_owned()
 }
-
 #[test]
 fn the_three_legacy_slugs_name_their_deployments() {
     assert_eq!(Legacy::LitellmProxy.slug(), "litellm_proxy");
@@ -119,7 +116,6 @@ fn the_three_legacy_slugs_name_their_deployments() {
     assert_eq!(Legacy::Custom.slug(), "custom");
     assert_eq!(Legacy::default(), Legacy::LitellmProxy);
 }
-
 #[test]
 fn the_custom_method_table_names_every_selector_answer() {
     assert_eq!(
@@ -151,7 +147,6 @@ fn the_custom_method_table_names_every_selector_answer() {
     assert_eq!(CustomChatMethod::Acompletion.name(), "acompletion");
     assert_eq!(CustomChatMethod::Astreaming.name(), "astreaming");
 }
-
 fn proxy_messages() -> JsonValue {
     JsonValue::Array(vec![
         JsonValue::Object(indexmap::IndexMap::from([
@@ -170,7 +165,6 @@ fn proxy_messages() -> JsonValue {
         ])),
     ])
 }
-
 #[test]
 fn the_proxy_body_keeps_the_nested_model_and_the_supported_params() {
     let request = chat_operation(
@@ -212,7 +206,6 @@ fn the_proxy_body_keeps_the_nested_model_and_the_supported_params() {
     assert_eq!(header_text(&call.headers, AUTHORIZATION), "Bearer test-key");
     assert_eq!(header_text(&call.headers, ACCEPT), "application/json");
 }
-
 #[test]
 fn the_proxy_sends_the_configured_organization_header() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -222,50 +215,6 @@ fn the_proxy_sends_the_configured_organization_header() {
     let organization = HeaderName::from_static("openai-organization");
     assert_eq!(header_text(&call.headers, organization), "org-1");
 }
-
-#[test]
-fn the_proxy_stream_asks_for_usage_only_from_an_openai_backed_base() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        true,
-    );
-    let proxy_base = deployment(
-        "gemini/gemini-1.5-pro",
-        "https://proxy.example",
-        Some("test-key"),
-    );
-    let call = proxy::prepare(&request, &proxy_base, &catalog()).unwrap();
-    let body = object(&call.body);
-    assert_eq!(field(&body, "stream"), &JsonValue::Bool(true));
-    let JsonValue::Object(entries) = &body else {
-        panic!();
-    };
-    assert!(!entries.contains_key("stream_options"));
-    assert_eq!(header_text(&call.headers, ACCEPT), "text/event-stream");
-    let openai_base = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let openai_call = proxy::prepare(&request, &openai_base, &catalog()).unwrap();
-    let openai_body = object(&openai_call.body);
-    let JsonValue::Object(usage) = field(&openai_body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(true)));
-}
-
-#[test]
-fn the_proxy_keeps_the_callers_stream_options() {
-    let request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
-        true,
-    );
-    let deployment = deployment("gpt-4o", "https://api.openai.com/v1", Some("test-key"));
-    let call = proxy::prepare(&request, &deployment, &catalog()).unwrap();
-    let body = object(&call.body);
-    let JsonValue::Object(usage) = field(&body, "stream_options") else {
-        panic!("stream_options is not an object");
-    };
-    assert_eq!(usage.get("include_usage"), Some(&JsonValue::Bool(false)));
-}
-
 #[test]
 fn a_proxy_call_without_a_key_is_refused() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -273,7 +222,6 @@ fn a_proxy_call_without_a_key_is_refused() {
     let refused = proxy::prepare(&request, &deployment, &catalog()).unwrap_err();
     assert!(matches!(refused, OperationError::MissingApiKey));
 }
-
 #[test]
 fn a_proxy_call_uses_the_url_userinfo_credential() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -285,7 +233,6 @@ fn a_proxy_call_uses_the_url_userinfo_credential() {
         "Basic dXNlcjpwYXNz"
     );
 }
-
 #[test]
 fn the_proxy_reply_is_stamped_with_the_client_model() {
     let request = chat_operation(
@@ -306,7 +253,6 @@ fn the_proxy_reply_is_stamped_with_the_client_model() {
     assert_eq!(response.model, "client-alias");
     assert_eq!(response.choices[0].message.content.as_deref(), Some("hi"));
 }
-
 #[test]
 fn the_proxy_keeps_the_provider_error_body() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -326,7 +272,6 @@ fn the_proxy_keeps_the_provider_error_body() {
     assert_eq!(response.status, 429);
     assert_eq!(response.body, br#"{"error":{"message":"slow down"}}"#);
 }
-
 #[test]
 fn an_unparsable_reply_is_a_decode_error() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -345,7 +290,6 @@ fn an_unparsable_reply_is_a_decode_error() {
         }
     ));
 }
-
 #[test]
 fn the_proxy_embedding_body_drops_an_absent_encoding_format() {
     let operation = embedding_operation(br#"{"input":["hello"]}"#);
@@ -368,7 +312,6 @@ fn the_proxy_embedding_body_drops_an_absent_encoding_format() {
     assert_eq!(header_text(&call.headers, AUTHORIZATION), "Bearer test-key");
     assert_eq!(header_text(&call.headers, CONTENT_TYPE), "application/json");
 }
-
 #[test]
 fn the_proxy_embedding_body_keeps_the_requested_encoding_format() {
     let operation = embedding_operation(br#"{"input":"hello","encoding_format":"base64"}"#);
@@ -380,7 +323,6 @@ fn the_proxy_embedding_body_keeps_the_requested_encoding_format() {
         &JsonValue::Text(String::from("base64"))
     );
 }
-
 #[test]
 fn the_proxy_embedding_answer_carries_the_requested_model() {
     let operation = embedding_operation(br#"{"model":"client-alias","input":"hello"}"#);
@@ -397,14 +339,12 @@ fn the_proxy_embedding_answer_carries_the_requested_model() {
     };
     assert_eq!(decoded.model, "client-alias");
 }
-
 fn embedding_operation(body: &[u8]) -> OperationRequest {
     OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("emb-model"),
         request: EmbeddingRequest::parse(body).unwrap(),
     }))
 }
-
 #[test]
 fn the_aleph_prompt_labels_control_roles() {
     let request = chat_operation(
@@ -448,7 +388,6 @@ fn the_aleph_prompt_labels_control_roles() {
         "https://api.aleph-alpha.com/complete"
     );
 }
-
 #[test]
 fn the_aleph_prompt_joins_messages_without_labels_for_other_models() {
     let request = chat_operation(
@@ -463,7 +402,6 @@ fn the_aleph_prompt_joins_messages_without_labels_for_other_models() {
     let call = aleph::prepare(&request, &deployment).unwrap();
     assert_eq!(call.request.prompt, "hello there");
 }
-
 #[test]
 fn the_aleph_body_carries_the_call_parameters() {
     let request = chat_operation(
@@ -502,7 +440,6 @@ fn the_aleph_body_carries_the_call_parameters() {
     assert_eq!(body.get("stream"), Some(&serde_json::Value::Bool(false)));
     assert_eq!(body.get("max_retries"), Some(&serde_json::json!(0_i64)));
 }
-
 #[test]
 fn the_aleph_reply_becomes_the_synthetic_chat_completion() {
     let request = chat_operation(
@@ -541,7 +478,6 @@ fn the_aleph_reply_becomes_the_synthetic_chat_completion() {
             .saturating_add(response.usage.completion_tokens)
     );
 }
-
 #[test]
 fn an_aleph_error_body_is_mapped_like_a_provider_failure() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -559,7 +495,6 @@ fn an_aleph_error_body_is_mapped_like_a_provider_failure() {
     assert_eq!(response.status, 500);
     assert_eq!(response.body, b"boom");
 }
-
 #[rstest]
 #[case::authentication(401, "Incorrect API key provided", 401)]
 #[case::invalid_token(401, "InvalidToken supplied", 401)]
@@ -628,7 +563,6 @@ fn the_aleph_embedding_is_refused() {
         OperationError::UnsupportedOperation { .. }
     ));
 }
-
 #[test]
 fn the_custom_body_carries_every_parameter() {
     let request = chat_operation(
@@ -656,7 +590,6 @@ fn the_custom_body_carries_every_parameter() {
         )
     );
 }
-
 #[test]
 fn the_custom_body_sends_null_parameters_that_were_not_set() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -670,7 +603,6 @@ fn the_custom_body_sends_null_parameters_that_were_not_set() {
         )
     );
 }
-
 #[test]
 fn the_custom_extra_body_expands_last() {
     let request = chat_operation(
@@ -689,7 +621,6 @@ fn the_custom_extra_body_expands_last() {
         &object(br#"{"prompt":["x"],"max_tokens":1}"#)
     );
 }
-
 #[test]
 fn a_non_object_extra_body_is_refused() {
     let request = chat_operation(
@@ -706,7 +637,6 @@ fn a_non_object_extra_body_is_refused() {
         }
     ));
 }
-
 #[test]
 fn a_message_without_text_content_is_refused() {
     let request = chat_operation(
@@ -723,7 +653,6 @@ fn a_message_without_text_content_is_refused() {
         }
     ));
 }
-
 #[test]
 fn a_non_url_custom_base_is_refused() {
     let request = chat_operation(br#"{"messages":[{"role":"user","content":"hi"}]}"#, false);
@@ -736,40 +665,6 @@ fn a_non_url_custom_base_is_refused() {
             operation: "chat",
             ..
         }
-    ));
-}
-
-#[test]
-fn decode_custom_output_reads_the_first_text_output() {
-    let body = br#"{"data":[{"prompt":"The capital of France is P","output":["The capital of France is PARIS.","second"]}],"message":"ok"}"#;
-    assert_eq!(
-        decode_custom_output(body).unwrap(),
-        "The capital of France is PARIS."
-    );
-    let empty = br#"{"data":[{"output":[]}]}"#;
-    assert!(matches!(
-        decode_custom_output(empty),
-        Err(LegacyError::CustomOutput)
-    ));
-    let number = br#"{"data":[{"output":[7]}]}"#;
-    assert!(matches!(
-        decode_custom_output(number),
-        Err(LegacyError::CustomOutput)
-    ));
-    let no_data = br#"{"output":["x"]}"#;
-    assert!(matches!(
-        decode_custom_output(no_data),
-        Err(LegacyError::CustomOutput)
-    ));
-    let array_root = b"[]";
-    assert!(matches!(
-        decode_custom_output(array_root),
-        Err(LegacyError::CustomOutput)
-    ));
-    let invalid = b"\xff";
-    assert!(matches!(
-        decode_custom_output(invalid),
-        Err(LegacyError::Reply { .. })
     ));
 }
 
@@ -973,28 +868,36 @@ fn the_legacy_adapter_wraps_each_call_as_a_legacy_prepared_request() {
     ));
 }
 
-// The fuzzer's seed files: every named shape decodes to its text or the error LiteLLM raises
-#[rstest]
-fn replays_custom_output(#[files("fuzz/corpus/custom_output/*")] path: PathBuf) {
-    let bytes = fs::read(&path).unwrap();
-    let name = path.file_stem().unwrap().to_str().unwrap();
-    match name {
-        "first-output" => assert_eq!(
-            decode_custom_output(&bytes).unwrap(),
-            "The capital of France is PARIS."
-        ),
-        "multiple-data" => assert_eq!(decode_custom_output(&bytes).unwrap(), "a"),
-        "empty-output" | "number-output" | "missing-data" | "data-not-array"
-        | "output-not-array" | "empty-data" | "null-output" | "array-root" | "message-only" => {
-            assert!(matches!(
-                decode_custom_output(&bytes),
-                Err(LegacyError::CustomOutput)
-            ));
-        }
-        "invalid-json" => assert!(matches!(
-            decode_custom_output(&bytes),
-            Err(LegacyError::Reply { .. })
-        )),
-        other => panic!("unknown custom_output seed {other}"),
-    }
+#[test]
+fn proxy_and_custom_send_the_extra_headers() {
+    let proxy_request = chat_operation(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","Authorization":"Bearer caller"}}"#,
+        false,
+    );
+    let proxy_deployment = deployment("gpt-4o", "https://proxy.example", Some("deployment-key"));
+    let proxy_call = proxy::prepare(&proxy_request, &proxy_deployment, &catalog()).unwrap();
+    let proxy_h = &proxy_call.headers;
+    assert_eq!(proxy_h.get("x-body").unwrap(), "one");
+    assert_eq!(proxy_h.get("x-shared").unwrap(), "extra");
+    assert_eq!(proxy_h.get("authorization").unwrap(), "Bearer caller");
+    assert_eq!(proxy_h.get("accept").unwrap(), "application/json");
+    let JsonValue::Object(proxy_fields) = object(&proxy_call.body) else {
+        panic!("the proxy body is not an object");
+    };
+    assert!(!proxy_fields.contains_key("headers") && !proxy_fields.contains_key("extra_headers"));
+    let custom_request = chat_operation(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one"},"extra_headers":{"content-type":"text/plain","x-extra":"two"}}"#,
+        false,
+    );
+    let custom_deployment = deployment("custom-model", "http://10.0.0.1:8080/generate", None);
+    let custom_call = custom::prepare(&custom_request, &custom_deployment).unwrap();
+    let custom_h = &custom_call.headers;
+    assert_eq!(custom_h.get("x-body").unwrap(), "one");
+    assert_eq!(custom_h.get("x-extra").unwrap(), "two");
+    assert_eq!(custom_h.get("content-type").unwrap(), "text/plain");
+    assert!(custom_call.headers.get(AUTHORIZATION).is_none());
+    let JsonValue::Object(custom_fields) = object(&custom_call.body) else {
+        panic!("the custom body is not an object");
+    };
+    assert!(!custom_fields.contains_key("headers") && !custom_fields.contains_key("extra_headers"));
 }

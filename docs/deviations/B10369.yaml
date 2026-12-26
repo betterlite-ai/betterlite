@@ -1,0 +1,8 @@
+task: B10369
+deviations:
+  - what: >-
+      The realtime request body cache writes the model as an escaped JSON string, where LiteLLM pastes the model text between quotes.
+    why: >-
+      A model name with a quote, a backslash or a newline would otherwise produce invalid JSON or keys the caller never sent, and no working setup relies on a broken body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L12
+kept_bugs: []

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -11,6 +10,7 @@ use betterlite_config::sections::request_root_paths::Settings as RootSettings;
 use betterlite_config::sections::request_size_limit::Settings as SizeSettings;
 use betterlite_config::sections::security_headers::Settings as HeadersSettings;
 use betterlite_redis::request_batch::scope::ACTIVE_REQUEST_BATCHES;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -19,6 +19,7 @@ use tower::ServiceExt as _;
 use crate::middleware::request_root_paths::RootPaths;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 
 use crate::middleware::request_stack::wrap;
 use tokio_util::task::TaskTracker;
@@ -193,7 +194,7 @@ async fn a_request_without_a_root_marker_reaches_the_router() {
     assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
 }
 
-fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
+async fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
     let lookup = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -204,18 +205,16 @@ fn server_application(source: &str, environment: &[(&str, &str)]) -> Router {
     .load(source)
     .unwrap();
     let executor = chat_executor(&config, &lookup, StdRng::seed_from_u64(1)).unwrap();
-    application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .unwrap()
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    app
 }
 
 #[tokio::test]
 async fn the_server_wires_the_size_limit_from_config() {
-    let app = server_application("general_settings:\n  max_request_size_mb: 1\n", &[]);
+    let app = server_application("general_settings:\n  max_request_size_mb: 1\n", &[]).await;
     let request = Request::post("/v1/chat/completions")
         .header(header::CONTENT_LENGTH, "2097152")
         .body(Body::from(vec![b'a'; 2 * MIB]))
@@ -234,7 +233,7 @@ async fn the_server_wires_the_size_limit_from_config() {
 
 #[tokio::test]
 async fn the_server_wires_the_security_headers_from_config() {
-    let app = server_application("{}", &[("LITELLM_ENABLE_HSTS", "true")]);
+    let app = server_application("{}", &[("LITELLM_ENABLE_HSTS", "true")]).await;
     let request = Request::get("/health/liveliness")
         .body(Body::empty())
         .unwrap();

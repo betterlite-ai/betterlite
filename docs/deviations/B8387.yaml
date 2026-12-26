@@ -1,0 +1,15 @@
+task: B8387
+deviations:
+  - what: An absent packaged logo returns 404 with "Default logo not found". An absent default favicon returns "Default favicon not found" with the same status.
+    why: The rebranded dashboard uses a text wordmark. A missing last-resort logo would otherwise cause FileResponse to raise a server error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17663-L17686
+  - what: An onboarding session without an expiration is rejected with 401.
+    why: PyJWT checks expiration only when present. Requiring it prevents a signed session with no time limit from authorizing a password change. Every session issued by the onboarding route includes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17331-L17335
+  - what: An empty master key produces the same error as an absent master key.
+    why: PyJWT rejects an empty HMAC secret. Refusing it before signing or verification prevents a publicly predictable signing key and gives the caller the actionable configuration error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17221
+  - what: Local image ETags use the file modification time and length directly. The file service supports a single byte range and returns 416 for multipart ranges.
+    why: The opaque validator avoids reproducing Python float formatting. The shared Tower file service streams bounded ranges and does not assemble multipart responses.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17593
+kept_bugs: []

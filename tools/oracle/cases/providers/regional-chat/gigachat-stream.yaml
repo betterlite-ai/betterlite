@@ -1,0 +1,54 @@
+name: regional-chat-gigachat-stream
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: giga-chat
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: os.environ/GIGACHAT_API_BASE
+      model_info: {id: giga-chat-deployment}
+env:
+  GIGACHAT_API_BASE: "{{upstream}}/api/v1"
+  GIGACHAT_ACCESS_TOKEN: giga-test-token
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-gigachat-stream
+  body:
+    model: giga-chat
+    messages: [{role: user, content: Tell me the current time.}]
+    stream: true
+    stream_options: {include_usage: true}
+    tools:
+      - type: function
+        function:
+          name: current_time
+          description: Read the clock.
+          parameters: {type: object, properties: {}}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"choices":[{"index":0,"delta":{"role":"assistant","content":"Checking the clock."},"finish_reason":null}]}'
+      - '{"choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":{}}},"finish_reason":"function_call"}],"usage":{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18,"precached_prompt_tokens":4}}'
+      - '[DONE]'
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore:
+    - {pointer: /0/id, why: Each proxy generates its own stream id.}
+    - {pointer: /0/created, why: The proxy timestamps the text delta.}
+    - {pointer: /1/id, why: The tool delta carries the generated stream id.}
+    - {pointer: /1/created, why: The proxy timestamps the tool delta.}
+    - {pointer: /1/choices/0/delta/tool_calls/0/id, why: The native function call has no id so each proxy generates one.}
+    - {pointer: /2/id, why: The finish chunk carries the generated stream id.}
+    - {pointer: /2/created, why: The proxy timestamps the finish chunk.}
+    - {pointer: /3/id, why: The usage chunk carries the generated stream id.}
+    - {pointer: /3/created, why: The proxy timestamps the usage chunk.}

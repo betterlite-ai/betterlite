@@ -188,7 +188,7 @@ out_of_scope:
   - "Building any health route, helper or adapter: B4440 to B4449, B6750 and B7640 own the logic, B8540 mounts the routers and implements the adapters, B9580 parses the general_settings keys. This task only adds cases and fixes what they show."
   - "B4448's readiness, drain, backlog, license, OPTIONS, /settings and /active/callbacks cases and B8540's four wiring cases: B8540 holds them."
   - "Embedding and text completion probes through GET /health: B8540 records them as a deviation (UnavailableProbe), so no case here uses a non-chat mode."
-  - "GET /health with background_health_checks on: the first background cycle races the request at startup (proxy_server.py L1523-L1524), so the cache path is proven by B8540's start test and B4445's health_ tests, not by a case."
+  - "GET /health with background_health_checks on: the first background cycle races the request at startup (proxy_server.py L1523-L1524), so the cache path is proven by B10448's background_loop tests and B4445's health_ tests, not by a case."
   - "The CLI model path (user_model from `litellm --model`): the oracle boots both proxies from a config file only, so B4445's tests cover it."
 pitfalls:
   - The healthy endpoint copies x-ratelimit-remaining-requests, x-ratelimit-remaining-tokens and x-ms-region from the upstream response headers only when present, so a mock answer without them gives an endpoint without them.

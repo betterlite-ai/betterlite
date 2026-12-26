@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::native::is_native_transport_error;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -46,11 +46,6 @@ pub enum SettingsUpdateError {
     Config(#[from] SettingsConfigError),
     #[error("the config could not be saved")]
     Save(#[from] ConfigStateError),
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
+use crate::auth_errors::request_state::JsonKeys;
 use crate::request_ban_catalog::RequestBanCatalog;
 
 pub mod banned;
@@ -103,7 +104,6 @@ pub trait FormMetadataExtractor: fmt::Debug + Send + Sync {
     fn top_level_names(&self, form_data: &JsonObject, prefix: &str) -> Vec<String>;
 }
 
-#[derive(Debug)]
 pub struct RequestBodySafety<'scan> {
     pub body: &'scan JsonObject,
     pub model: &'scan str,
@@ -113,6 +113,23 @@ pub struct RequestBodySafety<'scan> {
     pub grants: &'scan dyn ModelGrantLookup,
     pub metadata: &'scan dyn FormMetadataExtractor,
     pub max_fallbacks: i64,
+}
+
+impl fmt::Debug for RequestBodySafety<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestBodySafety")
+            .field("body", &JsonKeys(self.body))
+            .field("model", &self.model)
+            .field(
+                "allow_client_side_credentials",
+                &self.allow_client_side_credentials,
+            )
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field("grants", &self.grants)
+            .field("metadata", &self.metadata)
+            .field("max_fallbacks", &self.max_fallbacks)
+            .finish()
+    }
 }
 
 pub fn is_request_body_safe(scan: &RequestBodySafety<'_>) -> Result<(), SafetyError> {

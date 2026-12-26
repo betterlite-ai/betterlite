@@ -1,0 +1,33 @@
+# The same request with an internal_user key meets the admin-only route policy. Both gateways
+# answer the same 401 body with type auth_error, param "None", code 401 and the message, which
+# masks the caller's user id to its first six characters.
+name: postgres-fixture-internal-key-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /user/new
+  headers:
+    authorization: Bearer sk-fixture-internal
+    content-type: application/json
+  body:
+    user_id: fixture-created
+    user_role: internal_user
+    auto_create_key: false
+database:
+  seed:
+    users:
+      - {user_id: fixture-admin}
+      - {user_id: fixture-internal}
+      - {user_id: fixture-seeded}
+    keys:
+      - {token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}
+      - {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

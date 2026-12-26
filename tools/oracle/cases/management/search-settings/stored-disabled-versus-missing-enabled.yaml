@@ -1,0 +1,86 @@
+{
+  "kind": "helper",
+  "name": "search-settings-stored-disabled-versus-missing-enabled",
+  "call": {
+    "b1663": {
+      "kind": "WebSearch",
+      "body": null,
+      "config": {
+        "litellm_settings": {
+          "websearch_interception_params": {
+            "enabled": false
+          }
+        }
+      },
+      "connected": true,
+      "active": true,
+      "admin": true
+    }
+  },
+  "calls": [
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": {
+              "enabled": true
+            }
+          }
+        },
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": {}
+          }
+        },
+        "connected": true,
+        "active": true,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": {}
+          }
+        },
+        "connected": true,
+        "active": false,
+        "admin": true
+      }
+    },
+    {
+      "b1663": {
+        "kind": "WebSearch",
+        "body": null,
+        "config": {
+          "litellm_settings": {
+            "websearch_interception_params": {
+              "enabled": null
+            }
+          }
+        },
+        "connected": true,
+        "active": true,
+        "admin": true
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

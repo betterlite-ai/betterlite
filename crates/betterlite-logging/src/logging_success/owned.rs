@@ -1,21 +1,22 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 
 use super::handler::SuccessHandler;
-use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
+use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost};
 use crate::registry::CallbackRegistry;
 
 // Everything a success callback run borrows, owned so a queued job or a settled poll outlives its request
 #[derive(Clone)]
 pub struct OwnedSuccessHandler {
-    pub registry: Arc<CallbackRegistry>,
+    pub registry: Arc<RwLock<CallbackRegistry>>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
     pub clock: Arc<dyn SuccessClock>,
     pub excluded_fields: Vec<String>,
     pub known_callback: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub privacy: Settings,
+    pub cost: Option<Arc<dyn SuccessCost>>,
 }
 
 impl<'handler> From<&'handler OwnedSuccessHandler> for SuccessHandler<'handler> {
@@ -28,6 +29,7 @@ impl<'handler> From<&'handler OwnedSuccessHandler> for SuccessHandler<'handler> 
             excluded_fields: &handler.excluded_fields,
             known_callback: handler.known_callback.as_ref(),
             privacy: handler.privacy,
+            cost: handler.cost.clone(),
         }
     }
 }

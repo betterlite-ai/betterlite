@@ -5,5 +5,6 @@ pub mod contracts;
 pub mod error;
 pub mod history;
 mod items;
+pub mod prefix;
 
 mod tests;

@@ -1,0 +1,28 @@
+# B4723 through B8700's mount: an internal user's key with no grant for oracle-hidden gets the 403 from the server authorization, never a 404
+name: mcp-user-credentials-byok-store-forbidden-server-403
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+  mcp_servers:
+    oracle_hidden:
+      server_id: oracle-hidden
+      url: https://mcp.example.test/hidden/mcp
+      transport: http
+env: {}
+database:
+  seed:
+    users: [{user_id: cred-user}]
+    keys: [{token: sk-cred-user, user_id: cred-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-hidden/user-credential
+      headers: {authorization: Bearer sk-cred-user, content-type: application/json}
+      body: {credential: oracle-byok-secret}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,13 @@
+id: B10521
+milestone: M8 platform
+title: A vertex_ai fine-tuning create reaches Vertex, and fine-tuning calls by unified id or target model run on the router
+status: todo
+depends_on: [B10520, B10498, B8631, B10435, B10434, B1384, B7874]
+file: tasks/B10521-fine-tuning-router-calls.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

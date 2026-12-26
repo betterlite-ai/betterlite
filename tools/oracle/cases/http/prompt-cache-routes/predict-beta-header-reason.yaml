@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "predict-beta-header-reason",
+  "call": {
+    "b3125": {
+      "mode": "ready",
+      "method": "POST",
+      "path": "/cost/predict-cache",
+      "headers": {
+        "anthropic-beta": "experimental"
+      },
+      "body": "{\"current_deployment_id\": \"current\", \"candidate_deployment_id\": \"candidate\", \"request\": {}}"
+    }
+  },
+  "calls": [
+    {
+      "b3125": {
+        "mode": "ready",
+        "method": "POST",
+        "path": "/cost/predict-cache",
+        "headers": {
+          "anthropic-version": "2024-01-01"
+        },
+        "body": "{\"current_deployment_id\": \"current\", \"candidate_deployment_id\": \"candidate\", \"request\": {}}"
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

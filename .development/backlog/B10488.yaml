@@ -1,0 +1,13 @@
+id: B10488
+milestone: M8 platform
+title: The llm_v2 classifier calls its model through its own call port, and the JEV classifier holds its transport
+status: done
+depends_on: []
+file: tasks/B10488-llm-v2-call-site.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4202

@@ -1,0 +1,25 @@
+name: unknown-delete-query
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {ORACLE_CASE_GROUP: bulk-user-routes-unknown-delete-query}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete?z=1&a=2&z=3
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-test
+    body:
+      user_ids:
+      - target
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore:
+    - pointer: /detail
+      why: Betterlite writes its own error detail.

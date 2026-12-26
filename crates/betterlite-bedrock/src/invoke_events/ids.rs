@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use crate::agentcore_stream;
 
-pub(crate) struct IdFunction {
-    pub(crate) next: fn() -> Uuid,
+pub struct IdFunction {
+    pub next: fn() -> Uuid,
 }
 
 impl agentcore_stream::IdSource for IdFunction {

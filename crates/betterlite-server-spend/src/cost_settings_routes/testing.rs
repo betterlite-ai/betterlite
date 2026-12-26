@@ -4,16 +4,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::port::ConfigOverlayPort;
 use super::port::ConfigOverlayPortError;
 use super::port::ConfigSnapshot;
+use super::port::CostWriter;
 use super::port::LitellmSettingUpdate;
 
 const BLOCK_UNPRICED: &str = "block_requests_for_models_without_pricing";
 
 // The routes' B8379/B8380 port with every call recorded, so a test names a reload or save failure and reads what was written and published.
 pub struct FakeOverlayPort {
+    pub writer: CostWriter,
     pub database_connected: bool,
     pub store_model_in_db: bool,
     pub snapshot: ConfigSnapshot,
@@ -26,8 +29,9 @@ pub struct FakeOverlayPort {
 
 impl FakeOverlayPort {
     #[must_use]
-    pub const fn new(snapshot: ConfigSnapshot) -> Self {
+    pub fn new(snapshot: ConfigSnapshot) -> Self {
         Self {
+            writer: CostWriter::default(),
             database_connected: true,
             store_model_in_db: true,
             snapshot,
@@ -60,11 +64,15 @@ impl FakeOverlayPort {
 
 #[async_trait]
 impl ConfigOverlayPort for FakeOverlayPort {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, ConfigOverlayPortError> {
+        self.writer.acquire().await
+    }
+
     fn database_connected(&self) -> bool {
         self.database_connected
     }
 
-    fn store_model_in_db(&self) -> bool {
+    async fn store_model_in_db(&self) -> bool {
         self.store_model_in_db
     }
 

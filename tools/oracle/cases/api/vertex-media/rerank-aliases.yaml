@@ -1,0 +1,55 @@
+kind: http_scenario
+name: vertex-media-rerank-aliases
+config: |-
+  model_list:
+    - model_name: vertex_ai/semantic-ranker-default@latest
+      litellm_params:
+        model: vertex_ai/semantic-ranker-default@latest
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+  router_settings: {num_retries: 0}
+# Discovery Engine uses a fixed URL. Fail before transport on every alias.
+env:
+  VERTEXAI_PROJECT: oracle-project
+  VERTEXAI_CREDENTIALS: missing-vertex-credential-file.json
+steps:
+  - name: rerank-v2
+    request:
+      method: POST
+      path: /v2/rerank
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-rerank-v2}
+      body: {model: vertex_ai/semantic-ranker-default@latest, query: plants, documents: [garden, music]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: The proxies word the same failure differently.}
+  - name: rerank-v1
+    request:
+      method: POST
+      path: /v1/rerank
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-rerank-v1}
+      body: {model: vertex_ai/semantic-ranker-default@latest, query: plants, documents: [garden, music]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: The proxies word the same failure differently.}
+  - name: rerank-short
+    request:
+      method: POST
+      path: /rerank
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-rerank-short}
+      body: {model: vertex_ai/semantic-ranker-default@latest, query: plants, documents: [garden, music]}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: The proxies word the same failure differently.}

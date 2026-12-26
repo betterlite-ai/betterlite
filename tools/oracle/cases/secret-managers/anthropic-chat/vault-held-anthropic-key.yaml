@@ -1,0 +1,63 @@
+# The Anthropic deployment names its base and no key, and only Vault holds ANTHROPIC_API_KEY, so validate_environment's fallback reads it when the chat runs and the upstream sees it as x-api-key.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-anthropic-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-anthropic-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - ANTHROPIC_API_KEY
+    model_list:
+      - model_name: claude-vault
+        litellm_params:
+          model: anthropic/claude-3-5-sonnet-20240620
+          api_base: "{{upstream}}"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-anthropic-key
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_vault
+      type: message
+      role: assistant
+      model: claude-3-5-sonnet-20240620
+      content:
+        - {type: text, text: hello from vault over anthropic}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 3, output_tokens: 2}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-anthropic-key
+  body:
+    model: claude-vault
+    messages:
+      - {role: user, content: Say hello over anthropic.}
+    max_tokens: 20
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, content-type]
+  ignore:
+    - {pointer: /id, why: LiteLLM generates the completion id and betterlite keeps the upstream message id}
+    - {pointer: /created, why: the completion time is read from the clock on each side}

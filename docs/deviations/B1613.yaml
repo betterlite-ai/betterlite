@@ -1,0 +1,18 @@
+task: B1613
+deviations:
+  - what: An invalid UTF-8 completion body returns HTTP 400.
+    why: LiteLLM lets the decoding exception escape as a server error for malformed client input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L762
+  - what: Saving a flow to the local in-memory store restarts its 600-second TTL, so a confirmation at second 599 leaves the flow readable for another 600 seconds.
+    why: LiteLLM's InMemoryCache.set_cache keeps an existing unexpired key's expiry, so its local flow expires at the deadline the start set while betterlite refreshes the window on every write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L148-L174
+  - what: A failed Redis write answers HTTP 500 instead of a successful start or confirmation for a flow that was never saved.
+    why: LiteLLM's RedisCache.set_cache logs and swallows exceptions from the SET, so the CLI gets a poll secret for a session no replica can read; betterlite reports the failed write instead of handing out credentials for a flow that does not exist.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L830-L849
+  - what: A config that writes general_settings.use_x_forwarded_for as an os.environ/ reference stops at load time before this task's section reads it.
+    why: The trusted_network, request_setup and auth_request_policy views deserialize the same key as Option<bool> first, so the whole load fails with a YAML type error; LiteLLM resolves os.environ references before it reads the flag. B743, B744 and B1103 own those views and need the RawFlag treatment request_intake already has.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5787
+  - what: An os.environ/ reference to a variable that is not set stops the config load with a missing-environment error instead of starting with the flag false.
+    why: LiteLLM's get_secret returns None for a missing variable, so the general_settings value reads as None and the proxy starts; betterlite's shared loader names the unset variable and refuses the config.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5787
+kept_bugs: []

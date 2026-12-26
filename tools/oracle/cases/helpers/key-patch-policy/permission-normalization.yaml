@@ -1,0 +1,28 @@
+kind: helper
+name: key-patch-policy-permission-normalization
+call:
+  key_patch_policy:
+    entry: with_permission
+    request:
+      key: hashed
+      object_permission:
+        mcp_servers: [team-server]
+    existing:
+      token: hashed
+      user_id: owner
+      created_by: owner
+      team_id: team-1
+      object_permission:
+        object_permission_id: op-1
+        mcp_servers: [stored-server]
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams:
+      - {team_id: team-1}
+    orgs: []
+    router: null
+    database: null
+    denies: []
+    normalize_mcp: [normalized-server]
+env: {}
+compare: {ignore: []}

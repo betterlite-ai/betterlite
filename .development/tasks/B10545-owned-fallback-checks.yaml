@@ -1,0 +1,88 @@
+id: B10545
+title: The router's fallback access and budget checks are owned values the startup router keeps
+description: >-
+  LiteLLM's proxy hands its Router two process-wide checks at startup (proxy_server.py L6992-L7004):
+  router_fallback_access_check (fallback_model_access.py L72-L90) and router_fallback_budget_check
+  (fallback_budget.py L143-L166). The router awaits them before each cross-group fallback target
+  (fallback_event_handlers.py L505-L545). Each one reads its flag from general_settings on every call
+  (enforce_fallback_model_access, default false; enforce_fallback_budget, default true), takes the caller's
+  UserAPIKeyAuth from the request kwargs' metadata or litellm_metadata, lets a request without a key through, and
+  fails closed when its lookup raises. betterlite ports both (B748's RouterFallbackAccessCheck, B3008's
+  RouterFallbackBudgetCheck in betterlite-auth), and crates/betterlite-server/src/routing/fallback_attempts.rs wraps
+  them as `FallbackAccess<'check>` and `FallbackBudget<'check>`, which borrow a ModelAccessContext, ResolvedDeps, a
+  settings view, a spend reader and a pricing catalog. B8630's FallbacksConfig holds `Arc<dyn FallbackAccessCheck>`
+  and `Arc<dyn FallbackBudgetCheck>`, built once, so a borrowed check cannot go there; passing None would drop both
+  checks, the budget one on by default. This task makes both owned. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Access. `FallbackAccess` keeps a `Weak<ServerState>` and builds, per call, what the auth stage builds for the key
+  model rule in auth/auth_admission/install/key_model.rs: the access view over the config
+  (state/entity_model_access/content/view.rs access_view), the bundled-catalog provider inference,
+  config.sections.pre_call.model_alias_map, and the team lookup, organization lookup and member checks of
+  CentralPorts (state/central_auth_checks.rs). The ports are built lazily on the first authenticated request; reach them
+  per call the way auth/master_database_auth.rs DatabaseTeams does, `state.virtual_key_auth.central_ports.install(&state,
+  || cli_writer_store(&state), &state.auth_key_lookup.tasks)` over the upgraded state, and answer false when it
+  answers None or the Weak no longer upgrades, as LiteLLM fails closed when the lookup raises
+  (fallback_model_access.py L31-L43). The enforcement flag is `state.auth_model_grants.enforce_fallback_model_access`
+  (state/auth_model_grants.rs, from config.sections.auth_model_grants), read on every call.
+
+
+  Budget. `FallbackBudget` keeps the same Weak and reads, per call, a FallbackBudgetSettings over
+  `state.config.document.general_settings` (the loaded general_settings map, where enforce_fallback_budget sits), CentralPorts' spend reader (state/central_auth_checks/spend.rs CentralSpend) and the
+  router pricing catalog (state/central_auth_checks/pricing.rs RouterPricing), and calls RouterFallbackBudgetCheck
+  with enforced_by_general_settings, so the default-true flag holds without a key in the file.
+
+
+  Both keep the request_data conversion the module has. They read the caller from the request as LiteLLM does only until B10555, which
+  makes both take the authenticated caller the router call carries before any route reaches the router (B10418
+  depends on it); write nothing that a second source of the caller would have to undo. Delete the borrowed forms; nothing outside the module's tests
+  names them. Tests in routing/fallback_attempts/tests.rs, over a ServerState with a database fixture and two keys: a
+  key without access to the fallback group is refused only when enforce_fallback_model_access is true, a request
+  without user_api_key_auth passes, a key over its budget is refused with no budget flag in the file and allowed when
+  enforce_fallback_budget is false, and a dropped state answers false for both.
+scope:
+  paths:
+  - crates/betterlite-server/src/routing/fallback_attempts.rs
+  - crates/betterlite-server/src/routing/fallback_attempts/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_model_access.py#L31-L90
+  why: The access check, its key lookup, its fail-closed lookup and its general_settings flag.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L48-L166
+  why: The budget check, its default-true flag and its fail-closed spend lookup.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L505-L545
+  why: Where the router awaits each check before a fallback target.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7004
+  why: The proxy passes both checks to its one Router.
+dod:
+- text: FallbackAccess and FallbackBudget own what they read, so one value of each serves every request of the startup router.
+  proof: [owned-checks, fallback-check-tests]
+- text: The access check refuses a fallback group the caller's key cannot call only while enforce_fallback_model_access is true, and passes a request without a key.
+  proof: [fallback-check-tests]
+- text: The budget check refuses a fallback for a key over budget by default and passes when enforce_fallback_budget is false, reading the flag per call.
+  proof: [fallback-check-tests]
+- text: Both checks answer false when the server state or its auth ports are gone.
+  proof: [fallback-check-tests]
+checks:
+  optional: []
+  commands:
+  - id: owned-checks
+    why: a check still borrows per-request state and cannot go in the router's Arc
+    run: test -z "$(grep -nE "pub struct Fallback(Access|Budget)<'" crates/betterlite-server/src/routing/fallback_attempts.rs)"
+  - id: fallback-check-tests
+    why: a check lets a refused key through, refuses a keyless request, ignores its flag or fails open
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::fallback_attempts::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Handing both checks to B8630's FallbacksConfig: B10548. The hop walk that calls them: B310."
+- "can_key_call_resolved_model and is_token_within_budget_for_model themselves: B748 and B3008."
+pitfalls:
+- "PortsInstall::install builds the ports on first use and needs the Arc<ServerState>; upgrade the Weak once per call and never keep the Arc in the check, or the state never drops."
+- "enforce_fallback_budget defaults to true while enforce_fallback_model_access defaults to false; a missing key must keep each default."
+- "LiteLLM reads the token from metadata first and litellm_metadata second; user_api_key_auth_from_request already does, so call it rather than reading either map."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

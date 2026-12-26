@@ -1,0 +1,20 @@
+name: b8609-fal-requests-path-skips-price
+config: |
+  general_settings:
+    master_key: oracle-b8609-saas
+env:
+  FAL_AI_QUEUE_API_BASE: "{{upstream}}"
+  FAL_AI_API_KEY: oracle-b8609-fal-key
+request:
+  method: GET
+  path: /fal_ai/fal-ai/flux/schnell/requests/req-b8609-fox/status
+  headers:
+    authorization: Bearer oracle-b8609-saas
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      request_id: req-b8609-fox
+      status: COMPLETED
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: []}

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -30,7 +31,7 @@ use crate::guardrails::pipeline_slots::slots::pipeline_managed_names;
 pub struct PreCallWalk<'call> {
     pub hook: &'call PreCallHook,
     pub user_api_key_dict: Option<&'call UserAPIKeyAuth>,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub mode: PreCallMode,
     pub endpoint_type: EndpointType,
 }
@@ -137,7 +138,9 @@ impl PreCallWalk<'_> {
         if matches!(self.mode, PreCallMode::GuardrailsOnly)
             || !matches!(
                 self.call_type,
-                CallType::Completion | CallType::Acompletion | CallType::Aresponses
+                HookCallType::Known(
+                    CallType::Completion | CallType::Acompletion | CallType::Aresponses
+                )
             )
             || data.get(PROMPT_ID).is_none_or(JsonValue::is_null)
         {

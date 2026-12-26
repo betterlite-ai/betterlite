@@ -1,0 +1,119 @@
+id: B10309
+title: Production CallbackSet, PipelineSource and runner for the guardrail stream wrapper
+description: >-
+  B6370 built ProxyStreamWrapper (guardrails/proxy_stream_wrapper/chain.rs), LiteLLM's
+  ProxyLogging.async_post_call_streaming_iterator_hook (proxy/utils.py L3905-L4022), over traits its caller
+  implements: `CallbackSet` and `StreamingCallback`, `PipelineSource` and `PipelineRunner` (env.rs). B6370's text gave
+  those implementations to B8399, and B8399 merged in #3627 without them: the only impls in the tree are B6370's test
+  fakes (`git log -S'impl CallbackSet for'` finds nothing else). B8632 wraps every proxied stream with the wrapper, so
+  without them no guardrail's streaming iterator runs in production. This task writes the four over ProxyLogging and
+  gives ProxyCallback the two methods the bridge needs.
+
+
+  ProxyCallback (crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs). Add
+  `fn iterator_hook<'stream>(&'stream self, source: ItemStream<'stream>, call: IteratorCall<'stream>) ->
+  HookStream<'stream>`, defaulting to every item passed through as a StreamOutput item, the hook of a class that does
+  not override LiteLLM's iterator; and `fn apply_guardrail<'call>(&'call self, inputs: GuardrailApiInputs, data:
+  &'call mut Object, input_type: GuardrailInputType) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>>`,
+  defaulting to the inputs unchanged, so a trait object can stand in as the unified hook's GuardrailContract. Add
+  `fn mask_response_content(&self) -> bool` to GuardrailCallback, defaulting to false. Every existing implementer
+  keeps compiling through the defaults.
+
+
+  LiveCallback (crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs). Implement the two ProxyCallback
+  methods and the flag. apply_guardrail forwards to the live guardrail's GuardrailContract impl. mask_response_content
+  reads the base settings' mask_response_content, the CustomGuardrail attribute LiteLLM's wrapper checks
+  (proxy/utils.py L3964). iterator_hook serves the Override kind: for a Vendor guardrail it pumps the source into a
+  channel, runs `LiveGuardrail::streaming_iterator` with `StreamCall::Vendor(VendorStream { key, data, input, output
+  })` (the key and request data from the IteratorCall), and streams the output channel back; a guardrail failure
+  becomes the StreamHookError the wrapper turns into an error frame. Put the pump in a new callback/stream_bridge.rs
+  declared from callback.rs, so guardrail_dispatch.rs stays out of this task's scope. ToolPermission and Presidio
+  streams need stream services and a StreamAssembly that B10333 supplies; until
+  they do, their iterator_hook fails closed: it yields one StreamHookError naming the guardrail, so a stream never
+  skips a configured scan or rewrite without a trace.
+
+
+  ProxyLogging (crates/betterlite-server/src/proxy_logging/stream_guardrails.rs and stream_guardrails/, declared in
+  proxy_logging.rs). `pub struct StreamGuardrails` is built per stream from `state::callbacks::callbacks(logging).await`,
+  the capabilities through ProxyLogging's capability_cache, and the stream parts B10341 installs; it implements
+  CallbackSet, PipelineSource and PipelineRunner. Declare them here: in stream_guardrails.rs, `pub struct StreamParts {
+  pipelines: Arc<PipelineExecution>, translations: Arc<dyn StreamTranslations> }` and the object-safe trait
+  `StreamTranslations`, whose one method runs B6260's run_streaming_iterator_hook over the registry and routes its
+  implementer holds (B10342 implements it). GuardrailContract returns impl Future, so it is not dyn-safe: the method
+  takes the concrete `CallbackContract` declared beside it (an `Arc<dyn ProxyCallback>` whose GuardrailContract
+  apply_guardrail forwards to the callback's), the boxed ItemStream and the request route, and answers a boxed
+  HookStream. Give ProxyLogging
+  (proxy_logging/state.rs) a `stream_parts: OnceLock<StreamParts>` field, empty in ProxyLogging::new, with
+  `install_stream_parts` (a second install is an error) and `stream_parts(&self) -> Option<&StreamParts>`. While it
+  is empty, PipelineSource answers no pipelines and an ApplyGuardrail entry fails closed like the kinds above. iterator_overrides maps each B8390 IteratorOverride to an IteratorEntry whose StreamingCallback
+  wraps the `Arc<dyn ProxyCallback>`: guardrail_name and error_context from `guardrail()`, should_run_post_call from
+  GuardrailCallback::should_run_guardrail with PostCall, facts from overrides().apply_guardrail,
+  use_native_lifecycle_hooks and mask_response_content, and iterator_hook by kind. An Override entry calls the
+  callback's iterator_hook. An ApplyGuardrail entry calls the stream parts' StreamTranslations with a CallbackContract over the callback
+  and the request route. PipelineSource forwards to B8391's streamable_post_call_pipelines and
+  stream_gated_guardrail_names (pipeline_slots/streaming.rs) and merge_model_level_guardrails
+  (pipeline_slots/model_guardrails.rs), and to B10160's handle_pipeline_result (pipeline_execution/result.rs), mapping
+  its error into PipelineStop. PipelineRunner forwards to B3247's PipelineExecutor::execute_steps through the stream parts' PipelineExecution.
+  `state::callbacks::callbacks` is async while StreamHooks::wrap_iterator is not, so expose `pub async fn
+  stream_guardrails(logging: &ProxyLogging) -> StreamGuardrails` for B8632 to await inside the stream it returns.
+
+
+  Tests. In callback/stream_bridge/tests.rs, prefixed `bridge_`: a fake vendor's streaming_iterator rewrites and
+  blocks a stream through LiveCallback::iterator_hook, the key and request data reach the vendor, a Presidio
+  or ToolPermission guardrail fails the stream closed, and apply_guardrail and mask_response_content forward. In stream_guardrails/tests.rs,
+  prefixed `stream_guardrails_`: iterator_overrides lists exactly the callbacks the capability walk marks, with their
+  kinds; an Override callback and an ApplyGuardrail callback each block a stream through ProxyStreamWrapper with fake
+  pipelines; the PipelineSource answers B8391's functions for a request with a post_call pipeline. B8633 runs B6260's
+  and B6370's stream oracle cases through the booted proxy once B8632 wires this in, so this task adds none.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/stream_guardrails.rs
+    - crates/betterlite-server/src/proxy_logging/stream_guardrails/**
+    - crates/betterlite-server/src/proxy_logging/state.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+    why: async_post_call_streaming_iterator_hook, the chain the four implementations feed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1825-L1832
+    why: The class dictionary walk that decides Override and ApplyGuardrail entries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py
+    why: The unified iterator an ApplyGuardrail entry runs.
+dod:
+  - text: ProxyLogging gives the stream wrapper a CallbackSet, PipelineSource and PipelineRunner built from its live callbacks and B8391, B10160 and B3247's functions.
+    proof: [stream-guardrails-tests]
+  - text: A held vendor guardrail's streaming iterator runs through LiveCallback with the caller's key and request data, and an apply-only guardrail runs through the unified iterator.
+    proof: [bridge-tests, stream-guardrails-tests]
+  - text: ProxyCallback carries iterator_hook and apply_guardrail and GuardrailCallback carries mask_response_content, with defaults that keep every other implementer unchanged.
+    proof: [bridge-tests, callback-caps-tests]
+checks:
+  optional: []
+  commands:
+    - id: bridge-tests
+      why: the vendor stream bridge or a LiveCallback forward is missing or wrong
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::/)'
+    - id: stream-guardrails-tests
+      why: ProxyLogging's stream wrapper inputs are missing or list the wrong callbacks
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::stream_guardrails::/)'
+    - id: callback-caps-tests
+      why: the new ProxyCallback defaults changed the capability walk
+      run: grep -q 'fn iterator_hook' crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::callback_caps::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Calling the wrapper from the SSE generator: B8632. The booted-proxy stream cases: B8633 and B8993."
+  - "Tool permission and Presidio stream bridges, with the services and the StreamAssembly they need: B10333."
+  - "ParkedStreamLogging over the request's logging object: B10334."
+  - "Filling the stream parts at startup: B10341. The StreamTranslations impl over the production registry: B10342."
+pitfalls:
+  - "StreamingCallback is a trait object, so it cannot be generic over the translation type; hold the stream parts' Arc<dyn StreamTranslations> instead of adding generics to env.rs."
+  - "The pump task must end when the client drops the stream; spawn it on the client tracker or drive it inside the returned stream, never detached."
+  - "IteratorOverride already filters base loggers and decides the kind; do not walk the callbacks a second time with other rules."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

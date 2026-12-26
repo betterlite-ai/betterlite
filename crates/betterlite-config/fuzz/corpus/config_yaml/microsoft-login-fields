@@ -1,0 +1,6 @@
+environment_variables:
+  MICROSOFT_USER_EMAIL_ATTRIBUTE: custom_email
+  MICROSOFT_USER_DISPLAY_NAME_ATTRIBUTE: custom_display_name
+  MICROSOFT_USER_ID_ATTRIBUTE: custom_id
+  MICROSOFT_USER_FIRST_NAME_ATTRIBUTE: custom_first_name
+  MICROSOFT_USER_LAST_NAME_ATTRIBUTE: custom_last_name

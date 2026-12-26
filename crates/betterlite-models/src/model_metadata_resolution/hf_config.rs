@@ -66,7 +66,7 @@ struct HuggingfaceModelInfo<'model> {
     supports_pdf_input: Option<bool>,
 }
 
-pub(super) fn huggingface_model_info(
+pub fn huggingface_model_info(
     model: &str,
     max_tokens: Option<i64>,
 ) -> Result<Box<RawValue>, serde_json::Error> {

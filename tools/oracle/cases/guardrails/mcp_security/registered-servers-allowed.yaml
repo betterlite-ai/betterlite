@@ -1,0 +1,12 @@
+kind: helper
+name: mcp-security-registered-servers-allowed
+call:
+  b3815:
+    function: security
+    on_violation: block
+    servers:
+      - {server_id: github, name: Source, transport: http, access_groups: []}
+    tools:
+      - {type: mcp, server_url: litellm_proxy/mcp/github}
+env: {}
+compare: {ignore: []}

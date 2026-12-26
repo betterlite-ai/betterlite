@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ModelDeployment;
 use betterlite_http::url_policy::base::ConfiguredBase;
@@ -11,11 +12,11 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
-use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest as _, Sha256};
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use url::Url;
 
+use generated_id::model_id;
 use provider::resolved_provider;
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const API_BASE_KEY: &str = "litellm_params.api_base";
@@ -93,6 +94,10 @@ pub struct ChatDeployment {
     pub global_drop_params: bool,
     // the model_list entry's litellm_params.drop_params and additional_drop_params
     pub drop_policy: DeploymentDropPolicy,
+    // the model_list entry's own request params, which a call takes when the request leaves them out
+    pub request_params: DeploymentRequestParams,
+    // litellm_params.use_xai_oauth, kept only on an xAI or Mistral deployment so no other provider body carries it
+    pub use_xai_oauth: bool,
 }
 
 impl ChatDeployment {
@@ -153,6 +158,8 @@ impl ChatDeployment {
             tpm: params.tpm.unwrap_or_default(),
             global_drop_params: defaults.global_drop_params,
             drop_policy: DeploymentDropPolicy::default(),
+            request_params: DeploymentRequestParams::default(),
+            use_xai_oauth: false,
             litellm_model,
             provider: resolved.provider,
         })
@@ -251,49 +258,8 @@ fn endpoint(mut url: Url) -> Url {
     url
 }
 
-// LiteLLM's generate_model_id hashes the model group and each litellm_params key and value in order
-fn model_id(deployment: &ModelDeployment) -> String {
-    if let Some(id) = &deployment.model_info.id {
-        return id.clone();
-    }
-    let params = &deployment.litellm_params;
-    let numbers = [
-        ("timeout", params.timeout.map(|value| value.to_string())),
-        (
-            "stream_timeout",
-            params.stream_timeout.map(|value| value.to_string()),
-        ),
-        (
-            "max_retries",
-            params.max_retries.map(|value| value.to_string()),
-        ),
-        ("rpm", params.rpm.map(|value| value.to_string())),
-        ("tpm", params.tpm.map(|value| value.to_string())),
-        ("weight", params.weight.map(|value| value.to_string())),
-    ];
-    let mut hasher = Sha256::new();
-    hasher.update(deployment.model_name.as_bytes());
-    let texts = [
-        ("model", params.model.as_deref()),
-        ("api_base", params.api_base.as_deref()),
-        (
-            "api_key",
-            params.api_key.as_ref().map(ExposeSecret::expose_secret),
-        ),
-        ("api_version", params.api_version.as_deref()),
-    ];
-    let numbered = numbers
-        .iter()
-        .map(|(name, value)| (*name, value.as_deref()));
-    for (name, value) in texts.into_iter().chain(numbered) {
-        if let Some(text) = value {
-            hasher.update(name.as_bytes());
-            hasher.update(text.as_bytes());
-        }
-    }
-    hex::encode(hasher.finalize())
-}
-
+mod generated_id;
 mod provider;
+pub mod request_params;
 mod tests;
 pub mod vertex;

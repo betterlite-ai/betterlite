@@ -1,0 +1,187 @@
+id: B10432
+title: The chat route answers a comma-separated model through the router's batch calls
+description: >-
+  LiteLLM's route_request has a batch branch only the chat route reaches (route_llm_request.py L499-L511): when the
+  route type is acompletion, the data's model is a string holding a comma and a router exists, it calls
+  `llm_router.abatch_completion_fastest_response(**data)` when `fastest_response` is true, and otherwise pops the
+  model, splits it on commas, strips each name and calls `llm_router.abatch_completion(models=models, **data)`. The
+  branch runs after the shared steps (the required messages check, the mock gate and dropping enable_tag_filtering,
+  L476-L482) and after the api_key or api_base branch, which wins over it (L493-L497), and it returns before the
+  user_config, override, blocked, team-map and not-found branches. The router side is built: B6020's
+  RouterCompletion::batch_fastest_response (crates/betterlite-sdk/src/router_completion.rs) and B8352's
+  RouterSingleCalls::abatch_completion (router_single_calls.rs), which B9946 hands the request's logging handle.
+  Nothing calls them. After B10418 the chat route runs MessagesCallSteps, whose plan (messages_call/plan.rs) has no
+  batch branch, so `model: "alpha,beta"` falls through to the not-found answer. This task adds the route side. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  The steps. New module messages_call/batch.rs; declare `pub mod batch;` in messages_call.rs, which sits at the
+  300-line limit, so the code goes in the child. `BatchRouting` is the port for the router's two calls:
+  `fastest_response(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError>` and
+  `batch_completion(&self, models: Vec<String>, data: JsonMap) -> Result<BatchAnswers, MessagesCallError>`.
+  `BatchAnswers` is `Single(Vec<BatchAnswer>)` or `Grouped(Vec<Vec<BatchAnswer>>)`, the two shapes abatch_completion
+  returns (one answer per model, or one list per message list), and `BatchAnswer` is `Answer(MessagesOutcome)` or
+  `Failed(JsonMap)`. `MessagesCallSteps::call_batch(&self, data: &JsonMap, batch: Option<&dyn BatchRouting>) ->
+  Result<Option<BatchOutcome>, MessagesCallError>` answers Ok(None) when the request takes another branch: the route
+  type is not acompletion, batch is None (no router), the data has api_key or api_base, or model is not a string
+  holding a comma. Otherwise it runs the shared steps `attempt` runs (required_param_missing, mock_params_disallowed,
+  removing enable_tag_filtering) on a copy of the data, calling those functions rather than copying them, and then
+  picks: `fastest_response` true gives `BatchOutcome::Fastest` from fastest_response with model kept whole; false,
+  null or absent removes model, splits it on ',', trims each name the way batch_fastest_response does and gives
+  `BatchOutcome::Answers` from batch_completion. Any other fastest_response type answers a 400 that names the field
+  (docs/compatibility.md). Ok(None) leaves `call` to run as today, so the read-through retry and every later branch
+  stay where they are.
+
+
+  The router side. In app/inference/router_routing/batch.rs (declare it in router_routing.rs) `RouterBatch`
+  implements BatchRouting over B9946's `Arc<RouterCalls>` and the request's `Option<LoggingHandle>`, and
+  `router_batch(calls, logging) -> Arc<dyn BatchRouting>` builds it per request next to B10418's router routing.
+  fastest_response calls `calls.completion.batch_fastest_response` and maps its AsyncAnswer and RouterError with the
+  mappers B10418 wrote for acompletion in router_routing (make them pub(crate); write no second mapper).
+  batch_completion calls `calls.single.abatch_completion` with the models, the data's messages, the data and the
+  handle, and maps each answer the same way. A failed item becomes `BatchAnswer::Failed` holding what LiteLLM's list
+  carries for it. chat_completion returns a list unchanged (proxy_server.py L12021-L12024), and FastAPI's
+  jsonable_encoder, finding no encoder for an exception, falls back to vars() (fastapi/encoders.py, the dict() then
+  vars() tail); httpx's Response, Request and URL define no __iter__, so they fall back the same way and the encoding
+  succeeds. For the router's BadRequestError that object holds the attributes exceptions.py L219-L252 and openai's
+  APIError and APIStatusError set: message, status_code, model, llm_provider, litellm_debug_info, max_retries,
+  num_retries, body, code, param, type and request_id, plus failed_deployment_id when the router picked a deployment
+  (router.py L3861-L3895). Build it from the error's ErrorClass metadata and ErrorContext (betterlite-error
+  error.rs). The httpx `response` and `request` objects are left out under docs/compatibility.md (Python object
+  behavior), and the case ignores them with that reason; failed-model-element.yaml decides the exact keys.
+
+
+  The chat route. In routes/chat as B10418 left it, build the RouterBatch when the router exists (the same
+  `router_views.current()` test that builds the router routing) and call `steps.call_batch` before `steps.call`.
+  A Fastest outcome is answered like any other MessagesOutcome. Its hidden params carry
+  `fastest_response_batch_completion` true (B6020's stamp_fastest), so the success headers must send
+  `x-litellm-fastest_response_batch_completion: True` (get_custom_headers, common_request_processing.py
+  L1836-L1838; api/response_tail.rs already reads the flag for B9802's builder; if B10418's header list skips it,
+  add it there), and the non-stream body's model must be the winning group from additional_headers
+  x-litellm-model-group (L1355-L1372), which api/anthropic_messages_routes/restamp.rs override_model already does;
+  send the chat answer through override_model if B10418 restamps another way. An Answers outcome is LiteLLM's JSON
+  list: a Single list holds one item per model in model order, a Grouped list one list per message list; a Failed
+  item is its object. An Answer(Message) item is not the body a single answer sends: a single answer goes through
+  model_dump_with_preserved_fields with exclude_none and exclude_unset (proxy/utils.py L8903-L8923), while the
+  encoder calls model_dump(mode="json") with both false, so an item carries every field ModelResponse declares,
+  nulls and defaults included, and never `_hidden_params`; list-answers.yaml decides the exact field set. It answers
+  status 200 with content-type application/json and the headers B10418 builds from empty hidden params, since a
+  list has no `_hidden_params`. When the request's stream is true or any item is a stream, LiteLLM's streaming path
+  hands the list to async_data_generator, whose `stream_iterator.__aiter__()` fails on a list before the first
+  chunk (proxy_server.py L9879-L9897), and create_response turns that first error frame into a JSON answer
+  (common_request_processing.py L2665-L2826, L737-L765 and L979-L1050, proxy_server.py L10031-L10070): HTTP 500 with
+  error.type "None", error.param "None" and error.code "500". Drop every stream item, which closes it, feed B8604's
+  generator a source that fails before its first item and hand its frames to
+  messages_first_chunk::answer::first_chunk_answer, as api/responses_routes/stream.rs does; write no error writer of
+  this task's own.
+
+
+  Tests. messages_call::batch tests (messages_call/batch/tests.rs) over a fake BatchRouting that records its calls:
+  fastest_response true keeps model "alpha,beta" whole; the list branch splits "alpha, beta" into alpha and beta and
+  removes model; api_key or api_base answers Ok(None); another route type or no port answers Ok(None); a body
+  without messages answers the missing-param error before the port is called; a mock_testing param without the
+  opt-in answers the gate's error; fastest_response "yes" answers the 400. app::inference::router_routing::batch
+  tests (router_routing/batch/tests.rs) build B8631's RouterCalls over a two-group config.yaml against a
+  betterlite_http_fixture mock upstream: a fastest call naming an unknown group answers the other group's body with
+  the stamp; a list call answers in model order with a Failed object for an unknown group (status_code 400,
+  llm_provider ""); a list of message lists answers Grouped. routes::chat::tests::batch (routes/chat/tests/batch.rs,
+  declared in routes/chat/tests.rs, which is at its 1000-line limit) over a ServerState from a config.yaml: a comma
+  model answers the JSON list; fastest_response answers the winner with the header and the winning group as model;
+  stream true with a list answers the 500 and closes both upstream streams.
+
+
+  HTTP cases in tools/oracle/cases/routing/router-batch/, each with router_settings num_retries 0 and two groups,
+  alpha and beta, that both run `openai/oracle-model` on api_base {{upstream}} with the same api_key, so the two
+  provider requests are the same bytes and their order cannot matter: list-answers.yaml (model "alpha,beta", two
+  identical upstream 200 answers; compare status, content-type and the body), failed-model-element.yaml (model
+  "alpha,nope", one upstream answer; the second item is the failed object; ignore its message, response and request,
+  each with its why), fastest-winner.yaml (model "nope,alpha" with fastest_response true, one upstream answer;
+  compare the body, whose model is alpha, and the x-litellm-fastest_response_batch_completion header) and
+  stream-list-error.yaml (model "alpha,beta" with stream true, two identical upstream SSE answers; compare status,
+  error.type, error.param and error.code, and ignore error.message, Python's AttributeError text).
+scope:
+  paths:
+    - crates/betterlite-server/src/messages_call.rs
+    - crates/betterlite-server/src/messages_call/batch.rs
+    - crates/betterlite-server/src/messages_call/batch/**
+    - crates/betterlite-server/src/app/inference/router_routing.rs
+    - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/**
+    - tools/oracle/cases/routing/router-batch/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L476-L511
+    why: The shared steps, the api_key or api_base branch and the batch branch with its fastest_response choice.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4156-L4247
+    why: Router.abatch_completion, its two answer shapes and the failed item kept in place.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4291-L4375
+    why: Router.abatch_completion_fastest_response, the winner's stamp and "All tasks failed".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12021-L12024
+    why: chat_completion returns a list answer unchanged, so FastAPI's encoder writes each item.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1355-L1372
+    why: A fastest_response answer is restamped with the winning model group.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1836-L1838
+    why: The x-litellm-fastest_response_batch_completion header.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2665-L2826
+    why: A streaming request takes the generator path whatever the answer is, so a list reaches async_data_generator.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L979-L1050
+    why: create_response answers an error in the first chunk as JSON with that error's code.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10031-L10070
+    why: The generator's failure frame and its "None" type and param.
+dod:
+  - text: >-
+      call_batch takes the batch branch only for acompletion with a router, a comma in the model and no api_key or
+      api_base, after the shared steps, and picks fastest_response or the split list.
+    proof: [steps-tests]
+  - text: >-
+      RouterBatch calls the router's fastest and list batch calls with the request's logging handle and maps their
+      answers and failed items.
+    proof: [batch-routing-tests]
+  - text: >-
+      The chat route answers a comma-separated model with LiteLLM's JSON list, the fastest winner with its header and
+      group, and a streamed list with the 500.
+    proof: [route-tests, oracle]
+  - text: The other messages_call, chat route and router routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: steps-tests
+      why: The batch branch is missing, sits in the wrong place in route_request's order, or splits the model wrong.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::batch::/)'
+    - id: batch-routing-tests
+      why: The router's batch calls are not reached, lose the logging handle, or map a failed item wrong.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::batch::/)'
+    - id: route-tests
+      why: The chat route still answers a comma-separated model with not-found, or shapes the list, the winner or the streamed list wrong.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-batch)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::batch::/)'
+    - id: regressions
+      why: The batch branch broke another messages_call, chat route or router routing test.
+      run: >-
+        test -f crates/betterlite-server/src/messages_call/batch.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^routes::chat::/) | test(/^app::inference::router_routing::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/router-batch/list-answers.yaml
+  - tools/oracle/cases/routing/router-batch/failed-model-element.yaml
+  - tools/oracle/cases/routing/router-batch/fastest-winner.yaml
+  - tools/oracle/cases/routing/router-batch/stream-list-error.yaml
+deviations: []
+out_of_scope:
+  - "Router.abatch_completion and abatch_completion_fastest_response themselves: B8352 and B6020, done; the logging handle in both: B9946."
+  - "Router.abatch_completion_one_model_multiple_requests: route_request never calls it at the pin, and B6020 built it for the SDK."
+  - "The user_config branch: B10433."
+  - "Spend and success logging of the N calls a list runs: B9946 hands them the request's one logging handle, as LiteLLM's calls share one logging object."
+pitfalls:
+  - "fastest_response keeps `model` whole in the data, since B6020's helper splits it; only the list branch removes model before the call."
+  - "LiteLLM strips but never drops a name: \"alpha,,beta\" calls acompletion with model \"\" and that item fails, so never filter the split list."
+  - "Without a router the comma model goes on to user_config, the override and not-found, so build RouterBatch only when the router routing is built."
+  - "List items keep their own model: override_model never runs on a list, which has no model field."
+  - "The two calls of a list run at once; no test or case compares upstream request order or the x-litellm-model-id header of a list answer."
+  - "routes/chat/tests.rs is at 1000 lines; the new tests go in routes/chat/tests/batch.rs."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

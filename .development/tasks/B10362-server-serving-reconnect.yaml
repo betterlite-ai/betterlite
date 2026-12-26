@@ -1,0 +1,131 @@
+id: B10362
+title: The server's key reads and tool policy routes reconnect through the lifespan's one serving reconnect
+description: >-
+  This is the server half of B10359, after B8610's hand-off. B10359 puts one `ServingReconnect` (betterlite-db
+  auth_reconnect/serving.rs), LiteLLM's attempt_db_reconnect over the serving pool, on the lifespan's DatabaseHandle as
+  `reconnect`, and implements DbReconnect for `Arc<ServingReconnect>` and PlanReconnect for ServingReconnect. The server
+  still reconnects nothing. B10266's `DatabaseKeySource` (betterlite-auth auth_key_lookup/database.rs) reads keys with
+  betterlite-db's `NoPlanReconnect` (combined_key_read/system.rs). It answers false, so a key read that hits a stale
+  cached plan retries on the same sessions. B10265's compose.rs (betterlite-server state/auth_key_lookup/compose.rs)
+  builds the KeyReader with `reconnect: None`, so a transport fault on a key read fails with no reconnect-and-retry. The
+  tool policy routes refresh their registry with `None::<&mut NoReconnect>` (betterlite-server-ops
+  tool_policy_routes/handlers.rs). LiteLLM passes prisma_client to all three: _query_first_with_cached_plan_fallback
+  calls attempt_db_reconnect with force_recreate and the stale read engine, _fetch_key_object_from_db_unbounded calls it
+  with the auth timeouts, and the tool policy sync goes through call_with_db_reconnect_retry. Those server stores are the
+  serving pool's only once B10205's cli_writer_store answers `shared.db`, so only then does a recreate of the serving
+  pool reach the sessions they read.
+
+
+  - Shared (betterlite-server state/shared.rs) gains `db_reconnect: Option<Arc<ServingReconnect>>` next to `db`, carried
+  as `StartupOutputs.db_reconnect` (server/inputs.rs) and filled in crates/betterlite/src/lifespan/handoff.rs from the
+  started database's `handle.reconnect`, so it is None exactly when `db` is. shared_state.rs's production constructor and
+  every Shared and StartupOutputs literal in scope get the field.
+
+  - DatabaseKeySource gains `pub reconnect: Arc<ServingReconnect>` and hands it to the KeyReader in place of
+  NoPlanReconnect, and NoPlanReconnect goes away. combined_key_read/system/tests.rs's read uses a test reconnect of its own.
+
+  - compose.rs reads `state.shared.db_reconnect` next to the store. Without it nothing installs, with
+  InstallError::NoDatabase as for a missing store. The DatabaseKeySource gets the Arc, and the KeyReader's reconnect is
+  `Arc<AsyncMutex<Box<dyn DbReconnect + Send>>>` over a clone of it, so the key read sends the auth timeouts from
+  config.sections.auth_reconnect (2 s and 0.1 s by default).
+
+  - ToolPolicyState (betterlite-server-ops tool_policy_routes/state.rs) gains `reconnect: Option<Arc<ServingReconnect>>`,
+  betterlite-server routes/tool_policy.rs fills it from shared.db_reconnect, and refresh_if_initialized passes a clone to
+  sync_tool_policy_from_db.
+
+
+  Tests run against the nextest Postgres server over a NativePool from NativePoolProvider and a ServingReconnect built on
+  it. `key_source_recreates_a_stale_plan_through_the_serving_reconnect` in betterlite-auth
+  auth_key_lookup/database/tests.rs: the key read's first query raises 'cached plan must not change result type' from a
+  plpgsql function behind the read, as B10287's vault retry test raises its fault; read_key with use_writer false answers
+  the key and the pool generation reads 1. `composed_key_read_retries_a_transport_fault_through_the_shared_reconnect` in
+  betterlite-server state/auth_key_lookup/tests.rs: with Shared's db and db_reconnect over that pool and the key read's
+  first query raising SQLSTATE 08006, the installed authenticator answers the key and the read counter is 2.
+  `tool_policy_refresh_retries_through_the_state_reconnect` in betterlite-server-ops tool_policy_routes/tests.rs: with an
+  initialized registry and the tool table's first read raising SQLSTATE 08006, a policy update's refresh reads the tools
+  after one reconnect, the registry holds the update and the read counter is 2. `handoff_outputs_carry_the_database_reconnect`
+  in crates/betterlite lifespan/handoff/tests.rs, B8610's hand-off test file: a started database whose handle carries a
+  ServingReconnect gives StartupOutputs a db_reconnect that is Arc::ptr_eq to it, and a start with no database gives None
+  for both db and db_reconnect.
+
+
+  The search settings routes. B8675 builds settings_api's state over Shared in crates/betterlite-server/src/app/admin/config.rs and runs before this task, so this task sets that state's SettingsReloader reconnect (betterlite-server-ops search_settings_routes/reload.rs keeps the NoReconnect default) from `shared.db_reconnect` where B8675 builds it.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/admin/config.rs
+    - crates/betterlite-server/src/app/admin/config/**
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite-auth/src/auth_key_lookup/database.rs
+    - crates/betterlite-auth/src/auth_key_lookup/database/tests.rs
+    - crates/betterlite-db/src/combined_key_read/system.rs
+    - crates/betterlite-db/src/combined_key_read/system/tests.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/compose.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/tests.rs
+    - crates/betterlite-server/src/routes/tool_policy.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/state.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/handlers.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/tests.rs
+    - crates/betterlite-server-ops/src/tool_reports/tests/router.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4792-L4852
+    why: The key read's cached-plan fallback observes the read engine, reconnects with force_recreate and that stale engine, and retries the same query once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3771-L3809
+    why: A transport fault on the key fetch calls attempt_db_reconnect with the client's auth timeouts and retries only after a true answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/tool_registry_writer.py#L382-L401
+    why: The tool policy sync passes prisma_client to the retry helper for both of its reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L652-L654
+    why: A tool policy write refreshes an initialized registry with the same prisma_client.
+dod:
+  - text: A key read that hits a stale cached plan reconnects through the shared ServingReconnect with force_recreate and the stale engine, and its retry reads fresh sessions.
+    proof: [server-reconnect]
+  - text: A transport fault on a key read or a tool policy refresh reconnects through the shared ServingReconnect and retries once.
+    proof: [server-reconnect]
+  - text: Shared carries the lifespan's one ServingReconnect, and no NoPlanReconnect, `reconnect None` or NoReconnect stand-in is left at these sites.
+    proof: [server-reconnect, no-stand-ins, handoff-regression]
+  - text: B10266's key source, B10265's composition, the tool policy routes and B8610's hand-off tests still pass.
+    proof: [key-read-regression, tool-policy-regression, handoff-regression]
+checks:
+  optional: []
+  commands:
+    - id: server-reconnect
+      why: a key read or a tool policy refresh fails without a reconnect, recreates nothing on a stale plan, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::database::tests::key_source_recreates_a_stale_plan_through_the_serving_reconnect$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::tests::composed_key_read_retries_a_transport_fault_through_the_shared_reconnect$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^tool_policy_routes::tests::tool_policy_refresh_retries_through_the_state_reconnect$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::.*handoff_outputs_carry_the_database_reconnect$/)'
+    - id: no-stand-ins
+      why: a server site still reads through NoPlanReconnect, a None reconnect or NoReconnect
+      run: test -z "$(grep -rn 'NoPlanReconnect' crates/betterlite-db/src crates/betterlite-auth/src)$(grep -n 'reconnect:[[:space:]]None' crates/betterlite-server/src/state/auth_key_lookup/compose.rs)$(grep -n 'NoReconnect' crates/betterlite-server-ops/src/tool_policy_routes/handlers.rs)"
+    - id: key-read-regression
+      why: the reconnect field broke B10266's key source, B2320's combined read or B10265's composition tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^combined_key_read::/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_key_lookup::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::/)'
+    - id: tool-policy-regression
+      why: the state field broke the tool policy or tool report routes
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^tool_policy_routes::/) | test(/^tool_reports::/)'
+    - id: handoff-regression
+      why: the new Shared field broke B8610's hand-off, or Shared's db and db_reconnect come from different databases
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The serving reconnect itself, the handle's reconnect and every crates/betterlite site (the watchdog, the object sync reads, the settings reloads): B10359."
+  - "Pointing cli_writer_store at shared.db: B10205. Routing key reads to the read replica: B10360."
+  - "The search tool routes' SearchToolDatabase.reconnect (betterlite-server-mcp search_tool_routes/state.rs): B8673, which builds that state over Shared and takes shared.db_reconnect from this task."
+pitfalls:
+  - "compose.rs takes the reconnect from Shared and never builds a ServingReconnect of its own. A second one splits the cooldown and the failure count with the watchdog's, and a burst then runs one recreate per copy."
+  - "Fill Shared.db and Shared.db_reconnect from the same started database in the hand-off, so one is never Some without the other."
+  - "Take the reconnect from the DatabaseHandle open_database returned (B10359 sets it in open.rs). A handle rebuilt from its store and availability, as a DatabaseHandle literal in the lifespan would be, has reconnect None and silently turns the server's retries off; if B10298 left such a literal, carry OpenDatabase.handle through instead and report it."
+  - "The cached-plan request carries database_url None, and ServingReconnect's PlanReconnect puts the startup URL in (B10359). Pass the ServingReconnect itself, never a wrapper that rebuilds the request."
+  - "After B10313 and B8610, Shared is written only in shared_state.rs's assemble, and StartupOutputs only in Started::outputs (handoff.rs) and StartupOutputs::in_memory (server/inputs.rs). Fill db_reconnect None in in_memory, as its db is None."
+  - "B10360 changes DatabaseKeySource and compose.rs to read through its RoutedStores. Read both as merged and add the reconnect beside the routed stores; the stale-plan retry runs on whichever store the read used."
+  - "The test pool must come from NativePoolProvider, so B10357's recreate hook is on, and the store under test must be that pool's store(), or the recreate never reaches the sessions the read uses."
+review_level: security
+budget:
+  max_changed_lines: 800
+  max_new_expects: 0

@@ -1,0 +1,77 @@
+# The Usage page's user view from a UTC+1 browser for 2026-01-14 to 2026-01-16: the admin's global view, its key page, key searches by an alias with a space and one with a plus, model leaders by group and by model, a key's detail and two CSV exports. The rows on 2026-01-13 and 2026-01-17 stay out, and gpt-4o-mini as a group name finds nothing because its rows sit in the usage-gpt group. alice, an internal user, reads only her own spend and a view-only admin reads and exports bob's.
+name: ui-usage-entity-user
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-user}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: bob, user_email: bob@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, role: internal_user}
+      - {token: sk-bob-batch, user_id: bob, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    finops:
+      key_metadata:
+        - {token: sk-alice-laptop, key_alias: Alice Laptop}
+        - {token: sk-bob-batch, key_alias: north+ops}
+    daily_usage:
+      - {table: user, id: alice-before, entity_id: alice, date: "2026-01-13", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "5", prompt_tokens: 500, completion_tokens: 100, api_requests: 9, successful_requests: 9}
+      - {table: user, id: alice-gpt, entity_id: alice, date: "2026-01-14", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "1.25", prompt_tokens: 100, completion_tokens: 40, api_requests: 3, successful_requests: 3}
+      - {table: user, id: alice-claude, entity_id: alice, date: "2026-01-16", key_index: 1, model: claude-3-5-haiku, model_group: usage-claude, custom_llm_provider: anthropic, spend: "0.5", prompt_tokens: 60, completion_tokens: 20, api_requests: 2, successful_requests: 1, failed_requests: 1}
+      - {table: user, id: bob-gpt, entity_id: bob, date: "2026-01-15", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "2", prompt_tokens: 200, completion_tokens: 50, api_requests: 4, successful_requests: 4}
+      - {table: user, id: bob-after, entity_id: bob, date: "2026-01-17", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "7", prompt_tokens: 700, completion_tokens: 70, api_requests: 8, successful_requests: 8}
+steps:
+  # an admin's global view sends no user_id
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  # the browser writes the space in "Alice Lap" as + and a literal + as %2B
+  - request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&search=Alice+Lap",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&search=north%2B",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=usage-gpt&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=gpt-4o-mini&by_model_group=false",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=gpt-4o-mini&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  # the key detail panel sends back the hashed key from the breakdown, sha256 of sk-alice-laptop
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&timezone=-60&api_key_limit=1",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&export_type=daily&format=csv",
+      headers: *admin, body: null}
+    compare: &download {headers: [content-type, content-disposition, cache-control], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&export_type=daily_with_models&format=csv",
+      headers: *admin, body: null}
+    compare: *download
+  # an internal user always sends its own id
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=alice&timezone=-60",
+      headers: &alice {authorization: Bearer sk-alice-laptop}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&user_id=alice&timezone=-60&offset=0&limit=50",
+      headers: *alice, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=bob&timezone=-60",
+      headers: &viewer {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&user_id=bob&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *viewer, body: null}
+    compare: *download

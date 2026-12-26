@@ -5,7 +5,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::response::ChatResponse;
-use betterlite_openai::credentials::is_openai_backed_api_base;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers as OpenAiHeaders, Object, OpenAiConfig,
@@ -13,10 +13,9 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_openai::proxy::error::ProxyError;
 use betterlite_openai::proxy::{map_params, transform_request};
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
+use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::operation::{
@@ -24,9 +23,7 @@ use crate::operation::{
     OperationResult, RequestKind, success,
 };
 use crate::prepared::Upstream;
-use crate::prepared::body::{
-    self, authorization_value, encode, header_value, parse, request_fields,
-};
+use crate::prepared::body::{self, encode, headers::openai_headers, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 
 use super::Legacy;
@@ -72,24 +69,31 @@ fn chat_call(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<Call, OperationError> {
-    let body::ChatRequestFields { messages, params } = body::chat_request_fields(&chat.request)?;
+    let body::ChatRequestFields {
+        messages,
+        mut params,
+    } = body::chat_request_fields(&chat.request)?;
+    params.retain(|name, _value| name != "headers" && name != "extra_headers");
     let mut optional = mapped_params(params, deployment, catalog)?;
     if stream {
-        apply_stream_options(&mut optional, deployment);
+        optional.insert(String::from("stream"), serde_json::Value::Bool(true));
+        // the experimental base handler builds the body itself and adds no stream_options
+        let experimental = deployment
+            .regional
+            .as_deref()
+            .is_some_and(|runtime| runtime.hosted.experimental_handler);
+        if !experimental {
+            let mut options: IndexMap<String, JsonValue> = body::convert(&optional)?;
+            apply_stream_options(&mut options, &deployment.api_base);
+            optional = body::convert(options)?;
+        }
     }
     let messages_json =
         serde_json::to_value(messages).map_err(|source| OperationError::Encode { source })?;
     let body = transform_request(&deployment.model, messages_json, &optional);
     Ok(Call {
         url: deployment.endpoint.clone(),
-        headers: proxy_headers(
-            deployment,
-            if stream {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        )?,
+        headers: openai_headers(deployment, Some(&chat.request))?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
         timeout: deployment.timeout,
         kind: if stream { Kind::Stream } else { Kind::Chat },
@@ -136,50 +140,13 @@ fn proxy_param_error(error: ProxyError) -> OperationError {
     }
 }
 
-// get_stream_options asks for usage only from an OpenAI-backed base, and the caller's own map wins
-fn apply_stream_options(optional: &mut Object, deployment: &Deployment) {
-    optional.insert(String::from("stream"), serde_json::Value::Bool(true));
-    if !optional.contains_key("stream_options")
-        && is_openai_backed_api_base(&deployment.api_base).unwrap_or(false)
-    {
-        let mut usage = Object::new();
-        usage.insert(String::from("include_usage"), serde_json::Value::Bool(true));
-        optional.insert(
-            String::from("stream_options"),
-            serde_json::Value::Object(usage),
-        );
-    }
-}
-
-fn proxy_headers(
-    deployment: &Deployment,
-    accept: &'static str,
-) -> Result<HeaderMap, OperationError> {
-    let mut headers = HeaderMap::new();
-    let credential = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(credential.expose_secret())?,
-    );
-    headers.insert(ACCEPT, HeaderValue::from_static(accept));
-    if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
-    }
-    Ok(headers)
-}
-
 // the proxy embedding branch runs the OpenAI embedding handler after B006's chain resolved the deployment
 fn embedding_call(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<Call, OperationError> {
     let fields = embedding_fields(embedding)?;
-    let mut headers = proxy_headers(deployment, "application/json")?;
+    let mut headers = openai_headers(deployment, None)?;
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Ok(Call {
         url: deployment.endpoint_for("embeddings"),

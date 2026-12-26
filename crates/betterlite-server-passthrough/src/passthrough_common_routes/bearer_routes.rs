@@ -4,7 +4,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::helpers::{
     DEFAULT_COHERE_BASE, DEFAULT_MISTRAL_BASE, DEFAULT_OPENROUTER_BASE, DEFAULT_TYPESAFE_BASE,
@@ -21,6 +21,11 @@ pub(super) enum BaseJoin {
     OpenRouterRoot,
 }
 
+pub(super) enum BaseRead {
+    Environment,
+    SecretLookup,
+}
+
 pub(super) enum StreamingRule {
     TargetText,
     RequestBody,
@@ -31,6 +36,7 @@ pub(super) struct BearerRouteSpec {
     pub(super) credential_provider: &'static str,
     pub(super) base_variable: &'static str,
     pub(super) default_base: &'static str,
+    pub(super) base_read: BaseRead,
     pub(super) custom_llm_provider: Option<&'static str>,
     pub(super) base_join: BaseJoin,
     pub(super) streaming: StreamingRule,
@@ -41,6 +47,7 @@ pub(super) const COHERE: BearerRouteSpec = BearerRouteSpec {
     credential_provider: "cohere",
     base_variable: "COHERE_API_BASE",
     default_base: DEFAULT_COHERE_BASE,
+    base_read: BaseRead::Environment,
     custom_llm_provider: None,
     base_join: BaseJoin::Plain,
     streaming: StreamingRule::TargetText,
@@ -51,6 +58,7 @@ pub(super) const MISTRAL: BearerRouteSpec = BearerRouteSpec {
     credential_provider: "mistral",
     base_variable: "MISTRAL_API_BASE",
     default_base: DEFAULT_MISTRAL_BASE,
+    base_read: BaseRead::Environment,
     custom_llm_provider: None,
     base_join: BaseJoin::Plain,
     streaming: StreamingRule::RequestBody,
@@ -61,6 +69,7 @@ pub(super) const TYPESAFE: BearerRouteSpec = BearerRouteSpec {
     credential_provider: "typesafe",
     base_variable: "TYPESAFE_API_BASE",
     default_base: DEFAULT_TYPESAFE_BASE,
+    base_read: BaseRead::SecretLookup,
     custom_llm_provider: Some("typesafe"),
     base_join: BaseJoin::Plain,
     streaming: StreamingRule::Never,
@@ -71,6 +80,7 @@ pub(super) const OPENROUTER: BearerRouteSpec = BearerRouteSpec {
     credential_provider: "openrouter",
     base_variable: "OPENROUTER_API_BASE",
     default_base: DEFAULT_OPENROUTER_BASE,
+    base_read: BaseRead::SecretLookup,
     custom_llm_provider: Some("openrouter"),
     base_join: BaseJoin::OpenRouterRoot,
     streaming: StreamingRule::Never,
@@ -81,29 +91,35 @@ pub(super) const OPENROUTER: BearerRouteSpec = BearerRouteSpec {
 pub(super) async fn bearer_route(
     deps: &CommonRoutesDeps,
     endpoint: String,
-    mut request: Request,
+    request: Request,
     spec: &BearerRouteSpec,
 ) -> Response {
+    match bearer_response(deps, endpoint, request, spec).await {
+        Ok(response) => response,
+        Err(failure) => *failure,
+    }
+}
+
+async fn bearer_response(
+    deps: &CommonRoutesDeps,
+    endpoint: String,
+    mut request: Request,
+    spec: &BearerRouteSpec,
+) -> RouteResult<Response> {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
+        return Err(Box::new(internal_error(MISSING_AUTHENTICATION)));
     };
-    let target = match bearer_target(deps, spec, &endpoint) {
-        Ok(target) => target,
-        Err(response) => return *response,
-    };
+    let base = route_base(deps, spec).await?;
+    let target = bearer_target(deps, spec, &base, &endpoint)?;
     let api_key = deps
         .credentials
-        .get_credentials(spec.credential_provider, None);
-    let streaming =
-        match route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await {
-            Ok(streaming) => streaming,
-            Err(response) => return *response,
-        };
-    let headers = match bearer_headers(api_key.as_ref(), spec.content_type) {
-        Ok(headers) => headers,
-        Err(response) => return *response,
-    };
-    deps.handler
+        .get_credentials(spec.credential_provider, None)
+        .await
+        .map_err(|error| Box::new(internal_error(&error.to_string())))?;
+    let streaming = route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await?;
+    let headers = bearer_headers(api_key.as_ref(), spec.content_type)?;
+    Ok(deps
+        .handler
         .call_route(
             RouteParams {
                 endpoint,
@@ -118,25 +134,49 @@ pub(super) async fn bearer_route(
                 key: &key,
             },
         )
-        .await
+        .await)
 }
 
-// the base in its environment variable or the default, joined per the route, then the target URL
+// the base variable through os.getenv on the live map or through get_secret_str
+async fn route_base(deps: &CommonRoutesDeps, spec: &BearerRouteSpec) -> RouteResult<String> {
+    match spec.base_read {
+        BaseRead::Environment => {
+            let environment = deps.credentials.secrets.environment.lock().await.clone();
+            Ok(environment_base(
+                &environment,
+                spec.base_variable,
+                spec.default_base,
+            ))
+        }
+        BaseRead::SecretLookup => match deps
+            .credentials
+            .secrets
+            .secret_str(spec.base_variable)
+            .await
+        {
+            Ok(base) => Ok(base.map_or_else(
+                || spec.default_base.to_owned(),
+                |secret| secret.expose_secret().to_owned(),
+            )),
+            Err(error) => Err(Box::new(internal_error(&error.to_string()))),
+        },
+    }
+}
+
+// the base joined per the route, then the target URL
 fn bearer_target(
     deps: &CommonRoutesDeps,
     spec: &BearerRouteSpec,
+    base: &str,
     endpoint: &str,
 ) -> RouteResult<String> {
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        spec.base_variable,
-        spec.default_base,
-    );
-    let joined_base = match spec.base_join {
-        BaseJoin::Plain => base,
-        BaseJoin::OpenRouterRoot => openrouter_api_root(&base),
-    };
-    provider_target(deps, &joined_base, endpoint)
+    match spec.base_join {
+        BaseJoin::Plain => provider_target(deps, base, endpoint),
+        BaseJoin::OpenRouterRoot => {
+            let joined_base = openrouter_api_root(base);
+            provider_target(deps, &joined_base, endpoint)
+        }
+    }
 }
 
 // the spec's rule: the target text, the request body, or never

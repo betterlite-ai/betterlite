@@ -1,0 +1,13 @@
+id: B10310
+milestone: M8 platform
+title: WebSocket handshakes authenticate with LiteLLM's WebSocket key sources, and with_key_auth for public routers
+status: done
+depends_on: [B10313, B1100, B10082, B733, B052, B3628]
+file: tasks/B10310-websocket-key-stage.yaml
+covers: []
+parent: B8610
+split_from: B8610
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4113

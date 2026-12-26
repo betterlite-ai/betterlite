@@ -1,0 +1,53 @@
+# A key authenticates through the cache, /key/delete evicts it, and the same key is refused next.
+name: shared-key-cache-key-delete
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: shared-key-cache-key-delete}
+upstream: []
+database:
+  seed:
+    users: [{user_id: shared-admin}, {user_id: shared-owner}]
+    keys:
+      - {token: sk-shared-admin, user_id: shared-admin, role: proxy_admin}
+      - {token: sk-shared-target, user_id: shared-owner, role: internal_user}
+steps:
+  # the first request caches the key object, so the delete has to evict the cache the auth read
+  - request:
+      method: GET
+      path: /v1/models
+      headers:
+        authorization: Bearer sk-shared-target
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-shared-admin, content-type: application/json}
+      body: {keys: [sk-shared-target]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the deleted key reaches the database lookup and gets the invalid-key 401
+  - request:
+      method: GET
+      path: /v1/models
+      headers:
+        authorization: Bearer sk-shared-target
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite's invalid-lookup message omits the key hash segment, B2326's recorded deviation.

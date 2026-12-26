@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 
 pub mod genai;
@@ -33,6 +34,7 @@ pub trait GenAiTranslation: Send + Sync {
 pub struct ResponsesInputRequest<'request> {
     pub input: &'request Json,
     pub instructions: Option<&'request str>,
+    pub auth: &'request UserAPIKeyAuth,
 }
 
 pub trait ResponsesInput: Send + Sync {

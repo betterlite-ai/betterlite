@@ -6,7 +6,7 @@ use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, resolve
 use betterlite_secret_managers::secret_helpers::manager_read_is_consulted;
 use secrecy::ExposeSecret as _;
 
-use crate::judge_targets::dispatcher::JudgeDispatcher;
+use crate::judge_targets::dispatcher::JudgeResolver;
 use crate::judge_targets::judge_target;
 use crate::judge_targets::router::JudgeRouter;
 use crate::shadow_eval_validation::error::ShadowEvalValidationError;
@@ -23,13 +23,12 @@ fn model_target(context: &StartContext<'_>, model: &str, team_id: Option<&str>) 
         .router
         .as_ref()
         .map(|router| -> &dyn JudgeRouter { router });
-    let dispatcher = JudgeDispatcher {
+    let resolver = JudgeResolver {
         router,
-        sdk: context.sdk,
         cache: context.cache,
         context: context.resolution,
     };
-    judge_target(&dispatcher, model, team_id)
+    judge_target(&resolver, model, team_id)
 }
 
 // _validate_plain_model: the judge and a reverse baseline must resolve once per sampled team and answer from a fixed arm.

@@ -1,0 +1,131 @@
+# The edit form lists a saved server's tools with include_disabled_tools=true and gets the whole catalog, while the
+# tools panel's plain request keeps only allowed_tools. The create form's preview POSTs the unsaved config to
+# /mcp-rest/test/tools/list with the raw gateway key in x-litellm-api-key and Bearer key in Authorization, and the
+# upstream gets only the form's own bearer token. Step bodies get no {{upstream}} text, so the first step captures the
+# mock's address from a configured deployment's api_base and both servers point at /__mcp_fixture/ paths under it.
+# Each MCP session is the SDK's initialize, the initialized notification and tools/list, and no answer sends a session
+# id, so no GET stream or DELETE follows; $mcp_request_id echoes each peer's own JSON-RPC id.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L5102-L5168
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6619-L6664
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L1157
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1719-L1776
+name: ui-mcp-tools-edit-disabled-and-preview
+config: |
+  general_settings:
+    master_key: oracle-b9762-tools
+  model_list:
+    - model_name: mock-anchor
+      litellm_params:
+        model: openai/mock-anchor
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: sk-mock-anchor-unused
+      model_info: {id: id-mock-anchor, mode: chat}
+env: {ORACLE_CASE_GROUP: ui-mcp-tools-edit-disabled-and-preview}
+upstream:
+  # the edit form's full catalog
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {listChanged: false}}, serverInfo: {name: notes, version: "1.0.0"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - &catalog
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: notes_read
+            description: Read one note by id
+            inputSchema: {type: object, properties: {note_id: {type: string}}, required: [note_id]}
+            annotations: {readOnlyHint: true}
+          - name: notes_delete
+            description: Delete one note by id
+            inputSchema: {type: object, properties: {note_id: {type: string}}, required: [note_id]}
+            annotations: {destructiveHint: true}
+  # the tools panel's request without the flag reads the same catalog upstream
+  - *initialize
+  - *initialized
+  - *catalog
+  # the unsaved preview server
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: draft_search
+            description: Search the draft notes
+            inputSchema: {type: object, properties: {query: {type: string}}, required: [query]}
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # setup: the deployment's api_base is the mock's address, the only way a step body can name it
+  - request: {method: GET, path: "/v1/model/info?litellm_model_id=id-mock-anchor",
+      headers: &admin {authorization: Bearer oracle-b9762-tools, content-type: application/json}, body: null}
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # setup: B9760's create payload for a bearer-token server that allows only notes_read
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: notes
+        alias: notes
+        description: Team notes
+        url: "{{capture:mock:raw}}/__mcp_fixture/notes"
+        transport: http
+        auth_type: bearer_token
+        mcp_info: {server_name: notes, description: Team notes, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: [notes_read]
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+        credentials: {auth_value: provider-notes-token}
+    captures: [{name: notes-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /credentials, reference: null, rust: null, why: the stored bearer token never leaves the proxy,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L639-L702"}]}
+  # the edit form: include_disabled_tools=true returns notes_delete too, and the upstream gets the stored token, never the gateway key
+  - request: {method: GET, path: "/mcp-rest/tools/list?server_id={{capture:notes-id:query}}&include_disabled_tools=true", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: [
+      {pointer: /tools/0/mcp_info/server_id, why: *id}, {pointer: /tools/1/mcp_info/server_id, why: *id}]}
+  # the tools panel: no flag, so the allowlist leaves notes_read alone
+  - request: {method: GET, path: "/mcp-rest/tools/list?server_id={{capture:notes-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: [
+      {pointer: /tools/0/mcp_info/server_id, why: *id}]}
+  # testMCPToolsListRequest without an upstream OAuth token: the raw key in x-litellm-api-key and Bearer key in the
+  # default Authorization header, the unsaved config as the body with empty server_id and static_headers
+  - request:
+      method: POST
+      path: /mcp-rest/test/tools/list
+      headers: {content-type: application/json, x-litellm-api-key: oracle-b9762-tools, authorization: Bearer oracle-b9762-tools}
+      body:
+        server_id: ""
+        server_name: draft_notes
+        url: "{{capture:mock:raw}}/__mcp_fixture/draft"
+        transport: http
+        auth_type: bearer_token
+        static_headers: {}
+        credentials: {auth_value: provider-draft-token}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: []}

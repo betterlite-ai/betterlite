@@ -22,6 +22,33 @@ fn prefix_removes_every_os_environ_occurrence() {
 }
 
 #[test]
+fn prefix_formed_by_replacement_is_part_of_the_secret_name() {
+    let variables = environment(&[("os.environ/KEY", "literal"), ("KEY", "stripped")]);
+    let lookup = base_lookup();
+    let name = "os.environ/os.os.environ/environ/KEY";
+    let local = lookup.get_secret(&variables, name, None).unwrap();
+    assert_eq!(text_value(local.as_ref()).as_deref(), Some("literal"));
+    let manager = Arc::new(FakeManager::with(ManagerReply::Text("managed")));
+    let mut state = manager_state(
+        custom_client_with(&manager),
+        Some(SecretManagerSettings::default()),
+    );
+    state.hosted_keys = Some(vec!["os.environ/KEY".to_owned()]);
+    *lookup.manager.write().unwrap() = Some(Arc::new(state));
+    let secret = lookup.get_secret(&variables, name, None).unwrap();
+    assert_eq!(text_value(secret.as_ref()).as_deref(), Some("managed"));
+    assert_eq!(manager.reads(), vec!["os.environ/KEY".to_owned()]);
+    let snapshot = lookup
+        .resolve(SecretRequest {
+            source: ManagerSource::Snapshot(None),
+            env: &variables,
+            name,
+        })
+        .unwrap();
+    assert_eq!(text_value(snapshot.as_ref()).as_deref(), Some("literal"));
+}
+
+#[test]
 fn prefix_leaves_a_name_that_starts_differently_alone() {
     let environment = environment(&[("prefix/os.environ/NAME", "literal")]);
     let value = base_lookup()

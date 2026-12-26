@@ -46,7 +46,7 @@ impl<LogWriter, LogClient, LogFailures, Guardrails, Tools, Models, Turns, Accoun
 where
     LogWriter: SpendLogsWriter,
     LogClient: SpendUpdateClient,
-    LogFailures: SpendLogFailureSink,
+    LogFailures: SpendLogFailureSink + ?Sized,
     Guardrails: GuardrailRollupSink,
     Tools: ToolSpendWriter,
     Models: ModelUsageWriter,

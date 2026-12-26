@@ -1,0 +1,25 @@
+{
+  "kind": "helper",
+  "name": "microsoft-identity-empty-app-roles-fallback",
+  "call": {
+    "microsoft_identity": {
+      "attributes": {
+        "email": "userPrincipalName",
+        "display_name": "displayName",
+        "user_id": "id",
+        "first_name": "givenName",
+        "last_name": "surname"
+      },
+      "userinfo": {},
+      "team_ids": [
+        "team-1",
+        "team-1"
+      ],
+      "id_token": "eyJhbGciOiAibm9uZSJ9.eyJhcHBfcm9sZXMiOiBbXSwgInJvbGVzIjogWyJ0ZWFtIiwgIm9yZ19hZG1pbiIsICJjdXN0b21lciJdfQ."
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

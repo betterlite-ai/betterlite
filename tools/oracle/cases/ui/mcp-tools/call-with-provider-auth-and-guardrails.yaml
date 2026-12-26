@@ -1,0 +1,130 @@
+# The tools panel of a bearer-token server with no stored token: the gateway key rides in Authorization and the
+# provider token in x-mcp-<alias>-authorization, the way buildCustomHeaders forwards it. listMCPTools reads the
+# catalog, callMCPTool sends {server_id, name, arguments, litellm_metadata: {guardrails}} and reads content,
+# structuredContent and isError, and a listing with an expired provider token relays the upstream 401 and its
+# WWW-Authenticate challenge. The listing registers the tool, so the call opens one session and lists nothing first.
+# The first step captures the mock's address from a configured deployment's api_base, since step bodies get no
+# {{upstream}} text. No answer sends a session id, so no GET stream or DELETE follows a session.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L5102-L5260
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L1366
+name: ui-mcp-tools-call-with-provider-auth-and-guardrails
+config: |
+  general_settings:
+    master_key: oracle-b9762-call
+  model_list:
+    - model_name: mock-anchor
+      litellm_params:
+        model: openai/mock-anchor
+        custom_llm_provider: openai
+        api_base: "{{upstream}}"
+        api_key: sk-mock-anchor-unused
+      model_info: {id: id-mock-anchor, mode: chat}
+  guardrails:
+    - guardrail_name: ledger-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+env: {ORACLE_CASE_GROUP: ui-mcp-tools-call-with-provider-auth-and-guardrails}
+upstream:
+  # listMCPTools
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {listChanged: false}}, serverInfo: {name: ledger, version: "1.0.0"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: lookup_invoice
+            description: Look up one invoice
+            inputSchema: {type: object, properties: {invoice_id: {type: string}}, required: [invoice_id]}
+            outputSchema: {type: object, properties: {invoice_id: {type: string}, status: {type: string}}}
+  # callMCPTool
+  - *initialize
+  - *initialized
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        content: [{type: text, text: INV-7 is paid}]
+        structuredContent: {invoice_id: INV-7, status: paid}
+        isError: false
+  # the expired provider token: the upstream refuses the initialize with its own challenge
+  - status: 401
+    headers: {content-type: text/plain, www-authenticate: 'Bearer realm="ledger", error="invalid_token"'}
+    events: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # setup: the deployment's api_base is the mock's address, the only way a step body can name it
+  - request: {method: GET, path: "/v1/model/info?litellm_model_id=id-mock-anchor",
+      headers: {authorization: Bearer oracle-b9762-call, content-type: application/json}, body: null}
+    captures: [{name: mock, source: {body: {pointer: /data/0/litellm_params/api_base}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # setup: B9760's create payload for a bearer-token server whose token each caller brings
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer oracle-b9762-call, content-type: application/json}
+      body:
+        server_name: ledger
+        alias: ledger
+        description: Invoice ledger
+        url: "{{capture:mock:raw}}/__mcp_fixture/ledger"
+        transport: http
+        auth_type: bearer_token
+        mcp_info: {server_name: ledger, description: Invoice ledger, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: ledger-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  # listMCPTools with the provider token in the per-server header: the upstream gets that token, never the gateway key
+  - request:
+      method: GET
+      path: "/mcp-rest/tools/list?server_id={{capture:ledger-id:query}}"
+      headers: &provider {authorization: Bearer oracle-b9762-call, content-type: application/json, x-mcp-ledger-authorization: Bearer provider-ledger-token}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: [
+      {pointer: /tools/0/mcp_info/server_id, why: *id}]}
+  # callMCPTool with one selected guardrail, the only case that adds litellm_metadata; the content filter finds no blocked word
+  - request:
+      method: POST
+      path: /mcp-rest/tools/call
+      headers: *provider
+      body:
+        server_id: "{{capture:ledger-id:raw}}"
+        name: lookup_invoice
+        arguments: {invoice_id: INV-7}
+        litellm_metadata: {guardrails: [ledger-words]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization], ignore: []}
+  # an expired provider token: the listing answers 401 Unauthorized with the upstream's own WWW-Authenticate, the status the panel reads
+  - request:
+      method: GET
+      path: "/mcp-rest/tools/list?server_id={{capture:ledger-id:query}}"
+      headers: {authorization: Bearer oracle-b9762-call, content-type: application/json, x-mcp-ledger-authorization: Bearer expired-ledger-token}
+      body: null
+    compare: {headers: [content-type, www-authenticate], headers_present: [], upstream_headers: [authorization], ignore: []}

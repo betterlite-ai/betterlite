@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ServerProcessor, answered, extra_headers, new_redactor, provider_label, text,
+    ServerProcessor, answered, extra_headers, provider_label, text,
 };
 
 pub(super) async fn write(
@@ -30,8 +30,8 @@ async fn run_write(
     request: ProviderRequest,
     deployment: &ChatDeployment,
 ) -> Result<ProviderBody, Box<ProviderFailure>> {
-    let redactor = new_redactor()?;
-    let env = ServerProcessor::env(&redactor);
+    let redactor = processor.state.redactor.as_ref();
+    let env = ServerProcessor::env(redactor);
     let config = OpenAiResponsesConfig::new(
         &processor.credentials,
         LiteLlmGlobals::default(),
@@ -50,21 +50,17 @@ async fn run_write(
     };
     let call = write_call(&request.data, deployment, operation);
     let mut logging = request.logging;
-    match operation {
-        LifecycleOperation::Delete => {
-            match lifecycle.adelete_responses(&call, &mut logging, &env).await {
-                Ok(result) => Ok(ProviderBody::Delete(result)),
-                Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
-            }
-        }
-        LifecycleOperation::Cancel => {
-            let reply = lifecycle
-                .acancel_responses(&call, &mut logging, &env)
-                .await
-                .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
-            Ok(ProviderBody::Response(Box::new(reply.response)))
-        }
-    }
+    let body = match operation {
+        LifecycleOperation::Delete => lifecycle
+            .adelete_responses(&call, &mut logging, &env)
+            .await
+            .map(ProviderBody::Delete),
+        LifecycleOperation::Cancel => lifecycle
+            .acancel_responses(&call, &mut logging, &env)
+            .await
+            .map(|reply| ProviderBody::Response(Box::new(reply.response))),
+    };
+    body.map_err(|error| Box::new(ProviderFailure::from_class(&error.error_class(redactor))))
 }
 
 fn lifecycle_operation(

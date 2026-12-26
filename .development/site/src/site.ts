@@ -1,7 +1,7 @@
 import { csvParse } from "d3-dsv";
 import { load, loadAll } from "js-yaml";
 import { z } from "zod";
-import { analyzePath, coverage, mergeTimes, milestoneGroups, PATHS, porting, pullMerges, type Area, type Merge, type Milestone, type PathFacts } from "./backlog.ts";
+import { analyzePath, coverage, finishEstimate, mergeTimes, milestoneGroups, PATHS, porting, pullMerges, type Area, type Finish, type Merge, type Milestone, type PathFacts } from "./backlog.ts";
 import { DAY, REPO } from "./format.ts";
 import { historyFacts, type History } from "./history/facts.ts";
 import { agentRunSchema, bootSchema, configSchema, deviationLogSchema, entrySchema, exceptionSchema, hourSchema, openPullSchema, targetSchema, type Config, type DeviationLog, type Entry, type Exception, type OpenPull } from "./schema.ts";
@@ -17,6 +17,7 @@ export interface Site {
   lastWeek: number;
   areas: Area[];
   paths: PathFacts[];
+  finish: Finish;
   unmatched: string[];
   logs: DeviationLog[];
   exceptions: Exception[];
@@ -92,6 +93,7 @@ export async function loadSite(): Promise<Site> {
     lastWeek: merges.filter((merge) => merge.time >= now - 7 * DAY).length,
     areas: coverage(entries, config, inventoryText),
     paths: PATHS.map((path) => analyzePath(path, byId, depths, next)),
+    finish: finishEstimate(entries, merges, byId, depths, next, now),
     unmatched: entries.filter((entry) => entry.resolution === "merged" && !found.has(entry.id)).map((entry) => entry.id),
     logs: checked("deviations.yaml", z.array(deviationLogSchema), documents(deviationsText)),
     exceptions: checked("exceptions.csv", z.array(exceptionSchema), csvParse(exceptionsText)),

@@ -1,0 +1,50 @@
+# One client gets 30 starts in 60 seconds, so the thirty-first start answers 429 with the same detail on both proxies.
+name: sso-cli-flow-thirty-first-start
+config: |
+  general_settings:
+    master_key: sk-b8771-thirty-first-start
+env: {}
+upstream: []
+steps:
+  # The ignored pointers exist only on the 30 successful starts; the 429 detail is compared whole.
+  - &start
+    request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own handle}
+        - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+        - {pointer: /user_code, why: Each proxy generates its own verification code}
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  - *start
+  # the thirty-first start in the window
+  - *start

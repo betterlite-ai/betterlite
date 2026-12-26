@@ -1,0 +1,58 @@
+# a pre_call Presidio guardrail masks the phone number the analyzer finds, and the model receives the anonymizer's text
+name: guardrails-m-z-runtime-http-presidio-mask-input
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: presidio-phone
+      litellm_params:
+        guardrail: presidio
+        mode: pre_call
+        presidio_analyzer_api_base: "{{upstream}}"
+        presidio_anonymizer_api_base: "{{upstream}}"
+        presidio_filter_scope: input
+        pii_entities_config: {PHONE_NUMBER: MASK}
+env: {}
+request:
+  method: POST
+  path: /chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [presidio-phone]
+    messages:
+      - {role: user, content: Call me at 212-555-0147 tomorrow.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: [{entity_type: PHONE_NUMBER, start: 11, end: 23, score: 0.75}]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      text: Call me at <PHONE_NUMBER> tomorrow.
+      items: [{start: 11, end: 25, entity_type: PHONE_NUMBER, text: <PHONE_NUMBER>, operator: replace}]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-presidio-mask-input
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: I will call you tomorrow., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 6, total_tokens: 15}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

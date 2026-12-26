@@ -1,0 +1,32 @@
+name: chat-openai-extra-headers
+config: |
+  model_list:
+    - model_name: headers-model
+      litellm_params: {model: openai/gpt-headers-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-extra-headers}
+  body:
+    model: headers-model
+    messages: [{role: user, content: hi}]
+    extra_headers: {x-oracle-trace: trace-1}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-extra-headers
+      object: chat.completion
+      created: 1700000004
+      model: gpt-headers-upstream
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}
+compare:
+  headers: [content-type, llm_provider-content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-model-api-base, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, x-oracle-trace]
+  ignore: []

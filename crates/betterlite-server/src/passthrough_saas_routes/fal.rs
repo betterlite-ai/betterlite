@@ -30,8 +30,13 @@ pub async fn fal_ai_route(
         Ok(target) => target,
         Err(response) => return *response,
     };
-    let Some(key) = deps.credentials.provider_key(FAL_PROVIDER, None) else {
-        return detail(StatusCode::UNAUTHORIZED, MISSING_KEY_DETAIL);
+    let key = match deps.credentials.provider_key(FAL_PROVIDER, None).await {
+        Ok(Some(key)) => key,
+        Ok(None) => return detail(StatusCode::UNAUTHORIZED, MISSING_KEY_DETAIL),
+        Err(error) => {
+            tracing::error!(%error, "the Fal pass-through credential lookup failed");
+            return internal_error();
+        }
     };
     if !endpoint.contains("/requests/")
         && let Some(response) = unpriced_response(&deps, &endpoint, &mut request).await

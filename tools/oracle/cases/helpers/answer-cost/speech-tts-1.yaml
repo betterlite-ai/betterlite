@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-speech-tts-1
+call:
+  b10468:
+    model_cost:
+      tts-1: {input_cost_per_character: 0.000015, litellm_provider: openai, mode: audio_speech}
+    model: tts-1
+    call_type: speech
+    answer: {status: 200, content: [97, 98, 99], headers: {content-type: audio/mpeg}, _hidden_params: {additional_headers: {llm_provider-x-litellm-response-cost: 7.5}}}
+    cache_hit: null
+    custom_llm_provider: openai
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: "Hello from betterlite"
+    standard_built_in_tools_params: null
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

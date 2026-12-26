@@ -4,8 +4,6 @@ use betterlite_core::api::skills::get_delete::call::{DEFAULT_SKILLS_PROVIDER, Sk
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
-use betterlite_sdk::call_files::{CallFile, files_from_payload};
-use betterlite_sdk::call_setup::RequestMap;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -15,9 +13,6 @@ mod tests;
 pub(super) mod create;
 pub(super) mod list;
 pub(super) mod skill;
-
-const FILES_KEY: &str = "files";
-const FILE_KEY: &str = "$file";
 
 // A skill call argument outside the type LiteLLM declares: docs/compatibility.md answers it with a 400 naming the field
 #[derive(Debug, thiserror::Error)]
@@ -53,12 +48,6 @@ impl RequestError {
             None,
         )))
     }
-}
-
-pub(super) struct SkillFile {
-    pub(super) name: String,
-    pub(super) content_type: Option<String>,
-    pub(super) bytes: Vec<u8>,
 }
 
 pub(super) struct SkillArguments {
@@ -132,37 +121,6 @@ where
             .map(Some)
             .ok_or_else(|| RequestError::field(provider, name)),
     }
-}
-
-// Each file Python sent is a $file marker: the bytes stay in the call's blobs and the marker names one.
-pub(super) fn files(
-    provider: &str,
-    items: &[Json],
-    blobs: &mut [Vec<u8>],
-) -> Result<Vec<SkillFile>, RequestError> {
-    for item in items {
-        match item {
-            Json::Object(fields) if fields.contains_key(FILE_KEY) => {}
-            Json::Object(_)
-            | Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_) => return Err(RequestError::field(provider, "files")),
-        }
-    }
-    let mut payload = RequestMap::new();
-    payload.insert(FILES_KEY.to_owned(), Json::List(items.to_vec()));
-    let found = files_from_payload(&payload, blobs)
-        .map_err(|_error| RequestError::field(provider, "files"))?;
-    Ok(found
-        .into_iter()
-        .map(|(_key, file): (String, CallFile)| SkillFile {
-            name: file.name,
-            content_type: file.content_type,
-            bytes: file.bytes,
-        })
-        .collect())
 }
 
 // LiteLLM defaults an absent provider to anthropic; a provider of the wrong type is a field error.

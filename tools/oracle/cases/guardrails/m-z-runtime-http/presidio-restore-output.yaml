@@ -1,0 +1,58 @@
+# output_parse_pii with an input-only scope: the model sees the numbered <PERSON_1> token, and the restore callback puts the name back in the answer
+name: guardrails-m-z-runtime-http-presidio-restore-output
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: presidio-restore
+      litellm_params:
+        guardrail: presidio
+        mode: pre_call
+        presidio_analyzer_api_base: "{{upstream}}"
+        presidio_anonymizer_api_base: "{{upstream}}"
+        presidio_filter_scope: input
+        output_parse_pii: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [presidio-restore]
+    messages:
+      - {role: user, content: "My name is Jane Doe, write me a greeting."}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: [{entity_type: PERSON, start: 11, end: 19, score: 0.85}]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      text: "My name is <PERSON>, write me a greeting."
+      items: [{start: 11, end: 19, entity_type: PERSON, text: <PERSON>, operator: replace}]
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-presidio-restore-output
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: "Hello <PERSON_1>, have a great day!", refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 12, completion_tokens: 8, total_tokens: 20}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [content-type]
+  ignore: []

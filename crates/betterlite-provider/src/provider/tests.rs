@@ -10,6 +10,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::HeaderMap;
 use rstest::rstest;
@@ -22,10 +23,10 @@ use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
-use crate::compatible_providers::Compatible;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
-use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
@@ -97,7 +98,6 @@ fn client() -> ProxiedClient {
 #[case::vertex_ai(Provider::VertexAi(VertexAi), "vertex_ai")]
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
-#[case::compatible(Provider::Compatible(Compatible), "compatible")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
@@ -136,6 +136,28 @@ async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] n
         Err(error) => error,
     };
     assert!(matches!(decoded, OperationError::UnavailableAdapter { .. }));
+}
+
+// The compatible family answers its slugs and runs chat through the shared OpenAI execution.
+#[test]
+fn the_compatible_family_prepares_and_decodes_chat() {
+    let provider =
+        Provider::from_slug("empower", &azure_composition()).expect("the compatible slug resolves");
+    let prepared = provider
+        .prepare(&chat(), &deployment(), &catalog())
+        .expect("the compatible adapter prepares chat");
+    assert!(matches!(&prepared, PreparedRequest::Compatible(_)));
+    let upstream = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#.to_vec(),
+    });
+    assert!(matches!(
+        provider
+            .decode(&prepared, upstream)
+            .expect("the reply decodes"),
+        OperationResult::Chat(_)
+    ));
 }
 
 #[rstest]
@@ -210,6 +232,21 @@ fn a_custom_deployment_strips_its_prefix() {
     assert_eq!(Deployment::from_chat(&chat).model, "my-model");
 }
 
+// get_error_class makes the native xAI and Mistral error from text and status, so only those slugs drop the provider body
+#[rstest]
+#[case::xai("xai/grok-4", true)]
+#[case::mistral("mistral/mistral-large", true)]
+#[case::codestral("codestral/codestral-latest", true)]
+#[case::openai("openai/gpt-4o", false)]
+#[case::anthropic("anthropic/claude", false)]
+fn native_bindings_build_message_only_errors(#[case] model: &str, #[case] message_only: bool) {
+    let deployment = listed(model, "http://127.0.0.1:9/v1");
+    let kind = Provider::error_body(&deployment);
+    assert_eq!(matches!(kind, ErrorBodyKind::MessageOnly), message_only);
+}
+
+mod credentials;
 mod foreign_operation;
 mod openai;
 mod resolution;
+mod system_messages_first;

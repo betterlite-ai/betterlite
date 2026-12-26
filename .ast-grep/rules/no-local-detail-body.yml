@@ -1,0 +1,13 @@
+id: no-local-detail-body
+language: rust
+severity: error
+message: "FastAPI's {\"detail\": ...} body is betterlite_error::envelope::DetailBody; build that instead of a local DetailBody struct"
+ignores:
+  - "crates/betterlite-error/**"
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: struct_item
+  has:
+    field: name
+    regex: DetailBody$

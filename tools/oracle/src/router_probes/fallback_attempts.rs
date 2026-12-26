@@ -116,7 +116,9 @@ async fn scenario(
         retry,
         access: Some(&checks),
         budget: Some(&checks),
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let answer = fallback_run(&mut source, &mut successors, &mut kwargs, &fallback, random).await;
     Ok(reported(answer, source.calls, checks.lists()))
@@ -128,6 +130,7 @@ fn settings(input: &Payload) -> Settings {
         context_window_fallbacks: Vec::new(),
         content_policy_fallbacks: Vec::new(),
         max_fallbacks: input.max_fallbacks.unwrap_or(DEFAULT_MAX_FALLBACKS),
+        expose_router_debug_in_errors: false,
     }
 }
 

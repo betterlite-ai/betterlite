@@ -5,6 +5,7 @@ use super::error::StartupError;
 use super::router_list::{RouterGuardrail, router_guardrail_list};
 use super::runtime::GuardrailRuntime;
 use crate::guardrail_registry::error::RegistryError;
+use crate::guardrail_registry::handler::locked::initialize_guardrail;
 use crate::guardrail_registry::rows::GuardrailRows;
 
 // LiteLLM catches only ValueError and TypeError here; the hide-secrets enterprise error is a plain Exception
@@ -16,7 +17,10 @@ pub(crate) const fn skips_startup(error: &RegistryError) -> bool {
         | RegistryError::ScanOnlyWithSkipTool { .. }
         | RegistryError::Base(_)
         | RegistryError::Initializer(_)
+        | RegistryError::ReferenceNotText { .. }
+        | RegistryError::Reference { .. }
         | RegistryError::InitFailed { .. } => true,
+        RegistryError::Class(source) => source.skips_startup(),
         RegistryError::Hook(hook) => hook.skips_startup(),
         RegistryError::Enterprise(_)
         | RegistryError::Rows(_)
@@ -47,11 +51,12 @@ where
     }
     let mut initialized = Vec::new();
     for guardrail in &settings.guardrails {
-        let outcome = runtime
-            .handler
-            .write()
-            .await
-            .initialize_guardrail(guardrail.clone(), GuardrailDefinitionLocation::Config);
+        let outcome = initialize_guardrail(
+            &runtime.handler,
+            guardrail.clone(),
+            GuardrailDefinitionLocation::Config,
+        )
+        .await;
         match outcome {
             Ok(held) => initialized.push(held),
             Err(error) if skips_startup(&error) => {

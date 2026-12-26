@@ -1,0 +1,13 @@
+[
+  "src/components/view_logs/index.test.tsx",
+  "src/components/view_logs/index.integration.test.tsx",
+  "src/components/view_logs/RequestLogsPanel.test.tsx",
+  "src/components/view_logs/RequestLogsFilters.test.tsx",
+  "src/components/view_logs/log_filter_logic.test.tsx",
+  "src/components/view_logs/LogDetailsDrawer/LogDetailsDrawer.test.tsx",
+  "src/components/view_logs/LogDetailsDrawer/LogDetailContent.integration.test.tsx",
+  "src/components/view_logs/GuardrailViewer/GuardrailViewer.test.tsx",
+  "src/components/view_logs/TraceView/AgentTracesSection.test.tsx",
+  "src/components/view_logs/TraceView/TracingSetupCard.test.tsx",
+  "src/components/view_logs/TraceView/useAgentTraces.test.ts"
+]

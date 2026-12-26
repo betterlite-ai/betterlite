@@ -1,0 +1,1 @@
+{"policy_name":"p","keys":["a*"],"guardrail_definitions":[{"litellm_params":{"guardrail":"litellm_content_filter"}}],"text":"sample"}

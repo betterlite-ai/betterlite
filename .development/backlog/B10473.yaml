@@ -1,0 +1,13 @@
+id: B10473
+milestone: M8 platform
+title: The /v1/messages gateway reads the Anthropic, DeepSeek, Tencent, MiniMax and Eden AI keys and bases per call through LiveSecrets
+status: todo
+depends_on: [B10470]
+file: tasks/B10473-messages-gateway-live-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

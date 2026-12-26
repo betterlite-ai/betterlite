@@ -4,6 +4,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json as DecisionJson;
 use serde::Serialize;
@@ -49,11 +50,6 @@ pub(crate) fn required_list(
 enum Detail {
     Text(String),
     Object(BTreeMap<String, DecisionJson>),
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

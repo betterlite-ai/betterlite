@@ -17,11 +17,14 @@ aws-types = "=1.6.0"
 axum.workspace = true
 base64 = "0.23.1"
 betterlite-config = { path = "../betterlite-config" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-interactions = { path = "../betterlite-interactions" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 bytes = "1.12.1"
+encoding_rs = "0.8.42"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "sink"] }
 hex.workspace = true
 http = "1.5.0"
@@ -44,7 +47,7 @@ serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower-service = "0.3.3"
@@ -63,6 +66,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 crc32fast = "1.5.3"
 h2 = "0.4.20"

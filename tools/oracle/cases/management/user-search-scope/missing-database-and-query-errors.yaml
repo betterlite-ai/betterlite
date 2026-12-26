@@ -1,0 +1,67 @@
+# Without a database the page bounds still validate first and answer pydantic's 422; a bound that
+# validates reaches the route's missing-database reject, whose detail object carries the error text.
+kind: http_scenario
+name: user-search-scope-missing-database-and-query-errors
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: page below the minimum
+    request:
+      method: GET
+      path: /user/filter/ui?page=0
+      headers:
+        Authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore:
+        - pointer: /detail/0/input
+          why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
+        - pointer: /detail/0/ctx
+          why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
+      body: whole
+  - name: page size above the maximum
+    request:
+      method: GET
+      path: /user/filter/ui?page_size=101
+      headers:
+        Authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore:
+        - pointer: /detail/0/input
+          why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
+        - pointer: /detail/0/ctx
+          why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
+      body: whole
+  - name: page size below the minimum
+    request:
+      method: GET
+      path: /user/filter/ui?page_size=0
+      headers:
+        Authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore:
+        - pointer: /detail/0/input
+          why: betterlite's 422 envelope carries type, loc and msg like B003's other query validation answers
+        - pointer: /detail/0/ctx
+          why: the ctx object is a pydantic error detail betterlite's shared validation envelope does not carry
+        - pointer: /detail/0/url
+          why: pydantic version metadata is not part of the validation contract
+      body: whole
+  - name: accepted bounds without a database
+    request:
+      method: GET
+      path: /user/filter/ui?page=1&page_size=100
+      headers:
+        Authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

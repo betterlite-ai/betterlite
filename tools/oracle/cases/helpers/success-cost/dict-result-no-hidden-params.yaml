@@ -1,0 +1,13 @@
+kind: helper
+name: success-cost-dict-result-no-hidden-params
+call:
+  b10453:
+    kind: dict
+    hidden_params: null
+    cache_hit: null
+    existing_cost: null
+    response_headers: null
+    metadata: null
+    calculator_cost: 0.5
+env: {}
+compare: {ignore: []}

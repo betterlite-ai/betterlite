@@ -1,0 +1,9 @@
+# the missing database answers 500 from the dependency.
+name: daily-activity-aggregate-search-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: daily-activity-aggregate-no-database}
+request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2024-01-01&end_date=2024-01-02&search=sk", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

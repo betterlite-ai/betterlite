@@ -14,8 +14,8 @@ use super::list_flow;
 use super::state::VectorFileRoutesState;
 use crate::api::vector_file_resolution::Caller;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::tracing_routes::router::unauthenticated;
 
 // whether a read route answers the file metadata or its content download
 #[derive(Clone, Copy)]

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,6 +39,7 @@ use crate::background_jobs::ports::{
     WorkerHeartbeat,
 };
 use crate::background_jobs::register::register_on;
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::ports::CleanupScheduler;
 use crate::deployment_sync::ports::{ConfigParamError, ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
@@ -557,7 +559,10 @@ impl LockRegistry {
 pub(super) async fn register(
     harness: &Harness,
     sample: u64,
-) -> (RecordingScheduler, Result<(), BackgroundJobError>) {
+) -> (
+    RecordingScheduler,
+    Result<CleanupScheduleState, BackgroundJobError>,
+) {
     let mut scheduler = recording(harness);
     let inputs = harness.inputs();
     let mut rng = FixedRng(sample);
@@ -815,7 +820,7 @@ impl Harness {
                 refresh: self.prometheus_refresh.clone(),
             },
             ptu_rollup: ports.ptu_rollup,
-            router: RouterHandle::default(),
+            router: Arc::new(RouterHandle::default()),
             slack_alerting: self.slack_alerting(),
             spend_capture_rate: ports.spend_capture_rate,
             spend_exports: ports.spend_exports,
@@ -830,15 +835,17 @@ impl Harness {
     pub(super) fn database() -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
+            reader: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 
     fn live_general_settings(&self) -> CurrentGeneralSettings {
         let live = Arc::clone(&self.live_settings);
-        Arc::new(move || {
-            let settings = live.lock().unwrap_or_else(PoisonError::into_inner);
-            settings.clone()
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+            let settings = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Box::pin(ready(settings))
         })
     }
 
@@ -885,8 +892,6 @@ impl Harness {
             spend_logs_monitor: self.monitor(),
             periodic_reload: self.tick("periodic_reload"),
             fallback_stats: self.factory("fallback_stats"),
-            key_rotation: self.factory("key_rotation"),
-            ui_session_cleanup: self.factory("ui_session_cleanup"),
             cleanup: self.tick("cleanup"),
         }
     }

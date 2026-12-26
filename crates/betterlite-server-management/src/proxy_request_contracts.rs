@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::http::HeaderValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use rust_decimal::Decimal;
@@ -46,6 +47,25 @@ impl From<String> for ContractError {
     fn from(message: String) -> Self {
         Self::Validation { message }
     }
+}
+
+// FastAPI with strict_content_type=False also parses JSON for absent and empty headers.
+pub(crate) fn reads_as_json(content_type: Option<&HeaderValue>) -> bool {
+    let Some(header) = content_type else {
+        return true;
+    };
+    let Ok(raw) = header.to_str() else {
+        return false;
+    };
+    if raw.is_empty() {
+        return true;
+    }
+    let essence = raw.split(';').next().unwrap_or_default().trim();
+    let Some((main, subtype)) = essence.split_once('/') else {
+        return false;
+    };
+    main.eq_ignore_ascii_case("application")
+        && (subtype.eq_ignore_ascii_case("json") || subtype.to_ascii_lowercase().ends_with("+json"))
 }
 
 pub(crate) fn require_object(value: &JsonValue) -> Result<Fields, ContractError> {

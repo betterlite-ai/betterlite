@@ -1,0 +1,31 @@
+task: B138
+deviations:
+  - what: >-
+      The semantic tool filter hook lives in a SemanticFilterSlot that ProxyLogging lists next to its callbacks,
+      not in the module list litellm.callbacks.
+    why: >-
+      The repository forbids module-level state. The slot copies LiteLLM's add, remove and lookup rules for this one
+      class (a second add keeps the first hook, remove_callbacks_by_type empties it, the lookup gives the held hook),
+      so the hooks that run are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L57-L66
+  - what: The semantic tool filter hook does not count against LITELLM_MAX_CALLBACKS (default 100).
+    why: >-
+      LiteLLM skips the add with a warning when litellm.callbacks already holds that many entries. The slot sits
+      outside that list, so the filter still starts on such a proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L151-L162
+  - what: >-
+      The 400 for a context window block carries the message but no provider_specific_fields {"error": message}.
+    why: >-
+      ProxyHookError::Http holds a string detail, so the dict detail LiteLLM raises has no field to carry its copy.
+      Status, error type and message match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L425-L426
+  - what: >-
+      The proxy binary starts the step with no router, so an enabled filter logs "Cannot initialize semantic filter:
+      llm_router is None" and "Semantic tool filter hook was configured but failed to initialize" and serves without
+      the hook. LiteLLM passes its llm_router, which embeds the tools through the configured embedding model.
+    why: >-
+      The production SemanticFilterRuntime (RouterEmbedders and EmbeddingCalls over the proxy router, and the
+      ToolListing from the MCP registry) is owned by B10621, which comes after B8620. Until it lands, the launch passes
+      semantic_filter_router: None; the step, the slot handoff and the database reload already run with any runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10344-L10353
+kept_bugs: []

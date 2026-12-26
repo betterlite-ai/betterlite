@@ -76,6 +76,21 @@ description: >-
   cases get a 501. Leave the extension point B039 uses for the M to Z slugs inside that answer.
 scope:
   paths:
+    - crates/betterlite-provider/src/provider/tests/resolution.rs
+    - crates/betterlite-provider/src/manus_responses.rs
+    - crates/betterlite-provider/src/manus_responses/tests/config.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/operation/tests.rs
+    - "crates/betterlite-provider/src/embedding_rerank_providers/error.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/rerank.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/config.rs"
+    - "crates/betterlite-provider/src/embedding_rerank_providers/rerank/tests.rs"
+    - "crates/betterlite-core/src/embedding_rerank_providers.rs"
+    - crates/betterlite-core/src/api/rerank_provider_plan/selection.rs
+    - "crates/betterlite-provider/src/api/rerank_operations/choice.rs"
+    - "crates/betterlite-core/src/api/responses_routes/configs.rs"
+    - "crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs"
+    - "crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/compatible_providers.rs
     - crates/betterlite-provider/src/compatible_providers/**
@@ -130,7 +145,7 @@ dod:
   - text: Existing API aliases serve native supported families and preserve auth, error and upstream contracts.
     proof: [compatible-provider-http, oracle]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: compatible-provider-tests
       run: cargo nextest run --locked -p betterlite-provider -p betterlite-core --no-tests=fail -E 'test(/^compatible_providers::/)'
@@ -148,14 +163,15 @@ oracle_cases:
   - tools/oracle/cases/providers/compatible-a-l/gradient-global-base-precedence.yaml
   - tools/oracle/cases/providers/compatible-a-l/gdc-project-auth-and-model-prefix.yaml
   - tools/oracle/cases/providers/compatible-a-l/bytez-preflight-errors.yaml
-  - tools/oracle/cases/providers/compatible-a-l/inception-fim-aliases-and-stream.yaml
   - tools/oracle/cases/providers/compatible-a-l/comet-and-generic-embeddings.yaml
-  - tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml
   - tools/oracle/cases/providers/compatible-a-l/deepinfra-rerank-aliases.yaml
-  - tools/oracle/cases/providers/compatible-a-l/json-responses-and-native-messages.yaml
+  - tools/oracle/cases/providers/compatible-a-l/json-responses.yaml
   - tools/oracle/cases/providers/compatible-a-l/auth-errors-and-upstream-failures.yaml
 deviations: []
 out_of_scope:
+  - "Inception FIM through the HTTP completion routes and its case inception-fim-aliases-and-stream: B9210, which opens route_for and the provider id in text_completion_execution to non-OpenAI text providers."
+  - "Native Messages for JSON-configured and compatible providers through /v1/messages and its case json-native-messages: B8634, whose selector chain replaces the gateway GatewaySelector and its Unbuilt JSON arm, and whose gateway port sends OpenAI-like targets."
+  - "AIML and CometAPI image generation through the HTTP image routes and its case aiml-comet-image-aliases: B046, which wires the image routes to the gateway dispatch."
   - B1424, B1425, B1426 and B1428–B1440 own the extracted provider source; B1427's shared line iterator remains a B042 part used by B1428.
   - B1440 owns the shared openai_like/llamafile/lm_studio and CometAPI embedding branches plus the enumerated API selectors; B2230 owns the chat selector.
   - Other main.py functions retain the callable owners recorded by B500; the nine listed dispatchers are the only main.py bodies owned here.
@@ -165,5 +181,5 @@ pitfalls:
   - Gradient's outer dispatch prefers litellm.api_base over a caller context base before its own endpoint policy runs.
   - CometAPI's extra post_call occurs at the handler-return stage, which precedes awaiting an async result.
   - FIM short-circuit evaluation can leave an unused base_url option in the body options.
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 2600, max_new_expects: 0}
 review_level: security

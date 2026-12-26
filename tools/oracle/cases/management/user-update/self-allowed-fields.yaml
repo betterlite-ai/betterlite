@@ -1,0 +1,38 @@
+# A non-admin may update fields outside the protected budget and grant set on their own record.
+name: user-update-self-allowed-fields
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: first-match, user_email: shared@example.com}
+      - {user_id: second-match, user_email: shared@example.com}
+      - {user_id: admin-user}
+      - {user_id: target-user}
+    keys:
+      - {token: sk-target, user_id: target-user, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/update
+      headers:
+        authorization: Bearer sk-target
+        content-type: application/json
+      body:
+        user_id: target-user
+        user_alias: renamed-self
+        metadata: {team: core}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /data/object_permission_id
+          why: each server generated its own grant row id in the earlier permission case
+        - pointer: /data/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /data/updated_at
+          why: each server stamps the row with its own clock

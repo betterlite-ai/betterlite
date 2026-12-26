@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod azure;
+mod live_secrets;
 mod openai;
 mod selector;
 mod settings;
@@ -23,11 +24,13 @@ use betterlite_openai::assistants::transport::AssistantsTransport;
 use betterlite_openai::threads::records::{ThreadMessage, ThreadMessagePage};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use secrecy::SecretString;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::live_environment;
 
 use super::connection::MessageParams;
 use super::error::MessageFailure;
@@ -159,6 +162,8 @@ impl CredentialSources for NoSources {
 
 struct Fixture {
     settings: ResourceSdkSettings,
+    // the get_secret reader, over an empty environment unless a test installs its own
+    secrets: LiveSecrets,
     azure: AzureSettings,
     environment: BTreeMap<String, String>,
     sources: NoSources,
@@ -195,6 +200,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             settings: empty_settings(),
+            secrets: live_environment(BTreeMap::new()),
             azure: AzureSettings::default(),
             environment: BTreeMap::new(),
             sources: NoSources,
@@ -206,6 +212,7 @@ impl Fixture {
     fn context(&self) -> MessageContext<'_, Recorder> {
         MessageContext {
             settings: &self.settings,
+            secrets: &self.secrets,
             azure: &self.azure,
             environment: &self.environment,
             sources: &self.sources,

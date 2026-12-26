@@ -1,0 +1,11 @@
+# Without daily_usage the fixture creates no LiteLLM_DailyTagSpend table, so the query fails and the route answers 500.
+name: analytics-user-agent-mau-query-error
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-agent-analytics-missing-table}
+request: {method: GET, path: "/tag/mau", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: agent-user-a}], keys: [{token: sk-agent-a, user_id: agent-user-a, role: internal_user}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "Prisma and tokio-postgres word the missing-table error differently after the shared 'Failed to fetch MAU analytics: ' prefix, which the B3101 handler tests pin"}]}

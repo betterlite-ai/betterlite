@@ -1,0 +1,80 @@
+{
+  "name": "user-creation-new-user-with-and-without-key",
+  "config": "general_settings:\n  master_key: oracle-user-master\n",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "with-key",
+          "user_email": "key@example.com"
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/created_at",
+            "why": "each gateway stamps its own write"
+          },
+          {
+            "pointer": "/updated_at",
+            "why": "each gateway stamps its own write"
+          },
+          {
+            "pointer": "/key",
+            "why": "each gateway generates a different secret"
+          },
+          {
+            "pointer": "/key_name",
+            "why": "the name abbreviates the generated secret"
+          },
+          {
+            "pointer": "/router_settings",
+            "why": "B770 retains the supplied router object; see docs/deviations/B770.yaml"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "without-key",
+          "auto_create_key": false
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    }
+  ]
+}

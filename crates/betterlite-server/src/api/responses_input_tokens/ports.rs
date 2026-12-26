@@ -5,15 +5,15 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 use crate::state::ServerState;
 use crate::utility_routes::{
     TokenCountRequest, TokenCountResponse, UtilityRouteError, token_counter,
@@ -31,7 +31,7 @@ pub struct ResponsesInputTokensState {
     pub request_body: RequestBodySettings,
     pub authentication: Authentication,
     pub version: String,
-    pub cache: Option<Arc<DualLocalCache>>,
+    pub cache: Option<Arc<ToolCallStore>>,
     pub pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub compact: Arc<dyn CompactProcessing>,
     pub counter: Arc<dyn InputTokensCounter>,

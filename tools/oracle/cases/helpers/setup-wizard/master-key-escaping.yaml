@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-master-key-escaping
+call:
+  b8542: {"providers": ["gemini"], "env_vars": {"GEMINI_API_KEY": "AIza\\test\"\n\r\t"}, "master_key": "sk-quote\"slash\\line\n\r\t"}
+env: {}
+compare:
+  ignore: []

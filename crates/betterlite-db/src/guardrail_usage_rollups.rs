@@ -19,6 +19,7 @@ pub mod flush;
 pub mod index_rows;
 pub mod payload;
 pub mod pending;
+pub mod postgres;
 pub mod rollups;
 
 mod tests;

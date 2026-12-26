@@ -1,0 +1,116 @@
+{
+  "name": "user-creation-organization-failure-keeps-user-and-team",
+  "config": "general_settings:\n  master_key: oracle-user-master\nlitellm_settings:\n  default_internal_user_params:\n    teams: [default-team]\n",
+  "env": {},
+  "upstream": [],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "teams": [
+        {
+          "team_id": "default-team",
+          "team_alias": "Default"
+        },
+        {
+          "team_id": "legacy",
+          "team_alias": "Legacy"
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "default-team",
+            "members_with_roles": []
+          },
+          {
+            "team_id": "legacy",
+            "members_with_roles": []
+          }
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "partial",
+          "auto_create_key": false,
+          "organizations": [
+            "missing-org"
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "partial",
+          "auto_create_key": false
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/error/message",
+            "why": "betterlite writes its own error message"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/user/new",
+        "headers": {
+          "authorization": "Bearer oracle-user-master",
+          "content-type": "application/json"
+        },
+        "body": {
+          "user_id": "partial",
+          "teams": []
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/error/message",
+            "why": "betterlite writes its own error message"
+          }
+        ]
+      }
+    }
+  ]
+}

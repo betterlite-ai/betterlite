@@ -161,6 +161,7 @@ description: >-
   wiring lines; 760 planned, 775 maximum changed lines.
 scope:
   paths:
+  - "tools/oracle/helpers/b1663/fixtures/runtime.py"
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-bedrock/src/openai_invoke.rs
   - crates/betterlite-bedrock/src/openai_invoke/**

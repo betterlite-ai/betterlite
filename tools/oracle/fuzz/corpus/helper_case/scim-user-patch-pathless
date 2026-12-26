@@ -1,0 +1,14 @@
+kind: helper
+name: scim-user-patch-pathless-groups-are-ignored
+call:
+  scim_user_patch:
+    teams: [old]
+    metadata: {scim_metadata: {familyName: Kept}}
+    patch:
+      Operations:
+        - op: REPLACE
+          value: {groups: [new], displayName: Test, Active: 'true ', externalId: 7, name: {givenName: Ada}, Extra: ignored}
+        - {op: add, path: EXTRA, value: saved}
+        - {op: remove, path: externalId}
+env: {}
+compare: {ignore: []}

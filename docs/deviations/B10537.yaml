@@ -1,0 +1,11 @@
+task: B10537
+deviations:
+  - what: >-
+      A key under router_settings.allowed_fails_policy that is not one of the nine AllowedFailsPolicy fields fails the
+      config load with the unsupported-key error naming it.
+    why: >-
+      LiteLLM builds AllowedFailsPolicy(**allowed_fails_policy) on a pydantic model with the default extra="ignore", so
+      a misspelled key is dropped and that error class quietly falls back to router_settings.allowed_fails.
+      no-silent-drops rules that out, and no working setup relies on a key LiteLLM never reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L744-L761
+kept_bugs: []

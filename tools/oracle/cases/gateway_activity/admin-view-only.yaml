@@ -1,0 +1,21 @@
+# A proxy_admin_viewer key may read the deployment-wide gateway request counts.
+name: gateway-activity-admin-view-only
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: gateway-activity-seeded}
+request: {method: GET, path: "/gateway/daily/activity", headers: {Authorization: Bearer sk-gateway-viewer}, body: null}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: gateway-viewer}
+      - {user_id: gateway-member}
+      - {user_id: gateway-routed-member}
+    keys:
+      - {token: sk-gateway-viewer, user_id: gateway-viewer, role: proxy_admin_viewer}
+      - {token: sk-gateway-member, user_id: gateway-member, role: internal_user}
+      - {token: sk-gateway-routed, user_id: gateway-routed-member, role: internal_user, allowed_routes: [/gateway/daily/activity]}
+    # the dashboard seed applies the pinned migrations, the only schema with LiteLLM_DailyGatewayRequests
+    dashboard: {logs: []}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

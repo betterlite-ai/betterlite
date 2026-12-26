@@ -62,6 +62,9 @@ description: >-
   Typed services and shared multipart fixtures keep the complete function
   together instead of dividing its control flow across tasks.
   B1100 registers routes/file_upload.rs as a stub, so fill only crates/betterlite-server/src/routes/file_upload.rs and leave routes.rs and state.rs as they are.
+
+
+  Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
   - crates/betterlite-server/Cargo.toml

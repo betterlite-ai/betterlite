@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "microsoft-identity-multiple-valid-role-priorities",
+  "call": {
+    "microsoft_identity": {
+      "attributes": {
+        "email": "userPrincipalName",
+        "display_name": "displayName",
+        "user_id": "id",
+        "first_name": "givenName",
+        "last_name": "surname"
+      },
+      "userinfo": {
+        "userPrincipalName": "UPN@EXAMPLE.COM",
+        "mail": "ignored",
+        "id": "oid",
+        "displayName": "Name",
+        "givenName": "First",
+        "surname": "Last"
+      },
+      "team_ids": [
+        "team-1",
+        "team-1"
+      ],
+      "id_token": "eyJhbGciOiAibm9uZSJ9.eyJhcHBfcm9sZXMiOiBbImN1c3RvbWVyIiwgImludGVybmFsX3VzZXIiLCAicHJveHlfYWRtaW5fdmlld2VyIiwgInByb3h5X2FkbWluIiwgIm9yZ19hZG1pbiJdLCAicm9sZXMiOiBbImludGVybmFsX3VzZXJfdmlld2VyIl19."
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

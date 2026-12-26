@@ -1,0 +1,21 @@
+task: B3629
+deviations:
+  - what: vertex_live_route takes the authenticated key as a required argument. LiteLLM's `user_api_key_dict=None` default and its `ValueError("user_api_key_dict is required ...")` after the credential work are not built; with no key the registration closes 1011 with `the request was not authenticated`.
+    why: The wrapper authenticates first, so the key is always there, and the Rust type cannot express the missing case. The SocketServePort contract only calls the route with a key, so the no-key arm is unreachable in production.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3723-L3724
+  - what: The route reads the socket through ClientSocket, the relay through WebSocketRelayPort, the router model list through LiveModelPort and the failure hook through LiveFailurePort, and the registration hands every non-upgrade request to a LiveHttpPort.
+    why: Python reads proxy_server globals (llm_router, proxy_logging_obj) with local imports, and the HTTP Vertex route is private to betterlite-server. Rust needs seams for tests, and B8640 and B8641 wire the real values. What a client sees is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3635-L3658
+  - what: An invalid host location after accept ends the socket with 1011 and no reason through the registration.
+    why: LiteLLM raises ValueError from get_vertex_base_url outside its try block, and Starlette closes with 1011 for an uncaught exception. B3622 also rejects a trailing newline, which Python accepts (see its deviations).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3705-L3707
+  - what: VertexLiveError has two more variants for a default Vertex config that cannot be read or whose blocking read does not finish; the registration closes the socket with 1011 and no reason for them too.
+    why: set_default_vertex_config() runs outside LiteLLM's try block, so its errors also escape the route and Starlette closes with 1011. The read uses spawn_blocking, whose JoinError Python has no counterpart for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3581-L3585
+  - what: A failed accept logs a warning and returns without a close, where LiteLLM lets the exception from websocket.accept() escape.
+    why: A socket that did not accept has no close frame to send, so Starlette's 1011 close never reaches the client either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3655
+  - what: A caller x-goog-* header whose value is not visible ASCII is skipped with a debug log naming only the header, where Starlette decodes it as latin-1 and forwards it.
+    why: The relay port carries headers as text, and http's HeaderValue gives text only for visible ASCII.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3716-L3720
+kept_bugs: []

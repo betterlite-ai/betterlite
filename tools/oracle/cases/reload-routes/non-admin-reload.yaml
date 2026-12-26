@@ -1,0 +1,26 @@
+# A key without the proxy admin role gets 403 from the cost map reload before the handler looks for a database.
+name: reload-routes-non-admin-reload
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list: []
+env: {}
+request:
+  method: POST
+  path: /reload/model_cost_map
+  headers:
+    Authorization: Bearer sk-reload-internal-user
+  body: null
+database:
+  seed:
+    users: [{user_id: reload-internal-user}]
+    keys:
+      - token: sk-reload-internal-user
+        user_id: reload-internal-user
+        role: internal_user
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

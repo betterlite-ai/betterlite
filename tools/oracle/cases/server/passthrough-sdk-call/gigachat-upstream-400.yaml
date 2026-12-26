@@ -1,0 +1,27 @@
+name: passthrough-sdk-call-gigachat-upstream-400
+config: |
+  model_list:
+    - model_name: gigachat-oracle
+      litellm_params: {model: gigachat/GigaChat-2, api_base: "{{upstream}}"}
+      model_info: {id: oracle-gigachat-1}
+  router_settings: {num_retries: 0}
+env:
+  # a set token makes get_access_token return it without the OAuth call, so the mock sees only the provider request
+  GIGACHAT_ACCESS_TOKEN: oracle-gigachat-token
+# allm_passthrough_route rethrows the HTTPStatusError, and _handle_llm_api_exception answers its status with detail {"error": <upstream body text>}
+upstream:
+  - status: 400
+    headers: {content-type: application/json}
+    body: {status: 400, message: "Invalid params: temperature"}
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b101-gigachat-400}
+  body:
+    model: gigachat-oracle
+    messages: [{role: user, content: hi}]
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-id, llm_provider-content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

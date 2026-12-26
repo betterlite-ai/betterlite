@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterlite_auth::user_roles::UserRole;
 use betterlite_db::team_rows::member::Member;
 use betterlite_server_base::key_fields::values::Amount;
 use chrono::{DateTime, Utc};
@@ -57,7 +56,7 @@ pub struct UserCreateData {
     pub user_id: String,
     pub user_email: Option<String>,
     pub user_alias: Option<String>,
-    pub user_role: Option<UserRole>,
+    pub user_role: Option<String>,
     pub team_id: Option<String>,
     pub max_budget: Option<Amount>,
     pub spend: Amount,

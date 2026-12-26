@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":[\"b\",\"c\",\"b\"]}",
+  [
+    {
+      "type": "value_error",
+      "loc": [
+        "body",
+        "fallback_models"
+      ],
+      "msg": "Value error, fallback_models must not contain duplicates"
+    }
+  ]
+]

@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::budget_permission_rows::JsonData;
 use crate::identity_rows::Payload;
 use crate::identity_rows::key::{Expiry, LiteLLMVerificationToken};
-use crate::team_rows::decoder::TeamRowError;
+use crate::team_rows::decoder::{TeamRowError, parse_data};
 use crate::team_rows::member::Member;
 
 const BUDGET_TABLE_PREFIX: &str = "litellm_budget_table_";
+const TEAM_MODEL_MAX_BUDGET: &str = "team_model_max_budget";
 
 // the same fields B2314 builds for a key view, mirrored below the auth crate that owns that model
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +95,8 @@ pub enum ViewError {
     MemberShape,
     #[error("a team member entry is invalid: {0}")]
     Member(#[source] Arc<TeamRowError>),
+    #[error("the stored team model budget is invalid")]
+    TeamBudget(#[source] Arc<TeamRowError>),
 }
 
 impl CombinedKeyView {
@@ -105,6 +108,16 @@ impl CombinedKeyView {
         fields.retain(|_, value| !matches!(value, JsonData::Null));
         let member = select_team_member(&fields)?;
         apply_budget_aliases(&mut fields);
+        if let Some(budget) = fields.get_mut(TEAM_MODEL_MAX_BUDGET) {
+            if let JsonData::String(encoded) = budget {
+                *budget = parse_data(encoded.as_bytes())
+                    .map_err(|error| ViewError::TeamBudget(Arc::new(error)))?;
+            }
+            // An encoded null must fail before Option<Payload> can treat it as an absent cap.
+            let JsonData::Object(_) = budget else {
+                return Err(ViewError::TeamBudget(Arc::new(TeamRowError::NotAnObject)));
+            };
+        }
         stringify_end_user_id(&mut fields);
         promote_key_organization(&mut fields);
         let text = serde_json::to_string(&JsonData::Object(fields))

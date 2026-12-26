@@ -1,0 +1,21 @@
+kind: helper
+name: cyberark-config-non-admin-and-malformed-body
+call:
+  b1648:
+    environment:
+      CYBERARK_API_BASE: "https://boot.example"
+      CYBERARK_API_KEY: "boot-secret"
+    steps:
+      - {method: POST, role: member, body: '{"cyberark_api_key":"member-key"}'}
+      - {method: POST, role: viewer, body: '{"cyberark_api_key":"viewer-key"}'}
+      - {method: DELETE, role: member}
+      - {method: DELETE, role: viewer}
+      - {method: POST, role: admin, body: '{"cyberark_api_key":5}'}
+      - {method: POST, role: admin, body: '{'}
+      - {method: POST, role: admin, body: '{"cyberark_api_key":"final-key"}'}
+      - {method: GET, role: viewer}
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/responses/4/body, why: "betterlite writes its own 422 detail for a wrong-typed field"}
+    - {pointer: /value/responses/5/body, why: "betterlite writes its own 422 detail for malformed JSON"}

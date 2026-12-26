@@ -91,5 +91,6 @@ pub(super) fn policy(max_tokens: Option<i64>, max_tokens_reasoning: Option<i64>)
         max_tokens_reasoning,
         timeout: Duration::from_secs(60),
         prompt: "test from litellm".to_owned(),
+        deployments: Vec::new(),
     }
 }

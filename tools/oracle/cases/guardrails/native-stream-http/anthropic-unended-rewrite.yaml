@@ -1,0 +1,64 @@
+# an Anthropic stream that stops before message_delta reports a stop_reason still gets the pipeline rewrite: the scan reads the raw text deltas, the first one carries the replacement and the later one is blanked
+kind: http_scenario
+name: guardrails-native-stream-anthropic-unended-rewrite
+config: |-
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: claude-native
+      litellm_params:
+        model: anthropic/claude-haiku-4-5-20251001
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-mask
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: false
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  policies:
+    stream-writeback:
+      guardrails:
+        add: [stream-mask]
+      pipeline:
+        mode: post_call
+        steps:
+          - {guardrail: stream-mask, on_pass: allow, on_fail: block}
+  policy_attachments:
+    - {policy: stream-writeback, scope: "*"}
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: unended-stream-takes-the-rewrite
+    request:
+      method: POST
+      path: /v1/messages
+      headers:
+        x-api-key: sk-test
+        anthropic-version: "2023-06-01"
+        content-type: application/json
+        x-litellm-call-id: oracle-call-native-anthropic-unended
+        x-litellm-trace-id: oracle-trace-native-anthropic-unended
+      body:
+        model: claude-native
+        max_tokens: 64
+        stream: true
+        messages:
+          - {role: user, content: Tell me my SSN.}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        body: {body_kind: bytes, fixture: guardrail-native-stream/anthropic-unended.sse, content_type: text/event-stream}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["My SSN is [ssn] and"]}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [x-api-key, anthropic-version, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

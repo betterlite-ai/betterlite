@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use super::chat::BridgedReply;
 use super::continuation::Continuation;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
@@ -15,7 +17,7 @@ use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateE
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
 use betterlite_core::api::responses_create_http::service::CreateHooks;
 use betterlite_core::api::responses_hook_policy::callbacks::{
-    CallbackLists, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
+    CallbackLists, CallbackValue, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
 };
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
@@ -32,17 +34,30 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 
+use self::configs::RouteConfigs;
+use crate::app::inference::sdk_hooks::SdkHooks;
+use crate::app::inference::sdk_hooks::responses::policy_callbacks;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+
+mod configs;
+mod databricks;
+mod derived;
+mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
+    pub(super) tool_calls: Arc<DualLocalCache>,
+    // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
+    pub(super) bridged: BridgedReply,
+    pub(super) sdk: Arc<SdkHooks>,
 }
 
 impl ClientSource for Provider {
@@ -62,10 +77,11 @@ impl ModelResolver for Provider {
         request: &ResolutionRequest<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
         let names = BTreeSet::new();
+        let snapshot = self.server.shared.model_cost.load();
         resolve(
             request,
             &ResolutionContext {
-                catalog: &self.server.shared.bundled_catalog,
+                catalog: &snapshot.catalog,
                 known_model_names: &names,
                 custom_providers: &names,
                 environment: &self.server.shared.environment,
@@ -96,7 +112,7 @@ impl DeploymentHookDispatcher for Provider {
 }
 
 type RouteDeps<'call> =
-    ResponsesCreateDeps<'call, Provider, ResponsesConfigs<'call>, Provider, Continuation, ()>;
+    ResponsesCreateDeps<'call, Provider, RouteConfigs<'call>, Provider, Continuation, ()>;
 
 impl Provider {
     pub(super) async fn invoke(
@@ -111,20 +127,13 @@ impl Provider {
                 .subscription_runtime
                 .copilot_responses_supported(&self.deployment.litellm_model)
                 .await;
-        let configs = ResponsesConfigs {
-            environment: &self.server.shared.environment,
-            subscription: &self.server.subscription_runtime,
-            copilot_native,
-            normalize: |data| {
-                let params = transcode(&data).map_err(ConfigFailure::new)?;
-                transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
-            },
-        };
+        let configs = self.route_configs(copilot_native);
         let continuation = Continuation {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
         };
-        let deps = self.create_deps(&configs, &continuation);
+        let policy = policy_callbacks(&self.sdk);
+        let deps = self.create_deps(&configs, &continuation, &policy);
         aresponses(
             &AsyncCreateDeps {
                 resolver: self,
@@ -139,10 +148,31 @@ impl Provider {
         .await
     }
 
+    fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
+        let core = ResponsesConfigs {
+            environment: &self.server.shared.environment,
+            subscription: &self.server.subscription_runtime,
+            copilot_native,
+            normalize: |data| {
+                let params = transcode(&data).map_err(ConfigFailure::new)?;
+                transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
+            },
+        };
+        RouteConfigs {
+            core,
+            environment: &self.server.shared.environment,
+            client: self.server.shared.client.clone(),
+            secrets: SecretLookup::environment_only(),
+            live_secrets: self.server.shared.live_secrets.clone(),
+            regional: &self.server.config.sections.regional_host_keys,
+        }
+    }
+
     fn create_deps<'call>(
         &'call self,
-        configs: &'call ResponsesConfigs<'call>,
+        configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
+        policy: &'call [CallbackValue],
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {
             resolver: self,
@@ -155,7 +185,7 @@ impl Provider {
             file_mapping: None,
             hooks: CreateHooks {
                 callbacks: CallbackLists {
-                    global: &[],
+                    global: policy,
                     dynamic: &[],
                 },
                 resolver: self,

@@ -3,10 +3,9 @@ mod tests;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, PrismaTableRepository};
+use betterlite_db::auxiliary_repository::repository::PrismaTableRepository;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ProxyModelBinding;
 use betterlite_db::resource_repository::table::ResourceActions;
 use betterlite_db::resource_rows::model::ProxyModelTable;
@@ -25,22 +24,11 @@ pub type ModelsReadThrough = RegistryReadThrough<ModelResync<DeploymentModelSync
 
 // _resync_model_deployments: the rows add_deployment loads, over the router and the reconcile lock the deployment sync already holds
 pub struct DeploymentModelSync {
-    pub store: Arc<PostgresStore>,
-    pub availability: Arc<Availability>,
+    // the startup database as prisma_client.db routes it, so the row reads follow the reader degrade
+    pub stores: RoutedStores,
     pub router: Arc<RouterHandle>,
     pub sync: Arc<DeploymentSync>,
     pub lock: ModelReconcileLock,
-}
-
-impl DeploymentModelSync {
-    // prisma_client over the store and replica state the deployment sync reads its rows with
-    fn client(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: self.availability.as_ref(),
-        }
-    }
 }
 
 impl ModelSync for DeploymentModelSync {
@@ -51,7 +39,7 @@ impl ModelSync for DeploymentModelSync {
             ModelKey::Id(id) => ("model_id", id),
         };
         let repository = PrismaTableRepository::new(
-            Some(self.client()),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             ProxyModelBinding,
         );
@@ -79,14 +67,14 @@ impl ModelSync for DeploymentModelSync {
 
     // proxy_config.add_deployment rebuilt the router only when this handle names one, and the caller reads the handle
     async fn add_deployments_from_db(&self) -> Result<bool, ResyncError> {
-        let _outcome = self.sync.add_deployment(Some(self.client())).await;
+        let _outcome = self.sync.add_deployment(Some(self.stores.client())).await;
         Ok(self.router.get().is_some())
     }
 
     // the credential sync and _add_deployment run under the one lock the scheduled reconcile uses, so its delete cannot interleave
     async fn add_rows_to_router(&self, rows: Vec<ModelRow>) -> Result<(), ResyncError> {
         let _guard = self.lock.lock().await;
-        self.sync.sync_credentials(Some(self.client())).await;
+        self.sync.sync_credentials(Some(self.stores.client())).await;
         self.sync
             .add_rows(rows)
             .await

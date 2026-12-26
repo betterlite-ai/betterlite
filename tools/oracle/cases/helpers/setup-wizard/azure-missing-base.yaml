@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-azure-missing-base
+call:
+  b8542: {"providers": ["azure"], "env_vars": {"AZURE_AI_API_KEY": "key", "_LITELLM_AZURE_DEPLOYMENT_AZURE": "team/model"}, "master_key": "master"}
+env: {}
+compare:
+  ignore: []

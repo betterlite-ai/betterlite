@@ -1,0 +1,9 @@
+# The admin check passes, then the missing database answers 500 with the db_not_connected detail.
+name: gateway-activity-missing-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: gateway-activity-no-database}
+request: {method: GET, path: "/gateway/daily/activity", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

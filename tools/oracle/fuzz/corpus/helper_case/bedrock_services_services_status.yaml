@@ -1,0 +1,8 @@
+kind: helper
+name: bedrock-services-status
+call:
+  bedrock_services_services:
+    action: {kind: status, value: job123}
+    replies: [{status: 200, body: '{"status":"Completed"}'}]
+env: {}
+compare: {ignore: []}

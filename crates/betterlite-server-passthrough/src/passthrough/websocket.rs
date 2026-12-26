@@ -3,6 +3,9 @@ use serde_json::{Map, Value};
 
 use super::{CLOSE_REASON_MAX_BYTES, SENDABLE_CLOSE_CODES};
 
+// the caller's Vertex Live model rewrite, which the relay and the view hold across their await points
+pub type SetupModelRewriter = dyn Fn(&str) -> String + Send + Sync;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebSocketState {
     Connecting,

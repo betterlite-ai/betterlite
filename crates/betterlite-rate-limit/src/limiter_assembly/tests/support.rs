@@ -168,7 +168,7 @@ fn build_gauges(
 
 fn build_adjustments() -> Arc<TokenAdjustments> {
     Arc::new(TokenAdjustments {
-        windows: window_store(),
+        windows: Arc::new(window_store()),
         usage: Arc::new(NoUsage),
         post_call_batch: None,
         token_increment_script: None,

@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, resolve};
+use super::{
+    CatalogTables, ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, resolve,
+};
 use crate::catalog::{ModelCatalog, UnknownFields};
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
@@ -586,4 +589,76 @@ fn the_empty_environment_yields_no_credential() {
     };
     let resolved = resolve(&request, &context(&catalog, &known, &custom, &empty)).unwrap();
     assert!(resolved.api_key.is_none());
+}
+
+const SMALL_CATALOG: &str = r#"{"only-in-the-small-catalog": {"litellm_provider": "anthropic"}}"#;
+
+fn small_tables() -> CatalogTables {
+    let catalog = ModelCatalog::parse(SMALL_CATALOG.as_bytes(), UnknownFields::Reject).unwrap();
+    CatalogTables::new(Arc::new(catalog))
+}
+
+fn bare<'request>(
+    model: &'request str,
+    api_base: Option<&'request str>,
+) -> ResolutionRequest<'request> {
+    ResolutionRequest {
+        model,
+        custom_llm_provider: None,
+        api_base,
+        api_key: None,
+    }
+}
+
+#[test]
+fn catalog_tables_resolve_over_the_catalog_they_were_given() {
+    let tables = small_tables();
+    let request = bare("only-in-the-small-catalog", None);
+    let resolved = resolve(&request, &tables.context()).unwrap();
+    assert_eq!(resolved.provider.slug(), "anthropic");
+    let other = CatalogTables::new(Arc::new(test_catalog()));
+    let missing = resolve(&request, &other.context()).unwrap_err();
+    assert!(matches!(missing, ResolutionError::MissingProvider { .. }));
+}
+
+#[test]
+fn catalog_tables_hold_no_configured_names_or_custom_providers() {
+    let tables = small_tables();
+    let empty = tables.context();
+    assert!(empty.known_model_names.is_empty());
+    assert!(empty.custom_providers.is_empty());
+    assert!(empty.environment.is_empty());
+    let custom = resolve(&bare("my-provider/some-model", None), &empty).unwrap_err();
+    assert!(matches!(custom, ResolutionError::MissingProvider { .. }));
+    let groq = bare("not-a-known-model", Some("https://api.groq.com/openai/v1"));
+    let resolved = resolve(&groq, &empty).unwrap();
+    assert_eq!(resolved.provider.slug(), "groq");
+    assert!(resolved.api_key.is_none());
+}
+
+#[test]
+fn get_llm_provider_raises_its_missing_provider_error_unwrapped() {
+    let error = ResolutionError::MissingProvider {
+        model: String::from("my-provider/some-model"),
+    };
+    let failure = error.get_llm_provider_failure("my-provider/some-model");
+    assert_eq!(
+        failure.message,
+        "LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model=my-provider/some-model\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"
+    );
+    assert_eq!(failure.model, "my-provider/some-model");
+}
+
+#[test]
+fn get_llm_provider_wraps_every_other_error_with_the_original_model() {
+    let error = ResolutionError::EndpointWithoutProvider {
+        endpoint: String::from("https://llm.example"),
+        api_base: String::from("https://llm.example/v1"),
+    };
+    let failure = error.get_llm_provider_failure("some-model");
+    assert_eq!(
+        failure.message,
+        "GetLLMProvider Exception - api_base https://llm.example/v1 matches the registered endpoint https://llm.example, which names no provider\n\noriginal model: some-model"
+    );
+    assert_eq!(failure.model, "some-model");
 }

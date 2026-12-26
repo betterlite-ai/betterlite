@@ -1,0 +1,28 @@
+kind: helper
+name: chat-params-agents-and-text
+call:
+  b10542:
+    calls:
+      - {model: agent, custom_llm_provider: langgraph, base_model: null}
+      - {model: my-agent, custom_llm_provider: a2a, base_model: null}
+      - {model: my-flow, custom_llm_provider: langflow, base_model: null}
+      - {model: gpt-3.5-turbo-instruct, custom_llm_provider: text-completion-openai, base_model: null}
+      - {model: gpt-35-turbo-instruct, custom_llm_provider: azure_text, base_model: null}
+      - {model: codestral-latest, custom_llm_provider: text-completion-codestral, base_model: null}
+      - {model: mercury-coder, custom_llm_provider: text-completion-inception, base_model: null}
+      - {model: claude-2.1, custom_llm_provider: anthropic_text, base_model: null}
+      - {model: ibm/granite-13b-chat-v2, custom_llm_provider: watsonx_text, base_model: null}
+      - {model: ibm/granite-3-8b-instruct, custom_llm_provider: watsonx, base_model: null}
+      - {model: v1/command-r, custom_llm_provider: cohere, base_model: null}
+      - {model: command-r-plus, custom_llm_provider: cohere_chat, base_model: null}
+      - {model: meta/llama-2-70b-chat, custom_llm_provider: replicate, base_model: null}
+      - {model: llama-3-8b, custom_llm_provider: predibase, base_model: null}
+      - {model: sabia-3, custom_llm_provider: maritalk, base_model: null}
+      - {model: nova-pro-v1, custom_llm_provider: amazon_nova, base_model: null}
+      - {model: claude-3-5-sonnet, custom_llm_provider: snowflake, base_model: null}
+      - {model: mistral-large, custom_llm_provider: snowflake, base_model: null}
+      - {model: databricks-dbrx-instruct, custom_llm_provider: databricks, base_model: null}
+      - {model: jumpstart-dft-meta-textgeneration-llama-2-7b, custom_llm_provider: sagemaker, base_model: null}
+      - {model: fal-ai/any-llm, custom_llm_provider: fal_ai, base_model: null}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,17 @@
+# get_roi_config_repository runs before the demo branch, so the sample still needs a database.
+name: roi-remainder-demo-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: roi-remainder-demo-no-database}
+request:
+  method: GET
+  path: /roi-calculator/report?mode=demo
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

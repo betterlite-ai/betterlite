@@ -14,9 +14,9 @@ use super::support::{Recorder, Reply, identity_with, object};
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_errors::ports::{Level, Logger};
 use crate::auth_errors::request_state::{
-    BodyReadError, BodySource, DeferredBodyError, PathParamsError, ReceivedClock, RequestState,
-    RequestTelemetry, SpanRequest, StateRejected, ensure_parent_span, ensure_received_at,
-    read_body_deferred, record_unparsable_body_failure,
+    BodyReadError, BodySource, DeferredBody, DeferredBodyError, PathParamsError, ReceivedClock,
+    RequestState, RequestTelemetry, SpanRequest, StateRejected, ensure_parent_span,
+    ensure_received_at, read_body_deferred, record_unparsable_body_failure,
 };
 use crate::resolved_key::auth::ParentOtelSpan;
 
@@ -308,4 +308,45 @@ async fn malformed_body_hook_failure_preserves_original_400(
                 .starts_with("Failed to log the request rejected for an unparsable body")
         );
     }
+}
+
+#[test]
+fn deferred_body_debug_lists_only_top_level_keys() {
+    let deferred = DeferredBody {
+        body: object(&[("api_key", Json::Text("private-top-level-key".to_owned()))]),
+        parse_failure: Some(parse_failure()),
+    };
+    let rendered = format!("{deferred:?}");
+    assert!(rendered.contains("body"));
+    assert!(rendered.contains("api_key"));
+    assert!(rendered.contains("parse_failure"));
+    assert!(rendered.contains("Invalid JSON payload"));
+    assert!(!rendered.contains("private-top-level-key"));
+}
+
+#[test]
+fn deferred_body_debug_hides_nested_metadata_credentials() {
+    let nested = object(&[(
+        "metadata[langsmith_api_key]",
+        Json::Text("private-nested-key".to_owned()),
+    )]);
+    let deferred = DeferredBody {
+        body: object(&[("extra_body", Json::Object(nested))]),
+        parse_failure: None,
+    };
+    let rendered = format!("{deferred:?}");
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-nested-key"));
+}
+
+#[test]
+fn deferred_body_debug_hides_duplicate_metadata_credentials() {
+    let duplicate = r#"{"metadata":{"langsmith_api_key":"private-duplicate-key"},"metadata":{}}"#;
+    let deferred = DeferredBody {
+        body: object(&[("extra_body", Json::Text(duplicate.to_owned()))]),
+        parse_failure: None,
+    };
+    let rendered = format!("{deferred:?}");
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-duplicate-key"));
 }

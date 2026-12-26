@@ -1,0 +1,41 @@
+# the detector answers 503, and its status and body text reach the client through the HTTPStatusError branch
+name: guardrails-cloud-http-ibm-detector-http-error
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ibm-check
+      litellm_params:
+        guardrail: ibm_guardrails
+        mode: pre_call
+        auth_token: oracle-ibm-token
+        base_url: "{{upstream}}"
+        detector_id: hap
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-ibm-detector-http-error
+  body:
+    model: chat
+    guardrails: [ibm-check]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 503
+    headers: {content-type: text/plain}
+    body: detector overloaded
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, detector-id]
+  ignore: []

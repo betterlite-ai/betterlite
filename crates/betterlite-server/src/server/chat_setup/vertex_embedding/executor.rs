@@ -23,7 +23,7 @@ type Pending<'borrow, Value> =
 const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
 
 // VertexBase.load_auth and refresh_auth over the SDK handles, each kept under the SHA-256 of the token it last produced so no plain copy of a token outlives its SecretString
-pub(crate) struct VertexCredentialExecutor {
+pub struct VertexCredentialExecutor {
     pub(crate) environment: AdcEnvironment,
     pub(crate) google: GoogleAuth,
     pub(crate) clock: Arc<dyn CredentialClock>,

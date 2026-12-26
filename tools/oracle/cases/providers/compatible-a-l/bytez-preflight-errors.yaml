@@ -1,0 +1,24 @@
+kind: http_scenario
+name: bytez-preflight-errors
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: no-key
+      litellm_params: {"model": "bytez/fixture/model"}
+env: {"BYTEZ_API_KEY": ""}
+steps:
+  - name: missing-messages
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "no-key", "messages": []}
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: missing-key
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "no-key", "messages": [{"role": "user", "content": "hello"}]}
+    compare: *comparison

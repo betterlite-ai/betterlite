@@ -22,7 +22,7 @@ use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::prometheus_label_projection::prometheus_label_factory::LabelSource;
 use betterlite_models::model_registration::JsonObject;
@@ -98,14 +98,14 @@ async fn delete_teams(
 }
 #[derive(Clone, Copy)]
 struct Wiring<'engine> {
-    store: &'engine PostgresStore,
+    stores: &'engine RoutedStores,
     access: &'engine TeamAccess,
     jwt: &'engine dyn JwtMappingSource,
     invalidation: &'engine AuthInvalidation,
     audit: &'engine SinkTeamDeleteAudit,
 }
 fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
-    let Some(store) = engine.store.as_deref() else {
+    let Some(stores) = engine.stores.as_ref() else {
         return Err(Box::new(respond::rejection_response(
             &TeamDeleteRejection::NoDatabase,
         )));
@@ -119,7 +119,7 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
             &TeamDeleteRejection::NoDatabase,
         )));
     };
-    let Some(invalidation) = engine.invalidation.as_ref() else {
+    let Some(invalidation) = engine.invalidation.as_deref() else {
         return Err(Box::new(respond::internal_error()));
     };
     let Some(audit) = engine.audit.as_deref() else {
@@ -127,7 +127,7 @@ fn wiring(engine: &Engine) -> Result<Wiring<'_>, Box<Response>> {
         return Err(Box::new(respond::internal_error()));
     };
     Ok(Wiring {
-        store,
+        stores,
         access,
         jwt,
         invalidation,
@@ -144,15 +144,16 @@ impl<'engine> Deletion<'engine> {
     fn new(engine: &'engine Engine, wiring: Wiring<'engine>) -> Self {
         Self {
             session: PostgresTeamDelete {
-                store: wiring.store,
+                stores: wiring.stores,
                 cache: wiring.invalidation,
                 clock: &ARCHIVE_CLOCK,
                 timeout: engine.timeout,
             },
             models: PostgresModelDeletion {
-                store: wiring.store,
-                cache: None,
+                stores: wiring.stores,
+                cache: engine.usage_redis.as_deref(),
                 lock: &engine.reconcile_lock,
+                eviction: engine.eviction.as_ref(),
             },
             cache: AuthTeamDeleteCache {
                 invalidation: wiring.invalidation,

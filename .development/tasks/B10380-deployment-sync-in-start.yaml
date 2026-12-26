@@ -1,0 +1,182 @@
+id: B10380
+title: The spend log cleanup job, the deployment sync, the model read-through and the auto-router catalog, made once in start
+description: >-
+  LiteLLM's ProxyConfig is one module-level object (proxy_server.py L9128): the config write routes reconcile through
+  its add_deployment (L8101), the auto-router routes read its auto_router_db_catalog (L5399, rebuilt from the model rows
+  at L8093), the model routes retry an unknown model through the module-level model_registry_read_through
+  (common_utils/registry_read_through.py L193, route_llm_request.py L451-L458), and shutdown stops its config sync and
+  auth invalidation subscribers (L1638-L1640). B10299 wrote `build_deployment_sync`, `SyncPortAdapter` and
+  `build_read_through` (crates/betterlite/src/lifespan/sync_wiring/), and B10298's cut moved calling them to B10375,
+  split here. One input blocks them: `DeploymentInputs.cleanup_job`, the JobFn that _update_general_settings schedules
+  when a stored retention changes (_reschedule_spend_log_cleanup_job L7761-L7800, _apply_retention_settings
+  L7963-L7994). Its only source is `job_handles(JobBodyInputs)` (background_jobs/bodies.rs L26), and JobBodyInputs
+  needs ports that have no production value. This task makes the cleanup body buildable on its own and then builds the
+  deployment sync chain in start.
+
+
+  Cleanup body on its own. In background_jobs/bodies, `cleanup_job` (jobs/spend_cleanup.rs) takes a new `pub struct
+  CleanupJobInputs` (bodies/inputs.rs) with exactly what it reads today: the store, the spend lock (`Arc<dyn
+  SpendLockManager>`), the current general settings, the environment map, the partition port, the cleanup clock, the
+  Prometheus registry, the timezone and the timezone database. Make it reachable as
+  `background_jobs::bodies::jobs::spend_cleanup::cleanup_job` (pub modules, no forwarding wrapper, which the
+  one-line-function rule forbids). JobBodyInputs loses the fields only the cleanup body read and gains `cleanup: JobFn`,
+  which job_handles moves into BackgroundJobHandles.cleanup unchanged, so the job DeploymentSync reschedules and the
+  one registration schedules are one JobFn. Update bodies/tests to build the inputs this way.
+
+
+  Partition port. In crates/betterlite/src/background_jobs/bodies/partitions.rs write `SpendPartitions`, the
+  production PartitionPort: each method calls the same method of betterlite-db's `SpendPartitionManager<UtcPartitionClock>`
+  (spend_partitions/manager.rs, calendar.rs) through its PartitionMaintenance impl (spend_retention/runner/partitions.rs
+  L34). The manager's `interval` and `precreate_ahead` are the spend storage policy's `partition_interval` and
+  `precreate_ahead` (betterlite-config spend_storage.rs L90-L91: SPEND_LOG_PARTITION_INTERVAL and
+  SPEND_LOG_PARTITION_PRECREATE_AHEAD, default 7), read once through that module's loader over the config text and the
+  resolved environment, never by reading the variables again here.
+
+
+  Live general settings. LiteLLM's jobs read `_current_general_settings()` (L5308-L5310), the general_settings object a
+  database sync last bound, on every run. `CurrentGeneralSettings` (background_jobs/inputs.rs) is a sync Fn today, and
+  the live settings sit in the overlay's ProxyConfigState behind a tokio mutex. Make it `Arc<dyn Fn() ->
+  BoxFuture<'static, SettingsStore> + Send + Sync>` (job_scheduler's BoxFuture) and await it where it is called today:
+  the cleanup body, the periodic reload body (bodies/jobs/periodic_reload.rs) and the capture rate registration
+  (register/spend/capture.rs). Write `pub fn live_general_settings(overlay: Arc<tokio::sync::Mutex<OverlayState>>) ->
+  CurrentGeneralSettings` in lifespan/sync_wiring/jobs.rs, which reads the overlay's `live_config()` and clones its
+  general_settings the way job_inputs already does (jobs.rs L78-L79), and use it here over B10372's
+  `Started.config_sync.overlay`.
+
+
+  Start. After B10379's Redis selection (the leases exist) and B10372's sync step (the overlay, the overlay port, the
+  route installer and the object sync exist), and before the background jobs position in B10298's runtime(), a step in
+  crates/betterlite/src/lifespan/startup/model_sync.rs (or a file under startup/model_sync/) builds, once each:
+
+  - `JobSettings` (sync_wiring/deployment.rs): `stagger` the scheduled_job_stagger section, `identity`
+  `resolve_stagger_identity(stagger.identity.as_deref(), &environment, &SystemIdentityEnvironment)`
+  (scheduled_job_stagger/identity.rs), `timezone` None and `timezones` the startup's TimeZoneDatabase
+  (`StartupSteps::timezones`). LiteLLM's duration_in_seconds counts a "mo" interval in the process's local time
+  (litellm_core_utils/duration_parser.py L76-L78), and betterlite reads no local zone anywhere, so the cleanup
+  interval's month arithmetic runs in UTC, the zone of a container without TZ (duration/zone.rs resolve_zone answers
+  UTC for None);
+
+  - the cleanup JobFn over the store (the opened handle's store, or `PostgresStore { pool: None }` without a database,
+  as B10299's config_params does), `Arc::clone(&leases.manager)` as the lock, live_general_settings, the resolved
+  environment, SpendPartitions, betterlite-db's SystemCleanupClock, Started.prometheus_registry and the job settings'
+  timezone and database;
+
+  - `build_deployment_sync` over the loading step's SyncValues, an `OverlayBuild` assembled from Arc clones of
+  config_sync's overlay, config_overlay and route_installer, Started.environment, Started.secrets, B10378's
+  config_params, config_sync.object_sync, Started.router, Started.callbacks, Started.credentials, the auth cache's
+  `cache` Arc, Started.plugins, the job settings, the cleanup JobFn, `master_key_set` (general_settings.master_key is
+  set) and Started.model_reconcile_lock;
+
+  - `SyncPortAdapter { sync, database }` over that DeploymentSync and Started.database, as `Arc<dyn
+  DeploymentSyncPort>`;
+
+  - `build_read_through` over Started.database, the DeploymentSync, Started.router, the reconcile lock and
+  Started.proxy_config (None without a database, as LiteLLM's read-through answers false without prisma_client).
+
+  B10378's `ModelSync` gains `deployment_sync: Arc<DeploymentSync>`, `sync_port: Arc<dyn DeploymentSyncPort>`,
+  `model_read_through: Option<Arc<dyn ModelReadThrough>>`, `cleanup_job: JobFn` and `job_settings: JobSettings`; the
+  DeploymentSync is also the auto-router catalog (deployment_sync.rs L211 implements betterlite-server-inference's
+  router_preview_validation::catalog::AutoRouterCatalog), so no second value holds it. `StopParts.deployment_sync`
+  (lifespan/started.rs) becomes `Some` of the same Arc, carried through B10298's `Ending` so stop_parts keeps its five
+  arguments, and stop's StopConfigSync and StopAuthInvalidation then reach it. serving() is at clippy's 40-line
+  limit: free the lines this step needs there, for example by moving serving()'s three startup warning calls into one
+  helper in startup/runner.rs, and keep started() at its one model_sync line. Without a database the DeploymentSync,
+  the port and the catalog still exist: the port's add_deployment does nothing and the catalog answers None, which
+  B379's availability route answers with 503.
+
+
+  Tests. In lifespan/sync_wiring/tests/live_settings.rs (declared from sync_wiring/tests.rs; names start with
+  `live_general_settings_`): the reader answers the overlay's general_settings and, after a change through the live
+  ProxyConfigState, the changed value. In background_jobs/bodies/tests: `cleanup_inputs_build_the_cleanup_job` (the
+  JobFn job_handles returns as BackgroundJobHandles.cleanup is Arc::ptr_eq with the one JobBodyInputs.cleanup held)
+  and `production_partitions_forward_to_the_manager` (SpendPartitions over a test Postgres database answers what
+  SpendPartitionManager answers for is_partitioned on an unpartitioned spend logs table). In
+  lifespan/startup/model_sync/tests.rs (names start with `handoff_model_sync_deployment_`), through start_handoff: with
+  a database, Started.model_sync.model_read_through is Some and StopParts.deployment_sync is Arc::ptr_eq with
+  model_sync.deployment_sync; without one, the read-through is None, the sync port's add_deployment returns, and the
+  deployment sync's `catalog()` answers None; and stop runs StopConfigSync and StopAuthInvalidation with that Arc (the
+  recording ShutdownSteps fake in lifespan/tests/fakes.rs records whether it got one).
+scope:
+  paths:
+    - crates/betterlite/src/background_jobs/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies.rs
+    - crates/betterlite/src/background_jobs/bodies/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies/partitions.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs/spend_cleanup.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs/periodic_reload.rs
+    - crates/betterlite/src/background_jobs/bodies/tests.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/**
+    - crates/betterlite/src/background_jobs/register/spend/capture.rs
+    - crates/betterlite/src/background_jobs/tests/support.rs
+    - crates/betterlite/src/lifespan/sync_wiring/jobs.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests/**
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/**
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9128
+    why: The one ProxyConfig the deployment sync stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8069-L8100
+    why: auto_router_db_catalog is rebuilt from the model rows add_deployment reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/registry_read_through.py#L193
+    why: The one module-level model read-through the model routes retry through.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7761-L7800
+    why: A stored retention change reschedules the spend log cleanup job with the same cleanup body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10862-L10911
+    why: The startup cleanup registration whose body this task builds once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5308-L5310
+    why: The jobs read the live general_settings on every run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1636-L1640
+    why: Shutdown stops the config sync and auth invalidation subscribers.
+dod:
+  - text: The spend log cleanup body builds from its own inputs, and the one JobFn reaches both DeploymentSync and BackgroundJobHandles.cleanup.
+    proof: [cleanup-body]
+  - text: SpendPartitions is the production PartitionPort over SpendPartitionManager with the spend storage policy's interval and look-ahead.
+    proof: [partitions]
+  - text: The jobs read the live general settings from the overlay on every run.
+    proof: [live-settings, jobs-regression]
+  - text: start builds the deployment sync, its port, the read-through and the cleanup job once, Started.model_sync holds them, and stop reaches the deployment sync's subscribers.
+    proof: [handoff-deployment, jobs-regression]
+checks:
+  optional: []
+  commands:
+    - id: cleanup-body
+      why: the cleanup body still needs JobBodyInputs, or the handles hold a second cleanup JobFn
+      run: grep -q 'pub struct CleanupJobInputs' crates/betterlite/src/background_jobs/bodies/inputs.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::tests::/) & test(/cleanup_inputs_build_the_cleanup_job$/)'
+    - id: partitions
+      why: there is no production partition port, or it answers something other than SpendPartitionManager
+      run: grep -q 'impl PartitionPort for SpendPartitions' crates/betterlite/src/background_jobs/bodies/partitions.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::tests::/) & test(/production_partitions_forward_to_the_manager$/)'
+    - id: live-settings
+      why: the jobs read a startup snapshot instead of the live overlay settings
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::sync_wiring::tests::live_settings::live_general_settings_/)'
+    - id: handoff-deployment
+      why: start does not build the deployment sync chain, builds it twice, or stop never reaches it
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::tests::handoff_model_sync_deployment_/)'
+    - id: jobs-regression
+      why: the cleanup split or the async settings reader broke the job body, registration, sync wiring or lifespan tests
+      run: >-
+        grep -q "pub struct CleanupJobInputs" crates/betterlite/src/background_jobs/bodies/inputs.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/) | test(/^lifespan::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Handing the sync port, the catalog and the read-through to the server (StartupOutputs, Shared, B9947's model_read_through slot): B10375."
+  - "The overlay, overlay port, route installer and object sync: B10372. The spend leases: B10379. The reload sources and config params: B10378."
+  - "register_jobs(job_inputs(...)) and the rest of JobBodyInputs and JobParts: B10387, over the job ports B10381 to B10386 build. The scheduler slot DeploymentSync reschedules on: B10321, after B10387."
+pitfalls:
+  - "The first deployment sync pass runs in start, before the server's application() attaches B8742's resolver to the callback registry (B10376's fill_registry). A register_configured on Started.callbacks in that pass answers UnavailableAdapter, so the pass registers no configured callbacks; if it has to, answer blocked with the file and line instead of skipping them."
+  - "Two AutoRouterCatalog traits exist; DeploymentSync implements betterlite-server-inference's router_preview_validation::catalog one (catalog.rs L44), not betterlite-server-management's model_team_assignment one."
+  - "A cleanup JobFn built twice gives the reschedule path and the startup registration two bodies; build it once and clone the Arc."
+  - "Started.secrets is an Arc<SecretLookup> and DeploymentInputs takes &SecretLookup; pass the Arc's inner value, never a fresh SecretLookup, so the reconcile shares B10365's manager cell."
+  - "The spend lock is B10379's leases.manager; a PodLockManager built here would give the cleanup job a second pod owner."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

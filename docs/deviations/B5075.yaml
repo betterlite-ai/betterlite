@@ -1,0 +1,22 @@
+task: B5075
+deviations:
+  - what: >-
+      The litellm service builds with context ../.., dockerfile packaging/docker/Dockerfile and the
+      additional context dashboard: ../../target/dashboard/dist. LiteLLM builds with context .. and the
+      Dockerfile at its repository root.
+    why: >-
+      The Compose files live in packaging/docker/, so .. would point at packaging/, and B5071's
+      Dockerfile copies the admin UI from the dashboard named context that B9091 builds into
+      target/dashboard/dist.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/docker-compose.tracing.yml#L5-L7
+  - what: >-
+      The tracing stack starts only when the host exports a non-empty OPENAI_API_KEY. With
+      OPENAI_API_KEY unset, ${OPENAI_API_KEY:-} passes an empty value, config loading stops and the
+      error names the variable. LiteLLM resolves the reference to None, boots, and fails the calls
+      to gpt-6.1-sol instead.
+    why: >-
+      The native loader counts an empty variable as unset and rejects a missing os.environ reference,
+      so a misspelled variable cannot silently leave credentials empty, as B189 and
+      docs/compatibility.md specify and as B151 records for the hardened stack.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
+kept_bugs: []

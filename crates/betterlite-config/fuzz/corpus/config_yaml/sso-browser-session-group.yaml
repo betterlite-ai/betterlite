@@ -1,0 +1,8 @@
+general_settings:
+  ui_access_mode:
+    type: restricted_sso_group
+    restricted_sso_group: engineering
+    sso_group_jwt_field: groups
+  litellm_key_header_name: X-Login
+litellm_settings:
+  max_ui_session_budget: 4

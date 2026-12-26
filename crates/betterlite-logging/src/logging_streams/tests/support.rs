@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_config::sections::logging_privacy::Settings;
@@ -110,9 +110,10 @@ impl StreamAssembler for SwitchedAssembler {
         }
         match result {
             SuccessResult::Chunk(_) => self.complete.clone(),
-            SuccessResult::Chat(_) | SuccessResult::Embeddings(_) | SuccessResult::Other(_) => {
-                Some(result.response().clone())
-            }
+            SuccessResult::Chat(_)
+            | SuccessResult::Embeddings(_)
+            | SuccessResult::Typed(_)
+            | SuccessResult::Other(_) => Some(result.response().clone()),
         }
     }
 }
@@ -144,13 +145,14 @@ impl HandlerFixture {
         Self {
             builder,
             handler: OwnedSuccessHandler {
-                registry: Arc::new(CallbackRegistry::new(10)),
+                registry: Arc::new(RwLock::new(CallbackRegistry::new(10))),
                 payload_builder,
                 stream_assembler,
                 clock,
                 excluded_fields: Vec::new(),
                 known_callback: Arc::new(|_name: &str| false),
                 privacy: Settings::default(),
+                cost: None,
             },
         }
     }

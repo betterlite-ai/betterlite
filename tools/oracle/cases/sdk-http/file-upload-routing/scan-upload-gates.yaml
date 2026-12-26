@@ -1,0 +1,22 @@
+kind: sdk_http
+name: file-upload-routing-scan-gates
+env: {}
+call:
+  file_upload_routing:
+    deployments: null
+    team_id: null
+    files_settings: null
+    loadbalancing: null
+    steps:
+      - scan: {purpose: assistants, passthrough: true, stream: true, guarded: true, content: "{\"custom_id\": \"a\"}"}
+      - scan: {purpose: batch, passthrough: true, stream: false, guarded: true, content: "{\"custom_id\": \"a\"}"}
+      - scan: {purpose: batch, passthrough: false, stream: false, guarded: true, content: "{\"custom_id\": \"a\"}"}
+      - scan: {purpose: batch, passthrough: true, stream: true, guarded: false, content: "{\"custom_id\": \"a\"}"}
+      - scan: {purpose: batch, passthrough: false, stream: true, guarded: false, content: "{\"custom_id\": \"a\"}"}
+      - scan: {purpose: batch, passthrough: true, stream: true, guarded: true, content: "{\"custom_id\": \"a\"}"}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

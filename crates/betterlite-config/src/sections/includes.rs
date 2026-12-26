@@ -158,7 +158,7 @@ fn resolve_include_file_path(entry: &str, declared_in: &Path, root: &Path) -> Pa
     declared_relative
 }
 
-fn read_config(path: &Path) -> Result<ConfigMap, IncludeError> {
+pub fn read_config(path: &Path) -> Result<ConfigMap, IncludeError> {
     let source = fs::read_to_string(path).map_err(|source| IncludeError::Read {
         path: path.to_path_buf(),
         source,

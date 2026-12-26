@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{
     ProxyRateLimitError, ProxyRateLimitErrorInit, RateLimitDimension,
 };
@@ -232,7 +233,7 @@ fn test_admission(
 
 fn test_adjustments() -> TokenAdjustments {
     TokenAdjustments {
-        windows: window_store(),
+        windows: Arc::new(window_store()),
         usage: Arc::new(Noop),
         post_call_batch: None,
         token_increment_script: None,
@@ -292,7 +293,7 @@ async fn run(
     gate.pre_call(RateLimitGateRequest {
         auth,
         data,
-        call_type,
+        call_type: HookCallType::Known(call_type),
         endpoint: CapEndpoint::Generic,
         state,
     })
@@ -336,7 +337,7 @@ struct ProxyErrorFields {
 #[tokio::test]
 async fn main_limiter_returns_the_v3_hook() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
 
     assert!(gate.main_limiter().is_some());
@@ -374,7 +375,7 @@ async fn legacy_pre_call_passes_without_touching_the_stash() {
 #[tokio::test]
 async fn batch_call_without_a_batch_limiter_maps_to_503() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
     let state = RequestRateLimitState::default();
 
@@ -391,7 +392,7 @@ async fn batch_call_without_a_batch_limiter_maps_to_503() {
     assert!(matches!(
         error,
         RateLimitPreCallError::MissingBatchLimiter {
-            call_type: CallType::AcreateBatch
+            call_type: HookCallType::Known(CallType::AcreateBatch)
         }
     ));
     let message = error.to_string();
@@ -510,7 +511,7 @@ async fn other_hook_errors_map_to_500() {
 #[tokio::test]
 async fn every_call_of_one_request_shares_the_stash() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
     let auth = test_auth();
     let mut data = RequestData::default();

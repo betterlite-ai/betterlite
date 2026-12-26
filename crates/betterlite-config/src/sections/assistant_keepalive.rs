@@ -25,7 +25,7 @@ struct RawLiteLlm {
 // a number is the interval and any other shape is a load error that names the field
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum RawValue {
+pub(crate) enum RawValue {
     Number(RawNumber),
     Other(IgnoredAny),
 }
@@ -52,7 +52,7 @@ impl Section for Raw {
         let ping_interval = self
             .litellm_settings
             .ping_interval
-            .map(|value| ping_setting(value, lookup))
+            .map(|value| ping_setting(value, KEY, lookup))
             .transpose()?;
         Ok(Settings {
             // ast-grep-ignore: no-long-names
@@ -61,7 +61,12 @@ impl Section for Raw {
     }
 }
 
-fn ping_setting<L>(value: RawValue, lookup: &L) -> Result<PingSetting, ConfigError>
+// anthropic_sse_ping reads the same float | str key shape, so both sections convert through this one
+pub(crate) fn ping_setting<L>(
+    value: RawValue,
+    key: &str,
+    lookup: &L,
+) -> Result<PingSetting, ConfigError>
 where
     L: EnvironmentLookup,
 {
@@ -71,21 +76,21 @@ where
                 .to_string()
                 .parse::<f64>()
                 .map_err(|source| ConfigError::InvalidFloat {
-                    path: KEY.to_owned(),
+                    path: key.to_owned(),
                     source,
                 })?,
         )),
         RawValue::Number(RawNumber::Float(float)) => Ok(PingSetting::Seconds(float)),
         // the reader's coerce_keepalive_interval parses this later, so nan and inf stay as written
         RawValue::Number(RawNumber::Text(text)) => {
-            Ok(PingSetting::Text(resolve_string(text, KEY, lookup)?))
+            Ok(PingSetting::Text(resolve_string(text, key, lookup)?))
         }
         RawValue::Number(RawNumber::Boolean(enabled)) => Err(ConfigError::InvalidScalar {
-            path: KEY.to_owned(),
+            path: key.to_owned(),
             value: enabled,
         }),
         RawValue::Other(_) => Err(ConfigError::InvalidScalar {
-            path: KEY.to_owned(),
+            path: key.to_owned(),
             value: false,
         }),
     }

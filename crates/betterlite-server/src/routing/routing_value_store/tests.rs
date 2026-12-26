@@ -1,62 +1,155 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError};
 
-use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_router::routing_value_store::{
-    PinValue, RouteKey, RouteValue, RoutingValueStore, StoreRead,
-};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 
-use super::local_store;
+use super::apply_store_environment;
 
-struct TestClock(Arc<Mutex<f64>>);
+const ROUTER_REDIS: &str = "router_settings:\n  redis_host: 127.0.0.1\n  redis_port: 6379\n";
 
-fn clock() -> TestClock {
-    TestClock(Arc::new(Mutex::new(f64::default())))
+fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
-fn at(clock: &TestClock, now: f64) {
-    *clock.0.lock().unwrap() = now;
+fn config(source: &str, load: &[(&str, &str)]) -> Config {
+    ConfigLoader { lookup: map(load) }.load(source).unwrap()
 }
 
-fn store(item_kib: i64, test_clock: &TestClock) -> RoutingValueStore {
-    let source = Arc::clone(&test_clock.0);
-    local_store(
-        &Settings {
-            global_max_item_kib: item_kib,
-            global_ttl: None,
-        },
-        Arc::new(move || *source.lock().unwrap()),
-    )
-    .unwrap()
+fn reader(pairs: &[(&str, &str)]) -> Arc<RecordingReader> {
+    let reader = RecordingReader::default();
+    *reader
+        .answers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = map(pairs);
+    Arc::new(reader)
 }
 
-#[test]
-fn local_store_uses_the_in_memory_constructor_item_default() {
-    // router.py builds InMemoryCache() with no arguments, so the 1024 KiB default holds whatever the env says
-    let store = store(1, &clock());
-    let key = RouteKey::parse("large").unwrap();
-    let value = RouteValue::Pin(PinValue {
-        model_id: "a".repeat(2048),
-    });
-    store.set(&key, &value, None).unwrap();
-    assert_eq!(store.get(&key).unwrap(), StoreRead::Value(value));
+fn reads(reader: &RecordingReader) -> BTreeSet<String> {
+    reader
+        .reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
 }
 
-#[test]
-fn local_store_reads_time_from_the_injected_clock() {
-    let clock = clock();
-    let store = store(1024, &clock);
-    let key = RouteKey::parse("counter").unwrap();
-    at(&clock, 0.0_f64);
-    store
-        .set(&key, &RouteValue::Counter(1), Some(10.0_f64))
+fn store_value(config: &Config, name: &str) -> Option<String> {
+    config
+        .sections
+        .routing_state_store
+        .redis_environment
+        .get(name)
+        .map(|value| value.expose_secret().to_owned())
+}
+
+#[tokio::test]
+async fn store_environment_takes_the_managers_password_and_asks_every_kwarg_name() {
+    let manager = reader(&[("REDIS_PASSWORD", "manager-password")]);
+    let live = Arc::new(AsyncMutex::new(map(&[])));
+    let secrets = live_with_reader(Arc::clone(&manager), None, live);
+    let mut loaded = config(ROUTER_REDIS, &[]);
+    apply_store_environment(&mut loaded, &secrets)
+        .await
         .unwrap();
-    at(&clock, 10.0_f64);
     assert_eq!(
-        store.get(&key).unwrap(),
-        StoreRead::Value(RouteValue::Counter(1))
+        store_value(&loaded, "REDIS_PASSWORD").as_deref(),
+        Some("manager-password")
     );
-    at(&clock, 10.5_f64);
-    assert_eq!(store.get(&key).unwrap(), StoreRead::Missing);
+    let eager: BTreeSet<String> = ENVIRONMENT_KWARGS
+        .iter()
+        .map(|kwarg| format!("REDIS_{}", kwarg.to_uppercase()))
+        .collect();
+    assert!(reads(&manager).is_superset(&eager));
+}
+
+#[tokio::test]
+async fn store_environment_without_a_redis_target_reads_nothing() {
+    let manager = reader(&[("REDIS_PASSWORD", "manager-password")]);
+    let live = Arc::new(AsyncMutex::new(map(&[("REDIS_PASSWORD", "load-password")])));
+    let secrets = live_with_reader(Arc::clone(&manager), None, live);
+    let mut loaded = config(
+        "router_settings: {}\n",
+        &[("REDIS_PASSWORD", "load-password")],
+    );
+    let before = loaded
+        .sections
+        .routing_state_store
+        .redis_environment
+        .clone();
+    apply_store_environment(&mut loaded, &secrets)
+        .await
+        .unwrap();
+    assert!(reads(&manager).is_empty());
+    let after = &loaded.sections.routing_state_store.redis_environment;
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        store_value(&loaded, "REDIS_PASSWORD").as_deref(),
+        Some("load-password")
+    );
+}
+
+#[tokio::test]
+async fn store_environment_drops_a_password_the_consulted_reader_lacks() {
+    let manager = reader(&[]);
+    let live = Arc::new(AsyncMutex::new(map(&[(
+        "REDIS_PASSWORD",
+        "environment-password",
+    )])));
+    let secrets = live_with_reader(Arc::clone(&manager), None, live);
+    let mut loaded = config(ROUTER_REDIS, &[("REDIS_PASSWORD", "environment-password")]);
+    apply_store_environment(&mut loaded, &secrets)
+        .await
+        .unwrap();
+    assert!(reads(&manager).contains("REDIS_PASSWORD"));
+    assert_eq!(store_value(&loaded, "REDIS_PASSWORD"), None);
+}
+
+#[tokio::test]
+async fn store_environment_keeps_other_variables_out_of_the_section() {
+    let manager = reader(&[]);
+    let live = Arc::new(AsyncMutex::new(map(&[("OPENAI_API_KEY", "sk-live-map")])));
+    let secrets = live_with_reader(Arc::clone(&manager), None, live);
+    let mut loaded = config(ROUTER_REDIS, &[]);
+    apply_store_environment(&mut loaded, &secrets)
+        .await
+        .unwrap();
+    assert_eq!(store_value(&loaded, "OPENAI_API_KEY"), None);
+    assert!(!reads(&manager).contains("OPENAI_API_KEY"));
+}
+
+#[tokio::test]
+async fn store_environment_reads_a_value_written_after_the_clone() {
+    let manager = reader(&[]);
+    let live = Arc::new(AsyncMutex::new(map(&[])));
+    let secrets = live_with_reader(
+        Arc::clone(&manager),
+        Some(vec!["REDIS_PASSWORD".to_owned()]),
+        live,
+    );
+    let handed = secrets.clone();
+    secrets
+        .environment
+        .lock()
+        .await
+        .insert("REDIS_USERNAME".to_owned(), "late-user".to_owned());
+    let mut loaded = config(ROUTER_REDIS, &[]);
+    apply_store_environment(&mut loaded, &handed).await.unwrap();
+    assert_eq!(
+        store_value(&loaded, "REDIS_USERNAME").as_deref(),
+        Some("late-user")
+    );
 }

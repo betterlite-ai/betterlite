@@ -398,8 +398,9 @@ pub(super) struct FixedCredentials {
     pub key: Option<SecretString>,
 }
 
+#[async_trait]
 impl RunCredentials for FixedCredentials {
-    fn api_key(&self) -> Option<SecretString> {
+    async fn api_key(&self) -> Option<SecretString> {
         self.key.clone()
     }
 }

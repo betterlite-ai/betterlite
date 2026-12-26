@@ -33,11 +33,8 @@ pub(crate) fn raise(redactor: &Redactor, failure: RawException) -> ImageGenerati
 }
 
 // str(e) of a plain Exception or ValueError: no message attribute overrides it and no status is carried
-pub(crate) fn value_failure(
-    message: &str,
-    model: Option<&str>,
-    provider: Option<&str>,
-) -> RawException {
+#[must_use]
+pub fn value_failure(message: &str, model: Option<&str>, provider: Option<&str>) -> RawException {
     RawException {
         model: model.unwrap_or_default().to_owned(),
         custom_llm_provider: provider.unwrap_or_default().to_owned(),
@@ -59,16 +56,11 @@ pub fn provider_failure(
     provider: &str,
     exception_type: &str,
 ) -> RawException {
-    RawException {
-        model: model.to_owned(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: message.to_owned(),
-        status_code: Some(status_code),
-        status_code_is_synthesized: false,
-        message: Some(message.to_owned()),
-        body: None,
-        exception_type: exception_type.to_owned(),
-    }
+    let mut failure = value_failure(message, Some(model), Some(provider));
+    failure.status_code = Some(status_code);
+    failure.message = Some(message.to_owned());
+    exception_type.clone_into(&mut failure.exception_type);
+    failure
 }
 
 // get_llm_provider wraps every failure of its try block in a BadRequestError with the original model appended
@@ -78,11 +70,7 @@ pub fn resolution_failure(message: &str, model: Option<&str>) -> RawException {
         "GetLLMProvider Exception - {message}\n\noriginal model: {}",
         model.unwrap_or("None")
     );
-    let mut failure = value_failure(&text, model, None);
-    failure.status_code = Some(400);
-    failure.message = Some(text);
-    failure.exception_type = String::from("BadRequestError");
-    failure
+    provider_failure(400, &text, model.unwrap_or_default(), "", "BadRequestError")
 }
 
 #[must_use]

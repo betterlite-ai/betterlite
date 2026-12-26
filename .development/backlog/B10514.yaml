@@ -1,0 +1,13 @@
+id: B10514
+milestone: M8 platform
+title: The coordination Redis, its database copy, the buffer fallback and the coordination_redis routes read their REDIS_* names and references through LiveSecrets, and login uses that Redis
+status: todo
+depends_on: [B10500, B10470, B8675, B8610]
+file: tasks/B10514-coordination-redis-reads-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

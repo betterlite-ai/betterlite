@@ -1,0 +1,119 @@
+name: user-bulk-update-route-http-detail-envelope
+config: |
+  general_settings:
+    master_key: oracle-master
+    password_policy_check_breached_passwords: false
+env: {}
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+database:
+  seed:
+    users:
+      - {"user_id": "owner", "user_email": "owner@example.com"}
+      - {"user_id": "other", "user_email": "other@example.com"}
+      - {user_id: team-admin, user_email: team-admin@example.com}
+      - {user_id: org-admin, user_email: org-admin@example.com}
+    teams: [{team_id: team-one, team_alias: Team One}]
+    scim:
+      users: [{user_id: team-admin, teams: [team-one], user_role: internal_user}]
+      teams: [{team_id: team-one, members_with_roles: [{user_id: team-admin, role: admin}]}]
+    budgets: [{budget_id: org-budget, user_id: org-admin}]
+    finops:
+      organizations:
+        - {organization_id: org-one, organization_alias: Org One, budget_id: org-budget, created_by: org-admin, updated_by: org-admin}
+    organization_memberships:
+      - {user_id: org-admin, organization_id: org-one, user_role: org_admin}
+    keys:
+      - {token: sk-owner, user_id: owner, role: internal_user}
+      - {token: sk-other, user_id: other, role: internal_user}
+      - {token: sk-team-admin, user_id: team-admin, team_id: team-one, role: internal_user}
+      - {token: sk-org-admin, user_id: org-admin, role: org_admin}
+scenario:
+  steps:
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer oracle-master
+            content-type: application/json
+            litellm-changed-by: delegated-caller
+          body: {}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            content-type: application/json
+            litellm-changed-by: delegated-caller
+          body: {}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /error/message
+              why: betterlite writes its own authentication error wording.
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer sk-other
+            content-type: application/json
+            litellm-changed-by: delegated-caller
+          body: {"all_users":true,"user_updates":{}}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /error/message
+              why: betterlite writes its own authentication error wording.
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer sk-team-admin
+            content-type: application/json
+          body: {users: [{user_id: team-admin, user_alias: Scoped Self}]}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /results/0/updated_user/data/created_at
+              why: Each database stamps its own write time.
+            - pointer: /results/0/updated_user/data/updated_at
+              why: Each database stamps its own write time.
+            - pointer: /error/message
+              why: B052 retains middleware status and codes with betterlite authentication wording.
+    - http:
+        request:
+          method: POST
+          path: /user/bulk_update
+          headers:
+            authorization: Bearer sk-org-admin
+            content-type: application/json
+          body: {users: [{user_id: org-admin, user_alias: Scoped Self}]}
+        compare:
+          headers: [content-type]
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - pointer: /results/0/updated_user/data/created_at
+              why: Each database stamps its own write time.
+            - pointer: /results/0/updated_user/data/updated_at
+              why: Each database stamps its own write time.
+            - pointer: /error/message
+              why: B052 retains middleware status and codes with betterlite authentication wording.

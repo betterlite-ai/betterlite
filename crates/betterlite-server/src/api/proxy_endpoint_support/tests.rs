@@ -180,6 +180,7 @@ struct ReleaseFailed;
 struct RecordingLimiter {
     gate: Semaphore,
     keys: Mutex<Vec<String>>,
+    call_ids: Mutex<Vec<Option<String>>>,
     released: AtomicBool,
     fails: bool,
 }
@@ -189,6 +190,7 @@ impl RecordingLimiter {
         Self {
             gate: Semaphore::new(0),
             keys: Mutex::new(Vec::new()),
+            call_ids: Mutex::new(Vec::new()),
             released: AtomicBool::new(false),
             fails,
         }
@@ -201,11 +203,16 @@ impl DisconnectRelease for RecordingLimiter {
     fn release_on_disconnect(
         &self,
         principal: &UserAPIKeyAuth,
+        call_id: Option<&str>,
     ) -> impl Future<Output = Result<(), ReleaseFailed>> + Send {
         self.keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(principal_key(principal));
+        self.call_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call_id.map(str::to_owned));
         async move {
             if self.fails {
                 Err(ReleaseFailed)
@@ -809,19 +816,21 @@ async fn missing_and_older_hooks_release_nothing() {
         limiter: RecordingLimiter::new(false),
         kind: HookKind::Missing,
     };
-    release_parallel_slot(&missing, &key_a)
+    release_parallel_slot(&missing, &key_a, Some("call-1"))
         .await
         .expect("a missing hook releases nothing");
     assert!(missing.limiter.keys.lock().unwrap().is_empty());
+    assert!(missing.limiter.call_ids.lock().unwrap().is_empty());
 
     let older = ScriptedHooks {
         limiter: RecordingLimiter::new(false),
         kind: HookKind::Older,
     };
-    release_parallel_slot(&older, &key_a)
+    release_parallel_slot(&older, &key_a, Some("call-1"))
         .await
         .expect("an older hook releases nothing");
     assert!(older.limiter.keys.lock().unwrap().is_empty());
+    assert!(older.limiter.call_ids.lock().unwrap().is_empty());
 }
 
 fn v3_hook_awaits_the_release() {
@@ -831,13 +840,17 @@ fn v3_hook_awaits_the_release() {
         kind: HookKind::V3,
     };
 
-    let mut release = Box::pin(release_parallel_slot(&hooks, &key_a));
+    let mut release = Box::pin(release_parallel_slot(&hooks, &key_a, Some("call-1")));
     let mut context = Context::from_waker(Waker::noop());
     assert!(
         matches!(release.as_mut().poll(&mut context), Poll::Pending),
         "the release future is awaited"
     );
     assert_eq!(*hooks.limiter.keys.lock().unwrap(), ["key_a".to_owned()]);
+    assert_eq!(
+        *hooks.limiter.call_ids.lock().unwrap(),
+        [Some("call-1".to_owned())]
+    );
     assert!(!hooks.limiter.released.load(Ordering::SeqCst));
 
     hooks.limiter.gate.add_permits(1);
@@ -847,6 +860,10 @@ fn v3_hook_awaits_the_release() {
     );
     assert!(hooks.limiter.released.load(Ordering::SeqCst));
     assert_eq!(*hooks.limiter.keys.lock().unwrap(), ["key_a".to_owned()]);
+    assert_eq!(
+        *hooks.limiter.call_ids.lock().unwrap(),
+        [Some("call-1".to_owned())]
+    );
 }
 
 async fn failing_release_propagates() {
@@ -856,7 +873,7 @@ async fn failing_release_propagates() {
         kind: HookKind::V3,
     };
 
-    let error = release_parallel_slot(&failing, &key_a)
+    let error = release_parallel_slot(&failing, &key_a, Some("call-1"))
         .await
         .expect_err("the failure propagates");
 
@@ -865,6 +882,10 @@ async fn failing_release_propagates() {
         *failing.limiter.keys.lock().unwrap(),
         ["key_a".to_owned()],
         "the release is tried once"
+    );
+    assert_eq!(
+        *failing.limiter.call_ids.lock().unwrap(),
+        [Some("call-1".to_owned())]
     );
 }
 

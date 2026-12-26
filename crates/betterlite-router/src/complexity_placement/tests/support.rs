@@ -201,7 +201,7 @@ impl World {
             config: section::Config::default(),
             tiers: TierSet {
                 definitions: None,
-                pools: BTreeMap::new(),
+                pools: IndexMap::new(),
                 labels: BTreeMap::new(),
                 non_reasoning: false,
                 fallback: None,

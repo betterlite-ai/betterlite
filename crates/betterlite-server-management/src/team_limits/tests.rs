@@ -565,7 +565,9 @@ const SCHEMA: &str = r#"
 CREATE TABLE "LiteLLM_TeamTable" (
     team_id TEXT PRIMARY KEY,
     team_alias TEXT,
-    models TEXT[] NOT NULL DEFAULT '{}',
+    admins TEXT[],
+    members TEXT[],
+    models TEXT[],
     access_group_ids TEXT[],
     blocked BOOLEAN NOT NULL DEFAULT false,
     metadata JSONB,
@@ -799,6 +801,26 @@ async fn guarded_read_failure() {
         stored_alias(&pool, "team-broken").await.as_deref(),
         Some("committed")
     );
+    close(fixture, pool).await;
+}
+
+// Prisma reads a NULL required array column as [], so the row's NULL admins, members and models come back empty
+#[tokio::test]
+async fn null_required_arrays_read_as_empty() {
+    let (fixture, pool) = database().await;
+    let store = store(&pool);
+    let data = update(&[(
+        TeamColumn::TeamAlias,
+        TokenValue::Text("renamed".to_owned()),
+    )]);
+    let written = write_team_update(&store, "team-open", &data, None, instant())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(written.fields.base.admins.is_empty());
+    assert!(written.fields.base.members.is_empty());
+    assert!(written.fields.base.models.is_empty());
+    assert_eq!(written.fields.base.team_alias.as_deref(), Some("renamed"));
     close(fixture, pool).await;
 }
 

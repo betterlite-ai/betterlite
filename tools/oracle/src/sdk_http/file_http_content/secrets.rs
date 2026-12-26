@@ -39,7 +39,7 @@ impl OidcClock for NoOidc {
 // The case env carries no OIDC or Azure identity, so the lookup resolves the key from globals and the environment alone
 pub(super) fn secrets() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),

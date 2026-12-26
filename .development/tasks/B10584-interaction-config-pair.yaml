@@ -1,0 +1,112 @@
+id: B10584
+title: One Gemini and one Vertex interactions config travel as a pair that answers B3499's lookup, and get, delete and cancel pick from it by provider
+description: >-
+  LiteLLM's get_provider_interactions_api_config (interactions/utils.py L27-L57) answers
+  GoogleAIStudioInteractionsConfig for gemini, VertexAIInteractionsConfig for vertex_ai and vertex_ai_beta, and None
+  for every other provider, and create, get, delete and cancel each call it with the provider they resolved
+  (interactions/main.py L291-L294, L421-L426, L525-L530, L627-L632). In betterlite that choice lives in two places that
+  never meet. B3499's create asks an `InteractionConfigLookup` (crates/betterlite-core/src/api/interactions/create/
+  request.rs: `type Config`, `config_for_call(provider, model, call_state) -> Option<Arc<Self::Config>>`) and only
+  test fixtures implement it. B3495's get and aget (api/interactions/get.rs) and B3500's delete, adelete, cancel and
+  acancel (api/interactions/lifecycle.rs) take one `config: &Config` from their caller, then select the provider
+  themselves (get/call.rs client_for, lifecycle/call.rs prepare through select_interactions_provider) and answer
+  Unsupported for the rest. A caller has to hand them a config before it knows which provider the call resolves to, so
+  B3507's handlers would pass the Gemini config to a vertex_ai get. This task gives both sides one value that holds
+  both configs and picks by the provider the call resolved.
+
+
+  The pair. In api/interactions/utils/selection.rs beside InteractionsProvider: `pub struct InteractionConfigs<Config>
+  { pub studio: Arc<Config>, pub vertex: Arc<Config> }` and `pub fn for_provider(&self, provider: InteractionsProvider)
+  -> &Arc<Config>`, one exhaustive match. `impl<Config> InteractionConfigLookup for InteractionConfigs<Config> where
+  Config: CreateInteractionConfig<Output = InteractionsApiResponse> + Send + Sync` answers `Some(Arc::clone(..))` of
+  the matching config and ignores model and call_state, as get_provider_interactions_api_config ignores model. The impl
+  sits in core beside the struct, so the provider crate never needs an impl of a core trait for a core type, which the
+  orphan rule forbids. B10583 builds the production pair; core's own tests build pairs of fixtures.
+
+
+  The reads. get and aget take `configs: &InteractionConfigs<Config>` where they took `config: &Config`, with the same
+  `Config: GetInteractionConfig` bound. get/call.rs prepare keeps its order (provider name, support check, kwargs,
+  logging) and its Prepared gains the InteractionsProvider client_for already matched, and retrieval_entries hands
+  `configs.for_provider(prepared.kind)` to the transport. delete, adelete, cancel and acancel do the same with
+  `Config: InteractionLifecycleConfig`: lifecycle/call.rs prepare already holds `selected`, its Prepared keeps it, and
+  each InteractionsHttpHandler gets the chosen config. adelete settles before it prepares (settle_before_delete) and
+  keeps that order. An unsupported provider still answers Unsupported before either config is touched, and
+  vertex_ai_beta still picks the Vertex config with ProviderId::VertexAiBeta as its client key.
+
+
+  Tests. utils::tests::provider gains config_pair_ cases over plain values: for_provider answers the studio Arc for
+  GoogleAiStudio and the vertex one for VertexAi (Arc::ptr_eq). The lookup needs a create config, so its tests sit with
+  B3499's create fixture in create::tests: config_pair_lookup_answers_by_provider calls config_for_call on a pair of two
+  distinct fixtures and gets the matching one for both providers whatever model it is given, and
+  config_pair_create_picks_by_provider runs create over a pair and sees the vertex fixture for a vertex_ai model; B3499's
+  own Lookup fixture stays for its other tests. get::tests and lifecycle::tests move their callers onto a pair and add
+  config_pair_ tests with a recording fixture in each slot: a gemini get, delete and cancel reach only the studio
+  fixture, a vertex_ai and a vertex_ai_beta one only the vertex fixture, and an openai one answers Unsupported with
+  neither fixture called. Every fixture this task adds implements B10582's InteractionAccess with Ok(None) from both
+  methods, as the fixtures it sits beside do.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/interactions/utils/selection.rs
+    - crates/betterlite-core/src/api/interactions/utils/tests.rs
+    - crates/betterlite-core/src/api/interactions/utils/tests/**
+    - crates/betterlite-core/src/api/interactions/get.rs
+    - crates/betterlite-core/src/api/interactions/get/call.rs
+    - crates/betterlite-core/src/api/interactions/get/tests.rs
+    - crates/betterlite-core/src/api/interactions/get/tests/**
+    - crates/betterlite-core/src/api/interactions/lifecycle.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/call.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests/**
+    - crates/betterlite-core/src/api/interactions/create/tests.rs
+    - crates/betterlite-core/src/api/interactions/create/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/utils.py#L27-L57
+    why: get_provider_interactions_api_config, the provider-to-config choice the pair stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L403-L445
+    why: get resolves its provider and calls the lookup inside the call; delete (L507-L557) and cancel (L609-L659) do the same.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L274-L317
+    why: create's provider resolution and lookup, which B3499's InteractionConfigLookup ports.
+dod:
+  - text: >-
+      InteractionConfigs holds one config per interactions provider, answers B3499's InteractionConfigLookup with the
+      matching one, and for_provider picks it exhaustively.
+    proof: [pair-tests]
+  - text: >-
+      get, aget, delete, adelete, cancel and acancel take the pair and send each call through the config of the provider
+      they resolved, and an unsupported provider touches neither.
+    proof: [read-tests]
+  - text: The core interaction get, lifecycle, create and selection tests still pass on the pair.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: pair-tests
+      why: the pair is missing, picks the wrong config, or does not answer B3499's lookup
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::utils::tests::provider::config_pair_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::create::tests::.*config_pair_/)'
+    - id: read-tests
+      why: a read still takes one config, or sends a vertex call through the Gemini config
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::get::tests::.*config_pair_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::lifecycle::tests::.*config_pair_/)'
+    - id: regressions
+      why: the pair broke a get, lifecycle, create or selection test
+      run: >-
+        grep -q 'pub struct InteractionConfigs' crates/betterlite-core/src/api/interactions/utils/selection.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The production Gemini and Vertex configs and the builder of their pair: B10583."
+  - "InteractionConfigLookup itself and create's provider resolution: B3499, which lands first; follow the merged signature if it moved from the branch text above."
+  - "Building the pair per request in the routes and in the Python session: B3507 (then B10527's InteractionCalls) and B7845."
+pitfalls:
+  - "client_for in get/call.rs answers the ProviderId client key, not the kind; keep both, since vertex_ai_beta needs the VertexAiBeta key and the Vertex config."
+  - "Unsupported must stay ahead of the config pick, or an openai get reaches a provider config LiteLLM never builds (main.py L425-L426 raises first)."
+  - "InteractionsHttpHandler borrows `&'config C`; hand it `configs.for_provider(kind).as_ref()` and keep the Arc in the caller's frame."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

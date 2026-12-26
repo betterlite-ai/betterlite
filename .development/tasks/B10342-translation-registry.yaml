@@ -1,0 +1,81 @@
+id: B10342
+title: One unified guardrail translation registry, kept on ProxyLogging, with the stream translation source over it
+description: >-
+  B3680's unified guardrail hooks, B10309's stream wrapper and B10332's held loggers all read a translation registry,
+  and build_registry (betterlite-server-guardrails unified_guardrail/entries.rs L67) has no production caller, so none
+  exists. HookParts also takes a StreamTranslationSource (post_call_hooks/chunk.rs L37-L39) over it. This task builds
+  the registry once at startup, keeps it on ProxyLogging and answers the stream translation over it. Paths without a
+  crate are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/translations.rs and translations/:
+
+  - Stamps (stamps.rs). A StampSource (unified_chat/stamps.rs) whose BlockStamp draws its response and message ids from
+    uuid4 and created_at from the clock, as LiteLLM's block events do.
+
+  - Assembler (assembler.rs). An owned ChunkAssembler that builds B2227's StreamChunkAssembler per call over
+    betterlite-streaming's collected_assembly services (NoCosts, its counter and silent_hooks), since no logging object
+    reaches LiteLLM's collected builder either.
+
+  - Post-call hook (post_call.rs). build_registry needs a Clone hook, and the registry lives on ProxyLogging, so a
+    local `RegistryPostCall(Weak<ProxyLogging>)` implements PostCallSuccessHook: per call it upgrades the Weak and runs
+    B8656's ProxyPostCallHook over the upgraded Arc; a dropped ProxyLogging is an error.
+
+  - Registry (registry.rs). `pub fn translation_registry(state: &ServerState) -> Arc<ProductionRegistry>`, where
+    ProductionRegistry names the TranslationRegistry build_registry answers for a RegistryConfig with those stamps, that
+    assembler, ApiLimits' defaults, a DualLocalCache, RegistryPostCall, the default Bedrock skip flags, no guardrail
+    name and the config's passthrough guardrails section. ProxyLogging keeps it: add a `translations:
+    OnceLock<Arc<ProductionRegistry>>` field to ProxyLogging (proxy_logging/state.rs), empty in ProxyLogging::new, with
+    `install_translations(&self, registry) -> Result<(), ProxyLoggingError>` (a second install is an error) and
+    `translations(&self) -> Option<Arc<ProductionRegistry>>`. In application() (server.rs), add one line that builds and
+    installs it before the CallbackRegistry is filled, so B10332's held loggers can read it there.
+
+  - Stream translation (stream.rs). `RegistryTranslations` holds the registry and the RouteCatalog parsed from
+    betterlite-core's pinned CATALOG (as state/auth_policy_support.rs parses it). It implements StreamTranslationSource
+    with resolve_endpoint_translation (betterlite-guardrails unified_dispatch/registry.rs L84) on the key's
+    request_route and no first item, answering Absent for none and Present with the translation's
+    assembles_streamed_response otherwise, as LiteLLM's _streaming_pipeline_translation does (proxy/utils.py
+    L806-L808). It also implements B10309's StreamTranslations, running B6260's run_streaming_iterator_hook with the
+    resolved translation for the stream wrapper's ApplyGuardrail entries.
+
+
+  Tests in proxy_logging/translations/tests.rs (names start with `translations_`): after the application line,
+  translations() answers a registry with a chat completions entry; a second install_translations fails; the stream
+  translation answers Present for /v1/chat/completions and Absent for an unknown route; RegistryPostCall answers an
+  error once its ProxyLogging is dropped; two stamps differ.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/translations.rs
+    - crates/betterlite-server/src/proxy_logging/translations/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/server.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L73-L102
+    why: The endpoint translation the unified hooks and the stream gate resolve.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L806-L808
+    why: The stream gate's translation.
+dod:
+  - text: application() builds one translation registry over production stamps, assembler and post-call hook and installs it on ProxyLogging before the callback registry is filled.
+    proof: [translation-tests]
+  - text: The stream translation source and B10309's StreamTranslations read that registry and answer Absent for a route with no translation.
+    proof: [translation-tests]
+checks:
+  optional: []
+  commands:
+    - id: translation-tests
+      why: the registry is missing, built twice, holds ProxyLogging strongly, or the stream translation misreads a route
+      run: grep -q 'install_translations' crates/betterlite-server/src/server.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::translations::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The unified hooks over this registry: B10343. Installing the hooks service and the stream parts: B10341."
+  - "Reading the registry for the held loggers: B10332."
+pitfalls:
+  - "Never hold an Arc<ProxyLogging> in the registry; RegistryPostCall upgrades its Weak per call, or ProxyLogging would never drop."
+  - "Build the registry once; a second one would split the DualLocalCache between the hooks and the readers."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

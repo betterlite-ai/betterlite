@@ -30,6 +30,7 @@ description: >-
   B10110 handed over its org-admin case tools/oracle/cases/auth/organization-route-policy/patch-template-enrichment.yaml, since betterlite has no PATCH /team/{team_id} handler before this task. An org admin of the team's organization, not a proxy admin, sends PATCH /team/{team_id} without organization_id. LiteLLM fills organization_id from the team's organization and its route checks admit the call. B10110 seeds the organization rows and memberships the case needs.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/team_update/effects/db.rs"
     - crates/betterlite-server-management/src/team_merge_patch.rs
     - crates/betterlite-server-management/src/team_merge_patch/**
     - crates/betterlite-server/src/routes/team_merge_patch.rs
@@ -41,6 +42,12 @@ scope:
     - tools/oracle/helpers/b2370/**
     - tools/oracle/src/helpers/server/b2370.rs
     - tools/oracle/src/helpers/server/b2370/**
+    - crates/betterlite-server/src/auth/auth_route_policy.rs
+    - crates/betterlite-server/src/auth/auth_route_policy/**
+    - crates/betterlite-server-management/src/team_limits/write.rs
+    - crates/betterlite-server-management/src/team_limits/tests.rs
+    - crates/betterlite-db/src/team_rows/validator.rs
+    - crates/betterlite-db/src/team_rows/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L2568-L2642
@@ -89,6 +96,6 @@ pitfalls:
   - A patch without metadata does not perform this adapter's missing-team lookup; its error comes from update_team.
   - The merge depth limit counts dictionary recursion; replacing with an array is not recursive array patching.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: security

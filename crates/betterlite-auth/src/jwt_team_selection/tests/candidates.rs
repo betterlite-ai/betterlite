@@ -100,6 +100,7 @@ async fn candidate_lookup_swallowed() {
     assert_eq!(script.events(), vec!["team team-a", "team team-missing"]);
 }
 
+// Prisma reads a NULL required list column as [], so the row decodes with an empty grant that admits every model
 #[tokio::test]
 async fn candidate_models_null() {
     let script = Arc::new(
@@ -121,13 +122,14 @@ async fn candidate_models_null() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(team_id, "team-b");
-    assert_eq!(row.fields.base.team_id, "team-b");
+    assert_eq!(team_id, "team-a-null");
+    assert!(row.fields.base.models.is_empty());
+    assert_eq!(row.fields.base.team_id, "team-a-null");
 }
 
-// the deviation: a NULL models row does not decode, so the scan leaves it unresolved and the claim fallback applies
+// the NULL row is readable, so the claim fallback never applies: its empty grant admits the model and it wins
 #[tokio::test]
-async fn candidate_models_null_defers_under_fallback() {
+async fn candidate_models_null_resolves_under_fallback() {
     let script = Arc::new(Script::new().with_raw("team-a-null", NULL_MODELS));
     let lookup = lookup(&script, true);
     let aliases = BTreeMap::new();
@@ -140,12 +142,12 @@ async fn candidate_models_null_defers_under_fallback() {
     let settings = selection(|fields| fields.routing.team_claim_fallback = true);
     let team_ids = ids(&["team-a-null"]);
     let call = request(&team_ids, Some("model-b"), ALLOWED_ROUTE);
-    assert_eq!(
-        find_team_with_model_access(&call, &deps, &settings)
-            .await
-            .unwrap(),
-        None
-    );
+    let (team_id, row) = find_team_with_model_access(&call, &deps, &settings)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(team_id, "team-a-null");
+    assert!(row.fields.base.models.is_empty());
     assert_eq!(script.events(), vec!["team team-a-null"]);
 }
 

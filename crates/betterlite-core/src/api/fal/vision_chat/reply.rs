@@ -93,6 +93,7 @@ pub fn transform_response(
         annotations: None,
         audio: None,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     };
     let finish_reason = reply.finish_reason.as_deref().unwrap_or("stop");

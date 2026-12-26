@@ -1,10 +1,11 @@
-#[test]
-fn scoping_copies_the_three_values() {
+#[tokio::test]
+async fn scoping_copies_the_three_values() {
     let parsed = params(
         r#"{"guardrail":"lakera","mode":"pre_call","skip_system_message_in_guardrail":true,"skip_tool_message_in_guardrail":false,"scan_only_tool_results":false}"#,
     );
     let mut callback = factories()
         .build("lakera", &parsed, "lakera-guard", true)
+        .await
         .unwrap()
         .remove(0);
     configure_scoping(&mut callback, "lakera-guard", &parsed, true).unwrap();
@@ -18,13 +19,14 @@ fn scoping_copies_the_three_values() {
     );
 }
 
-#[test]
-fn scoping_rejects_scan_only_for_latest_role_bedrock() {
+#[tokio::test]
+async fn scoping_rejects_scan_only_for_latest_role_bedrock() {
     let parsed = params(
         r#"{"guardrail":"bedrock","mode":"pre_call","experimental_use_latest_role_message_only":true,"scan_only_tool_results":true}"#,
     );
     let mut callback = factories()
         .build("bedrock", &parsed, "latest-guard", true)
+        .await
         .unwrap()
         .remove(0);
     let error = configure_scoping(&mut callback, "latest-guard", &parsed, false).unwrap_err();
@@ -34,25 +36,27 @@ fn scoping_rejects_scan_only_for_latest_role_bedrock() {
     );
 }
 
-#[test]
-fn scoping_allows_scan_only_for_bedrock_without_latest_role() {
+#[tokio::test]
+async fn scoping_allows_scan_only_for_bedrock_without_latest_role() {
     let parsed =
         params(r#"{"guardrail":"bedrock","mode":"pre_call","scan_only_tool_results":true}"#);
     let mut callback = factories()
         .build("bedrock", &parsed, "bedrock-guard", true)
+        .await
         .unwrap()
         .remove(0);
     configure_scoping(&mut callback, "bedrock-guard", &parsed, false).unwrap();
     assert_eq!(callback.scoping.scan_only_tool_results, Some(true));
 }
 
-#[test]
-fn scoping_rejects_scan_only_with_the_callbacks_own_skip_tool() {
+#[tokio::test]
+async fn scoping_rejects_scan_only_with_the_callbacks_own_skip_tool() {
     let parsed = params(
         r#"{"guardrail":"lakera","mode":"pre_call","scan_only_tool_results":true,"skip_tool_message_in_guardrail":true}"#,
     );
     let mut callback = factories()
         .build("lakera", &parsed, "skip-guard", true)
+        .await
         .unwrap()
         .remove(0);
     let error = configure_scoping(&mut callback, "skip-guard", &parsed, false).unwrap_err();
@@ -62,12 +66,13 @@ fn scoping_rejects_scan_only_with_the_callbacks_own_skip_tool() {
     );
 }
 
-#[test]
-fn scoping_falls_back_to_the_global_skip_tool() {
+#[tokio::test]
+async fn scoping_falls_back_to_the_global_skip_tool() {
     let parsed =
         params(r#"{"guardrail":"lakera","mode":"pre_call","scan_only_tool_results":true}"#);
     let mut callback = factories()
         .build("lakera", &parsed, "global-guard", true)
+        .await
         .unwrap()
         .remove(0);
     let error = configure_scoping(&mut callback, "global-guard", &parsed, true).unwrap_err();
@@ -77,23 +82,25 @@ fn scoping_falls_back_to_the_global_skip_tool() {
     ));
 }
 
-#[test]
-fn scoping_prefers_the_callbacks_own_skip_tool_over_the_global() {
+#[tokio::test]
+async fn scoping_prefers_the_callbacks_own_skip_tool_over_the_global() {
     let parsed = params(
         r#"{"guardrail":"lakera","mode":"pre_call","scan_only_tool_results":true,"skip_tool_message_in_guardrail":false}"#,
     );
     let mut callback = factories()
         .build("lakera", &parsed, "own-guard", true)
+        .await
         .unwrap()
         .remove(0);
     configure_scoping(&mut callback, "own-guard", &parsed, true).unwrap();
 }
 
-#[test]
-fn scoping_keeps_the_constructor_defaults_when_params_leave_them_out() {
+#[tokio::test]
+async fn scoping_keeps_the_constructor_defaults_when_params_leave_them_out() {
     let parsed = params(r#"{"guardrail":"lakera","mode":"pre_call"}"#);
     let mut callback = factories()
         .build("lakera", &parsed, "default-guard", true)
+        .await
         .unwrap()
         .remove(0);
     callback.base.settings.run_in_parallel = true;
@@ -103,13 +110,14 @@ fn scoping_keeps_the_constructor_defaults_when_params_leave_them_out() {
     assert!(callback.base.settings.scan_raw_request);
 }
 
-#[test]
-fn scoping_overwrites_the_two_settings_when_the_params_set_them() {
+#[tokio::test]
+async fn scoping_overwrites_the_two_settings_when_the_params_set_them() {
     let parsed = params(
         r#"{"guardrail":"lakera","mode":"pre_call","run_in_parallel":false,"scan_raw_request":false}"#,
     );
     let mut callback = factories()
         .build("lakera", &parsed, "override-guard", true)
+        .await
         .unwrap()
         .remove(0);
     callback.base.settings.run_in_parallel = true;
@@ -119,25 +127,27 @@ fn scoping_overwrites_the_two_settings_when_the_params_set_them() {
     assert!(!callback.base.settings.scan_raw_request);
 }
 
-#[test]
-fn scoping_allows_latest_role_bedrock_without_scan_only() {
+#[tokio::test]
+async fn scoping_allows_latest_role_bedrock_without_scan_only() {
     let parsed = params(
         r#"{"guardrail":"bedrock","mode":"pre_call","experimental_use_latest_role_message_only":true}"#,
     );
     let mut callback = factories()
         .build("bedrock", &parsed, "latest-guard", true)
+        .await
         .unwrap()
         .remove(0);
     configure_scoping(&mut callback, "latest-guard", &parsed, false).unwrap();
     assert_eq!(callback.scoping.scan_only_tool_results, None);
 }
 
-#[test]
-fn scoping_allows_skip_tool_without_scan_only() {
+#[tokio::test]
+async fn scoping_allows_skip_tool_without_scan_only() {
     let parsed =
         params(r#"{"guardrail":"lakera","mode":"pre_call","skip_tool_message_in_guardrail":true}"#);
     let mut callback = factories()
         .build("lakera", &parsed, "skip-guard", true)
+        .await
         .unwrap()
         .remove(0);
     configure_scoping(&mut callback, "skip-guard", &parsed, true).unwrap();

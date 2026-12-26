@@ -1,0 +1,141 @@
+id: B10532
+title: The image generation route runs LiteLLM's image_generation, so Azure, Foundry, Bedrock, Stability, Runway, DashScope and ModelScope images reach their providers
+description: >-
+  LiteLLM's image generation routes (image_endpoints/endpoints.py L67-L225: /v1/images/generations,
+  /images/generations, /openai/deployments/{model}/images/generations) end in litellm.aimage_generation, whose
+  image_generation (images/main.py L184-L561) picks the provider's branch: Azure, Azure AI Foundry, the generic
+  llm_http_handler arm for recraft, aiml, gemini, fal_ai, stability, runwayml, vertex_ai, openrouter, dashscope,
+  qwencloud, qwen_ai_platform and edenai (L374-L406), black_forest_labs, the OpenAI and OpenAI-compatible arm that
+  ModelScope also takes (L468-L490), bedrock and the custom handlers. B998 ported that function as betterlite-core
+  api/image_generation_call (`image_generation(plan, call, logging)` over an `ImageGenerationOperations` that sends each
+  Branch), but nothing in production implements the operations: betterlite-server's route, api/image_routes/
+  generation.rs `GenerationPort for ImageCalls`, serves `gemini/` models through the studio dispatch and sends every
+  other deployment an OpenAI-shaped request (`openai_image`), so Azure, Bedrock, Stability, Runway, DashScope and the
+  rest reach the wrong URL with the wrong body. This task gives the route a production ImageGenerationOperations and
+  runs B998 for every deployment the studio and the Vertex media port (Dispatch's RoutedGeneration) do not already
+  serve. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The operations. api/image_routes/operations.rs and its folder (declare `mod operations;` in api/image_routes.rs):
+  `RouteImageOperations` implements B998's trait. generation_config answers betterlite-context's
+  select_image_generation for a known provider and None otherwise, as LiteLLM's ProviderConfigManager does, but only for
+  the tags whose send arm exists (the ones below); a tag whose arm is not built yet answers None, so B998 raises
+  LiteLLM's own "image generation config is not supported for {provider}" ValueError (L388-L389) instead of a wrong
+  request, and B046 adds its tags. options_mapper answers each wired tag's mapper (DashScope family:
+  betterlite-openai dashscope_image params; ModelScope: modelscope_image; Stability:
+  api/stability/generation.rs; Runway: api/runway/images.rs). entra_token_provider builds B673's token provider and
+  foundry_auth_headers calls B549's Foundry auth. send dispatches each Branch to code that already exists, called and
+  never copied: OpenAi to the betterlite-openai prepare_image_call and send_image_generation path that openai_image runs
+  today (move openai_image into operations/openai.rs and delete it from generation.rs); Azure to betterlite-azure
+  images/generation.rs begin, send and finish (B536); Foundry to betterlite-foundry's image call (B549); Bedrock to
+  betterlite-provider bedrock_image_dispatch (B634); Generic to B2450's betterlite-provider api/image_generation_http
+  prepare and send with a BaseImageGenerationConfig adapter per wired tag, in operations/generic/ one file each: the
+  DashScope family over betterlite-openai dashscope_image (request, reply, identity), Stability over
+  api/stability/generation.rs, Runway over api/runway/images.rs and its tasks poll. Every name these configs read with
+  get_secret_str at the call is read through B10470's LiveSecrets (`state.shared.live_secrets`) at the same point and
+  only when LiteLLM would: DASHSCOPE_API_KEY or the brand key and DASHSCOPE_API_BASE_IMAGE (dashscope
+  image_generation/transformation.py L90-L100, qwencloud.py L60-L65, qwen_ai_platform.py), STABILITY_API_BASE and
+  STABILITY_API_KEY (stability/image_generation/transformation.py L125-L150), RUNWAYML_API_BASE, RUNWAYML_API_SECRET and
+  RUNWAYML_API_KEY (runwayml/image_generation/transformation.py L60-L85), MODELSCOPE_API_BASE and MODELSCOPE_API_KEY for
+  ModelScope; regional_host_dispatch/configs.rs image_config becomes the per-call builder over those answers instead
+  of the section snapshot. BlackForestLabs and Custom answer the ValueError B998 raises for an unknown branch until
+  their owners (B046 and B044) add them.
+
+
+  The route. GenerationPort::generate keeps the studio prefix branch and replaces openai_image with B998's
+  image_generation: an ImageGenerationPlan over CatalogIdentity (the executor's resolution context), the operations,
+  config.sections.image_generation_call, the server's environment lookup, the config's custom provider set (empty
+  without custom handlers), azure_ad_token_provider None, drop_params from litellm_settings and the executor's redactor,
+  and an ImageGenerationCall built from the deployment's resolved model, api_key, api_base, api_version and timeout,
+  the prompt and the optional params the route already splits. An ImageGenerationException answers through the
+  route's provider failure with its status and message, and the answer's hidden model feeds the hidden params the route
+  already writes.
+
+
+  Tests in api::image_routes::operations::tests (operations/tests.rs), names starting `route_`, through the route
+  against a betterlite_http_fixture mock and B10470's RecordingReader: an openai deployment still sends today's
+  request; an azure deployment posts to /openai/deployments/{deployment}/images/generations?api-version with an api-key
+  header; a dashscope deployment posts DashScope's multimodal body with Bearer its key; a qwencloud deployment with no
+  key asks the reader for QWENCLOUD_API_KEY then DASHSCOPE_API_KEY; a stability deployment posts to its v2beta path with
+  STABILITY's auth; a runway deployment creates a task, polls it and answers the artifact; a modelscope deployment
+  posts the OpenAI shape with ModelScope's mapped params; a bedrock deployment reaches the mock's invoke path; a
+  recraft deployment answers the "not supported" ValueError and sends nothing.
+
+
+  HTTP cases in tools/oracle/cases/image-routes/providers/, kind http_scenario, POST /v1/images/generations with a
+  deployment whose api_base is "{{upstream}}" and a key, comparing status, body and the upstream path, auth header and
+  body: azure-generation.yaml, dashscope-generation.yaml, qwencloud-generation-env.yaml (key from env),
+  stability-generation.yaml, runway-generation-polling.yaml (task create, poll and artifact steps) and
+  modelscope-generation.yaml.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/image_routes.rs
+    - crates/betterlite-server/src/api/image_routes/generation.rs
+    - crates/betterlite-server/src/api/image_routes/operations.rs
+    - crates/betterlite-server/src/api/image_routes/operations/**
+    - crates/betterlite-server/src/routes/image.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/configs.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/tests/configs.rs
+    - tools/oracle/cases/image-routes/providers/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L67-L225
+    why: The three generation decorators and the call into aimage_generation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L184-L561
+    why: image_generation's provider branches, which B998 ported and this task feeds with production operations.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L374-L406
+    why: The generic arm, its ValueError for a missing config and its api_base fallback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/dashscope/image_generation/transformation.py#L85-L100
+    why: DashScope's image key and base reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/stability/image_generation/transformation.py#L125-L150
+    why: Stability's base and key reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/runwayml/image_generation/transformation.py#L60-L85
+    why: Runway's base and key reads.
+dod:
+  - text: >-
+      Every image generation deployment outside the studio and Vertex media paths runs B998's image_generation over
+      production operations, and the OpenAI path sends what it sends today.
+    proof: [route-tests, oracle, new-cases]
+  - text: >-
+      Azure, Foundry, Bedrock, DashScope family, ModelScope, Stability and Runway deployments reach their provider with
+      LiteLLM's URL, auth and body, reading their names through LiveSecrets at the call; an unwired tag answers LiteLLM's
+      not-supported ValueError with no upstream call.
+    proof: [route-tests, oracle, new-cases]
+  - text: The image route and regional config tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: route-tests
+      why: a provider still gets the OpenAI-shaped request, or a config reads a name LiteLLM does not reach
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::operations::tests::route_/)'
+    - id: new-cases
+      why: the image providers have no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/image-routes/providers)"
+    - id: regressions
+      why: the route switch broke an image route or regional config test
+      run: >-
+        ! grep -q 'fn openai_image' crates/betterlite-server/src/api/image_routes/generation.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::tests::configs::/)'
+oracle_cases:
+  - tools/oracle/cases/image-routes/providers/azure-generation.yaml
+  - tools/oracle/cases/image-routes/providers/dashscope-generation.yaml
+  - tools/oracle/cases/image-routes/providers/qwencloud-generation-env.yaml
+  - tools/oracle/cases/image-routes/providers/stability-generation.yaml
+  - tools/oracle/cases/image-routes/providers/runway-generation-polling.yaml
+  - tools/oracle/cases/image-routes/providers/modelscope-generation.yaml
+deviations: []
+out_of_scope:
+  - "Image edits on B999: B10534. The router and route_request for images: B10420, which runs after this task and calls this provider path from its executors."
+  - "black_forest_labs, recraft, aiml, fal_ai, topaz, the hosted_vllm and xinference images and their tags: B046 adds them to these operations. openrouter and edenai images: unowned."
+  - "Custom image handlers from custom_provider_map: B044's Python handlers do not run in the Rust server."
+pitfalls:
+  - "ModelScope is an OpenAI-compatible provider, so it takes the OpenAI arm with ModelScope's mapped params, not the generic arm."
+  - "The generic arm writes litellm_params api_base from the call or litellm.api_base before the handler, and only that arm does; B998 already does it, so the adapters read it from litellm_params."
+  - "Runway's image config polls its task until done or the timeout; use the existing tasks poll with the route's timeout, never a fixed sleep."
+  - "generation.rs and the new files stay under 300 lines; one file per generic adapter."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,13 @@
+id: B10403
+milestone: M8 platform
+title: The server builds the cooldown service over the shared routing store, and routes read cooldowns through an awaited read
+status: done
+depends_on: [B10402, B10374, B382]
+file: tasks/B10403-cooldown-runtime-and-reads.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4238

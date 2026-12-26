@@ -16,6 +16,7 @@ use crate::router_probes::ProbeOutput;
 use crate::router_probes::error::OperationError;
 use crate::router_probes::random::InjectedRandom;
 
+mod classify;
 mod wire;
 
 const MAX_PADDED_BYTES: u64 = 0x0020_0000;
@@ -36,6 +37,9 @@ pub(crate) fn run(
     let payload = &input.0;
     let mut fields = Fields::default();
     match payload.function {
+        Function::Classify => {
+            fields.classification = Some(classify::run(payload)?);
+        }
         Function::ResponseFormat => {
             let mode = require(payload.mode.as_ref(), "mode")?;
             let body = response_format(*mode).map_err(|error| OperationError::InvalidRequest {

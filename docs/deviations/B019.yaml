@@ -1,0 +1,9 @@
+task: B019
+deviations:
+  - what: Only a reservation held by the server can trigger a retry refund. The router strips caller-supplied reservation fields without decrementing either counter.
+    why: >-
+      LiteLLM refunds the reservation in request metadata before stripping those fields.
+      A caller can forge the key and amount and reduce another deployment's token count through
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/io_token_rate_limit_check.py#L664-L688
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4039-L4040
+kept_bugs: []

@@ -29,5 +29,6 @@ fn provider_framework_tests_behavior() {
     organisation.provider = DeploymentProvider::Unsupported {
         model: String::from("meta/llama"),
     };
-    assert_eq!(Deployment::from_chat(&organisation).model, "meta/llama");
+    // the JSON registry answers meta first, and LiteLLM's compatible path hands the provider the model after the slug: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L593-L594
+    assert_eq!(Deployment::from_chat(&organisation).model, "llama");
 }

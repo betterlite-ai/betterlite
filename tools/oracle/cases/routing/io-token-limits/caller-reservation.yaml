@@ -1,0 +1,23 @@
+kind: probe
+name: io-token-limits-caller-reservation
+compare:
+  expected_difference:
+    - pointer: /output/io_token_limits/counters/other
+      reference: 2
+      rust: 10
+      why: LiteLLM refunds the eight tokens claimed in caller metadata before clearing it. Only a server-held reservation can authorize a refund in betterlite.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4039-L4040
+probes:
+  - clock: {unix_millis: 60000, monotonic_millis: 1000}
+    samples: []
+    operation:
+      io_token_limits:
+        request:
+          metadata:
+            trace: keep
+            _litellm_itpm_reserved: 8
+            _litellm_itpm_cache_key: other
+        counters: {other: 10}
+        events:
+          - {kind: client_request}
+          - {kind: failure}

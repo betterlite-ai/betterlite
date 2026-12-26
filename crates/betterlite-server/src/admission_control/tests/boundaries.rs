@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::admission_control::{Limits, Settings};
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -26,6 +27,7 @@ use crate::routing::admission_control::hot_routes_first;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::server::shared_state::shared_from_process;
 
 const RESERVATION_THREADS: usize = 8;
 const RESERVATION_ROUNDS: u32 = 200;
@@ -325,7 +327,7 @@ fn hot_routes_first_audit() {
 
 const SATURATED: &str = "general_settings:\n  max_in_flight_requests_per_worker: 1\n  max_queued_requests_per_worker: 0";
 
-fn server_application() -> Router {
+async fn server_application() -> Router {
     let environment = BTreeMap::new();
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -333,20 +335,18 @@ fn server_application() -> Router {
     .load(SATURATED)
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .unwrap()
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    app
 }
 
 async fn content_length_survives_the_stack() {
     for path in ["/health/liveliness", "/models"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router = server_application();
+        let router = server_application().await;
         let mut serving = JoinSet::new();
         serving.spawn(async move {
             let (stream, remote) = listener.accept().await.unwrap();
@@ -396,7 +396,7 @@ async fn upgrade_lookalike_is_http(method: &str, headers: &'static [(&'static st
 }
 
 async fn install_wires_the_stack() {
-    let router = server_application();
+    let router = server_application().await;
     let get = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
     let held = router.clone().oneshot(get("/models")).await.unwrap();
     let saturated = router.clone().oneshot(get("/models")).await.unwrap();

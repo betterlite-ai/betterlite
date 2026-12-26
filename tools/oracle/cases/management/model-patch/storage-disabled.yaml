@@ -1,0 +1,20 @@
+kind: helper
+name: model-patch-storage-disabled
+# With the resolved store_model_in_db flag off, even a reachable database refuses the patch with the
+# validation_error 400 and the exact "DB-stored models" message, and no row read happens.
+call:
+  b835:
+    stored: null
+    patch:
+      litellm_params: {temperature: 0.5}
+    user_id: admin-user
+    user_role: admin
+    database: connected
+    storage: disabled
+    config_model_ids: []
+    member: false
+    denial: allowed
+    reload: live
+    failure: none
+env: {}
+compare: {ignore: []}

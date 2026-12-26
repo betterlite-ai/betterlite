@@ -1,0 +1,13 @@
+id: B10495
+milestone: M8 platform
+title: "Anthropic chat and the Bedrock Claude platform read their ANTHROPIC_* and workspace names per call through LiveSecrets"
+status: todo
+depends_on: [B10493, B10473]
+file: tasks/B10495-anthropic-chat-live-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

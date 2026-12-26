@@ -101,7 +101,8 @@ async fn completion_outcome(
 ) -> HelperResult {
     match transform_completion_request(fixture, model, messages, optional_params).await {
         Ok(request) => Ok(Value::Object(request)),
-        Err(error) => Ok(json!({"raised": error.status_code()})),
+        // the prompt ValueError the projection raises carries no status_code
+        Err(_refusal) => Ok(json!({"raised": null})),
     }
 }
 

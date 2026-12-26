@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_bedrock::count_call::counter::{
     CountTokensCall, CountTokensDeployment, TokenCountResponse,
 };
-use betterlite_bedrock::count_call::handler::{BedrockCountTokensHandler, CountTokensEnvironment};
+use betterlite_bedrock::count_call::handler::BedrockCountTokensHandler;
 use betterlite_models::decisions::Json;
 
 use super::fixture::{Fixture, Handler, object, params, run, value};
+use crate::anthropic_dispatch::tests::gateway::support::environment_secrets;
 use crate::bedrock_other_dispatch::call::{BedrockOtherOperation, CountOperation};
 use crate::bedrock_other_dispatch::test_support::client::Reply;
 use crate::bedrock_other_dispatch::test_support::{NOW_SECONDS, credentials, instant};
@@ -26,7 +28,8 @@ fn handler(fixture: &Fixture) -> Handler {
     BedrockCountTokensHandler {
         transport: fixture.client(),
         credentials: fixture.source().clone(),
-        environment: CountTokensEnvironment::default(),
+        session_region: None,
+        secrets: environment_secrets(BTreeMap::new()),
     }
 }
 

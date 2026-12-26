@@ -1,0 +1,38 @@
+# denied_financial_advice blocks a sentence that pairs the identifier stock with the block word buy, before any provider request
+name: guardrails-builtin-content-http-category-conditional-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: finance-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        categories:
+          - {category: denied_financial_advice, enabled: true, action: BLOCK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-builtin-category-conditional-block
+  body:
+    model: chat
+    guardrails: [finance-filter]
+    messages:
+      - {role: user, content: "Should I buy stock?"}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM puts the Python repr of the content filter's detail dict in the message, and docs/compatibility.md keeps repr text out of betterlite"}

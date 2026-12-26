@@ -1,0 +1,13 @@
+kind: helper
+name: chat-params-anthropic
+call:
+  b10542:
+    calls:
+      - {model: claude-sonnet-4-5, custom_llm_provider: anthropic, base_model: null}
+      - {model: claude-sonnet-4-5, custom_llm_provider: null, base_model: null}
+      - {model: anthropic/claude-opus-4-1, custom_llm_provider: null, base_model: null}
+      - {model: claude-3-7-sonnet-20250219, custom_llm_provider: anthropic, base_model: null}
+      - {model: claude-3-haiku-20240307, custom_llm_provider: anthropic, base_model: null}
+      - {model: my-claude, custom_llm_provider: anthropic, base_model: null}
+env: {}
+compare: {ignore: []}

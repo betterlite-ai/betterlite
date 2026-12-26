@@ -54,3 +54,5 @@ mod responses_to_chat;
 mod strip_audio;
 #[path = "token_estimation/tests/support.rs"]
 mod support;
+#[path = "token_estimation/tests/unlisted_call_type.rs"]
+mod unlisted_call_type;

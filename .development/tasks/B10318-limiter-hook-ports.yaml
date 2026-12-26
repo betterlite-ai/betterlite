@@ -1,0 +1,75 @@
+id: B10318
+title: Production request-side ports of the v3 limiter over the router handle, the database and the agent registry
+description: >-
+  RateLimitPreCallHook reads nine request-side ports, and B10316's `HookPorts` carries them into v3_limiter. Most
+  have no owned production impl: the tag resolver (`DbTagRateLimitResolver<'_>`), the GenAI translation
+  (`TranslationContext<'_>`) and the Responses input (`CachedResponsesInput<'_>`) borrow their parts, deployment
+  health has no impl at all, and the auth crate's ProviderResolution and DeploymentSnapshot impls are the no-router
+  stand-ins. LiteLLM's handler reads the proxy's live llm_router, general_settings and database for these
+  (parallel_request_limiter_v3.py L117-L160, L680-L750, L3282-L3330). This task builds them owned, so the limiter
+  lives as long as the proxy. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/v3_limiter/hook_ports.rs: `pub struct HookPortInputs` with the one `Arc<RouterHandle>` (proxy_router/handle.rs), the
+  optional `Arc<PostgresStore>`, the tag budget cache auth already uses, B4776's AgentRegistry and B3041's tokenizer
+  counter; and `pub fn hook_ports(inputs) -> HookPorts`. Each port reads the router through the handle at call time,
+  never a router captured at startup, since a reload or a database sync installs a new one:
+  - agents: the AgentRegistry itself (betterlite-rate-limit's blanket impl over AgentRegistryApi).
+  - health: DeploymentHealthSource over the router's get_model_list for deployments_for_model and its
+    failures-this-minute counter (betterlite-router routing_state/counter.rs L161) for failures_this_minute; no
+    router answers Ok(None).
+  - tags: an owned resolver holding Arcs of the tag cache and rows, calling `resolve_tag_rate_limits` as
+    DbTagRateLimitResolver does, with database false when no store is configured.
+  - translation, responses and input_tokens: owned wrappers over B3041's TranslationContext, CachedResponsesInput
+    and Counter.
+  - native and router: new ProviderResolution and DeploymentSnapshot impls over the handle (betterlite-auth
+    rejection_provider.rs; only the no-router stand-ins NoNativeProvider and NoRouter exist), answering as those do
+    when no router is installed. `DeploymentSnapshot::model_list` returns `&[Json]` borrowed from self, and an
+    impl that loads the router per call cannot give that: change it to an owned `Arc<[Json]>` and update its one caller
+    (rejection_provider.rs L99) and its four impls.
+  - model_groups: B5660's RouterModelGroupResolver over the router's alias map.
+
+
+  Tests in proxy_logging/v3_limiter/hook_ports/tests.rs (names start with `hook_ports_`): with no router installed every router port answers
+  its empty value; after `install` on the same handle the health port lists the model's deployments and counts a
+  recorded failure, and model_groups resolves an alias; a tag with limits in the rows resolves through the cache;
+  and an agent id registered in the registry answers its policy.
+scope:
+  paths:
+    - "tools/oracle/src/helpers/auth/b3017.rs"
+    - "tools/oracle/src/helpers/auth/rejection_provider.rs"
+    - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/**
+    - crates/betterlite-auth/src/rejection_provider.rs
+    - crates/betterlite-auth/src/rejection_provider/tests.rs
+    - crates/betterlite-auth/src/provider_resolution.rs
+    - crates/betterlite-auth/src/provider_resolution/tests.rs
+    - crates/betterlite-rate-limit/src/rate_limiters/tests/support.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L680-L750
+    why: The default tag resolver over the database.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L3282-L3330
+    why: Deployment health reads the live router's model list and failure counter.
+dod:
+  - text: hook_ports builds every request-side port v3_limiter takes, each reading the router through the one handle at call time.
+    proof: [hook-port-tests]
+checks:
+  optional: []
+  commands:
+    - id: hook-port-tests
+      why: a port reads a router captured at startup, or answers an error where LiteLLM skips the check
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::hook_ports::/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^rejection_provider::/) | test(/^provider_resolution::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The cache, script and clock ports and v3_limiter: B10316. The batch limiter: B10319. Calling hook_ports at startup: B10298."
+  - "The descriptor and health algorithms these ports feed: B3038, B3039 and B3040."
+pitfalls:
+  - "Hold the RouterHandle, never the ProxyRouter it answers, or the limiter keeps the startup router after a reload."
+  - "The tag lookup never fails the request; keep DbTagRateLimitResolver's empty map on a read error."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

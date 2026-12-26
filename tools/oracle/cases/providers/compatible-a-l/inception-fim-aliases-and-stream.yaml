@@ -1,0 +1,64 @@
+kind: http_scenario
+name: inception-fim-aliases-and-stream
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: fim
+      litellm_params: {"model": "text-completion-inception/mercury-coder", "api_base": "{{upstream}}/v1", "api_key": "oracle-inception"}
+env: {}
+steps:
+  - name: fim-v1-completions-200
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8}
+    upstream: &buffered [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "cmpl-fim", "object": "text_completion", "created": 1700000000, "model": "mercury-coder", "choices": [{"text": "\n    total = a + b", "index": 0, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 9, "completion_tokens": 6, "total_tokens": 15}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: fim-completions-200
+    request:
+      method: POST
+      path: /completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8}
+    upstream: *buffered
+    compare: *comparison
+  - name: fim-engines-fim-completions-200
+    request:
+      method: POST
+      path: /engines/fim/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8}
+    upstream: *buffered
+    compare: *comparison
+  - name: fim-openai-deployments-fim-completions-200
+    request:
+      method: POST
+      path: /openai/deployments/fim/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8}
+    upstream: *buffered
+    compare: *comparison
+  - name: fim-v1-completions-streamed
+    request:
+      method: POST
+      path: /v1/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8, "stream": true}
+    upstream: &streamed
+      - status: 200
+        headers: {"content-type": "text/event-stream"}
+        events:
+          - '{"id":"cmpl-fim","object":"text_completion","created":1700000000,"model":"mercury-coder","choices":[{"text":"\n    total","index":0,"logprobs":null,"finish_reason":null}]}'
+          - '{"id":"cmpl-fim","object":"text_completion","created":1700000000,"model":"mercury-coder","choices":[{"text":" = a + b","index":0,"logprobs":null,"finish_reason":"stop"}]}'
+          - '[DONE]'
+    compare: &stream_comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/0/created", "why": "LiteLLM timestamps every stream chunk"}, {"pointer": "/1/created", "why": "LiteLLM timestamps every stream chunk"}]}
+  - name: fim-engines-fim-completions-streamed
+    request:
+      method: POST
+      path: /engines/fim/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "fim", "prompt": "def add(a, b):", "suffix": "\n    return total", "max_tokens": 8, "stream": true}
+    upstream: *streamed
+    compare: *stream_comparison

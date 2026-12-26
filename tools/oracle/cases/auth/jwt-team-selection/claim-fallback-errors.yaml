@@ -15,7 +15,7 @@ call:
         token: {team_id: team-a}
         fields: {team_id_jwt_field: team_id}
         database: false
-      # a row that exists but does not decode is still a 404, and the fallback takes it
+      # a NULL models column reads as [], so the row resolves with or without the fallback
       - function: specific_team
         token: {team_id: broken}
         fields: {team_id_jwt_field: team_id, team_claim_fallback: true}
@@ -40,5 +40,4 @@ env: {}
 compare:
   ignore:
     - {pointer: /value/scenarios/1/error/message, why: B737 renders the missing team as text where LiteLLM attaches the same text inside a detail object}
-    - {pointer: /value/scenarios/4/error/message, why: B737 renders the unreadable row as text where LiteLLM attaches the same text inside a detail object}
     - {pointer: /value/scenarios/5/error/message, why: B737 renders the missing alias as text where LiteLLM attaches the same text inside a detail object}

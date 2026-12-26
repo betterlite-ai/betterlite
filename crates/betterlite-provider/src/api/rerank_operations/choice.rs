@@ -4,6 +4,9 @@ use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
+
+pub mod watsonx;
 
 use crate::api::rerank_contracts::{
     BaseRerankConfig, OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
@@ -12,6 +15,10 @@ use crate::api::rerank_contracts::{
 
 pub enum FamilyChoice {
     Family(RerankConfig),
+    // B8171's config for the provider that named one of the three DashScope brands
+    Dashscope(ProviderId),
+    // the three hosted configs LiteLLM's selector answers, each with its own key and base reads
+    Hosted(HostedFamily),
     HostedVllm,
     Nvidia,
     Refused(FamilyRefusal),
@@ -22,6 +29,13 @@ pub enum FamilyChoice {
 pub enum FamilyRefusal {
     Unsupported,
     NotWired,
+}
+
+#[derive(Clone, Copy)]
+pub enum HostedFamily {
+    AzureAi,
+    HuggingFace,
+    FireworksAi,
 }
 
 // LiteLLM's trailing else refuses the default Cohere config for every provider but cohere and the proxy
@@ -41,18 +55,19 @@ pub fn family_choice(config: SelectedConfig, provider: &str) -> FamilyChoice {
         SelectedConfig::CohereV2 => FamilyChoice::Family(RerankConfig::CohereV2),
         SelectedConfig::Infinity => FamilyChoice::Family(RerankConfig::Infinity),
         SelectedConfig::JinaAi => FamilyChoice::Family(RerankConfig::JinaAi),
+        SelectedConfig::Deepinfra => FamilyChoice::Family(RerankConfig::Deepinfra),
         SelectedConfig::Voyage => FamilyChoice::Family(RerankConfig::Voyage),
         SelectedConfig::HostedVllm => FamilyChoice::HostedVllm,
         SelectedConfig::NvidiaRetrieval | SelectedConfig::NvidiaRanking => FamilyChoice::Nvidia,
-        SelectedConfig::AzureAi
-        | SelectedConfig::HuggingFace
-        | SelectedConfig::Deepinfra
-        | SelectedConfig::VertexAi
-        | SelectedConfig::FireworksAi
-        | SelectedConfig::Watsonx
-        | SelectedConfig::Dashscope
-        | SelectedConfig::Qwencloud
-        | SelectedConfig::QwenAiPlatform => FamilyChoice::Refused(FamilyRefusal::NotWired),
+        SelectedConfig::AzureAi => FamilyChoice::Hosted(HostedFamily::AzureAi),
+        SelectedConfig::HuggingFace => FamilyChoice::Hosted(HostedFamily::HuggingFace),
+        SelectedConfig::FireworksAi => FamilyChoice::Hosted(HostedFamily::FireworksAi),
+        SelectedConfig::VertexAi | SelectedConfig::Watsonx => {
+            FamilyChoice::Refused(FamilyRefusal::NotWired)
+        }
+        SelectedConfig::Dashscope => FamilyChoice::Dashscope(ProviderId::Dashscope),
+        SelectedConfig::Qwencloud => FamilyChoice::Dashscope(ProviderId::Qwencloud),
+        SelectedConfig::QwenAiPlatform => FamilyChoice::Dashscope(ProviderId::QwenAiPlatform),
     }
 }
 
@@ -139,7 +154,10 @@ fn place_rank_fields(
 ) {
     let reads_params = matches!(
         config,
-        SelectedConfig::Cohere | SelectedConfig::CohereV2 | SelectedConfig::Infinity
+        SelectedConfig::Cohere
+            | SelectedConfig::CohereV2
+            | SelectedConfig::Infinity
+            | SelectedConfig::AzureAi
     );
     if !reads_params {
         return;

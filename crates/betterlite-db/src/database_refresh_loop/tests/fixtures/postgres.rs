@@ -11,15 +11,18 @@ use tokio_postgres::NoTls;
 
 use crate::database_refresh::access::RefreshTrigger as _;
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
-use crate::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
+use crate::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use crate::database_refresh::native::{NativePool, NativePoolProvider};
 use crate::database_refresh::replacement::ReplacementError;
 use crate::database_refresh_loop::endpoint::WriterEndpoint;
 use crate::database_refresh_loop::lifecycle::{DatabaseRefreshLoop, RefreshLoopConfig};
 use crate::database_refresh_loop::minting::TokenMinter;
 use crate::database_refresh_loop::port::RefreshError;
+use crate::database_refresh_loop::serving::{ServingLoop, ServingSettings};
 use crate::database_tokens::endpoint::IAMEndpoint;
+use crate::database_tokens::expiry::TokenAuthKind;
 use crate::database_url_policy::url_codec::urlsplit;
+use crate::postgres_store::session::PostgresStore;
 
 use super::fakes::{FakeError, lock, secret, slot_url, utc};
 use super::loops::{FakeCallback, fixed_clock, options};
@@ -324,4 +327,52 @@ pub(crate) async fn callback_error_case() {
     assert_eq!(row_count(&setup.case.pool, "refresh_rows").await, 2);
     assert_eq!(*lock(&setup.built.generation.last_refresh_time), None);
     Box::pin(close_case(setup)).await;
+}
+
+pub(crate) struct ServingSpec<Minter> {
+    pub(crate) url: SecretString,
+    pub(crate) token_auth: Option<TokenAuthKind>,
+    pub(crate) iam_endpoint: Option<IAMEndpoint>,
+    pub(crate) endpoint: WriterEndpoint,
+    pub(crate) minter: Minter,
+}
+
+// one session at most, so the idle session a refused refresh keeps is the one the next checkout gets
+pub(crate) fn serving_loop<Minter>(spec: ServingSpec<Minter>) -> ServingLoop<Minter, FakeError>
+where
+    Minter: TokenMinter + 'static,
+{
+    let transport = PoolTransport { max_size: Some(1) };
+    let pool = NativePoolProvider
+        .build(&spec.url, Some(&transport))
+        .expect("the serving pool builds");
+    DatabaseRefreshLoop::serving(
+        Arc::new(pool),
+        ServingSettings {
+            log_prefix: "[writer]".to_owned(),
+            token_auth: spec.token_auth,
+            url: spec.url,
+            iam_endpoint: spec.iam_endpoint,
+        },
+        RefreshLoopConfig {
+            writer_endpoint: spec.endpoint,
+            minter: spec.minter,
+            clock: fixed_clock(),
+        },
+    )
+}
+
+pub(crate) async fn session_database(store: &PostgresStore) -> (String, i32) {
+    let session = store.session().await.expect("a serving session");
+    let row = session
+        .query_one("SELECT current_database()::text, pg_backend_pid()", &[])
+        .await
+        .expect("the session answers");
+    drop(session);
+    (row.get(0), row.get(1))
+}
+
+pub(crate) fn database_name(url: &SecretString) -> String {
+    let (_host, _port, _user, name, _password) = credentials(url.expose_secret());
+    name
 }

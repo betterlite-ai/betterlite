@@ -1,0 +1,17 @@
+# The {key:path} route takes a key with slashes, so the request reaches _require_prisma instead of a 404.
+name: memory-get-nested-key-no-database
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+env: {}
+request:
+  method: GET
+  path: /v1/memory/a/b/c
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

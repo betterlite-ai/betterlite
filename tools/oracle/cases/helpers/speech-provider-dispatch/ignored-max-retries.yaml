@@ -1,0 +1,12 @@
+kind: helper
+name: ignored-max-retries
+call:
+  speech_provider_dispatch:
+    function: ignored_max_retries
+    asynchronous: false
+    client: http_handler
+    headers: {}
+    config: soniox
+    max_retries: 7
+env: {}
+compare: {ignore: []}

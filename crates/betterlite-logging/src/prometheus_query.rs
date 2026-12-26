@@ -5,6 +5,7 @@ pub mod fake_transport;
 pub mod fallback_metric;
 pub mod fetch;
 pub mod get_metric;
+pub mod http_transport;
 pub mod is_connected;
 pub mod promql_escaping;
 pub mod response_records;

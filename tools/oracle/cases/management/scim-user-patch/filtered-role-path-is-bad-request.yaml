@@ -1,0 +1,22 @@
+name: scim-user-patch-filtered-role-path-is-bad-request
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-filter-master}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: subject}]
+    scim:
+      users: [{user_id: subject, metadata: {scim_roles: [{value: old}]}}]
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Users/subject
+      headers: {authorization: Bearer oracle-filter-master, content-type: application/scim+json}
+      body: {Operations: [{op: remove, path: 'roles[value eq "old"]'}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]

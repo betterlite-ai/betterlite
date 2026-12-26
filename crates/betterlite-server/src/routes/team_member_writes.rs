@@ -9,6 +9,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Extension, MatchedPath, State};
 use axum::response::{IntoResponse as _, Response};
@@ -19,9 +20,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::audit_events::sink::AuditEventSink;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::member_request_contracts::members::{
     TeamMemberAddRequest, TeamMemberUpdateRequest,
@@ -29,6 +31,9 @@ use betterlite_server_management::member_request_contracts::members::{
 use betterlite_server_management::team_member_writes::error::{InternalFailure, MemberWriteError};
 use betterlite_server_management::team_member_writes::response::{
     TeamAddMemberResponse, TeamMemberUpdateResponse,
+};
+use betterlite_server_management::user_fields::membership::{
+    TeamAddCall, TeamAddError, TeamMemberAdder,
 };
 use serde::Serialize;
 
@@ -131,7 +136,7 @@ enum MemberResponse {
 // The auth and database the wrapper needs, checked once before either route's call starts.
 struct PreparedWrite {
     auth: UserAPIKeyAuth,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
 }
 
 fn prepare(
@@ -139,13 +144,13 @@ fn prepare(
     source: Option<&UserAPIKeyAuth>,
 ) -> Result<PreparedWrite, MemberWriteError> {
     let auth = default_management_auth(source).map_err(InternalFailure::from)?;
-    let Some(store) = engine.store.clone() else {
+    let Some(stores) = engine.stores.clone() else {
         return Err(MemberWriteError::Detail {
             status: 500_u16,
             message: String::from("No db connected"),
         });
     };
-    Ok(PreparedWrite { auth, store })
+    Ok(PreparedWrite { auth, stores })
 }
 
 impl MemberWriteCall {
@@ -159,16 +164,16 @@ impl MemberWriteCall {
     async fn execute(
         self,
         engine: &Engine,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         auth: &UserAPIKeyAuth,
     ) -> Result<MemberResponse, MemberWriteError> {
         match self {
-            Self::Add(request) => service::AddWiring::new(engine, store)?
+            Self::Add(request) => service::AddWiring::new(engine, stores)?
                 .add(&request, auth)
                 .await
                 .map(|response| MemberResponse::Add(Box::new(response))),
             Self::Update(request, provided) => {
-                service::update(engine, store, &request, &provided, auth)
+                service::update(engine, stores, &request, &provided, auth)
                     .await
                     .map(|response| MemberResponse::Update(Box::new(response)))
             }
@@ -188,9 +193,9 @@ async fn call_member_write(
     let deps = no_effect_deps(&settings, &limits, &effects, &prepared.auth);
     let management = management_call(call.function_name(), source);
     let call_auth = prepared.auth.clone();
-    let store = Arc::clone(&prepared.store);
+    let stores = prepared.stores.clone();
     let wrapped = management_endpoint_wrapper(management, deps, async move {
-        call.execute(&engine, &store, &call_auth)
+        call.execute(&engine, &stores, &call_auth)
             .await
             .map_err(|error| ManagementFailure {
                 exception: error.facts(),
@@ -218,5 +223,56 @@ fn management_call<'call>(
         user_api_key_dict: source,
         parent_otel_span: None,
         http_request: None,
+    }
+}
+
+pub(crate) fn enrollment(
+    state: &Arc<ServerState>,
+) -> (Arc<NativeEnrollment>, Option<Arc<AuditEventSink>>) {
+    let engine = build(state);
+    let audit = engine
+        .audit
+        .as_ref()
+        .map(|stack| Arc::clone(&stack.created.sink));
+    (Arc::new(NativeEnrollment { engine }), audit)
+}
+
+pub(crate) struct NativeEnrollment {
+    engine: Engine,
+}
+
+impl NativeEnrollment {
+    pub(crate) async fn add_native(&self, call: &TeamAddCall<'_>) -> Result<(), MemberWriteError> {
+        let prepared = prepare(&self.engine, Some(call.caller))?;
+        service::AddWiring::new(&self.engine, &prepared.stores)?
+            .add(call.request, &prepared.auth)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TeamMemberAdder for NativeEnrollment {
+    async fn add_member(&self, call: &TeamAddCall<'_>) -> Result<(), TeamAddError> {
+        self.add_native(call).await.map_err(enrollment_error)
+    }
+}
+
+pub(crate) fn enrollment_error(error: MemberWriteError) -> TeamAddError {
+    match error {
+        MemberWriteError::Detail { status, message }
+        | MemberWriteError::Text { status, message } => TeamAddError::Http { status, message },
+        MemberWriteError::Proxy(proxy) => TeamAddError::Proxy {
+            error_type: proxy.error_type,
+            message: proxy.message,
+        },
+        other @ (MemberWriteError::Database(_)
+        | MemberWriteError::Team(_)
+        | MemberWriteError::Invalidation(_)
+        | MemberWriteError::Caller(_)
+        | MemberWriteError::Budget(_)
+        | MemberWriteError::Internal(_)) => TeamAddError::Other {
+            message: other.to_string(),
+        },
     }
 }

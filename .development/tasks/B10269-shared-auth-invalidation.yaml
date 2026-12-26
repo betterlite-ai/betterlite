@@ -1,0 +1,104 @@
+id: B10269
+title: Management routes evict the cache the server authenticates from
+description: >-
+  Fix main. Nine management routes build their own AuthInvalidation over a fresh in-memory cache, so their evictions
+  never reach the cache the server authenticates keys from. B10265 (https://github.com/betterlite-ai/betterlite/pull/3876)
+  built that cache once in crates/betterlite-server/src/state/auth_key_lookup/compose.rs (production_cache, then
+  invalidation_writer from state/central_auth_checks/build/stores.rs) and keeps only the KeyAuthenticator in
+  state::auth_key_lookup::Slot. The routes were written before it, and key_block/deps.rs still says "the server has no
+  shared cache assembly yet". The private copies are in routes/key_block/deps.rs, key_delete/deps.rs,
+  key_regenerate/wiring.rs, team_create/engine.rs, team_delete/engine.rs, team_member_delete/engine.rs,
+  team_member_resets/adapter.rs, team_member_writes/engine.rs and team_update/state.rs, six of them as a copied
+  local_invalidation function.
+
+
+  So a key that was authenticated once stays in the authenticator's cache after /key/block, /key/delete or
+  /key/regenerate, and keeps passing auth with its old object until the cache entry expires. LiteLLM deletes the
+  entry from the one user_api_key_cache the auth path reads, so the next request sees the change at once.
+
+
+  Keep the composed AuthInvalidation in the Slot next to the authenticator, and give the Slot one accessor that
+  installs on first use the way Slot::install does and returns the shared Arc<AuthInvalidation> (None when the slot
+  cannot be built, as the authenticator is). Every one of the nine routes takes its invalidation from that accessor,
+  and every private copy and local_invalidation function goes. B776 (bulk key update) waits for this accessor.
+scope:
+  paths:
+  - "crates/betterlite-server/src/state/central_auth_checks/build.rs"
+  - "crates/betterlite-server/src/server/tests/request_stack.rs"
+  - "crates/betterlite-server/src/server/tests/request_root_paths.rs"
+  - "crates/betterlite-server/src/server.rs"
+  - "crates/betterlite-server/src/server/component.rs"
+  - "crates/betterlite-server/src/server/chat_setup/tests.rs"
+  - "crates/betterlite-server/src/routes.rs"
+  - "crates/betterlite-server/src/routes/moderations/tests.rs"
+  - "crates/betterlite-server/src/routes/key_block.rs"
+  - "crates/betterlite-server/src/routes/completions/streaming/tests.rs"
+  - "crates/betterlite-server/src/routes/chat/tests.rs"
+  - "crates/betterlite-server/src/auth/end_user_identity/tests.rs"
+  - "crates/betterlite-server/src/auth/auth_model_budgets/tests.rs"
+  - "crates/betterlite-server/src/api/request_intake/tests/startup.rs"
+  - "crates/betterlite-server/src/admission_control/tests/boundaries.rs"
+  - "crates/betterlite-server/src/routes/team_update.rs"
+  - "crates/betterlite-server/src/routes/team_member_resets.rs"
+  - "crates/betterlite-server/src/routes/team_member_delete.rs"
+  - "crates/betterlite-server/src/routes/team_delete.rs"
+  - "crates/betterlite-server/src/routes/team_create.rs"
+  - crates/betterlite-server/src/state/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
+  - crates/betterlite-server/src/state/auth_key_lookup/**
+  - crates/betterlite-server/src/state/central_auth_checks/build/stores.rs
+  - crates/betterlite-server/src/routes/key_block/**
+  - crates/betterlite-server/src/routes/key_delete.rs
+  - crates/betterlite-server/src/routes/key_delete/**
+  - crates/betterlite-server/src/routes/key_regenerate.rs
+  - crates/betterlite-server/src/routes/key_regenerate/**
+  - crates/betterlite-server/src/routes/team_create/**
+  - crates/betterlite-server/src/routes/team_delete/**
+  - crates/betterlite-server/src/routes/team_member_delete/**
+  - crates/betterlite-server/src/routes/team_member_resets/**
+  - crates/betterlite-server/src/routes/team_member_writes/**
+  - crates/betterlite-server/src/routes/team_update/**
+  - tools/oracle/cases/auth/shared-key-cache/**
+  lint_tables: false
+references:
+- url: https://github.com/betterlite-ai/betterlite/pull/3876
+  why: B10265, the shared key cache assembly the routes never joined.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py
+  why: LiteLLM's key block, delete and regenerate evict the shared user_api_key_cache.
+dod:
+- text: >-
+    The Slot holds the AuthInvalidation compose builds and hands out that same Arc; every one of the nine routes uses
+    it, a test per route shows the route's invalidation is the Slot's (Arc::ptr_eq), and no route builds an
+    AuthInvalidation or a gateway cache of its own.
+  proof: [auth-key-lookup, routes, no-private-invalidation]
+- text: >-
+    An oracle case under tools/oracle/cases/auth/shared-key-cache/ makes an authenticated request with a key, blocks
+    the key through /key/block, and sends the same request again; both sides refuse the second request, and a second
+    case does the same with /key/delete.
+  proof: [routes]
+checks:
+  optional: [mutants]
+  commands:
+  - id: auth-key-lookup
+    why: The Slot now keeps and hands out the shared invalidation.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::/)'
+  - id: routes
+    why: Nine routes switch to the shared invalidation.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::(key_block|key_delete|key_regenerate|team_create|team_delete|team_member_delete|team_member_resets|team_member_writes|team_update)::/)'
+  - id: no-private-invalidation
+    why: The private caches and the copied local_invalidation must be gone.
+    run: "test -z \"$(grep -rln -e 'fn local_invalidation' -e 'AuthInvalidation {' crates/betterlite-server/src/routes --include=*.rs | grep -v -e '/tests' -e 'tests.rs' -e '/fixtures')\""
+oracle_cases:
+- tools/oracle/cases/auth/shared-key-cache/key-block.yaml
+- tools/oracle/cases/auth/shared-key-cache/key-delete.yaml
+deviations: []
+out_of_scope:
+- The pub/sub endpoint of the shared invalidation transport (endpoint None), so a second proxy instance still keeps its own cache.
+- Routes outside betterlite-server; the management crates take the invalidation their server route passes in.
+pitfalls:
+- Slot::install builds off the async thread and opens the store's pool; a route that asks for the invalidation before any auth request must go through the same install, never a second build.
+review_level: standard
+budget:
+  max_changed_lines: 1100
+  max_new_expects: 0

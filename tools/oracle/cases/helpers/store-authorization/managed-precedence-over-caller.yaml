@@ -1,0 +1,22 @@
+kind: helper
+name: rag-store-managed-precedence-over-caller
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores:
+      - vector_store_id: vs_docs
+        litellm_params:
+          custom_llm_provider: openai
+          ingestion_timeout: 45
+          data_source_id: server
+          wait_for_ingestion: false
+    ingest_options:
+      vector_store:
+        vector_store_id: vs_docs
+        custom_llm_provider: unsupported
+        data_source_id: caller
+        ingestion_timeout: 12
+        wait_for_ingestion: true
+env: {}
+compare: {ignore: []}

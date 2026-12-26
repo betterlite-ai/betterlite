@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::io::Error as IoError;
 
@@ -19,6 +20,7 @@ use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Adapter;
+use crate::regional_host_dispatch::credentials;
 use crate::regional_host_dispatch::error::DispatchError;
 
 pub mod decode;
@@ -26,7 +28,7 @@ pub mod execute;
 pub mod prepare;
 pub mod runtime;
 mod stream;
-mod tests;
+pub(crate) mod tests;
 
 // LiteLLM's regional chat family, one member per slug main.py dispatches to an arm
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,10 +88,19 @@ pub struct RegionalPrepared {
 }
 
 // The client request a prepared regional call answers; only a chat call's frames read it, and an embedding call has no frames.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) enum RegionalRequest {
     Chat(Box<ChatRequest>),
     Embedding,
+}
+
+impl fmt::Debug for RegionalRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chat(_) => f.write_str("Chat([REDACTED])"),
+            Self::Embedding => f.write_str("Embedding"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,9 +112,19 @@ pub(super) enum Call {
     Embedding(Box<EmbeddingGatewayCall>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct GigachatCall {
     pub(super) call: CompletionCall,
+}
+
+impl fmt::Debug for GigachatCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GigachatCall")
+            .field("model", &self.call.model)
+            .field("api_base", &self.call.api_base)
+            .field("headers", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 // The NLP Cloud request the arm built, with the model and messages its stream and its logger read.
@@ -161,6 +182,15 @@ impl Adapter for Regional {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         prepare::prepare(*self, request, deployment, catalog)
+    }
+
+    // MiniMax and NLP Cloud chat and the Volcengine and DashScope family embeddings read their provider variables here; with no gateway runtime nothing is read
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        credentials::stage(*self, request, deployment).await
     }
 
     fn execute(

@@ -1,0 +1,13 @@
+[
+  "{\"model\":\" \",\"fallback_models\":[\"b\"]}",
+  [
+    {
+      "type": "value_error",
+      "loc": [
+        "body",
+        "model"
+      ],
+      "msg": "Value error, model must be a non-empty string"
+    }
+  ]
+]

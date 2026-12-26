@@ -5,20 +5,20 @@ use betterlite_core::api::responses_stream_events::{
     BaseStreamStateInput, LoggingSnapshot, ResponsesStreamBaseState, SharedResponsesApiBase,
     StreamTimes, base_stream_state,
 };
-use betterlite_models::api_base_lookup::{
-    ApiBaseContext, ApiBaseError, ApiBaseHooks, LoginFreeProvider,
-};
+use betterlite_models::api_base_lookup::ApiBaseContext;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_vertex::model_urls::base_url::VertexApiBaseHooks;
 use chrono::Utc;
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
+use tokio_util::task::TaskTracker;
 
-// The create stream's own accumulation state: it feeds the terminal estimate and nothing else.
-pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
+// The create stream's own accumulation state: it feeds the terminal estimate and the terminal success log.
+pub(super) fn stream_state(setup: &StreamSetup, tracker: TaskTracker) -> ResponsesStreamBaseState {
     let base = StreamBase::default();
     let resolution = ResolutionContext {
         catalog: &base.catalog,
@@ -32,12 +32,12 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
     let api_base = SharedResponsesApiBase {
         context: ApiBaseContext {
             model_alias_map: &base.aliases,
-            hooks: &base.hooks,
+            hooks: &VertexApiBaseHooks,
             resolution: &resolution,
         },
     };
     let now = Utc::now().fixed_offset();
-    base_stream_state(&BaseStreamStateInput {
+    let mut state = base_stream_state(&BaseStreamStateInput {
         model: &setup.model,
         custom_llm_provider: Some(setup.custom_llm_provider.as_str()),
         litellm_metadata: setup.litellm_metadata.as_ref(),
@@ -54,7 +54,10 @@ pub(super) fn stream_state(setup: &StreamSetup) -> ResponsesStreamBaseState {
             created_timestamp: now.timestamp().to_f64().unwrap_or_default(),
         },
         max_streaming_duration_seconds: None,
-    })
+    });
+    // the server's tracker, so shutdown drains the logging tasks the stream spawns
+    state.pending_tasks = tracker;
+    state
 }
 
 // The empty alias, provider and credential maps the create stream resolves its api base against.
@@ -65,30 +68,7 @@ struct StreamBase {
     known_models: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     environment: BTreeMap<String, String>,
-    hooks: NoHooks,
     headers: IndexMap<String, String>,
-}
-
-// The accumulate path reads no api base, so neither login-free provider nor vertex needs an answer.
-#[derive(Default)]
-struct NoHooks;
-
-impl ApiBaseHooks for NoHooks {
-    fn login_free_api_base(&self, _provider: LoginFreeProvider) -> Option<String> {
-        None
-    }
-
-    fn vertex_claude_url(
-        &self,
-        _location: &str,
-        _project: &str,
-        _model: &str,
-        _stream: bool,
-    ) -> Result<String, ApiBaseError> {
-        Err(ApiBaseError::InvalidVertexLocation {
-            message: String::from("a responses stream resolves no vertex url"),
-        })
-    }
 }
 
 mod tests;

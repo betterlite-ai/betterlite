@@ -26,17 +26,16 @@ pub(super) async fn gemini_route(
         Ok(key) => key,
         Err(response) => return *response,
     };
-    let base = environment_base(
-        deps.credentials.environment.as_ref(),
-        "GEMINI_API_BASE",
-        DEFAULT_GEMINI_BASE,
-    );
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
+    let base = environment_base(&environment, "GEMINI_API_BASE", DEFAULT_GEMINI_BASE);
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
         Err(response) => return *response,
     };
-    let Some(api_key) = deps.credentials.get_credentials("gemini", None) else {
-        return internal_error(GEMINI_MISSING_KEY);
+    let api_key = match deps.credentials.get_credentials("gemini", None).await {
+        Ok(Some(api_key)) => api_key,
+        Ok(None) => return internal_error(GEMINI_MISSING_KEY),
+        Err(error) => return internal_error(&error.to_string()),
     };
     let query_params = gemini_query_params(request.uri().query(), &api_key);
     let streaming = is_url_streaming(&target);

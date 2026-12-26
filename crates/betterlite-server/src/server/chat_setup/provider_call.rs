@@ -1,33 +1,38 @@
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::{
     ControlOptions, InvalidControlOption, parse_control_options,
 };
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::vertex::{VertexChatRequest, VertexEntry};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
-use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
+use betterlite_provider::bedrock_dispatch::gateway::service_failure;
 use betterlite_provider::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
 };
+use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::vertex_dispatch::{VertexAiRequest, VertexAiResult};
 use http::HeaderMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
+
+use super::legacy_providers::{LegacyProviders, handler};
 
 // the runtimes one provider call reaches: the Anthropic gateway and the startup Azure composition
 #[derive(Clone, Copy)]
@@ -37,6 +42,27 @@ pub(crate) struct Runtimes<'runtime> {
     pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) subscription: Option<&'runtime Arc<SubscriptionRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
+    // the request's pre-call LoggingState, which an xAI failure posts on; None where no route state reaches the call
+    pub(crate) logging: Option<&'runtime Mutex<LoggingState>>,
+    // the custom_provider_map handlers and the legacy settings, None where a caller has no Shared
+    pub(crate) legacy: Option<&'runtime Arc<LegacyProviders>>,
+    // litellm.openai_system_messages_first as this call reads it; an embedding has no messages to reorder
+    pub(crate) system_messages_first: bool,
+}
+
+impl Runtimes<'_> {
+    // the deployment's inputs with every runtime the call reaches
+    #[must_use]
+    pub(crate) fn inputs(self, deployment: &ChatDeployment) -> Deployment {
+        let mut inputs = Deployment::from_chat(deployment);
+        inputs.anthropic = self.anthropic.cloned();
+        inputs.regional = self.regional.cloned();
+        inputs.self_hosted = self.self_hosted.cloned();
+        inputs.subscription = self.subscription.cloned();
+        inputs.legacy = self.legacy.and_then(|all| all.inputs(deployment));
+        inputs.openai_system_messages_first = self.system_messages_first;
+        inputs
+    }
 }
 
 pub(crate) fn control_options(
@@ -92,22 +118,23 @@ async fn provider_chat(
     control: ControlOptions,
     runtimes: Runtimes<'_>,
 ) -> Result<(OperationResult, HeaderMap, Duration), CallError<ChatError>> {
-    let provider = Provider::from_deployment(deployment, runtimes.azure).map_err(chat_error)?;
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.anthropic = runtimes.anthropic.cloned();
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
-    let operation = match vertex_operation(executor, deployment, request, inputs.model.clone()) {
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::chat(runtimes.legacy, missing, deployment, request).await,
+    };
+    let mut inputs = runtimes.inputs(deployment);
+    let merged = merged_request(deployment, request);
+    let operation = match vertex_operation(executor, deployment, &merged, inputs.model.clone()) {
         Some(vertex) => vertex,
         None => OperationRequest::Chat(Box::new(ChatOperation {
             model: inputs.model.clone(),
-            request: request.clone(),
+            request: merged,
             control,
         })),
     };
     let prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
+        .await
         .map_err(chat_error)?;
     let started = Instant::now();
     let client = executor
@@ -118,10 +145,12 @@ async fn provider_chat(
     let upstream = provider
         .execute(client, &prepared, &inputs)
         .await
-        .map_err(chat_error)?;
+        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
     let upstream_time = started.elapsed();
     let upstream_headers = upstream.headers().clone();
-    let result = provider.decode(&prepared, upstream).map_err(chat_error)?;
+    let result = provider
+        .decode(&prepared, upstream)
+        .map_err(|error| posted_error(&prepared, error, runtimes.logging))?;
     let completed = completed_vertex(result, request.model.as_deref())?;
     Ok((completed, upstream_headers, upstream_time))
 }
@@ -141,30 +170,6 @@ fn completed_vertex(
     ))))
 }
 
-// The typed delta rejects every key outside its seven, so a provider's other ones (provider_specific_fields included) leave the chunk.
-#[rustfmt::skip]
-const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-
-// The streaming counterpart of completed_vertex: one relayed event read as the chunk the client parses.
-pub(crate) fn frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<Chunk>, ChunkError> {
-    let mut body: JsonObject = serde_json::from_slice(event)?;
-    if let Some(Json::List(choices)) = body.get_mut("choices") {
-        for choice in choices {
-            let Json::Object(fields) = choice else {
-                continue;
-            };
-            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
-                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
-            }
-        }
-    }
-    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
-}
-
 // The provider slug and the model LiteLLM's get_llm_provider splits off a model_list entry's model.
 fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
     let DeploymentProvider::Unsupported { model } = &deployment.provider else {
@@ -176,7 +181,8 @@ fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
 pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
     match vertex_slug(deployment)? {
         "vertex_ai" => Some(VertexEntry::Normal),
-        "vertex_ai_beta" => Some(VertexEntry::Beta),
+        // Gemini chat is B031's beta entry with provider=gemini, selected in the dispatch by the model prefix
+        "vertex_ai_beta" | "gemini" => Some(VertexEntry::Beta),
         _ => None,
     }
 }
@@ -189,9 +195,15 @@ pub(crate) fn vertex_operation(
     model: String,
 ) -> Option<OperationRequest> {
     let entry = vertex_entry(deployment)?;
+    // the dispatch tells a Studio deployment by the prefix LiteLLM's get_llm_provider strips
+    let dispatched_model = if vertex_slug(deployment) == Some("gemini") {
+        format!("{MODEL_PREFIX}{model}")
+    } else {
+        model
+    };
     let call = VertexChatRequest {
         entry,
-        model,
+        model: dispatched_model,
         request: request.clone(),
         project: deployment.vertex_project.clone(),
         location: deployment.vertex_location.clone(),
@@ -228,7 +240,23 @@ pub(crate) enum CallError<Route> {
     Mismatched,
 }
 
+// _complete_xai's except block: a failed send or decode posts on the request's state before the error goes back
+pub(crate) fn posted_error(
+    prepared: &PreparedRequest,
+    error: OperationError,
+    logging: Option<&Mutex<LoggingState>>,
+) -> CallError<ChatError> {
+    if let Some(state) = logging {
+        prepared.post_failure(&error, state);
+    }
+    chat_error(error)
+}
+
 pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
+    if let Some(failure) = service_failure(&error) {
+        let response = Box::new(failure.response());
+        return CallError::Route(ChatError::Provider { response });
+    }
     let route = match error {
         OperationError::Provider { response } => ChatError::Provider { response },
         OperationError::MissingApiKey => ChatError::MissingApiKey,

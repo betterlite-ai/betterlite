@@ -22,7 +22,7 @@ use betterlite_server_base::custom_url::CustomUrls;
 use archive::agent_skills_archive;
 use archive_cache::ArchiveCache;
 use archives::ArchiveBuilder;
-use error::AgentSkillsError;
+use error::{AgentSkillsError, method_not_allowed};
 use index::agent_skills_index;
 use skills::StoredSkills;
 
@@ -61,9 +61,24 @@ impl AgentSkillsState {
 
 pub fn routes(state: AgentSkillsState) -> Router {
     Router::new()
-        .route(AGENT_SKILLS_INDEX_PATH, get(agent_skills_index))
-        .route(SKILLS_INDEX_ALIAS_PATH, get(agent_skills_index))
-        .route(SKILL_ARCHIVE_PATH, get(agent_skills_archive))
+        .route(
+            AGENT_SKILLS_INDEX_PATH,
+            get(agent_skills_index)
+                .head(method_not_allowed)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            SKILLS_INDEX_ALIAS_PATH,
+            get(agent_skills_index)
+                .head(method_not_allowed)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            SKILL_ARCHIVE_PATH,
+            get(agent_skills_archive)
+                .head(method_not_allowed)
+                .fallback(method_not_allowed),
+        )
         .with_state(state)
 }
 

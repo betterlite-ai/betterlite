@@ -1,14 +1,10 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
-use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_input_messages::{InputRequest, input_messages};
 use betterlite_models::decisions::Json;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
 
@@ -51,6 +47,7 @@ pub struct TokenPayload<'payload> {
     pub instructions: Option<&'payload str>,
     pub system: Option<&'payload Json>,
     pub tools: &'payload [Json],
+    pub tool_calls: &'payload DualLocalCache,
 }
 
 #[derive(serde::Serialize)]
@@ -105,17 +102,7 @@ where
             input: Some(payload.input.cloned().ok_or(TokenCountError::NoInput)?),
             instructions: payload.instructions.map(str::to_owned),
         };
-        let cache = DualLocalCache::new(
-            None,
-            None,
-            &Settings::default(),
-            Arc::new(|| 0.0_f64),
-            Diagnostics {
-                redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?),
-                emit: Arc::new(|_event| {}),
-            },
-        );
-        for message in input_messages(&request, false, ApiLimits::default(), &cache)? {
+        for message in input_messages(&request, false, ApiLimits::default(), payload.tool_calls)? {
             wire_messages.push(serde_json::from_value(message)?);
         }
     }

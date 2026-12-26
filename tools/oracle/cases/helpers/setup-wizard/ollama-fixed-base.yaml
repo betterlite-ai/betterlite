@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-ollama-fixed-base
+call:
+  b8542: {"providers": ["ollama"], "env_vars": {}, "master_key": "sk-master"}
+env: {}
+compare:
+  ignore: []

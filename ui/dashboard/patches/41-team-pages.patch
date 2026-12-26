@@ -1,0 +1,245 @@
+diff --git a/ui/litellm-dashboard/eslint-suppressions.json b/ui/litellm-dashboard/eslint-suppressions.json
+--- a/ui/litellm-dashboard/eslint-suppressions.json
++++ b/ui/litellm-dashboard/eslint-suppressions.json
+@@ -1359,3 +1359,3 @@
+     "no-nested-ternary": {
+-      "count": 2
++      "count": 1
+     },
+@@ -2022,3 +2022,3 @@
+     "no-nested-ternary": {
+-      "count": 3
++      "count": 2
+     },
+diff --git a/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx b/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx
+--- a/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx
++++ b/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx
+@@ -90,9 +90,7 @@
+
+-it("should show the enterprise notice for a non-premium user", () => {
++it("shows archived teams without a subscription notice", () => {
+   renderWithProviders(<DeletedTeamsPage />);
+
+-  expect(screen.getByText("Coming soon to Enterprise")).toBeInTheDocument();
+-  expect(
+-    screen.getByText("Deleted team auditing is graduating from beta into our Enterprise audit & compliance suite."),
+-  ).toBeInTheDocument();
++  expect(screen.getByText("Test Team")).toBeInTheDocument();
++  expect(screen.queryByText(/Enterprise/)).not.toBeInTheDocument();
+ });
+diff --git a/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx b/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx
+--- a/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx
++++ b/ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx
+@@ -2,8 +2,5 @@
+ import { PaginationState } from "@tanstack/react-table";
+-import { Info } from "lucide-react";
+ import { useState } from "react";
+-import { Alert, AlertDescription, AlertTitle } from "@/components/shared/Alert";
+ import { DEFAULT_PAGE_SIZE_OPTIONS } from "@/components/shared/DataTable";
+ import { useDeletedTeams } from "@/app/(dashboard)/hooks/teams/useTeams";
+-import useAuthorized from "@/app/(dashboard)/hooks/useAuthorized";
+ import { DeletedTeamsTable } from "./DeletedTeamsTable/DeletedTeamsTable";
+@@ -11,3 +8,2 @@
+ export default function DeletedTeamsPage() {
+-  const { premiumUser } = useAuthorized();
+   const [pagination, setPagination] = useState<PaginationState>({
+@@ -20,11 +16,2 @@
+     <div className="flex flex-col gap-4">
+-      {!premiumUser && (
+-        <Alert>
+-          <Info />
+-          <AlertTitle>Coming soon to Enterprise</AlertTitle>
+-          <AlertDescription>
+-            Deleted team auditing is graduating from beta into our Enterprise audit &amp; compliance suite.
+-          </AlertDescription>
+-        </Alert>
+-      )}
+       <DeletedTeamsTable
+diff --git a/ui/litellm-dashboard/src/components/Teams.test.tsx b/ui/litellm-dashboard/src/components/Teams.test.tsx
+--- a/ui/litellm-dashboard/src/components/Teams.test.tsx
++++ b/ui/litellm-dashboard/src/components/Teams.test.tsx
+@@ -64,2 +64,3 @@
+   teamDeleteCall: vi.fn(),
++  getPassThroughEndpointsCall: vi.fn().mockResolvedValue({ endpoints: [] }),
+   fetchMCPAccessGroups: vi.fn(),
+@@ -1474,3 +1475,3 @@
+
+-  it("leaves the disable-global-guardrails switch inert for a non-premium user", async () => {
++  it("lets proxy admins configure guardrails and secrets without a subscription", async () => {
+     await openCreateModal();
+@@ -1478,2 +1479,4 @@
+
++    expect(screen.getByLabelText("Secret Manager Settings")).toBeEnabled();
++    expect(screen.queryByText(/Premium feature/)).not.toBeInTheDocument();
+     const switches = screen.getAllByRole("switch");
+@@ -1483,3 +1486,3 @@
+
+-    expect(payload.disable_global_guardrails).toBeUndefined();
++    expect(payload.disable_global_guardrails).toBe(true);
+   });
+@@ -1549,2 +1552,9 @@
+
++  it("offers logging integrations without a pricing link", async () => {
++    await openCreateModal();
++    await openSection("Logging Settings", "Logging Integrations");
++    expect(screen.getByRole("button", { name: "Add Integration" })).toBeEnabled();
++    expect(screen.queryByText(/Get a trial key/)).not.toBeInTheDocument();
++  });
++
+   it("allows model budgets without a subscription", async () => {
+@@ -1816,2 +1826,3 @@
+     expect(screen.queryByRole("switch", { name: /Disable Global Guardrails/i })).not.toBeInTheDocument();
++    expect(await screen.findByRole("combobox", { name: "Select pass through routes (optional)" })).toBeDisabled();
+   });
+@@ -1824,4 +1835,6 @@
+
+-    expect(await screen.findByRole("switch", { name: /Disable Global Guardrails/i })).toBeInTheDocument();
+-  });
+-});
++    expect(await screen.findByRole("switch", { name: /Disable Global Guardrails/i })).toBeEnabled();
++    const routes = await screen.findByRole("combobox", { name: "Select pass through routes (optional)" });
++    await waitFor(() => expect(routes).toBeEnabled());
++  });
++});
+diff --git a/ui/litellm-dashboard/src/components/Teams.tsx b/ui/litellm-dashboard/src/components/Teams.tsx
+--- a/ui/litellm-dashboard/src/components/Teams.tsx
++++ b/ui/litellm-dashboard/src/components/Teams.tsx
+@@ -36,3 +36,3 @@
+ import ModelAliasManager from "./common_components/ModelAliasManager";
+-import PremiumLoggingSettings from "./common_components/PremiumLoggingSettings";
++import LoggingSettings from "./team/LoggingSettings";
+ import RouterSettingsAccordion, { RouterSettingsAccordionValue } from "./common_components/RouterSettingsAccordion";
+@@ -947,7 +947,3 @@
+                           label="Secret Manager Settings"
+-                          description={
+-                            premiumUser
+-                              ? "Enter secret manager configuration as a JSON object."
+-                              : "Premium feature - Upgrade to manage secret manager settings."
+-                          }
++                          description="Enter secret manager configuration as a JSON object."
+                         >
+@@ -960,3 +956,2 @@
+                               placeholder='{"namespace": "admin", "mount": "secret", "path_prefix": "litellm"}'
+-                              disabled={!premiumUser}
+                             />
+@@ -994,15 +989,6 @@
+                             )}
+-                            description={
+-                              premiumUser
+-                                ? "Bypass global guardrails for this team"
+-                                : "Premium feature - Upgrade to disable global guardrails by team"
+-                            }
++                            description="Bypass global guardrails for this team"
+                           >
+                             {({ id, value, onChange }) => (
+-                              <Switch
+-                                id={id}
+-                                disabled={!premiumUser}
+-                                checked={value === true}
+-                                onCheckedChange={onChange}
+-                              />
++                              <Switch id={id} checked={value === true} onCheckedChange={onChange} />
+                             )}
+@@ -1075,13 +1061,8 @@
+                           label={
+-                            !premiumUser
++                            !isProxyAdminRole(userRole || "")
+                               ? labelWithHint(
+                                   "Allowed Pass Through Routes",
+-                                  "Premium feature - Upgrade to set allowed pass through routes",
++                                  "Only proxy admins can set allowed pass through routes",
+                                 )
+-                              : !isProxyAdminRole(userRole || "")
+-                                ? labelWithHint(
+-                                    "Allowed Pass Through Routes",
+-                                    "Only proxy admins can set allowed pass through routes",
+-                                  )
+-                                : "Allowed Pass Through Routes"
++                              : "Allowed Pass Through Routes"
+                           }
+@@ -1094,3 +1075,3 @@
+                               placeholder="Select pass through routes (optional)"
+-                              disabled={!premiumUser || !isProxyAdminRole(userRole || "")}
++                              disabled={!isProxyAdminRole(userRole || "")}
+                             />
+@@ -1249,7 +1230,3 @@
+                       <div className="mt-4">
+-                        <PremiumLoggingSettings
+-                          value={loggingSettings}
+-                          onChange={setLoggingSettings}
+-                          premiumUser={premiumUser}
+-                        />
++                        <LoggingSettings value={loggingSettings} onChange={setLoggingSettings} />
+                       </div>
+diff --git a/ui/litellm-dashboard/src/components/team/TeamInfo.test.tsx b/ui/litellm-dashboard/src/components/team/TeamInfo.test.tsx
+--- a/ui/litellm-dashboard/src/components/team/TeamInfo.test.tsx
++++ b/ui/litellm-dashboard/src/components/team/TeamInfo.test.tsx
+@@ -941,3 +941,3 @@
+
+-    it("should disable secret manager settings for non-premium users", async () => {
++    it("allows authorized edits of secret manager settings without a subscription", async () => {
+       const user = userEvent.setup({ delay: null });
+@@ -971,3 +971,3 @@
+       );
+-      expect(secretField).toBeDisabled();
++      expect(secretField).toBeEnabled();
+     });
+@@ -1676,3 +1676,3 @@
+
+-    it("seeds the editor from the stored budget and keeps it read-only without an enterprise license", async () => {
++    it("seeds the editor from the stored budget and allows edits without a subscription", async () => {
+       const user = userEvent.setup({ delay: null });
+@@ -1685,4 +1685,4 @@
+       expect(screen.getByPlaceholderText("Max spend ($)")).toHaveValue(5);
+-      expect(screen.getByPlaceholderText("Max spend ($)")).toBeDisabled();
+-      expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeDisabled();
++      expect(screen.getByPlaceholderText("Max spend ($)")).toBeEnabled();
++      expect(screen.getByRole("button", { name: /Add Model Budget/i })).toBeEnabled();
+     });
+@@ -1858,3 +1858,3 @@
+
+-      renderWithProviders(<TeamInfoView {...defaultProps} premiumUser={true} />);
++      renderWithProviders(<TeamInfoView {...defaultProps} premiumUser={false} />);
+
+@@ -1979,2 +1979,3 @@
+       expect(await screen.findByLabelText("Team Name")).toBeInTheDocument();
++      expect(await screen.findByRole("combobox", { name: "Select pass through routes" })).toBeDisabled();
+       expect(toast.error).not.toHaveBeenCalled();
+diff --git a/ui/litellm-dashboard/src/components/team/TeamInfo.tsx b/ui/litellm-dashboard/src/components/team/TeamInfo.tsx
+--- a/ui/litellm-dashboard/src/components/team/TeamInfo.tsx
++++ b/ui/litellm-dashboard/src/components/team/TeamInfo.tsx
+@@ -2019,13 +2019,8 @@
+                     label={
+-                      !premiumUser
++                      !is_proxy_admin
+                         ? labelWithHint(
+                             "Allowed Pass Through Routes",
+-                            "Premium feature - Upgrade to set allowed pass through routes",
++                            "Only proxy admins can set allowed pass through routes",
+                           )
+-                        : !is_proxy_admin
+-                          ? labelWithHint(
+-                              "Allowed Pass Through Routes",
+-                              "Only proxy admins can set allowed pass through routes",
+-                            )
+-                          : "Allowed Pass Through Routes"
++                        : "Allowed Pass Through Routes"
+                     }
+@@ -2038,3 +2033,3 @@
+                         placeholder="Select pass through routes"
+-                        disabled={!premiumUser || !is_proxy_admin}
++                        disabled={!is_proxy_admin}
+                       />
+@@ -2151,7 +2146,3 @@
+                     label="Secret Manager Settings"
+-                    description={
+-                      premiumUser
+-                        ? "Enter secret manager configuration as a JSON object."
+-                        : "Premium feature - Upgrade to manage secret manager settings."
+-                    }
++                    description="Enter secret manager configuration as a JSON object."
+                   >
+@@ -2164,3 +2155,2 @@
+                         placeholder='{"namespace": "admin", "mount": "secret", "path_prefix": "litellm"}'
+-                        disabled={!premiumUser}
+                       />

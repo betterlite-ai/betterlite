@@ -1,0 +1,13 @@
+kind: helper
+name: null-and-repeated-directory-ids
+call:
+  microsoft_group_values:
+    function: graph_projection
+    page:
+      value:
+        - id: null
+        - id: ""
+        - id: g1
+        - id: g1
+env: {}
+compare: {ignore: []}

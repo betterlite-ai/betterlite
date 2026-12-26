@@ -4,7 +4,9 @@ use crate::api::responses_shapes::wire::ShapeDecodeError;
 
 #[derive(Debug, Error)]
 pub enum VolcengineResponsesError {
-    #[error("api_key is required for Volcengine authentication")]
+    #[error(
+        "Volcengine API key is required. Set ARK_API_KEY / VOLCENGINE_API_KEY or pass api_key."
+    )]
     MissingApiKey,
     #[error("a Volcengine stream event must carry a string in its type field")]
     EventType,

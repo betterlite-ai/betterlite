@@ -5,6 +5,9 @@ use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
 use crate::resolve::{parse_money, resolve_number};
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
+
+mod tests;
 
 const BUDGET_PATH: &str = "litellm_settings.max_ui_session_budget";
 const DEFAULT_CLI_HOURS: i64 = 24;
@@ -66,17 +69,41 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let max_ui_session_budget = match self.litellm_settings.max_ui_session_budget.0 {
-            BudgetState::Missing => Some(Decimal::ONE),
-            BudgetState::Null => None,
-            BudgetState::Number(number) => {
-                resolve_number(Some(number), BUDGET_PATH, lookup, parse_money)?
-            }
-        };
+        let max_ui_session_budget =
+            budget_value(self.litellm_settings.max_ui_session_budget.0, lookup)?;
         Ok(Settings {
             max_ui_session_budget,
             cli_expiration_hours: cli_expiration_hours(lookup)?,
         })
+    }
+}
+
+// a stored litellm_settings row holds the value the config file does, read through the same three states
+pub fn parse_max_ui_session_budget<L>(
+    value: &JsonValue,
+    lookup: &L,
+) -> Result<Option<Decimal>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let RawBudget(state) =
+        RawBudget::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+            path: BUDGET_PATH.to_owned(),
+            value: false,
+        })?;
+    budget_value(state, lookup)
+}
+
+fn budget_value<L>(state: BudgetState, lookup: &L) -> Result<Option<Decimal>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match state {
+        BudgetState::Missing => Ok(Some(Decimal::ONE)),
+        BudgetState::Null => Ok(None),
+        BudgetState::Number(number) => {
+            resolve_number(Some(number), BUDGET_PATH, lookup, parse_money)
+        }
     }
 }
 

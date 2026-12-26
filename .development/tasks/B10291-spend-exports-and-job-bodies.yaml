@@ -1,0 +1,72 @@
+id: B10291
+title: Spend export port and the scheduled job bodies for the background jobs
+description: >-
+  B8372's `BackgroundJobInputs` (crates/betterlite/src/background_jobs/inputs.rs) needs a `SpendExports` port and nine
+  job bodies in `BackgroundJobHandles`, and none has a production value, so the scheduler LiteLLM's
+  initialize_scheduled_background_jobs fills cannot be filled. This task writes them in
+  crates/betterlite/src/background_jobs/bodies.rs and background_jobs/bodies/** (the skeleton declares the module).
+  B10290 writes the other job ports in parallel.
+
+
+  `FinopsExports` implements `SpendExports` (background_jobs/ports.rs) over the store, the one `Arc<VantageLoggers>`
+  (B3067, betterlite-server-spend finops/vantage/store.rs) and the config: `setup` answers B3067's
+  `is_cloudzero_setup` and the VantageSetup state from `is_vantage_setup_in_config` and `is_vantage_setup_in_db`;
+  `job` answers the ExportJob of `init_cloudzero_background_job`, `init_focus_export_job`,
+  `init_vantage_background_job` or `init_mavvrik_background_job` (betterlite-server-spend), None when that export is
+  not set up; `register_vantage_from_db` reads betterlite-db's `get_vantage_settings` and registers the exporter into
+  the same VantageLoggers with `VantageLoggers::register`. The schedule traits those init functions take have no
+  production impls: implement them in this module over the ExportJob shape B8372's scheduler takes.
+
+
+  Add betterlite-server-spend to the [dependencies] of crates/betterlite/Cargo.toml.
+
+
+  `job_handles(...) -> BackgroundJobHandles` builds the nine bodies over the store, the spend writer's lock manager and
+  the shared values it is given: `budget_reset` (betterlite-db budget_sweep's `reset_budget`), `update_spend` and
+  `update_daily_tag_spend` (betterlite-db spend_flush redis jobs), `spend_logs_monitor` (the spend log size monitor
+  start task B069 exposes, None when it is off), `periodic_reload` (betterlite-server-ops `PeriodicReloadChecks::check_periodic_reloads`
+  over the one Arc<PeriodicReloads>), `fallback_stats` (betterlite-server-management model_alerts
+  `send_fallback_stats`), `key_rotation` (betterlite-db key_rotation), `ui_session_cleanup`
+  (betterlite-server-management ui_session_cleanup `cleanup_expired_keys`) and `cleanup` (the spend log cleanup
+  B069 owns). Read each function's merged signature; a body that needs the spend runtime takes it from the inputs, never
+  builds a second one.
+
+
+  Tests in bodies/tests.rs: setup answers each Vantage state for config-only, database-only and both; a configured
+  CloudZero export yields its job and an absent one None; register_vantage_from_db adds the stored exporter to the
+  shared VantageLoggers; and each job body runs against Postgres-backed or recording values and reaches its function
+  once. Every export test has `export` in its name and no job body test does.
+scope:
+  paths:
+    - crates/betterlite/src/background_jobs/bodies.rs
+    - crates/betterlite/src/background_jobs/bodies/**
+    - deny.toml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10992
+    why: initialize_scheduled_background_jobs, which schedules the exports and the job bodies.
+dod:
+  - text: FinopsExports answers the export setup, each export job and the Vantage registration from the database.
+    proof: [spend-exports]
+  - text: job_handles builds the nine BackgroundJobHandles bodies over merged job code.
+    proof: [job-bodies]
+checks:
+  optional: []
+  commands:
+    - id: spend-exports
+      why: a Vantage state is wrong, an unset export yields a job, or the stored exporter is not registered
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::.*export/)'
+    - id: job-bodies
+      why: a job body is missing, calls the wrong function, or builds its own spend runtime
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::/) - test(/export/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other job ports and the Arc<RouterHandle> change: B10290. Building BackgroundJobInputs: B10298."
+pitfalls:
+  - "is_vantage_setup is true when Vantage is in the config callbacks or in the database; only both absent is Absent, and the config check must not read the database."
+  - "The locked job factories receive the spend writer's one lock manager; a body that makes its own PodLockManager runs the job on every pod at once."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

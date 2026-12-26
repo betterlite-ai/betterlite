@@ -27,19 +27,20 @@ use betterlite_server_base::registry_read_through::{Resync, ResyncError};
 use super::support::{Event, FailureHook, Handler, LogMode, RunnerMode, Step, SuccessHook};
 
 pub(super) struct FakeRegistry {
-    pub(super) callback: GuardrailCallback,
+    pub(super) callback: Arc<GuardrailCallback>,
     pub(super) present: Arc<AtomicBool>,
     pub(super) lookups: Arc<AtomicUsize>,
 }
 
+#[async_trait]
 impl GuardrailLookup for FakeRegistry {
-    fn initialized(&self, guardrail_name: &str) -> Option<&GuardrailCallback> {
+    async fn initialized(&self, guardrail_name: &str) -> Option<Arc<GuardrailCallback>> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         if !self.present.load(Ordering::SeqCst) {
             return None;
         }
         let named = self.callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name);
-        named.then_some(&self.callback)
+        named.then(|| Arc::clone(&self.callback))
     }
 }
 

@@ -1,0 +1,101 @@
+# With latency-based-routing picked, the Loadbalancing save adds routing_strategy_args {lowest_latency_buffer, ttl}; the router builds its latency handler from them, and the callbacks read reports the handler's own routing args. Switching back to least-busy leaves routing_strategy_args out of the body, so the stored args stay in the row while the router reports its own.
+name: ui-routing-settings-latency-strategy-args
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        router_settings:
+          routing_strategy: latency-based-routing
+          routing_strategy_args: {lowest_latency_buffer: 0.5, ttl: 120}
+          allowed_fails: 3
+          cooldown_time: 5
+          num_retries: 2
+          timeout: 60
+          max_retries: null
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &callbacks /get/config/callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: &settings /router/settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /current_values/routing_strategy
+          reference: latency-based-routing
+          rust: latency-based-routing
+          why: the stored strategy is applied to the router and merged over its attributes in the read
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_settings_endpoints.py#L115-L135
+  # the buffer changes while the strategy stays, so the router reapplies only the args
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: latency-based-routing
+          routing_strategy_args: {lowest_latency_buffer: 0.2, ttl: 300}
+          allowed_fails: 3
+          cooldown_time: 5
+          num_retries: 2
+          timeout: 60
+          max_retries: null
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request:
+      method: POST
+      path: *update
+      headers: *admin
+      body:
+        router_settings:
+          routing_strategy: least-busy
+          allowed_fails: 3
+          cooldown_time: 5
+          num_retries: 2
+          timeout: 60
+          max_retries: null
+          retry_after: 0
+          fallbacks: []
+          context_window_fallbacks: []
+          model_group_alias: {}
+          enable_weighted_failover: false
+          enable_tag_filtering: false
+          tag_routing_prefix: ""
+    compare: *same
+  - request: {method: GET, path: *callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: *settings, headers: *admin, body: null}
+    compare: *same

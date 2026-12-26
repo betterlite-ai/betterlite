@@ -3,8 +3,8 @@
 use secrecy::ExposeSecret as _;
 
 use super::{
-    Arc, BTreeMap, Json, JsonObject, PassthroughEndpointRouter, available, environment, obj,
-    resolve_provider, router, snapshot, text, vertex,
+    Arc, BTreeMap, Json, JsonObject, PassthroughEndpointRouter, available, obj, resolve_provider,
+    router, secrets, snapshot, text, vertex,
 };
 
 fn resolver_with(credentials: JsonObject) -> PassthroughEndpointRouter {
@@ -19,35 +19,41 @@ fn resolver_with(credentials: JsonObject) -> PassthroughEndpointRouter {
         )],
         resolve_provider: Arc::new(resolve_provider),
         credentials: snapshot(&[("named", credentials)]),
-        environment: Arc::new(environment(&[])),
+        secrets: secrets(&[]),
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
 }
 
-#[test]
-fn stored_values_override_litellm_params() {
+#[tokio::test]
+async fn stored_values_override_litellm_params() {
     let resolver = resolver_with(obj(&[("api_key", text("stored-key"))]));
     let api_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("stored key");
     assert_eq!(api_key.expose_secret(), "stored-key");
 }
 
-#[test]
-fn an_absent_stored_value_falls_back_to_litellm_params() {
+#[tokio::test]
+async fn an_absent_stored_value_falls_back_to_litellm_params() {
     let resolver = resolver_with(obj(&[]));
     let api_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("parameter key");
     assert_eq!(api_key.expose_secret(), "parameter-key");
 }
 
-#[test]
-fn a_non_text_stored_value_falls_back_to_litellm_params() {
+#[tokio::test]
+async fn a_non_text_stored_value_falls_back_to_litellm_params() {
     let resolver = resolver_with(obj(&[("api_key", Json::Bool(true))]));
     let api_key = resolver
         .get_credentials("openai", None)
+        .await
+        .unwrap()
         .expect("parameter key");
     assert_eq!(api_key.expose_secret(), "parameter-key");
 }
@@ -73,7 +79,7 @@ fn stored_vertex_credentials_override_litellm_params() {
                 Json::Object(obj(&[("key", text("stored"))])),
             )]),
         )]),
-        environment: Arc::new(environment(&[])),
+        secrets: secrets(&[]),
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     };
@@ -85,8 +91,8 @@ fn stored_vertex_credentials_override_litellm_params() {
         Some(Json::Object(obj(&[("key", text("stored"))])))
     );
 }
-#[test]
-fn stored_base_controls_the_matching_region() {
+#[tokio::test]
+async fn stored_base_controls_the_matching_region() {
     let mut resolver = resolver_with(obj(&[("api_base", text("eu"))]));
     resolver.deployments = vec![available(
         "speech",
@@ -97,10 +103,18 @@ fn stored_base_controls_the_matching_region() {
             ("api_key", text("key")),
         ],
     )];
-    assert!(resolver.get_credentials("assemblyai", None).is_none());
+    assert!(
+        resolver
+            .get_credentials("assemblyai", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         resolver
             .get_credentials("assemblyai", Some("eu"))
+            .await
+            .unwrap()
             .unwrap()
             .expose_secret(),
         "key"

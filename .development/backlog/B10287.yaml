@@ -1,0 +1,13 @@
+id: B10287
+milestone: M8 platform
+title: Database settings reloads behind the object sync store
+status: done
+depends_on: [B8384, B10055, B8612, B8502, B8381, B8500]
+file: tasks/B10287-database-settings-reloads.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4081

@@ -8,6 +8,7 @@ use tracing::{debug, info};
 use super::health::HealthTarget as _;
 use super::read_only::{ReadOnlyWriter, ReconnectControl};
 use super::{DatabaseFailure as _, LifecycleDatabase, TrackedTask};
+use crate::auth_reconnect::clock::{ReconnectClock, SystemClock};
 
 pub const WRITER_UNAVAILABLE_REASON: &str = "db_health_watchdog_writer_unavailable";
 pub const WRITER_READ_ONLY_REASON: &str = "db_health_watchdog_writer_read_only";
@@ -21,10 +22,10 @@ pub struct WatchdogSettings {
     pub reconnect_timeout: Duration,
 }
 
-pub struct Watchdog<Database, Reconnect> {
+pub struct Watchdog<Database, Reconnect, Clock = SystemClock> {
     pub database: Database,
     pub reconnect: Arc<Reconnect>,
-    pub read_only: Arc<ReadOnlyWriter<Reconnect>>,
+    pub read_only: Arc<ReadOnlyWriter<Reconnect, Clock>>,
     pub settings: WatchdogSettings,
     pub task: TrackedTask,
 }
@@ -40,10 +41,11 @@ enum WriterProbe {
     Failed,
 }
 
-impl<Database, Reconnect> Watchdog<Database, Reconnect>
+impl<Database, Reconnect, Clock> Watchdog<Database, Reconnect, Clock>
 where
     Database: LifecycleDatabase,
     Reconnect: ReconnectControl,
+    Clock: ReconnectClock,
 {
     pub fn start(self: &Arc<Self>, tasks: &TaskTracker)
     where

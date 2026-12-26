@@ -1,0 +1,20 @@
+kind: http_scenario
+name: elevenlabs-transcription-aliases
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: elevenlabs/scribe_v1, api_key: xi-key, api_base: "{{upstream}}"}
+  general_settings: {master_key: sk-test}
+env: {ELEVENLABS_API_KEY: xi-key}
+steps:
+  - name: versioned-transcription
+    request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}, {name: language, text: en}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {text: hello, language_code: en}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}
+  - name: unversioned-transcription
+    request: {method: POST, path: /audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}, {name: language, text: en}]}}
+    upstream: [{status: 200, headers: {content-type: application/json}, body: {text: hello, language_code: en}}]
+    compare: {headers: [content-type], headers_present: [x-litellm-version], upstream_headers: [xi-api-key], body: whole, ignore: []}
+  - name: unsupported-prompt
+    request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}, {name: prompt, text: unsupported}]}}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}

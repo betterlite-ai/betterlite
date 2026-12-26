@@ -1,0 +1,176 @@
+id: B10374
+title: The server installs the v3 parallel request limiter in application()
+description: >-
+  Since 12-17 B8610 splits application() into build_state and build_logging in crates/betterlite-server/src/server/steps.rs; where this text says application(), the lines go in the step that builds that value, and a check that reads server.rs for them reads server/steps.rs too.
+  B10298's cut (12-17) moved the v3 limiter's install out of the lifespan, since its ports need values only the server
+  has: the routing Runtime's RouterCounters (routing/io_token_limits.rs L46), which ServerState::new builds, and the
+  tokenizer ChatCalls::new builds in application() (crates/betterlite-server/src/server.rs). LiteLLM builds
+  `_PROXY_MaxParallelRequestsHandler_v3` once in startup_event, after update_values attached the usage Redis
+  (proxy/utils.py L1234-L1250), through _add_proxy_hooks over the internal usage cache (L1349-L1381). PROXY_HOOKS maps
+  parallel_request_limiter to that handler unless LEGACY_MULTI_INSTANCE_RATE_LIMITING is "true"
+  (proxy/hooks/__init__.py L20-L34). B10316 to B10319 built the limiter, and B8610 hands application() the lifespan's
+  ProxyLogging, router handle, store, auth cache and agent registry through Shared. This task installs the limiter in
+  application(). Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Legacy. B10298's start installs the legacy limiter when that variable is true, and both limiters share one slot in
+  ProxyLogging (proxy_logging/state.rs L263-L286): a second install answers ProxyLoggingError::LimiterAlreadyInstalled.
+  So the install here reads the same `config.sections.proxy_hook_selection.legacy_rate_limiting` and does nothing when
+  it is true.
+
+
+  Install. In server/parallel_limiter.rs (add `pub mod parallel_limiter;` to server.rs beside `pub mod logging_start;`;
+  it is `pub` because ServerError is public and the workspace denies unnameable_types and unreachable_pub) write
+  `pub(crate) fn install(state: &ServerState, tokenizer: &Arc<Counter>, tasks: &TaskTracker) ->
+  Result<(), ParallelLimiterError>`. When legacy rate limiting is on it returns Ok and builds nothing. Otherwise it
+  calls B10318's `hook_ports(port_inputs(state, tokenizer)?)`, then B10316's `v3_limiter_with_runtime` with
+  `V3LimiterInputs { settings: rate_limiter_settings, health_settings: dynamic_rate_limit_health (cloned),
+  usage_cache: state.shared.proxy_logging.internal_usage_cache(), tasks: Arc::new(tasks.clone()), ports }` and
+  `ProviderFileRuntime::from_config(&state.config, state.shared.client.clone(),
+  Arc::clone(&state.shared.client.policy))`. That call sets B10319's batch limiter inside, reading provider input
+  files through the server's outbound client. Plain `v3_limiter` passes no runtime, and then every provider file fetch
+  answers FileSourceError::ClientUnavailable, so it stays a test path. Last, it calls
+  `state.shared.proxy_logging.install_limiter(LimiterHookSet::assemble(&factory, limiter.hook,
+  Arc::new(RequestStashes::default())))` with `factory` the struct literal `V3LimiterCallbacks { batch_store:
+  Arc::clone(&limiter.batch_store), window_size: settings.window_size }`. Its fields are pub(crate) on main and
+  B10298's branch makes them pub; either way this module is in the same crate and sees them, so
+  proxy_logging/adapters/limiter.rs does not change and no `new` is written: the rules forbid a constructor that only
+  builds the struct. The tracker is the one application() receives, since Shared holds
+  no lifespan tracker and run drains its own before it returns.
+
+
+  Ports. `pub(crate) fn port_inputs(state: &ServerState, tokenizer: &Arc<Counter>) -> Result<HookPortInputs,
+  ParallelLimiterError>` fills B10318's HookPortInputs from the one instance of each value. `router` is
+  `shared.router`, `store` is `shared.db`, `tag_cache` is `shared.auth_cache` (LiteLLM's tag lookup reads
+  user_api_key_cache, parallel_request_limiter_v3.py L680-L690), `agents` is `shared.agents.registry`, `tokenizer`
+  is the Arc it gets, and `deadline_seconds` is `config.sections.database_failures.deadline_seconds`
+  (PROXY_DB_LOOKUP_DEADLINE_SECONDS, default 10). `failure_counters` is the Runtime's own counters: make Runtime's
+  `counters` field pub(crate) in routing/io_token_limits.rs and clone that Arc. A getter whose body is only the clone
+  breaks no-one-line-functions, and a second `RouterCounters::new` would hold counts nothing else reads or writes.
+  ServerState::new keeps `token_limits` as None after a warn when the routing counter cache cannot be built. Then
+  port_inputs answers ParallelLimiterError::RoutingCounters and application() stops: the health check needs those
+  counters, and a gateway with no limiter would admit every request.
+
+
+  Responses cache. LiteLLM counts a Responses request's input with transform_responses_api_input_to_messages
+  (parallel_request_limiter_v3.py L3607-L3626), which reads the module-level TOOL_CALLS_CACHE, a bare InMemoryCache
+  (responses/litellm_completion_transformation/transformation.py L140). In betterlite the Responses bridge
+  (api/responses_routes/chat.rs) builds a fresh betterlite-core `empty_cache()` per call and shares nothing, and the
+  limiter's count only reads the cache (responses_tool_results/tool_output.rs), so nothing ever writes the limiter's
+  copy. port_inputs builds its one `responses_cache` as `Arc::new(empty_cache()?)`, the builder the bridge and B10318's
+  tests already use, and its RedactionError becomes ParallelLimiterError::Redactor. Don't write another
+  `DualLocalCache::new` recipe: betterlite-python's tool_cache, betterlite-core's empty_cache and betterlite-router's
+  static_eligibility/tokens.rs already repeat it. empty_cache's clock answers 0.0, which no read of an empty cache
+  consults.
+
+
+  Wiring. In application(), move `let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);` up to
+  the line after `audit_sink::Slot::install(&state, tasks).await;`, since it reads only the config, the executor and
+  the runtimes ServerState::new built. On the next line call `parallel_limiter::install(&state, &calls.counter,
+  tasks)?;`. Both lines come before `CallbackRegistry::new(...)`. B8742 calls `register_limiter_loggers(&mut registry)`
+  right after that line, and with an empty slot it registers nothing, so a limiter installed after start_logging would
+  take parallel slots and never settle or release them. `let counter = Arc::clone(&calls.counter);` and the route
+  lines keep their places. ServerError gets one variant, `#[error(transparent)] ParallelLimiter(#[from]
+  ParallelLimiterError)`. `pub enum ParallelLimiterError` (thiserror) lives in server/parallel_limiter/error.rs
+  (`pub mod error;`) with RoutingCounters, `Redactor(#[from] RedactionError)` and `Install(#[from]
+  ProxyLoggingError)`, each keeping its source.
+
+
+  Every server start goes through application(): run_with_listener, serve_component and every test over B8610's
+  StartupOutputs::in_memory(). Without LEGACY_MULTI_INSTANCE_RATE_LIMITING all of them now hold the v3 limiter, and
+  B8742's init_callbacks finds parallel_request_limiter installed. With it, only the lifespan installs a limiter, so
+  a test that sets it over in_memory() installs B10339's legacy limiter itself, as
+  parallel_limiter_is_skipped_under_legacy does. B8610 makes a fresh ProxyLogging per in_memory() call, and no test on
+  main runs the real application() twice over one Shared (each caller moves its own Arc in); one that appears while
+  you work would get LimiterAlreadyInstalled and is a blocker to report, since its file is outside this scope.
+
+
+  Tests in server/parallel_limiter/tests.rs (names start with `parallel_limiter_`), over a ServerState built from
+  StartupOutputs::in_memory() as the area tests build theirs:
+  `parallel_limiter_installs_v3_once_when_selected`: application() over a config without
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING leaves the v3 set in `shared.proxy_logging.limiter` (LimiterSlot::get answers
+  Some), and a second install on the same state answers ParallelLimiterError::Install with LimiterAlreadyInstalled.
+  `parallel_limiter_is_skipped_under_legacy`: with the variable "true" in the config's lookup, application() leaves the
+  slot empty; and when B10339's legacy_limiter is installed on that ProxyLogging first, as B10298's start does,
+  application() succeeds and the slot still holds InstalledLimiter::Legacy.
+  `parallel_limiter_inputs_are_the_shared_instances`: port_inputs' failure_counters is Arc::ptr_eq with the counters in
+  `state.token_limits`, tokenizer with the ChatCalls::new counter the test built, router with `shared.router` and
+  agents with `shared.agents.registry`, and tag_cache points at `shared.auth_cache` (`std::ptr::addr_eq` over
+  Arc::as_ptr, since the types differ).
+  `parallel_limiter_counts_with_the_chat_tokenizer`: after install with a ChatCalls counter, the installed hook's
+  `input_tokens` points at that counter (`std::ptr::addr_eq`).
+  `parallel_limiter_stops_without_routing_counters`: a ServerState whose token_limits is set to None before it is
+  wrapped in an Arc answers ParallelLimiterError::RoutingCounters, and the slot stays empty.
+scope:
+  paths:
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/parallel_limiter.rs
+    - crates/betterlite-server/src/server/parallel_limiter/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/server/steps.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L20-L34
+    why: PROXY_HOOKS maps parallel_request_limiter to the v3 handler, and LEGACY_MULTI_INSTANCE_RATE_LIMITING swaps in the legacy one.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1234-L1250
+    why: startup_event attaches the usage Redis to the internal usage cache, then runs _init_litellm_callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1381
+    why: _add_proxy_hooks builds each PROXY_HOOKS entry once over the internal usage cache, and _init_litellm_callbacks calls it first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L751-L854
+    why: The v3 handler's constructor and the batch limiter it builds over the same cache and itself.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L680-L690
+    why: The tag resolver reads prisma_client and user_api_key_cache, the store and auth cache port_inputs passes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L3607-L3626
+    why: Responses input is counted through the Responses-to-chat transformation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140
+    why: TOOL_CALLS_CACHE, the bare InMemoryCache that transformation reads.
+dod:
+  - text: >-
+      application() installs the v3 limiter through one call, after ChatCalls::new and before the callback registry is
+      made, when proxy_hook_selection picks v3, and installs nothing when LEGACY_MULTI_INSTANCE_RATE_LIMITING is true.
+    proof: [install-tests, install-order]
+  - text: >-
+      The limiter's ports read the routing Runtime's own RouterCounters, the ChatCalls tokenizer and the shared router,
+      auth cache and agent registry, and a missing routing counter cache stops application() with a typed error.
+    proof: [install-tests]
+  - text: The batch limiter inside reads provider input files through the server's outbound client.
+    proof: [file-runtime]
+  - text: Every betterlite-server test that starts the server, and the gateway and backend component binaries, pass with the limiter installed.
+    proof: [server-regression]
+checks:
+  optional: []
+  commands:
+    - id: install-tests
+      why: the v3 limiter is missing or installed twice, installed under legacy, or built over a second counter set or tokenizer
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::parallel_limiter::/)'
+    - id: install-order
+      why: the install runs after the registry is made, so B8742's register_limiter_loggers finds an empty slot
+      run: >-
+        awk '/parallel_limiter::install\(&state, &calls\.counter, tasks\)/ && !i {i=NR} /CallbackRegistry::new\(/ && !r {r=NR} END {exit !(i && r && i < r)}' crates/betterlite-server/src/server.rs
+    - id: file-runtime
+      why: the batch limiter has no file runtime, so every provider input file fetch answers ClientUnavailable
+      run: grep -q 'v3_limiter_with_runtime' crates/betterlite-server/src/server/parallel_limiter.rs && grep -q 'ProviderFileRuntime::from_config' crates/betterlite-server/src/server/parallel_limiter.rs
+    - id: server-regression
+      why: the install broke a test that starts the server, such as two application() calls over one Shared, or a component binary's startup
+      run: >-
+        grep -q 'fn install' crates/betterlite-server/src/server/parallel_limiter.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail &&
+        cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The legacy limiter's install at lifespan start when LEGACY_MULTI_INSTANCE_RATE_LIMITING is true: B10298."
+  - "Registering the limiter's success and failure loggers and calling init_callbacks: B8742, which depends on this task. The other PROXY_HOOKS objects: B10336, installed by B8742."
+  - "The limiter and its caches and scripts: B10316. The hook set, stashes and install_limiter: B10317. The ports: B10318. The batch limiter: B10319."
+  - "Shared, StartupOutputs and its in_memory builder: B8610."
+  - "Running the limiter's pre-call from the chat route: B8803. The rate limit HTTP oracle cases through the booted proxy: B072."
+  - "One process-wide TOOL_CALLS_CACHE that the Responses bridge writes and the limiter reads: the bridge (api/responses_routes/chat.rs) builds a fresh empty_cache() per call, so this task's cache stays empty. Whoever shares it builds that one cache with a wall clock and passes it here in place of empty_cache(). No owner yet; reported to the architect."
+  - "Writing the per-minute failure counts the health port reads: nothing in production records them into the Runtime's counters yet (cooldown_policy/prepared.rs writes only counters the cooldown service owns). No owner yet; reported to the architect."
+pitfalls:
+  - "application() has 37 counted lines on main (clippy counts the body without its braces, blank lines and comments; the limit is 40) and B8610 adds its budget registration there. The install is one `?` line plus the moved ChatCalls::new line, and everything else lives in server/parallel_limiter.rs. If that line still takes it past 40, pass `Arc::clone(&shared)` straight into ServerState::new in place of the `shared_arc` binding and read `include_call_id` from `config.sections.error_body_call_id` in one line, never an #[expect]."
+  - "Read `config.sections.proxy_hook_selection.legacy_rate_limiting`, the field B10298's start reads; a second read of the environment could disagree with the loaded config and collide with the legacy install in the one slot."
+  - "`shared.client.policy` is an `Arc<ProxyPolicy>` field of ProxiedClient; pass a clone of it, not a freshly resolved policy, so file reads follow the same proxy and TLS rules as the chat calls."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

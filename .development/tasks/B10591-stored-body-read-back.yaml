@@ -1,0 +1,188 @@
+id: B10591
+title: The spend log detail route reads stored bodies back through the active S3, GCS bucket and Datadog loggers
+description: >-
+  B1729 built GET /spend/logs/ui/{request_id} over two ports in crates/betterlite-server/src/spend/log_payload/ports.rs.
+  ActiveLoggers hands the route the callbacks that serve a whole logged request by its id (LiteLLM's
+  AdditionalLoggingUtils) and the logger a cold storage name points at, and ColdStorageHandler (cold_storage.rs) reads a
+  stored request through the second. Only test and oracle types implement ActiveLoggers, and CallbackLogger
+  (betterlite-logging callback_logger.rs) has no read method at all, so B8662 has nothing to put in
+  LogPayloadState.loggers and a configured S3 or GCS logger can never answer. The reads themselves exist:
+  S3Transport::download_object (s3_transport/download.rs) is LiteLLM's _download_object_from_s3, and
+  get_request_response_payload in gcs_logger/gcs_bucket_logging/payload_retrieval_behaviors.rs is GCSBucketLogger's. This
+  task puts them behind CallbackLogger and implements ActiveLoggers over the live callback registry.
+
+
+  The logger side, in crates/betterlite-logging. CallbackLogger gains two methods with defaults.
+  `async fn proxy_server_request_from_cold_storage(&self, object_key: &str) -> Result<Option<Fields>, LoggerError>`
+  answers Ok(None), since CustomLogger's own method body is only a docstring (custom_logger.py L976-L982); Fields is
+  spend_bodies::support::Fields. `fn payload_reader(&self) -> Option<&dyn RequestPayloadReader>` answers None, the way
+  failure_counter answers a capability. RequestPayloadReader lives in a new callback_logger/payload_reader.rs (declare
+  `pub mod payload_reader;` in callback_logger.rs) with one async_trait method, `request_response_payload(&self,
+  request_id: &str, start_time_utc: Option<DateTime<Utc>>, end_time_utc: Option<DateTime<Utc>>) -> Result<Option<Fields>,
+  LoggerError>`.
+
+
+  Three loggers override them. S3BatchLogger (s3_batch/logger/event.rs) reads the cold storage object with
+  `self.transport.download_object(object_key)` and hands back the fields of the Json::Object it answers. download_object
+  already logs and answers None for a non-200 status, a body that is not JSON and a body that is not an object, as
+  S3Logger logs and returns None for every failure (s3_v2.py L923-L1010). GcsBucketLogger answers Some(self) from
+  payload_reader and implements the reader in payload_retrieval_behaviors.rs over get_request_response_payload. A found
+  Json::Object is the payload. Any other JSON value is skipped with a warning (deviation 1). RetrievalError::MissingStartTime
+  becomes `LoggerError::Delivery { callback: "gcs_bucket", .. }`, so the route answers LiteLLM's bare 500 for a missing
+  start_date: GCSBucketLogger raises ValueError there (gcs_bucket.py L305-L340) and the route does not catch it.
+  DatadogLogger answers Some(self) too, and its reader turns inspection.rs's get_request_response_payload (None) into
+  Ok(None): DataDogLogger is an AdditionalLoggingUtils whose method is `pass` (datadog.py L108-L111, L841-L847). No other
+  integration at the pin is an AdditionalLoggingUtils.
+
+
+  The registry. LiteLLM's _get_all_callbacks (logging_callback_manager.py L344-L354) walks litellm.callbacks,
+  success_callback, failure_callback and the two async lists, never input_callback or service_callback, and both
+  lookups the route makes go through it (L370-L387 and L470-L491). A new registry/active.rs (declare `mod active;` in
+  registry.rs, which is at 295 lines) holds `impl CallbackRegistry { pub fn active_loggers(&self) -> Vec<Arc<dyn
+  CallbackLogger>> }`: the Logger sinks of the entries whose lists hold CallbackList::Callbacks, Success or Failure, in
+  entry order and once each. Tracing and channel sinks, and entries only in Input or Service, are left out.
+
+
+  The server side. After B10376 the live registry is `Shared.callbacks: Arc<std::sync::RwLock<CallbackRegistry>>`, the
+  one deployment sync and prompt loading write at runtime. A new spend/log_payload/registry_loggers.rs (declare `pub mod
+  registry_loggers;` in log_payload.rs) holds `pub struct RegistryLoggers { pub registry: Arc<RwLock<CallbackRegistry>> }`
+  and implements ActiveLoggers for it. Each method takes the read guard once with `read().unwrap_or_else(PoisonError::into_inner)`,
+  copies the loggers out with active_loggers and drops the guard before it returns. payload_loggers keeps the loggers
+  whose payload_reader is Some, in that order (B1729's deviation row 2 already records registry order over LiteLLM's
+  set), each behind a PayloadLogger adapter that passes DetailDates' two bounds and converts the Fields to
+  `BTreeMap<String, JsonData>` with serde_json::to_value and from_value. cold_storage_logger(name) answers the first
+  active logger whose callback_name() equals the name, behind a ColdStorageReader adapter that calls
+  proxy_server_request_from_cold_storage, and None when no active logger has the name. ColdStorageHandler keeps its
+  warning for that None. LiteLLM raises ValueError there (L470-L491), and the detail route catches it and falls back
+  to the row (spend_management_endpoints.py L3352-L3364), so the route answers the same. The two adapters exist only
+  because an `Arc<dyn CallbackLogger>` can't coerce to the port trait objects; keep each to its one method.
+
+
+  B8662 builds the route's state from this (its text says so since this plan): `loggers` is
+  `Arc::new(RegistryLoggers { registry: Arc::clone(&state.shared.callbacks) })` and `cold_storage` a ColdStorageHandler
+  over the same Arc with `selected` from config.sections.spend_storage.cold_storage_custom_logger. B10592 builds the
+  same handler for the Responses session history.
+
+
+  Tests, betterlite-logging. callback_logger/tests.rs: `read_back_defaults_answer_nothing` (a logger that overrides
+  neither has no reader and reads Ok(None)). registry/active/tests.rs (declare `mod tests;` in active.rs):
+  `active_loggers_follow_entry_order` (callbacks, success and failure entries come back in registration order, an entry
+  registered in two lists once) and `active_loggers_skip_input_service_and_non_logger_sinks`. s3_batch/logger/tests.rs,
+  over the fake S3 client those tests already use: `cold_storage_read_downloads_the_object_key` (one signed GET to the
+  key's object URL, its JSON object comes back as Fields) and the rstest `cold_storage_read_answers_none` (404, a body
+  that is not JSON, a JSON list). payload_retrieval_behaviors/tests.rs: `payload_reader_serves_the_stored_object`,
+  `payload_reader_skips_a_non_object_body` and `payload_reader_needs_a_start_time` (a Delivery error naming
+  gcs_bucket). datadog_logging/tests/callback_logger.rs: `payload_reader_answers_nothing`.
+
+
+  Tests, betterlite-server, in spend/log_payload/tests/registry_loggers.rs (declare `mod registry_loggers;` in
+  tests.rs), over a registry with fake CallbackLoggers: `registry_loggers_list_payload_readers_in_registry_order`,
+  `registry_loggers_ignore_input_and_service_lists`, `registry_loggers_find_the_cold_storage_logger_by_name` (and None
+  for a name no active logger has), `registry_loggers_follow_a_registry_write` (a logger registered after RegistryLoggers
+  is built is listed on the next call), `registry_loggers_feed_the_cold_storage_handler` (ColdStorageHandler with
+  selected s3_v2 reads the fake s3_v2 logger's object) and `registry_loggers_serve_the_detail_route` (routes() over
+  LogPayloadState with visibility None, RegistryLoggers and that handler, called as a proxy admin the way routes.rs's
+  tests call it, answers the reader's object for the id).
+scope:
+  paths:
+    - crates/betterlite-logging/src/callback_logger.rs
+    - crates/betterlite-logging/src/callback_logger/payload_reader.rs
+    - crates/betterlite-logging/src/callback_logger/tests.rs
+    - crates/betterlite-logging/src/registry.rs
+    - crates/betterlite-logging/src/registry/active.rs
+    - crates/betterlite-logging/src/registry/active/**
+    - crates/betterlite-logging/src/s3_batch/logger/event.rs
+    - crates/betterlite-logging/src/s3_batch/logger/tests.rs
+    - crates/betterlite-logging/src/gcs_logger/gcs_bucket_logging.rs
+    - crates/betterlite-logging/src/gcs_logger/gcs_bucket_logging/payload_retrieval_behaviors.rs
+    - crates/betterlite-logging/src/gcs_logger/gcs_bucket_logging/payload_retrieval_behaviors/**
+    - crates/betterlite-logging/src/datadog_logging/logger.rs
+    - crates/betterlite-logging/src/datadog_logging/inspection.rs
+    - crates/betterlite-logging/src/datadog_logging/tests/callback_logger.rs
+    - crates/betterlite-server/src/spend/log_payload.rs
+    - crates/betterlite-server/src/spend/log_payload/registry_loggers.rs
+    - crates/betterlite-server/src/spend/log_payload/tests.rs
+    - crates/betterlite-server/src/spend/log_payload/tests/registry_loggers.rs
+    - docs/deviations/B10591.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L3385-L3475
+    why: The detail route asks every AdditionalLoggingUtils callback first, then resolves the row through ColdStorageHandler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L3319-L3376
+    why: The row fallback reads cold storage by the metadata's key and falls back on any exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L344-L387
+    why: The active callbacks are the callbacks, success and failure lists, and the payload readers are the AdditionalLoggingUtils among them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L470-L491
+    why: The cold storage logger is the first active callback of the name's class, and none raises ValueError.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cold_storage_handler.py#L27-L61
+    why: ColdStorageHandler reads through the configured logger's cold storage method.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_logger.py#L976-L982
+    why: CustomLogger's cold storage read returns None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/s3_v2.py#L923-L1010
+    why: S3Logger downloads the object by key with a signed GET and answers None on any failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/gcs_bucket/gcs_bucket.py#L305-L340
+    why: GCSBucketLogger needs a start time and tries three dates for the request's object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/datadog/datadog.py#L841-L847
+    why: DataDogLogger is a payload reader that answers None.
+dod:
+  - text: >-
+      CallbackLogger has a cold storage read that answers nothing by default and a payload reader capability; the
+      S3 logger reads the object under the key, the GCS bucket logger serves the request's stored object, and the
+      Datadog logger answers nothing.
+    proof: [logging-reads]
+  - text: CallbackRegistry lists its active loggers from the callbacks, success and failure lists in entry order.
+    proof: [logging-reads]
+  - text: >-
+      RegistryLoggers implements ActiveLoggers over the shared registry, reads it under one guard per call, and feeds
+      both the detail route's payload loop and ColdStorageHandler.
+    proof: [server-readers]
+  - text: >-
+      docs/deviations/B10591.yaml has the GCS row below, and the logging and spend log payload tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: logging-reads
+      why: a logger keeps the default read, the registry lists the wrong loggers, or the GCS reader loses its start time error
+      run: >-
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^callback_logger::tests::read_back_/)' &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::active::tests::/)' &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^s3_batch::logger::tests::cold_storage_/)' &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^gcs_logger::gcs_bucket_logging::payload_retrieval_behaviors::tests::payload_reader_/)' &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^datadog_logging::tests::callback_logger::payload_reader_/)'
+    - id: server-readers
+      why: the detail route still has no production ActiveLoggers, or it reads a registry other than the shared one
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::log_payload::tests::registry_loggers::/)'
+    - id: regressions
+      why: the new trait methods or the registry module broke a logger, registry or spend log payload test, or the deviation row is missing
+      run: >-
+        grep -q 'gcs_bucket' docs/deviations/B10591.yaml &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^callback_logger::/) | test(/^registry::/) | test(/^s3_batch::/) | test(/^gcs_logger::/) | test(/^datadog_logging::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::log_payload::/)'
+oracle_cases: []
+deviations:
+  - what: >-
+      A GCS bucket object that holds a JSON value other than an object is skipped with a warning, so the detail route
+      asks the next payload logger and then the row. LiteLLM's GCSBucketLogger returns whatever json.loads gives and
+      the route answers it as the body.
+    why: >-
+      The GCS bucket logger only ever writes objects there, so no working setup reads a list or a scalar back, and the
+      route's payload type is an object.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/gcs_bucket/gcs_bucket.py#L305-L340
+out_of_scope:
+  - "Mounting the detail route and building LogPayloadState from Shared: B8662. Its booted HTTP cases: B8663."
+  - "The Responses session history reader over the same ColdStorageHandler: B10594 (the core trait on the handler) and B10592 (the call site)."
+  - "Writing objects under the cold storage key: B10541 and B3994."
+  - "A booted HTTP case for an S3 read-back: the route is unmounted until B8662, and the case needs both proxies' signed S3 GET against one mock that the s3_v2 logger's own flush timer also writes to (the spend log row itself can come from the database fixture's dashboard seed); the plan report leaves it to the architect."
+  - "Every other logger keeps both defaults: none is an AdditionalLoggingUtils at the pin, and only S3Logger overrides the cold storage read."
+pitfalls:
+  - "Never hold the std RwLock read guard across an .await: copy the Arcs out, drop the guard, then call the reader; the guard is not Send, so the route future would not compile anyway."
+  - "Compare callback_name(), not the registry identity's class_name: the identity keeps the configured spelling, and S3BatchLogger's name is s3_batch::logger::CALLBACK_NAME, s3_v2."
+  - "betterlite-server builds serde_json with arbitrary_precision; convert Fields to JsonData with to_value and from_value, never through a string."
+  - "GcsBucketLogger's CallbackLogger impl is generic with Debug bounds on Auth and Http; the reader impl needs the bounds get_request_response_payload has."
+  - "download_object already warns on every failure it turns into None; the S3 override adds no second log line and no error."
+  - "Since B10594, ColdStorageHandler's read is B915's core ColdStorageReader trait method; the handler test imports that trait under another name, beside the server port called ColdStorageReader."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -141,7 +141,7 @@ pub async fn prepare_vertex_auth_headers(
     }
 }
 
-fn configured_credentials(
+pub(crate) fn configured_credentials(
     value: Option<&Json>,
 ) -> Result<Option<ConfiguredCredentials>, VertexAuthError> {
     match value {

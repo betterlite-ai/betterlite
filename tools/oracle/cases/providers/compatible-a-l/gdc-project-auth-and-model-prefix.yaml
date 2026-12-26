@@ -1,0 +1,18 @@
+kind: http_scenario
+name: gdc-project-auth-and-model-prefix
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: gdc-model
+      litellm_params: {"model": "gdc/gemini-2.0-flash", "api_base": "{{upstream}}/v1", "api_key": "oracle-key", "vertex_project": "fixture-project", "vertex_location": "fixture-location"}
+env: {}
+steps:
+  - name: project-location-and-bearer
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "gdc-model", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 1700000000, "model": "fixture", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type", "x-goog-user-project"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}

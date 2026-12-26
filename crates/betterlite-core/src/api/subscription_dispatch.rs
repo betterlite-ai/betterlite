@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::thread::park_timeout;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,12 +25,14 @@ use betterlite_openai::copilot::device_auth::sleeper::TokioSleeper;
 use betterlite_openai::copilot::device_auth::transport::HttpTransport;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex;
 use tokio::time::sleep;
 
 pub mod model_info;
 mod tests;
 
 use self::model_info::{CopilotModelInfo, CopilotModelInfoError};
+use crate::xai_mistral::oauth::Account;
 
 // LiteLLM's default HTTP client waits 600 seconds for an answer, as the ChatGPT transport does
 const TOKEN_REQUEST_DEADLINE: Duration = Duration::from_mins(10);
@@ -51,6 +54,8 @@ pub struct SubscriptionRuntime {
     pub experimental_handler: bool,
     pub client: ProxiedClient,
     pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
+    // the xAI identity and OAuth settings the config loaded, with the one lock every xAI token service refreshes under
+    pub xai_account: Account,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -77,6 +82,11 @@ impl SubscriptionRuntime {
             experimental_handler: config.sections.openai_provider.experimental_handler,
             client: client.clone(),
             copilot_model_info: CopilotModelInfo::new(config),
+            xai_account: Account {
+                identity: config.sections.xai_identity.clone(),
+                oauth: config.sections.xai_oauth_settings.clone(),
+                refresh_lock: Arc::new(Mutex::new(())),
+            },
         }
     }
 

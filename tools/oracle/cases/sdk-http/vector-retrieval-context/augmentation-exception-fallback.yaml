@@ -1,0 +1,15 @@
+kind: sdk_http
+name: vector-retrieval-context-augmentation-exception-fallback
+call:
+  vector_retrieval_context:
+    runs:
+      - prompt: {model: gpt-4o, messages: [{role: user, content: q}], non_default_params: {vector_store_ids: [vs_a], keep: true}}
+        mode: error
+        stores: [{vector_store_id: vs_a, custom_llm_provider: openai}]
+        options: {tools: [{type: file_search, vector_store_ids: [vs_a], rewrite_query: false}]}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

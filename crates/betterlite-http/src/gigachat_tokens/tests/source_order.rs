@@ -22,11 +22,11 @@ fn request(auth_url: &str) -> GigachatTokenRequest {
 #[tokio::test]
 async fn source_order_returns_the_request_token_before_the_environment_token() {
     let server = support::Server::start().await;
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_ACCESS_TOKEN", "environment-token"),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request(&server.url);
     supplied.access_token = Some(SecretString::from("request-token"));
 
@@ -42,11 +42,11 @@ async fn source_order_returns_the_request_token_before_the_environment_token() {
 #[tokio::test]
 async fn source_order_returns_the_environment_token_without_credentials() {
     let server = support::Server::start().await;
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_ACCESS_TOKEN", "environment-token"),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
 
     let token = auth
         .access_token(&request(&server.url))
@@ -60,11 +60,11 @@ async fn source_order_returns_the_environment_token_without_credentials() {
 #[tokio::test]
 async fn source_order_skips_an_empty_request_token() {
     let server = support::Server::start().await;
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_ACCESS_TOKEN", "environment-token"),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request(&server.url);
     supplied.access_token = Some(SecretString::from(""));
 
@@ -80,8 +80,8 @@ async fn source_order_skips_an_empty_request_token() {
 #[tokio::test]
 async fn source_order_refuses_a_missing_token_and_missing_credentials() {
     let server = support::Server::start().await;
-    let settings = support::settings(&[]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let secrets = support::secrets(&[]);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
 
     let error = auth
         .access_token(&request(&server.url))
@@ -96,8 +96,8 @@ async fn source_order_refuses_a_missing_token_and_missing_credentials() {
 #[tokio::test]
 async fn source_order_treats_empty_request_credentials_as_missing() {
     let server = support::Server::start().await;
-    let settings = support::settings(&[]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let secrets = support::secrets(&[]);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request(&server.url);
     supplied.credentials = Some(SecretString::from(""));
 
@@ -114,11 +114,11 @@ async fn source_order_treats_empty_request_credentials_as_missing() {
 async fn source_order_takes_the_request_credentials_before_the_settings() {
     let server = support::Server::start().await;
     server.answer(200, TOKEN_REPLY);
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", "settings-credential"),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request(&server.url);
     supplied.credentials = Some(SecretString::from("request-credential"));
 
@@ -140,11 +140,11 @@ async fn source_order_takes_the_request_credentials_before_the_settings() {
 async fn source_order_skips_empty_request_credentials() {
     let server = support::Server::start().await;
     server.answer(200, TOKEN_REPLY);
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", "settings-credential"),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request(&server.url);
     supplied.credentials = Some(SecretString::from(""));
 

@@ -1,0 +1,9 @@
+model_list:
+  - model_name: nulled
+    litellm_params:
+      model: openai/gpt-nulled
+      reasoning_effort: null
+  - model_name: unset
+    litellm_params:
+      model: openai/gpt-unset
+  - model_name: bare

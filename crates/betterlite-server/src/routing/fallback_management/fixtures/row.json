@@ -1,0 +1,5 @@
+{
+  "max_fallbacks": 7,
+  "num_retries": 9,
+  "fallbacks": [{"a": ["b"]}, {"a": ["c"]}, {"*": ["d"]}]
+}

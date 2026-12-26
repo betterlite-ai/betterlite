@@ -1,9 +1,9 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rust_decimal::Decimal;
 
 use super::error::{PromptShieldError, describe_value};
 use super::secret::resolved_secret_value;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 pub const COST_TIER_KEY: &str = "cost_tier";
 pub const PRICE_KEY: &str = "price_per_1000_text_records";
@@ -25,14 +25,13 @@ impl CostTier {
 }
 
 // LiteLLM's _resolved_cost_tier: unset or blank means no tier, anything else is stripped and lowercased.
-pub fn resolve_cost_tier(
+pub async fn resolve_cost_tier(
     raw: Option<&GuardrailValue>,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
 ) -> Result<Option<CostTier>, PromptShieldError> {
-    let Some(configured) = raw else {
+    let Some(resolved) = resolved_secret_value(raw, secrets).await? else {
         return Ok(None);
     };
-    let resolved = resolved_secret_value(configured, lookup)?;
     match &resolved {
         GuardrailValue::Null => Ok(None),
         GuardrailValue::Text(text) if text.trim().is_empty() => Ok(None),
@@ -55,14 +54,12 @@ pub fn resolve_cost_tier(
 }
 
 // LiteLLM's _resolved_price: a paid tier without a positive price fails the deployment at startup.
-pub fn resolve_price(
+pub async fn resolve_price(
     raw: Option<&GuardrailValue>,
     cost_tier: Option<CostTier>,
-    lookup: &dyn SecretLookup,
+    secrets: &LiveSecrets,
 ) -> Result<Option<Decimal>, PromptShieldError> {
-    let resolved = raw
-        .map(|value| resolved_secret_value(value, lookup))
-        .transpose()?;
+    let resolved = resolved_secret_value(raw, secrets).await?;
     let price = price_from_value(resolved.as_ref())?;
     if cost_tier == Some(CostTier::Paid) && price.is_none_or(|amount| amount <= Decimal::ZERO) {
         return Err(PromptShieldError::PaidTierWithoutPrice);

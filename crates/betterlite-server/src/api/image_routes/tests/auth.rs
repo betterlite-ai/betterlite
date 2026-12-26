@@ -1,16 +1,14 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Extension;
 use axum::http::Request;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio_util::task::TaskTracker;
 
-use crate::routes::router as application;
+use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
 use super::*;
@@ -39,6 +37,18 @@ fn image_request(kind: CallKind, path: &str, key: Option<&str>) -> Request<Body>
         None => builder,
     };
     authorized.body(Body::from(body)).expect("the request")
+}
+
+// the config router goes in up front, so each image step reads it instead of building its standby router inside the provider's 800 ms accept window
+fn booted(config: &Config) -> Router {
+    let state = state_for(config);
+    let installed = state
+        .shared
+        .router
+        .install_from_config(config, false, RouterConstruction::default())
+        .expect("the config router");
+    assert!(installed);
+    application(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()))
 }
 
 struct Denial {
@@ -79,14 +89,7 @@ async fn denied(router: &Router, listener: &TcpListener, request: Request<Body>,
 async fn image_auth_failures(#[case] path: &str, #[case] kind: CallKind) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let base = format!("http://{}", listener.local_addr().expect("the address"));
-    let config = load(&config_source(&base));
-    let router = application(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(TaskTracker::new()));
+    let router = booted(&load(&config_source(&base)));
 
     let missing_key = Denial {
         status: 401,

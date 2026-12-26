@@ -1,0 +1,17 @@
+kind: helper
+name: odata-field-renaming
+call:
+  microsoft_group_values:
+    function: graph_projection
+    page:
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#directoryObjects"
+      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/memberOf?$skiptoken=page2"
+      value:
+        - "@odata.type": "#microsoft.graph.group"
+          id: g1
+          deletedDateTime: "2026-01-01T00:00:00Z"
+          description: a group
+          displayName: Group One
+          roleTemplateId: role-1
+env: {}
+compare: {ignore: []}

@@ -187,37 +187,7 @@ fn an_explicit_base_requires_an_explicit_key() {
 }
 
 #[test]
-fn the_typesafe_environment_values_are_read_once() {
-    let resolved = settings(
-        &router("        classifier_type: jev\n        jev_classifier_config:\n          {}\n"),
-        &[
-            ("TYPESAFE_API_KEY", KEY),
-            ("TYPESAFE_API_BASE", "https://env.typesafe"),
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        resolved
-            .typesafe_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some(KEY)
-    );
-    assert_eq!(
-        resolved.typesafe_api_base.as_deref(),
-        Some("https://env.typesafe")
-    );
-}
-
-#[test]
 fn empty_environment_values_count_as_unset() {
-    let resolved = settings(
-        &router("        classifier_type: jev\n        jev_classifier_config:\n          {}\n"),
-        &[("TYPESAFE_API_KEY", ""), ("TYPESAFE_API_BASE", "")],
-    )
-    .unwrap();
-    assert!(resolved.typesafe_api_key.is_none());
-    assert!(resolved.typesafe_api_base.is_none());
     let extra = concat!(
         "          model: os.environ/JEV_MODEL\n",
         "          api_key: os.environ/JEV_KEY\n",

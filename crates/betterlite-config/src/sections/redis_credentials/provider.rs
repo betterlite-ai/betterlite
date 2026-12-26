@@ -6,10 +6,12 @@ use crate::resolve::resolve_string;
 use super::aws::build_aws;
 use super::azure::resolve_azure;
 use super::gcp::build_gcp;
-use super::{Provider, ProviderWarning, RawSettings, config_or_environment_flag, non_empty};
+use super::{
+    ConfiguredCredentials, Provider, ProviderWarning, config_or_environment_flag, non_empty,
+};
 
 pub(super) fn resolve_providers<L>(
-    settings: &RawSettings,
+    settings: &ConfiguredCredentials,
     lookup: &L,
 ) -> Result<(Option<Provider>, Vec<ProviderWarning>), ConfigError>
 where
@@ -56,7 +58,10 @@ where
     Ok((resolved, warnings))
 }
 
-fn azure_ad_token_enabled<L>(settings: &RawSettings, lookup: &L) -> Result<bool, ConfigError>
+fn azure_ad_token_enabled<L>(
+    settings: &ConfiguredCredentials,
+    lookup: &L,
+) -> Result<bool, ConfigError>
 where
     L: EnvironmentLookup,
 {

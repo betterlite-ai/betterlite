@@ -1,0 +1,4 @@
+general_settings:
+  disable_model_info_refresh: null
+  spend_report_frequency: null
+  proxy_config_reload_interval_seconds: null

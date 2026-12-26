@@ -1,0 +1,6 @@
+task: B877
+deviations:
+  - what: Recheck protected passthrough access after single-team database fallback as well as multi-team fallback.
+    why: The first check has no selected team. Skipping the recheck lets a claimless user's only stored team bypass the protected route allowlist.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2857-L2873
+kept_bugs: []

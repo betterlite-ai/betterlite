@@ -1,0 +1,87 @@
+id: B10295
+title: Config load steps over production ports, the one audit service and the prompt callbacks
+description: >-
+  B8590 ported LiteLLM's load_config steps into crates/betterlite/src/config_boot, but each takes a port with no
+  production impl, and nothing calls them outside tests: `load_alerting_settings` takes an `AlertingPort`,
+  `init_policy_engine` a `PolicyEngine`, B8293's `init_prompts` (betterlite-prompts startup_init) a
+  `PromptCallbackManager`, and B8872's `install_audit_callbacks` (betterlite-server app/callbacks/audit_startup.rs) an
+  `AuditService` that no production code starts. This task writes those impls (the alerting one is B10289's) and one function per step in
+  crates/betterlite/src/lifespan/config_load.rs and lifespan/config_load/** (the skeleton declares the module), so B10298's
+  start can call them in LiteLLM's load_config order with the router and guardrail steps of B10296 between them. Each
+  step reads the raw top-level map from `config.document.values`.
+
+
+  Steps, each a `pub` function returning what it built:
+
+  - `bootstrap_secrets`: B8873's `RawSecretManager::initialize` over the bootstrap settings, before any whole-config
+  reference resolution, then B8612's `production_secret_lookup(env)` with that manager installed, returned as
+  `Arc<SecretLookup>`. The RawSecretManager and the returned lookup share B10365's one manager cell, and every later consumer gets a clone of this lookup, so a manager the boot or a reload sets reaches all of them.
+
+  - `resolve_environment`: B8590's `env_overlay` with that lookup, returned as the
+  `Arc<tokio::sync::Mutex<BTreeMap<String, String>>>` every later holder clones.
+
+  - `start_audit`: one `AuditService::start` (betterlite-server-management audit/service.rs) over `SlotAuditRepository`,
+  written here: an `AuditLogRepository` over the store slot start makes empty and fills once the database opens
+  (load_config runs before _setup_prisma_client, L1298 against L1341). `available()` answers false while the slot is
+  empty, as LiteLLM does with prisma_client None, and inserts go through `PostgresAuditLogRepository` over the slot's
+  store once it is filled. then `install_audit_callbacks` with the LifespanInputs `python_hooks` at its config-load position
+  (proxy_server.py L6518-L6547). Returned as `Arc<AuditService>`; nothing else starts one.
+
+  - `apply_alerting`: `load_alerting_settings` with B10289's `ProxyLoggingAlerts` over the one `Arc<ProxyLogging>`.
+
+  - `init_policies`: `init_policy_engine` with `RefusingPolicyEngine`: an empty or missing `policies` key skips it as
+  LiteLLM does, and a non-empty one stops startup with "no policy engine is installed for 'policies'" until B9320's
+  policy runtime takes this position. The bare B3241 `Arc<std::sync::Mutex<PolicyRegistry>>` and
+  `Arc<std::sync::Mutex<AttachmentRegistry>>` are made here and returned.
+
+  - `load_prompts`: when `prompts` is set, `init_prompts` with the config file path into the one
+  `Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>` (the lock DbObjectSync's Prompts holds), with
+  `RegistryPromptCallbacks`, a `PromptCallbackManager` over the one `Arc<tokio::sync::RwLock<CallbackRegistry>>`
+  (betterlite-logging). Its error stops startup with its text. DbObjectSync gets the same callbacks value behind its
+  `Arc<tokio::sync::Mutex<dyn PromptCallbackManager + Send>>`.
+
+  - `load_non_llm`: one B4776 `AgentRegistry` and B8614's `PassThroughState::new`, B8614's `BootRegistries` over the
+  registry, then B8590's `load_non_llm_configs`; B3602's `set_default_vertex_config` runs on the state's credential
+  router at the default_vertex_config line (L6964-L6965). Returns the registry and the state as Arcs.
+
+
+  Tests in config_load/tests.rs: the secret manager is initialized before the overlay resolves an os.environ/ reference;
+  start_audit installs a configured audit callback, answers unavailable before the slot is filled and writes after; an alerting block reaches ProxyLogging;
+  a non-empty policies key stops startup with the message above and an empty one does not; a config with prompts fills
+  the returned registry and registers the prompt client's callback; and load_non_llm returns a registry holding a
+  configured agent.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/config_load.rs
+    - crates/betterlite/src/lifespan/config_load/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6235-L6300
+    why: The start of load_config, where the secret manager and the environment are set up.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6518-L6547
+    why: The audit callback installation during config load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7008-L7034
+    why: init_guardrails_v2, the policy engine and the prompts, in that order.
+dod:
+  - text: The secret, environment, audit, alerting, policy, prompt and non-LLM load steps run over production ports and return the one value each builds.
+    proof: [config-load]
+  - text: A non-empty policies key stops startup with the missing policy engine error.
+    proof: [config-load]
+checks:
+  optional: []
+  commands:
+    - id: config-load
+      why: a step builds a second registry or service, the audit callbacks are skipped, the policies refusal is missing, or prompts skip their callback
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::config_load::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Ordering these steps among the router and guardrail steps: B10298. The router, cache and guardrail steps: B10296."
+  - "The policy runtime that replaces the refusal: B9320."
+pitfalls:
+  - "LiteLLM resolves os.environ/ references only after the secret manager is set up; running env_overlay first reads the raw environment and misses manager-held secrets."
+  - "init_prompts and DbObjectSync's prompt loads must mutate the same registry Arc; a second InMemoryPromptRegistry splits prompts between startup and request time."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

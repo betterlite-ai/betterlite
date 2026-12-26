@@ -1,0 +1,7 @@
+kind: helper
+name: model-capability-slot-slot-released-on-error
+call:
+  model_capability_slot:
+    scenario: write_failure
+env: {}
+compare: {ignore: []}

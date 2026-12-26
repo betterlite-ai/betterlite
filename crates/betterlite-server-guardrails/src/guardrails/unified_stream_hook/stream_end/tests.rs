@@ -3,15 +3,12 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 use rstest::rstest;
 
 use super::StreamEndCheck as _;
@@ -68,21 +65,9 @@ fn parsed(items: &[&str]) -> Vec<StreamItem> {
 }
 
 fn responses() -> Probe {
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
-        emit: Arc::new(|_event| {}),
-    };
-    let cache = DualLocalCache::new(
-        None,
-        None,
-        &Settings::default(),
-        Arc::new(|| 0.0_f64),
-        diagnostics,
-    );
     UnifiedTranslation::Responses(ResponsesTranslation {
         stamps: (),
         limits: ApiLimits::default(),
-        cache: Arc::new(cache),
     })
 }
 
@@ -131,6 +116,7 @@ fn chat() -> Probe {
     false
 )]
 #[case::mcp(UnifiedTranslation::Mcp(McpTranslation), ENDED_EVERYWHERE, false)]
+#[case::ocr(UnifiedTranslation::Ocr(OcrHandler), ENDED_EVERYWHERE, false)]
 #[case::endpoint(
     UnifiedTranslation::Endpoint(PassthroughEndpointTranslation::new(None, None)),
     ENDED_EVERYWHERE,

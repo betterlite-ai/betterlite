@@ -1,0 +1,337 @@
+{
+  "kind": "helper",
+  "name": "runtime-body-and-supported",
+  "call": {
+    "bedrock_openai_invoke": {
+      "catalog": [],
+      "action": "body",
+      "surface": "runtime",
+      "model": "bedrock/chat_completions/eu-west-1/custom",
+      "base": null,
+      "options": {
+        "aws_access_key_id": "fixture-value",
+        "aws_secret_access_key": "fixture-value",
+        "aws_session_token": "fixture-value",
+        "aws_region_name": "fixture-value",
+        "aws_session_name": "fixture-value",
+        "aws_profile_name": "fixture-value",
+        "aws_role_name": "fixture-value",
+        "aws_web_identity_token": "fixture-value",
+        "aws_sts_endpoint": "fixture-value",
+        "aws_bedrock_runtime_endpoint": "fixture-value",
+        "aws_external_id": "fixture-value",
+        "aws_session_tags": "fixture-value",
+        "stream": true,
+        "future": 0
+      },
+      "requested": {},
+      "stream": false,
+      "mode": "sync",
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "headers": {},
+      "api_key": null,
+      "bearer": null,
+      "fields": null,
+      "metadata": {},
+      "global_drop": false,
+      "drop_params": false,
+      "replace_tokens": false,
+      "supports_reasoning": true,
+      "data_urls": {}
+    }
+  },
+  "calls": [
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "body",
+        "surface": "runtime",
+        "model": "bedrock/chat_completions/eu-west-1/custom",
+        "base": null,
+        "options": {
+          "aws_access_key_id": "fixture-value",
+          "aws_secret_access_key": "fixture-value",
+          "aws_session_token": "fixture-value",
+          "aws_region_name": "fixture-value",
+          "aws_session_name": "fixture-value",
+          "aws_profile_name": "fixture-value",
+          "aws_role_name": "fixture-value",
+          "aws_web_identity_token": "fixture-value",
+          "aws_sts_endpoint": "fixture-value",
+          "aws_bedrock_runtime_endpoint": "fixture-value",
+          "aws_external_id": "fixture-value",
+          "aws_session_tags": "fixture-value",
+          "stream": true,
+          "future": 0
+        },
+        "requested": {},
+        "stream": false,
+        "mode": "async",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "openai.gpt-oss",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": false,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "openai.gpt-oss",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "xai.grok",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": false,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "xai.grok",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "custom",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": false,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "custom",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [
+          "gpt-4"
+        ],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "gpt-4",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": false,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [
+          "gpt-4"
+        ],
+        "action": "supported",
+        "surface": "runtime",
+        "model": "gpt-4",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {},
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    }
+  ],
+  "env": {
+    "AWS_REGION_NAME": "us-west-2",
+    "AWS_EC2_METADATA_DISABLED": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

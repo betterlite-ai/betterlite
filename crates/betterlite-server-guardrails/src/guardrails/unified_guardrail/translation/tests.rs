@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
@@ -158,8 +160,13 @@ fn request_helpers_come_from_the_held_variant() {
         vec![String::from("lookup")]
     );
     assert!(completion.extract_request_tool_names(&data).is_empty());
-    assert!(chat.get_structured_messages(&data).is_some());
-    assert!(completion.get_structured_messages(&data).is_none());
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert!(chat.get_structured_messages(&data, &tool_calls).is_some());
+    assert!(
+        completion
+            .get_structured_messages(&data, &tool_calls)
+            .is_none()
+    );
 }
 
 #[test]

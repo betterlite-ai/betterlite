@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -152,9 +152,8 @@ async fn rewrites_before_authorization(
     #[case] allowed: &str,
     #[case] status: StatusCode,
 ) {
-    let app = routes::router(
+    let app = routes::tests::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     );
@@ -211,9 +210,8 @@ async fn virtual_key_on_llm_route_authenticates_before_rewrite() {
     let authenticator: Arc<dyn KeyAuthenticator> = Arc::new(AcceptingKeys {
         calls: Arc::clone(&calls),
     });
-    let app = routes::router(
+    let app = routes::tests::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     )
@@ -298,9 +296,8 @@ fn unreachable_resolver() -> Arc<JwksResolver> {
 // prepare fetches the JWT signing key before its key lookup, so an unavailable IdP answers 503 instead of the lookup's 400.
 #[tokio::test]
 async fn unavailable_signing_key_answers_before_the_early_lookup() {
-    let app = routes::router(
+    let app = routes::tests::router(
         state_for(&model_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo)),
         Router::new(),
     );

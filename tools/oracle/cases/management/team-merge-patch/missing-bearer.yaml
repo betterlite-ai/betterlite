@@ -1,0 +1,22 @@
+# With a master key configured, a request without a bearer token never reaches the route:
+# LiteLLM raises a plain exception its catch-all answers as the generic 500
+# internal-server-error JSON, and betterlite's authentication stage answers a plain 500.
+# The two generic bodies differ, so only the status is the contract here.
+name: team-merge-patch-missing-bearer
+config: |
+  general_settings:
+    master_key: oracle-team-merge-patch-bearer
+env: {}
+upstream: []
+request:
+  method: PATCH
+  path: /team/team-1
+  headers: {}
+  body: {team_alias: Renamed}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: both proxies answer a generic internal-server-error body for the missing key, and the two bodies differ; the status is the contract

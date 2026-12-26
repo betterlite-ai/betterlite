@@ -1,4 +1,4 @@
-import { idNumber } from "./format.ts";
+import { DAY, idNumber, quantile } from "./format.ts";
 import type { Config, Entry } from "./schema.ts";
 
 export type TaskState = "done" | "review" | "ready" | "waiting" | "unplanned";
@@ -69,6 +69,15 @@ export interface PathFacts {
   open: Entry[];
   chain: Entry[];
   withoutFile: number;
+}
+
+export interface Finish {
+  open: number;
+  perDay: number;
+  chain: number;
+  linkHours: number | null;
+  byRate: number | null;
+  byChain: number | null;
 }
 
 // R milestones hold cleanup and refactoring, so the porting figures leave them out (Max, 2026-11-13).
@@ -192,6 +201,28 @@ export function analyzePath(path: RequestPath, byId: Map<string, Entry>, depths:
   chain.reverse();
   const counted = entries.filter(porting);
   return { path, total: counted.length, done: counted.filter((entry) => entry.status === "done").length, open, chain, withoutFile: open.filter((entry) => entry.file === null).length };
+}
+
+// A link is the time from a task's last dependency merging to its own merge, and the longest open chain takes about one link per task.
+export function finishEstimate(entries: Entry[], merges: Merge[], byId: Map<string, Entry>, depths: Map<string, number>, next: Map<string, string>, now: number): Finish {
+  const open = entries.filter((entry) => entry.status !== "done");
+  const chain = Math.max(0, ...open.map((entry) => depthOf(entry.id, byId, depths, next)));
+  const mergedAt = new Map(merges.map((merge) => [merge.entry.id, merge.time]));
+  const recent = merges.filter((merge) => merge.time >= now - 7 * DAY);
+  const links = recent.map((merge) => {
+    const last = Math.max(0, ...merge.entry.depends_on.map((dep) => mergedAt.get(dep) ?? 0));
+    return last === 0 ? null : (merge.time - last) / 3600000;
+  });
+  const linkHours = quantile(links, 0.5);
+  const perDay = recent.length / 7;
+  return {
+    open: open.length,
+    perDay,
+    chain,
+    linkHours,
+    byRate: perDay === 0 ? null : now + (open.length / perDay) * DAY,
+    byChain: linkHours === null ? null : now + chain * linkHours * 3600000,
+  };
 }
 
 export function taskState(entry: Entry, byId: Map<string, Entry>, reviewing: ReadonlyMap<string, unknown>): TaskState {

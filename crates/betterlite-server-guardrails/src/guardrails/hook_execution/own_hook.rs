@@ -246,6 +246,7 @@ fn guardrail_failure(error: &ProxyHookError) -> GuardrailFailure {
         }
         ProxyHookError::Proxy(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => GuardrailFailure::Other(error.to_string()),
     }
 }

@@ -3,7 +3,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterlite_config::sections::compatible_embedding_settings;
 use betterlite_config::sections::self_hosted_dispatch::Settings as SectionSettings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
@@ -24,8 +23,6 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
     pub settings: SectionSettings,
-    pub compatible: compatible_embedding_settings::Settings,
-    pub globals: compatible_embedding_settings::Globals,
     pub environment: BTreeMap<String, String>,
     pub redactor: Redactor,
     // the token counter the self-hosted replies fall back to when the upstream sends no usage of its own
@@ -34,8 +31,6 @@ pub struct SelfHostedRuntime {
     pub fetcher: Fetcher<SystemResolver>,
     // the prompt factory the triton and petals renders call, with no hub behind it as the Anthropic runtime keeps its own
     pub prompt_factory: PromptFactory,
-    // general_settings.always_include_stream_usage, which the chat route's stream usage policy and its text cleanup read
-    pub always_include_stream_usage: Option<bool>,
 }
 
 // The redactor stays out of the Debug text, as RegionalRuntime's does.
@@ -52,17 +47,8 @@ impl SelfHostedRuntime {
         client: &Arc<ProxiedClient>,
         catalog: &Arc<ModelCatalog>,
     ) -> Result<Self, SelfHostedRuntimeError> {
-        let settings = config.sections.self_hosted_dispatch.clone();
-        let globals = compatible_embedding_settings::Globals {
-            api_base: settings.api_base.clone(),
-            api_key: settings.api_key.clone(),
-            openai_like_key: None,
-            cometapi_key: None,
-        };
         Ok(Self {
-            settings,
-            compatible: config.sections.compatible_embedding_settings.clone(),
-            globals,
+            settings: config.sections.self_hosted_dispatch.clone(),
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             counter: Arc::new(runtime_counter(config, client, catalog)?),
@@ -71,7 +57,6 @@ impl SelfHostedRuntime {
                 cache: Mutex::new(BTreeMap::new()),
                 hub: Hub::Unreachable,
             },
-            always_include_stream_usage: config.sections.pre_call.always_include_stream_usage,
         })
     }
 }

@@ -19,27 +19,23 @@ use super::{PROMPT, request, section_config, service, settings, tiers, verdict_b
 
 #[tokio::test]
 async fn a_cancelled_call_reopens_the_half_open_circuit() {
-    let (classifier, mut transport, clock) = cancelling_setup();
-    let first = verdict_of(&classifier, &mut transport).await;
+    let (classifier, transport, clock) = cancelling_setup();
+    let first = verdict_of(&classifier).await;
     assert_eq!(
         classified(&first.outcome).cause,
         RoutingDecisionCause::HeuristicScorer
     );
     clock.store(31_000, Ordering::SeqCst);
-    let cancelled = timeout(
-        Duration::from_millis(1),
-        verdict_of(&classifier, &mut transport),
-    )
-    .await;
+    let cancelled = timeout(Duration::from_millis(1), verdict_of(&classifier)).await;
     let _probe = cancelled.expect_err("the probe is cancelled before it answers");
     clock.store(62_000, Ordering::SeqCst);
-    let recovered = verdict_of(&classifier, &mut transport).await;
+    let recovered = verdict_of(&classifier).await;
     assert_eq!(
         classified(&recovered.outcome).tier,
         Tier::BuiltIn(ComplexityTier::Simple)
     );
     assert_eq!(transport.call_count(), 3);
-    let closed = verdict_of(&classifier, &mut transport).await;
+    let closed = verdict_of(&classifier).await;
     assert_eq!(
         classified(&closed.outcome).tier,
         Tier::BuiltIn(ComplexityTier::Simple)
@@ -47,7 +43,7 @@ async fn a_cancelled_call_reopens_the_half_open_circuit() {
     assert_eq!(transport.call_count(), 4);
 }
 
-fn cancelling_setup() -> (JevClassifierService, ScriptedTransport, Arc<AtomicU64>) {
+fn cancelling_setup() -> (JevClassifierService, Arc<ScriptedTransport>, Arc<AtomicU64>) {
     let mut configured = settings(
         &section_config(),
         &tiers(&["SIMPLE"]),
@@ -72,12 +68,9 @@ fn cancelling_setup() -> (JevClassifierService, ScriptedTransport, Arc<AtomicU64
     )
 }
 
-async fn verdict_of(
-    classifier: &JevClassifierService,
-    transport: &mut ScriptedTransport,
-) -> JevClassification {
+async fn verdict_of(classifier: &JevClassifierService) -> JevClassification {
     classifier
-        .classify(&request(PROMPT, None, None), transport)
+        .classify(&request(PROMPT, None, None))
         .await
         .unwrap()
 }
@@ -86,15 +79,16 @@ async fn verdict_of(
 async fn a_late_verdict_after_a_cancelled_call_never_logs() {
     let observer = Arc::new(CapturingObserver::default());
     let clock = Arc::new(AtomicU64::new(0));
+    let transport = Arc::new(ScriptedTransport::new(vec![Reply::Hang]));
     let classifier = service(
         deciding_http(&["SIMPLE"]),
         Some(Arc::<CapturingObserver>::clone(&observer)),
         Arc::clone(&clock),
+        Arc::<ScriptedTransport>::clone(&transport),
     );
-    let mut transport = ScriptedTransport::new(vec![Reply::Hang]);
     let cancelled = timeout(
         Duration::from_millis(5),
-        classifier.classify(&request(PROMPT, None, None), &mut transport),
+        classifier.classify(&request(PROMPT, None, None)),
     )
     .await;
     let _elapsed = cancelled.expect_err("the call is cancelled while the reply is pending");
@@ -110,9 +104,9 @@ async fn a_zero_timeout_fails_without_a_reply() {
         ClassifierFallback::Heuristic,
     );
     configured.timeout = Duration::ZERO;
-    let (service, mut transport, _clock) = harness(configured, None, vec![Reply::Hang]);
+    let (service, transport, _clock) = harness(configured, None, vec![Reply::Hang]);
     let outcome = service
-        .classify(&request(PROMPT, None, None), &mut transport)
+        .classify(&request(PROMPT, None, None))
         .await
         .unwrap();
     assert_eq!(outcome.verdict, None);

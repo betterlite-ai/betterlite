@@ -53,16 +53,16 @@ deviations:
       not own.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L727-L727
   - what: >-
-      Metadata stored by jsonify_object as JSON text is parsed back into the object it names before
-      the merge, and JSON text in the update and delete responses is parsed back into the objects
-      LiteLLM_OrganizationTableWithMembers declares. LiteLLM writes those columns through
-      jsonify_object and returns them from the include as JSON text while its response model
-      declares dict.
+      A stored organization metadata value that is JSON text, as an earlier betterlite build wrote it,
+      is parsed back into the object it names before the merge, and JSON text in the update and delete
+      responses, including the team columns betterlite's team writes store as text, is parsed back
+      into the objects LiteLLM_OrganizationTableWithMembers declares. LiteLLM's own rows hold
+      objects: jsonify_object makes the text its Prisma Json input expects, and the engine stores it
+      as a JSON value.
     why: >-
-      docs/compatibility.md ends parity at the declared types: a stored row that LiteLLM would fail
-      to serialize still answers the documented shape, and a working setup relies on updating
-      metadata it previously stored. B2342 records the same response repair for the v2 route and B2362
-      owns jsonify_object.
+      docs/compatibility.md ends parity at the declared types: a row an earlier betterlite build left
+      as text still answers the documented shape, and a working setup relies on updating metadata it
+      previously stored. B2342 records the same response repair for the v2 route.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L769-L786
   - what: >-
       PATCH /organization/update is unreachable on the production router: no admission table lists the
@@ -74,16 +74,6 @@ deviations:
       route_match.rs and management_routes.rs are outside this task's scope; they belong to the tasks
       that own route admission. The legacy update path cannot be listed there from here.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L693-L698
-  - what: >-
-      DELETE /organization/delete answers the same 404 before authentication on the production router,
-      even though LiteLLM's route tables carry the path in ORG_ADMIN_ONLY_ROUTES: betterlite's
-      route-match gate does not consult that table. The deletion handler is likewise mounted and
-      reached only through the router's direct mount.
-    why: >-
-      Same cause and same scope boundary as the update path: the admission tables are owned by the
-      route-admission tasks, not by this one. The deletion behavior stays testable through the
-      handler's mount and the shared PostgreSQL fixture.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L1000-L1005
   - what: >-
       The legacy organization delete deletes its rows and answers 200, but its key-cache steps evict
       nothing the auth path reads: the handler calls delete_cache_key_objects and evict_and_broadcast

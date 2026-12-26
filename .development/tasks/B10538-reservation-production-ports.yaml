@@ -1,0 +1,214 @@
+id: B10538
+title: The budget reservation runs in production over the shared spend counters and reads the router once per request
+description: >-
+  LiteLLM reserves budget for every authenticated LLM request after the common checks unless
+  general_settings.disable_budget_reservation is the boolean true (user_api_key_auth.py L3159-L3202). The reservation
+  reads `llm_router` at call time, counts and prices the request, and charges every counter through
+  spend_counter_cache inside one batch scope (budget_reservation.py L248-L347). betterlite has all of that logic, B8480's
+  reserve_budget_for_request over B3001's estimates, B3002's counter list, B3004's admission and B3003's release, but
+  nothing runs it: Slot::new in crates/betterlite-server/src/state/budget_admission_handoff.rs sets `reservation:
+  None`, and the ports reserve_budget_for_request takes (ReservationCounterSource, ReservationCostSource,
+  ReservationAdmission, the auth crate's ReservationSettlement, ReservationLeases) and the estimate's ModelInfoSource and
+  ReservationTokens have only test impls. This task builds those impls over services the server already holds and fills
+  the slot. It moves no logic: every impl forwards to the function that owns it. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The counter engine (budget_services/reservation_ports.rs, a new child of budget_services.rs). B8481's
+  SpendCounterEngine holds the one SpendCounterWrites over spend_counter_cache and only budget_services can reach it, so
+  the reservation's counter operations live there. Add `reservations: Option<Arc<dyn ReservationBackend>>` to
+  BudgetServices, set in settlement_ports from the same engine Arc the settlement port and the releaser get (None on the
+  NoSettlement branch), with an accessor `reservations()`. ReservationBackend opens one per-request object holding a
+  fresh SpendCounterScope and the cache's Redis tier read once through `redis_tier`. That object implements
+  ReservationAdmission (B3004's `admit` over a SpendCounterBackend built from the engine's writes, that scope and that
+  Redis tier) and betterlite_auth::reservation_request::ports::ReservationSettlement (enter_scope enters the same scope
+  through SpendCounterBackend::enter_counters_batch_scope, release_entries calls B3003's release_entries_best_effort over
+  the same backend), and reports the Redis tier's default_ttl. LiteLLM reads redis_cache and its default_ttl when the
+  reservation is made (budget_reservation.py L112-L129), and B8377 attaches Redis to the cache after startup. The engine
+  implements ReservationLeases with B3015's refresh_spend_counter_ttl, false without Redis as proxy_server.py
+  L3721-L3728 answers.
+
+
+  The counter list (state/budget_admission_handoff/counters.rs). `ReservationCounters` implements
+  ReservationCounterSource by calling B3002's budget_counters with CounterServices over a cache, the tag and model
+  access group BudgetRows, an OwnedDurations and the database flag, with `now` read per call. It must read the cache the
+  common checks wrote in the same request, because the member, org and project counters read rows from
+  user_api_key_cache (L735-L850). That cache is the central checks' (BuildParts.cache in state/central_auth_checks/
+  build.rs, the key lookup composition's cache), not shared.auth_cache. Add `reservation_counters: Arc<dyn
+  ReservationCounterSource>` to CentralPorts (state/central_auth_checks.rs) and build it in central_ports() from
+  parts.cache, the collaborators' tags and groups and `parts.store.is_some()`. RequestFacts (auth/central_auth_checks/
+  facts.rs) gains `reservation_counters`: ProductionPolicy (auth/central_auth_checks/policy.rs) fills it from its ports,
+  and the handoff from a new `reservation_counters: Option<Arc<dyn ReservationCounterSource>>` on CommonChecksRule
+  (auth/auth_common_checks/rule.rs) that common_rule sets from the same ports. A request with no counter source reserves
+  nothing, as with no parts.
+
+
+  The estimate (state/budget_admission_handoff/estimates.rs). `TokenCounts` implements ReservationTokens over
+  betterlite_tokenizer::reservation's count_input_tokens (raw_body None, since the pinned TOKEN_COUNTER rollout is Python
+  only) and count_input_tokens_for_model, with the routes' one tokenizer Counter and a `BoundedPool::new(4)` the parts
+  own, as routing/io_token_limits.rs builds its pool. application() layers that Counter as an `Arc<Counter>` request
+  extension around the auth stack (server.rs L214), so rule_setup (auth/auth_admission/install.rs) reads it the way it
+  reads the TaskTracker and hands it to ProductionPolicy as `counter: Option<Arc<Counter>>`, and HandoffRequest reads it
+  from its own request. A request without the extension counts no tokens, the answer a failed count gives
+  (input_tokens.py count_input_tokens leaves the model out), so the estimate falls back to max_input_tokens.
+  `RequestEstimates`, built per request, implements ReservationCostSource by handing one EstimateSources to B3001's
+  count_request_input_tokens, estimate_request_max_cost and estimate_request_input_cost, and implements ModelInfoSource:
+  litellm.get_model_info over the installed router's cost map (`RouterModelInfoLookup::model_info(model, None)` on the
+  view's ProxyRouter, the read the /model/info routes make, which carries the deployments the router registered) when a
+  router view exists, and over the server's public price lookup when none does (`resolved(model, None)` on the
+  CatalogLookup of `state.cost_service.service`, the lookup savings prices from without a router, decoded to a
+  JsonObject; no info when the cost service failed to build). Its EstimateSources holds the router view, itself as
+  model_info, the TokenCounts, and the catalog and decoders reserve() already has.
+
+
+  The slot. ReservationParts holds what lives for the process: the ReservationBackend, `Arc<RouterViews>`
+  (shared.router_views), the BoundedPool, a TaskTracker the slot owns for lease renewals, litellm.request_timeout
+  (config.sections.routing_timeouts.global.seconds), BUDGET_EXCEEDED_STATUS (422, litellm.budget_exceeded_status_code)
+  and config.sections.budget_primitives.throttle_pct. Slot::new (no longer const) builds it when
+  disable_budget_reservation is not true and shared.budget.reservations() is Some, and leaves `reservation: None`
+  otherwise. `services` becomes a per-request build that reserve() calls: one `parts.router_views.current()` read, one
+  per-request backend object, the RequestEstimates and TokenCounts, the counter source from RequestFacts, and a lease
+  renewal only when that request's Redis tier is Some. Never read the router in Slot::new: a router B8381 or a config
+  reload installs later must reach the next request. The binary always installs a router before it serves
+  (crates/betterlite/src/lifespan/startup/loading.rs L53), so the empty handle is proven by a unit test and has no HTTP case.
+
+
+  Tests in state/budget_admission_handoff/tests.rs over a Shared whose budget is BudgetServices::new with budget_services'
+  test SettlementParts (make `services` and `settlement_parts` in budget_services/tests/support.rs pub(crate)), central
+  ports installed without a store, and a key token with max_budget. reservation_router_: a router group with its own
+  input and output prices reserves that group's estimate and `spend:key:<token>` rises by it; a router without the
+  requested model's group prices bundled gpt-4o through the router's cost map; an empty handle prices gpt-4o from the
+  cost service's lookup and reserves, and a router installed on the same handle afterwards prices the next request from
+  its group. reservation_disabled_: with disable_budget_reservation true the slot holds no parts and the counter stays
+  unchanged. reservation_counters_: a token whose org_id names an org row with a budget table cached only in the central
+  checks' cache (`org_id:<id>:with_budget`) gets the org counter, and the same row only in shared.auth_cache gives none.
+  reservation_lease_: services built while the spend counter cache has a Redis tier carry a renewal with that Redis
+  cache's default_ttl, and built without one carry none; assert the renewal value, never wait on its timer. Tests in
+  budget_services/reservation_ports/tests.rs: admit charges the counters through the engine, release_entries returns
+  what admit applied, refresh extends a Redis counter's TTL, and with Redis the reads inside admit come from the batch
+  enter_scope opened (one MGET, read from INFO commandstats). Update the scripted doubles in
+  auth/budget_admission_handoff/tests.rs and the ProductionPolicy literals in the central checks tests to the new fields.
+
+
+  HTTP oracle cases in tools/oracle/cases/auth/budget-reservation/, through the booted proxy with B860's Postgres
+  fixtures, each with its own ORACLE_CASE_GROUP and steps, as ui/keys/edit-budget-metadata-and-grants.yaml sets a key's
+  budget. A seeded internal user key gets `max_budget: 0.0001` through POST /key/update with the master key, then sends a
+  chat request to a model group over openai/gpt-4o (api_base "{{upstream}}"), so the read-time key check passes and only
+  the reservation's estimate exceeds the cap. fail-closed-estimate-over-key-budget.yaml sets
+  fail_closed_budget_enforcement true and gets the 422 budget_exceeded LiteLLM raises at L190-L195 with no upstream
+  call; estimate-resized-to-key-budget.yaml leaves it unset, so the reservation shrinks to the remaining budget and the
+  request is served from one scripted upstream answer; disabled-reservation-key-budget.yaml sets both flags true and is
+  served. The /key/update steps ignore the same clock and id pointers the ui keys case ignores.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/budget_admission_handoff.rs
+    - crates/betterlite-server/src/state/budget_admission_handoff/**
+    - crates/betterlite-server/src/budget_services.rs
+    - crates/betterlite-server/src/budget_services/reservation_ports.rs
+    - crates/betterlite-server/src/budget_services/reservation_ports/**
+    - crates/betterlite-server/src/budget_services/tests/support.rs
+    - crates/betterlite-server/src/state/central_auth_checks.rs
+    - crates/betterlite-server/src/state/central_auth_checks/build.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/facts.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/auth_admission/install.rs
+    - crates/betterlite-server/src/auth/auth_common_checks/rule.rs
+    - crates/betterlite-server/src/auth/auth_common_checks/tests.rs
+    - crates/betterlite-server/src/auth/budget_admission_handoff.rs
+    - crates/betterlite-server/src/auth/budget_admission_handoff/tests.rs
+    - tools/oracle/cases/auth/budget-reservation/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3159-L3202
+    why: The reservation after the common checks, skipped only when disable_budget_reservation is the boolean true, with llm_router read at call time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L248-L347
+    why: reserve_budget_for_request, the order of counters, counts, estimate, batch scope and lease that the ports serve.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L112-L129
+    why: The lease renewal reads spend_counter_cache.redis_cache and its default_ttl when the reservation is made.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L165-L201
+    why: The over-budget policy; the fail-closed branch at L190-L195 refuses an estimate that does not fit, the outcome a client sees.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L1520-L1528
+    why: The router group's info first, then litellm.get_model_info, the two reads RouterModelInfo and ModelInfoSource serve.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L735-L850
+    why: The member, org and project counters read rows the common checks cached in user_api_key_cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L3721-L3728
+    why: refresh_spend_counter_ttl, false without Redis.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L47-L55
+    why: A refused reservation answers budget_exceeded with param None and BudgetExceededError's status code (litellm.budget_exceeded_status_code, 422).
+dod:
+  - text: >-
+      With reservation enabled and a settlement backend, the slot reserves through the one BudgetServices engine: the
+      counters rise by the estimate, a failed admission releases what it applied, and enter_scope and admit share one
+      batch scope.
+    proof: [ports-tests, router-tests]
+  - text: >-
+      The estimate reads router_views.current() once per request: a router group's prices when the router serves the
+      model, litellm.get_model_info over the router's cost map when it does not, the cost service's public lookup while
+      no router is installed, and a router installed later prices the next request.
+    proof: [router-tests]
+  - text: disable_budget_reservation true builds no reservation parts and leaves the counters untouched.
+    proof: [disabled-tests, oracle]
+  - text: The reservation's counter list reads the rows the central checks cached in the same request.
+    proof: [counters-tests]
+  - text: >-
+      A reservation carries a lease renewal only when the spend counter cache has Redis at reservation time, with that
+      Redis cache's default TTL, and refresh extends the counter's TTL.
+    proof: [lease-tests, ports-tests]
+  - text: >-
+      A key whose max_budget is below the request's estimate is refused with 422 budget_exceeded under
+      fail_closed_budget_enforcement, and served when the reservation is resized or disabled, the same as LiteLLM.
+    proof: [new-cases, oracle]
+  - text: The handoff, central checks, admission, common checks and budget services tests still pass.
+    proof: [regressions]
+checks:
+  mutants_tests: 'test(/^budget_services::/) | test(/^state::budget_admission_handoff::/) | test(/^state::central_auth_checks::/) | test(/^auth::central_auth_checks::/) | test(/^auth::auth_admission::/) | test(/^auth::auth_common_checks::/) | test(/^auth::budget_admission_handoff::/)'
+  optional: [mutants]
+  commands:
+    - id: ports-tests
+      why: the per-request admission, settlement, scope or lease refresh over the engine is missing or wrong
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_services::reservation_ports::tests::/)'
+    - id: router-tests
+      why: the slot reserves nothing, caches the router view, or prices the request from the wrong source
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::budget_admission_handoff::tests::reservation_router_/)'
+    - id: disabled-tests
+      why: disable_budget_reservation still builds parts or charges a counter
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::budget_admission_handoff::tests::reservation_disabled_/)'
+    - id: counters-tests
+      why: the counter list reads another cache than the one the central checks wrote
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::budget_admission_handoff::tests::reservation_counters_/)'
+    - id: lease-tests
+      why: the renewal snapshots Redis at startup or is built without Redis
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::budget_admission_handoff::tests::reservation_lease_/)'
+    - id: new-cases
+      why: the reservation has no booted-proxy case on this branch
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/auth/budget-reservation)"
+    - id: regressions
+      why: the new parts, the CentralPorts, RequestFacts, ProductionPolicy or rule field broke a handoff, central checks, admission, common checks or budget services test
+      run: >-
+        grep -q 'reservation_counters' crates/betterlite-server/src/state/central_auth_checks.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::budget_admission_handoff::/) | test(/^auth::central_auth_checks::/) | test(/^state::central_auth_checks::/) | test(/^auth::auth_admission::/) | test(/^auth::auth_common_checks::/) | test(/^budget_services::/)'
+oracle_cases:
+  - tools/oracle/cases/auth/budget-reservation/fail-closed-estimate-over-key-budget.yaml
+  - tools/oracle/cases/auth/budget-reservation/estimate-resized-to-key-budget.yaml
+  - tools/oracle/cases/auth/budget-reservation/disabled-reservation-key-budget.yaml
+deviations: []
+out_of_scope:
+  - "reserve_budget_for_request, its route checks and the lease loop: B8480. The estimates: B3001. The counter list: B3002. Admission and the over-budget policy: B3004. Release, resize and reconcile: B3003. Counter writes and refresh_spend_counter_ttl: B3015. Token counting: B1695."
+  - "The model budget ports in auth, the shadow spend pair, the BudgetAdmission removal and the central checks' router and budget cells: B8660."
+  - "Settling a reservation after the response: B8680 installs B8270's release layer, which returns an unbound reservation at request end, and B8662 starts the spend callback whose B1719 coordinator settles a callback-bound one (pass-through binds today). This task depends on both, so no reservation is taken while nothing settles it."
+  - "Making the cost service's lookup read the live cost map: B10411."
+  - "Binding a chat route's reservation to its logging callbacks, LiteLLM's bind_budget_reservation_to_callbacks in the client decorator (utils.py L2006): unowned (planner notes); unbound, it is released at request end."
+  - "One user_api_key_cache for the whole proxy. shared.auth_cache, which BudgetServices' settlement reads as its source cache, and the key lookup composition's cache are two instances; joining them is unowned (planner notes)."
+pitfalls:
+  - "Two traits are named ReservationSettlement: the auth crate's (enter_scope, release_entries) is the one reserve_budget_for_request calls, and SpendCounterEngine implements only the server's (reconcile, release, invalidate) in budget_services/reservation.rs."
+  - "settle() in budget_services/reservation.rs builds a fresh SpendCounterScope per call; enter_scope and admit must share the request's one scope, or the batch MGET serves no read."
+  - "reserve() has two callers, HandoffRequest::execute and ProductionPolicy::reservation, and kept_by_caller in auth_admission/install.rs keeps them apart: a request whose caller inserted Arc<CommonChecksRule> skips the admission rule, and nothing outside tests inserts one. Keep it one reservation per request."
+  - "A request body without max_tokens is estimated at 16384 output tokens, so a unit test key needs a max_budget above the gpt-4o estimate unless the test wants the resize branch."
+  - "The refusal message carries Python float text (Current cost, Estimated request cost); compare it, and ignore /error/message only where docs/compatibility.md's float rule explains the difference."
+  - "CatalogLookup::resolved answers a RawValue; decode it into the JsonObject ModelInfoSource returns, and keep arrays such as tiered_pricing, which PriceRecord's scalar converters in savings.rs and routes/model_patch/stores.rs drop."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

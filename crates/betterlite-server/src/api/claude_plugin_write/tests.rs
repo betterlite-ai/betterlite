@@ -15,6 +15,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_plugin_policy::DB_NOT_CONNECTED;
 use betterlite_core::api::claude_plugin_write::StoredPlugin;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::schema_policy_resources::ADD_CLAUDE_CODE_PLUGIN_TABLE;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -33,7 +34,7 @@ use super::{ClaudePluginWriteState, mount};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::mcp::outbound_credentials::WallClock;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const CREATE_FULL_BODY: &str = r#"{"name":"oracle-plugin","source":{"source":"github","repo":"org/oracle-plugin"},"version":"2.1.0","description":"A plugin","author":{"name":"Ada"},"homepage":"https://example.com/plugin","keywords":["one","two"],"category":"dev","domain":"Productivity","namespace":"workflows"}"#;
@@ -308,12 +309,7 @@ fn booted(master_key: &str) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .expect("the test config");
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn booted_call(
@@ -789,9 +785,11 @@ async fn database() -> (PostgresFixture, Pool, PostgresPluginStore) {
         .max_size(1)
         .build()
         .expect("the postgres pool");
-    let store = PostgresPluginStore::new(Arc::new(PostgresStore {
-        pool: Some(pool.clone()),
-    }));
+    let store = PostgresPluginStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+    };
     (fixture, pool, store)
 }
 

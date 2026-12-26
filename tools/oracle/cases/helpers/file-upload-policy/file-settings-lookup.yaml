@@ -1,0 +1,74 @@
+kind: helper
+name: file-upload-policy-file-settings-lookup
+call:
+  file_upload_policy:
+    function: settings
+    env: {FILE_TEST_KEY: resolved-key}
+    steps:
+      - action: get
+        provider: vertex_ai
+      - action: set
+        config: null
+      - action: get
+        provider: vertex_ai
+      - action: set
+        config: []
+      - action: get
+        provider: openai
+      - action: set
+        config:
+          - custom_llm_provider: openai
+            api_key: os.environ/FILE_TEST_KEY
+            api_base: https://first.example
+            metadata: {token: os.environ/FILE_TEST_KEY}
+          - custom_llm_provider: openai
+            api_key: second
+          - custom_llm_provider: azure
+            api_key: azure-key
+            api_version: "2024-05-01-preview"
+      - action: get
+        provider: openai
+      - action: get
+        provider: azure
+      - action: get
+        provider: anthropic
+      - action: get
+        provider: vertex_ai
+      - action: set
+        config: null
+      - action: get
+        provider: openai
+calls:
+  - file_upload_policy:
+      function: settings
+      env: {}
+      steps:
+        - action: get
+          provider: openai
+  - file_upload_policy:
+      function: settings
+      env: {}
+      steps:
+        - action: set
+          config: openai
+  - file_upload_policy:
+      function: settings
+      env: {}
+      steps:
+        - action: set
+          config: {custom_llm_provider: openai}
+  - file_upload_policy:
+      function: settings
+      env: {}
+      steps:
+        - action: set
+          config:
+            - not-a-provider-map
+            - custom_llm_provider: azure
+        - action: get
+          provider: vertex_ai
+        - action: get
+          provider: azure
+env: {}
+compare:
+  ignore: []

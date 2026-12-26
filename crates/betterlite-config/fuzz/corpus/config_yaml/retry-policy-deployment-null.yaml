@@ -1,0 +1,10 @@
+model_list:
+  - model_name: nulled
+    litellm_params:
+      model: openai/gpt-4
+      num_retries: null
+  - model_name: unset
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  num_retries: 4

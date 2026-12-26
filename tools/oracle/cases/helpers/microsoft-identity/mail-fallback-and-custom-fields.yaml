@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "microsoft-identity-mail-fallback-and-custom-fields",
+  "call": {
+    "microsoft_identity": {
+      "attributes": {
+        "email": "custom_email",
+        "display_name": "custom_display_name",
+        "user_id": "custom_user_id",
+        "first_name": "custom_first_name",
+        "last_name": "custom_last_name"
+      },
+      "userinfo": {
+        "custom_email": "",
+        "mail": "USER@EXAMPLE.COM",
+        "custom_display_name": "Name",
+        "custom_user_id": "oid",
+        "custom_first_name": "First",
+        "custom_last_name": "Last"
+      },
+      "team_ids": [
+        "team-1",
+        "team-1"
+      ],
+      "id_token": "eyJhbGciOiAibm9uZSJ9.e30."
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

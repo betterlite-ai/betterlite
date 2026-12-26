@@ -1,6 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 
@@ -314,5 +317,126 @@ router_settings:
             fallback: Some(2),
             ..empty_policy()
         })
+    );
+}
+
+#[test]
+fn deployment_num_retries_keep_model_list_order() {
+    let source = "\
+model_list:
+  - model_name: first
+    litellm_params:
+      model: openai/first
+      num_retries: 5
+  - model_name: second
+    litellm_params:
+      model: openai/second
+      num_retries: \"7\"
+  - model_name: third
+    litellm_params:
+      model: openai/third
+";
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(
+        loaded.deployment_num_retries,
+        vec![Some(5_u32), Some(7), None]
+    );
+}
+
+#[test]
+fn a_null_deployment_num_retries_is_none() {
+    let source = "\
+model_list:
+  - model_name: probe
+    litellm_params:
+      model: openai/probe
+      num_retries: null
+";
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(loaded.deployment_num_retries, vec![None]);
+}
+
+#[rstest]
+#[case::fraction("1.5")]
+#[case::word("soon")]
+#[case::list("[4]")]
+#[case::negative("-1")]
+fn a_deployment_num_retries_that_is_not_a_count_names_its_path(#[case] value: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      num_retries: {value}\n"
+    );
+    let error = settings(&source, &[]).unwrap_err();
+    assert!(
+        error.contains("model_list.0.litellm_params.num_retries"),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_deployment_num_retries_leaves_the_router_count_alone() {
+    let source = "\
+router_settings:
+  num_retries: 4
+model_list:
+  - model_name: probe
+    litellm_params:
+      model: openai/probe
+      num_retries: 50
+";
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(loaded.num_retries, 4);
+    assert_eq!(loaded.deployment_num_retries, vec![Some(50_u32)]);
+}
+
+#[test]
+fn a_deployment_num_retries_50_loads_without_the_unsupported_error() {
+    let lookup: BTreeMap<String, String> = BTreeMap::new();
+    let config = ConfigLoader { lookup }
+        .load(
+            "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      num_retries: 50\n",
+        )
+        .expect("a deployment num_retries is a known key");
+    assert_eq!(
+        config.sections.retry_policy.deployment_num_retries,
+        vec![Some(50_u32)]
+    );
+    assert_eq!(config.sections.retry_policy.num_retries, 2);
+}
+
+#[test]
+fn a_deployment_num_retries_reads_the_environment() {
+    let source = "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      num_retries: os.environ/DEPLOYMENT_RETRIES\n";
+    let loaded = settings(source, &[("DEPLOYMENT_RETRIES", "6")]).unwrap();
+    assert_eq!(loaded.deployment_num_retries, vec![Some(6_u32)]);
+    let empty = settings(source, &[("DEPLOYMENT_RETRIES", "")]).unwrap();
+    assert_eq!(empty.deployment_num_retries, vec![None]);
+    let missing = settings(source, &[]).unwrap_err();
+    assert!(
+        missing.contains("model_list.0.litellm_params.num_retries"),
+        "got {missing}"
+    );
+    assert!(missing.contains("DEPLOYMENT_RETRIES"), "got {missing}");
+}
+
+// this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/retry-policy-deployment-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let lookup: BTreeMap<String, String> = BTreeMap::new();
+    let config = ConfigLoader { lookup }
+        .load(&source)
+        .expect("every retry-policy-deployment seed loads");
+    assert_eq!(config.sections.retry_policy.num_retries, 4);
+    let expected = match path.file_name().and_then(OsStr::to_str) {
+        Some("retry-policy-deployment-integer.yaml") => vec![Some(50_u32), Some(3), None],
+        Some("retry-policy-deployment-null.yaml") => vec![None, None],
+        Some(other) => panic!("unexpected retry-policy-deployment seed {other}"),
+        None => panic!("every corpus seed has a file name"),
+    };
+    assert_eq!(
+        config.sections.retry_policy.deployment_num_retries,
+        expected
     );
 }

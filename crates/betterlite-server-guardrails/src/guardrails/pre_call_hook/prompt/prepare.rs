@@ -4,6 +4,7 @@ use betterlite_core::api::responses_parameters::prompt_merge::{
     ClientMessage, input_to_chat_messages,
 };
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::controls::json_value::JsonValue as ControlsValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -29,7 +30,7 @@ pub(super) struct PreparedPrompt {
 
 pub(super) fn prepare_request(
     data: &mut JsonMap,
-    call_type: CallType,
+    call_type: HookCallType,
 ) -> Result<PreparedPrompt, ProxyHookError> {
     let model = data
         .get(MODEL)
@@ -72,8 +73,8 @@ fn non_default_of(fields: &JsonObject) -> Result<JsonObject, ProxyHookError> {
 
 type PromptParts = (Vec<Json>, Option<ControlsValue>, Vec<ClientMessage>);
 
-fn prompt_messages(data: &JsonMap, call_type: CallType) -> Result<PromptParts, ProxyHookError> {
-    if !matches!(call_type, CallType::Aresponses) {
+fn prompt_messages(data: &JsonMap, call_type: HookCallType) -> Result<PromptParts, ProxyHookError> {
+    if !matches!(call_type, HookCallType::Known(CallType::Aresponses)) {
         let messages = messages_field(data)?;
         return Ok((messages, None, Vec::new()));
     }

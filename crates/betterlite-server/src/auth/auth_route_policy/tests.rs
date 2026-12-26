@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,7 +9,9 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
-use axum::routing::post;
+use axum::routing::{patch, post};
+use betterlite_auth::auth_identity::roles::AuthMethod;
+use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -26,6 +29,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const ROUTE: &str = "/user/new";
+// an admin-viewer route no production router serves, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/audit";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 
@@ -117,9 +122,8 @@ async fn run_request(
     route: &str,
     body: &'static str,
 ) -> (StatusCode, String, bool) {
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(route, post(mark_called)),
         Router::new(),
     )
@@ -141,6 +145,39 @@ async fn run_request(
         String::from_utf8(answer.to_vec()).unwrap(),
         reached.load(Ordering::Acquire),
     )
+}
+
+// the router matched the request before this runs, so MatchedPath is what the production stage reads; the caller is an internal user with no allowed routes and no row
+async fn decide_route_policy(mut request: Request<Body>) -> StatusCode {
+    let record: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"user_id":"user-1","user_role":"internal_user"}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
+    let principal = principal_from_key(
+        &key,
+        Projection {
+            auth_method: AuthMethod::ApiKey,
+            issuer: None,
+            subject_fallback: None,
+            scopes: &[],
+            credential_ref: None,
+            network: None,
+        },
+    );
+    let context = AuthContext { principal };
+    let body = mem::take(request.body_mut());
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
+    let Ok(StageInput::AuthRoutePolicy(stage)) =
+        stage_input(&request, Some(&context), Some(&bytes))
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
+    match super::run_stage(&stage) {
+        Ok(_) => StatusCode::OK,
+        Err(StageFailure::AuthRoutePolicy(_)) => StatusCode::UNAUTHORIZED,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 #[test]
@@ -209,7 +246,7 @@ fn master_key_request_is_inert() {
 #[tokio::test]
 async fn failure_stops_downstream() {
     let configuration = loaded(&[]);
-    let (status, body, reached) = run_request(&configuration, rule(), ROUTE, "").await;
+    let (status, body, reached) = run_request(&configuration, rule(), PROBE_ROUTE, "").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"param\":\"None\""), "{body}");
@@ -220,8 +257,13 @@ async fn failure_stops_downstream() {
 #[tokio::test]
 async fn master_key_request_reaches_downstream() {
     let configuration = loaded(&[]);
-    let (status, body, reached) =
-        run_request(&configuration, AuthRoutePolicyRule::default(), ROUTE, "").await;
+    let (status, body, reached) = run_request(
+        &configuration,
+        AuthRoutePolicyRule::default(),
+        PROBE_ROUTE,
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "reached");
     assert!(reached);
@@ -237,4 +279,32 @@ async fn configured_admin_only_route_stops_downstream() {
         "{body}"
     );
     assert!(!reached);
+}
+
+// LiteLLM fills the target team's organization_id before its only route check, and the common checks hold the enriched body and membership row; the early copy has neither and leaves the PATCH to them (auth_checks.py L1263-L1275)
+#[tokio::test]
+async fn org_admin_patch_without_organization_id_is_left_to_the_common_check() {
+    let application = Router::new().route("/team/{team_id}", patch(decide_route_policy));
+    let request = Request::builder()
+        .method("PATCH")
+        .uri("/team/team-1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"team_alias":"Renamed"}"#))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+// the deferral covers the PATCH template alone, so every other management route keeps the early check
+#[tokio::test]
+async fn other_routes_keep_the_early_route_check() {
+    let application = Router::new().route(ROUTE, post(decide_route_policy));
+    let request = Request::builder()
+        .method("POST")
+        .uri(ROUTE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(""))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

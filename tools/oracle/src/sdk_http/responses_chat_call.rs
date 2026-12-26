@@ -17,9 +17,7 @@ use betterlite_core::api::responses_chat_call::records::{
 use betterlite_core::api::responses_chat_call::source::ResponsesChunkSource;
 use betterlite_core::api::responses_session_history::SessionHistory;
 use betterlite_core::api::responses_tool_repair::value::Value as RepairValue;
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
@@ -77,11 +75,12 @@ async fn run(
     let parameters = NoParameters;
     let probe = NoBridge;
     let query = RecordedQuery::new(&call.history)?;
-    let cache = empty_cache().map_err(SdkHttpError::Redactor)?;
+    let cache =
+        Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).map_err(SdkHttpError::Redactor)?);
     let sleeper = NoSleep;
     let tool_calls: IndexMap<String, RepairValue> = IndexMap::new();
     let history = session_history(&query, &sleeper, &cache, &tool_calls);
-    let deps = call_deps(&completions, &cache, &parameters, &probe);
+    let deps = call_deps(&completions, Arc::clone(&cache), &parameters, &probe);
     let record = response_call(call, &request)?;
     let observed = match call.mode {
         EntryPoint::Sync => match response_handler(&deps, record).await {
@@ -136,7 +135,7 @@ fn session_history<'deps>(
 
 fn call_deps<'deps>(
     completions: &'deps HttpCompletions,
-    cache: &'deps DualLocalCache,
+    cache: Arc<DualLocalCache>,
     parameters: &'deps NoParameters,
     probe: &'deps NoBridge,
 ) -> ResponseChatCall<'deps, HttpCompletions> {

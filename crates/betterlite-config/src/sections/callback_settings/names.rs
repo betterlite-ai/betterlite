@@ -102,3 +102,15 @@ callback_names! {
     QualifireEval => "qualifire_eval",
     Ramp => "ramp",
 }
+
+// names litellm_settings.callbacks takes outside the custom logger literal: B9821's SDK interceptions and the proxy hooks hooks::configured builds
+pub(super) const CALLBACKS_ONLY: [&str; 8] = [
+    "websearch_interception",
+    "code_interpreter_interception",
+    "detect_prompt_injection",
+    "azure_content_safety",
+    "lakera_prompt_injection",
+    "aporia_prompt_injection",
+    "presidio",
+    "batch_redis_requests",
+];

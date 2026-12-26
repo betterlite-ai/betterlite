@@ -8,6 +8,7 @@ use betterlite_db::identity_rows::end_user::Region;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -682,6 +683,49 @@ fn master_alias_marks_the_master_record() {
     )));
     assert!(!is_master_record(&key(r#"{"token":"sk-user"}"#)));
     assert!(!is_master_record(&key("{}")));
+}
+
+fn rendered_outcome(request_data: JsonObject) -> String {
+    let outcome = MasterOutcome {
+        token: key("{}"),
+        request_data,
+    };
+    format!("{outcome:?}")
+}
+
+#[test]
+fn master_outcome_debug_lists_only_top_level_keys() {
+    let body = JsonObject::from([(
+        "api_key".to_owned(),
+        Json::Text("private-top-level-key".to_owned()),
+    )]);
+    let rendered = rendered_outcome(body);
+    assert!(rendered.contains("MasterOutcome"));
+    assert!(rendered.contains("token"));
+    assert!(rendered.contains("request_data"));
+    assert!(rendered.contains("api_key"));
+    assert!(!rendered.contains("private-top-level-key"));
+}
+
+#[test]
+fn master_outcome_debug_hides_nested_metadata_credentials() {
+    let nested = JsonObject::from([(
+        "metadata[langsmith_api_key]".to_owned(),
+        Json::Text("private-nested-key".to_owned()),
+    )]);
+    let body = JsonObject::from([("extra_body".to_owned(), Json::Object(nested))]);
+    let rendered = rendered_outcome(body);
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-nested-key"));
+}
+
+#[test]
+fn master_outcome_debug_hides_duplicate_metadata_credentials() {
+    let duplicate = r#"{"metadata":{"langsmith_api_key":"private-duplicate-key"},"metadata":{}}"#;
+    let body = JsonObject::from([("extra_body".to_owned(), Json::Text(duplicate.to_owned()))]);
+    let rendered = rendered_outcome(body);
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-duplicate-key"));
 }
 
 mod failure_state;

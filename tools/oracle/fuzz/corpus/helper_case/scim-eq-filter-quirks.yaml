@@ -1,0 +1,5 @@
+kind: helper
+name: scim-eq-filter-quirks-seed
+call: {scim_eq_filter: {filter: 'userName eq "Ann@Example.com"'}}
+env: {}
+compare: {ignore: []}

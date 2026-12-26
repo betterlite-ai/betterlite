@@ -1,4 +1,8 @@
+use std::future::{Future, ready};
+use std::pin::Pin;
 use std::sync::Arc;
+
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_affinity::DeploymentAffinity;
@@ -8,7 +12,11 @@ use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
+use crate::responses_affinity::config::AffinitySettings;
+use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
+use crate::routing_plugins::RoutingPlugin;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -16,7 +24,12 @@ use crate::routing_groups::group::RoutingGroup;
 pub struct Cancelled;
 
 // Router.default_cooldown_time, which get_min_cooldown reports when no deployment of the model is cooling down
-const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+
+pub type CoolingDeploymentsFuture<'read> =
+    Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
+
+pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> + Send + 'read>>;
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -32,10 +45,19 @@ pub trait RouteServices: Send + Sync {
         vec![]
     }
 
+    // _async_get_cooldown_deployments: the cooling deployments among the candidates, awaited before the filter
+    #[must_use]
+    fn cooling_deployments<'read>(
+        &'read self,
+        _model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(Vec::<String>::new()))
+    }
+
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
     #[must_use]
-    fn health_inputs(&self) -> HealthInputs {
-        HealthInputs::NONE
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        Box::pin(ready(HealthInputs::NONE))
     }
 
     // async_callback_filter_deployments: each callback replaces the pool, and its failure stops the route
@@ -52,9 +74,27 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
+    // _add_encrypted_content_affinity_check builds EncryptedContentAffinityCheck only when optional_pre_call_checks enables it
+    #[must_use]
+    fn responses_affinity(&self) -> Option<&AffinitySettings> {
+        None
+    }
+
+    // litellm.credential_list, which the encrypted content affinity check resolves a litellm_credential_name against
+    #[must_use]
+    fn credential_list(&self) -> CredentialSnapshot {
+        CredentialSnapshot::default()
+    }
+
     // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
     #[must_use]
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
+        None
+    }
+
+    // RouterBudgetLimiting.async_filter_deployments, absent unless the router installed a budget runtime, with its place in litellm.callbacks
+    #[must_use]
+    fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
         None
     }
 
@@ -76,10 +116,25 @@ pub trait RouteServices: Send + Sync {
         None
     }
 
+    // _pre_call_checks' RPM CHECK reads: the local counter and the group's usage window for a deployment id, or that the routing strategy skips the check
+    #[must_use]
+    fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 0,
+        })
+    }
+
     // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates
     #[must_use]
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         None
+    }
+
+    // Router.routing_plugins, which _filter_by_routing_plugin_candidates skips the pool for when empty
+    #[must_use]
+    fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
+        vec![]
     }
 
     // Router.scheduler, absent on a router that never queues a priority request

@@ -27,6 +27,9 @@ description: >-
   Booted case from B036. B036 binds the xAI, Mistral and Codestral leaves but no longer runs their files case, since it needs these composed routes. Add providers/xai-mistral/native-files-lifecycle: the native files lifecycle of B036's providers through /{provider}/v1/files, /v1/files and /files (list and create at the root, retrieve and delete at /{file_id:path}, content at /{file_id:path}/content), with B900's multipart fixtures and B1139's ordered steps, comparing the upstream URL, auth and body, the status and headers, and the error type, param and code.
 
   Gemini file arm. B035 answers Gemini file operations as not built and lands first. In its studio dispatch (crates/betterlite-provider/src/studio_dispatch and crates/betterlite-core/src/api/studio_bindings), install B1367's two-stage native file upload plan using B173 transport and B009 URL policy: the start request, the required resumable-upload URL, then the bytes with upload, finalize. A failed start must not send bytes, and cancellation drops the active response. Reuse B1028 and B1029's provider file operation contracts for retrieve and delete; native listing and content stay unsupported for Studio. Gemini file upload goes through POST /{provider}/v1/files, /v1/files and /files, retrieve and delete through GET and DELETE /{provider}/v1/files/{file_id:path}, /v1/files/{file_id:path} and /files/{file_id:path}. Write tools/oracle/cases/api/studio/resumable-files.yaml through these routes against a mock Gemini upstream.
+
+
+  Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
   - crates/betterlite-server/src/routes/managed_file.rs

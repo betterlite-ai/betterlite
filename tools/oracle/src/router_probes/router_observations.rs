@@ -1,25 +1,34 @@
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Builder;
 
 use betterlite_core::api::responses_usage::{Usage, UsageInput, normalize_usage};
+use betterlite_router::cooldown_decisions::failure::Seconds;
+use betterlite_router::cooldown_policy::service::{CooldownAttempt, CooldownSource};
 use betterlite_router::retry_policy::retry_after::parse_retry_after;
 use betterlite_router::router_observations::RouterObservations;
-use betterlite_router::router_observations::failure::{self, AsyncFailureEvent, FailureEvent};
+use betterlite_router::router_observations::counter::CounterSink as _;
+use betterlite_router::router_observations::failure::{self, AsyncFailureEvent};
 use betterlite_router::router_observations::keys::{outcome_keys, usage_keys};
 use betterlite_router::router_observations::success::{
     self, ObservationMetadata, RequestFacts, ResponseEvent, SuccessEvent,
 };
 use betterlite_router::router_observations::usage::DeploymentUsage;
+use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 
 use crate::router_probes::ProbeOutput;
+use crate::router_probes::cooldown_policy::fixtures::{ProbeFixture, clock_at};
 use crate::router_probes::error::OperationError;
 use crate::router_probes::random::InjectedRandom;
 
 mod input;
-mod stores;
 
-use self::input::{FailureInput, Payload, Step, deployment_usage, failure_facts};
-use self::stores::{ProbeCooldowns, ProbeCounters};
+use self::input::{
+    FailureInput, Payload, Step, deployment_descriptions, deployment_usage, failure_facts,
+    group_id, router_spec,
+};
 
 // the enum in mod.rs would otherwise carry every field of this payload inline in its largest variant
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +56,7 @@ pub struct StepOutput {
 
 struct Scenario<'payload> {
     payload: &'payload Payload,
-    counters: ProbeCounters,
-    cooldowns: ProbeCooldowns,
+    fixture: ProbeFixture,
     request: RequestFacts<'payload>,
     usage: DeploymentUsage,
     now: DateTime<Utc>,
@@ -58,10 +66,14 @@ impl<'payload> Scenario<'payload> {
     fn new(payload: &'payload Payload) -> Result<Self, OperationError> {
         let now = DateTime::from_timestamp_millis(payload.now_millis)
             .ok_or_else(|| invalid("the probe clock is out of range"))?;
+        let clock = clock_at(payload.now_millis).map_err(|message| invalid(&message))?;
+        let router = router_spec(payload);
+        let deployments = deployment_descriptions(payload);
+        let fixture = ProbeFixture::build(&router, &deployments, &clock)
+            .map_err(|message| invalid(&message))?;
         Ok(Self {
             payload,
-            counters: ProbeCounters::default(),
-            cooldowns: ProbeCooldowns::new(payload),
+            fixture,
             request: RequestFacts {
                 model_group: Some(&payload.catalog.model_group),
                 deployment_name: &payload.catalog.model,
@@ -74,13 +86,11 @@ impl<'payload> Scenario<'payload> {
 
     fn observations(&self) -> RouterObservations<'_> {
         RouterObservations {
-            counters: &self.counters,
-            cooldowns: &self.cooldowns,
-            cooldown_time: self.payload.router.cooldown_time,
+            counters: self.fixture.counters.as_ref(),
         }
     }
 
-    fn run_step(
+    async fn run_step(
         &self,
         metadata: &mut ObservationMetadata,
         step: &Step,
@@ -98,7 +108,7 @@ impl<'payload> Scenario<'payload> {
                 self.response(*total_tokens, metadata)?;
                 Ok((None, None))
             }
-            Step::Failure { failure } => Ok((None, Some(self.failure(failure)?))),
+            Step::Failure { failure } => Ok((None, Some(self.failure(failure).await?))),
             Step::AsyncFailure { call_type } => {
                 self.async_failure(call_type.as_deref())?;
                 Ok((None, None))
@@ -138,20 +148,26 @@ impl<'payload> Scenario<'payload> {
         Ok(())
     }
 
-    fn failure(&self, failure: &FailureInput) -> Result<bool, OperationError> {
+    async fn failure(&self, failure: &FailureInput) -> Result<bool, OperationError> {
         let facts = failure_facts(failure)?;
-        let event = FailureEvent {
-            deployment_id: Some(&self.payload.catalog.target_id),
+        let header_retry_after = failure
+            .retry_after
+            .as_deref()
+            .and_then(|value| parse_retry_after(value.as_bytes()).ok())
+            .map(|retry_after| retry_after.seconds_until(self.payload.now_millis))
+            .filter(|seconds| *seconds >= 0)
+            .and_then(|seconds| Decimal::from(seconds).to_f64())
+            .map(Seconds);
+        let attempt = CooldownAttempt {
+            deployment_id: &self.payload.catalog.target_id,
             failure: &facts,
+            exception: "probe failure",
+            header_retry_after,
             requested_model_group: Some(&self.payload.catalog.model_group),
-            model_info_cooldown_time: self.payload.deployment.info_cooldown_time,
-            litellm_params_cooldown_time: self.payload.deployment.params_cooldown_time,
-            retry_after: failure
-                .retry_after
-                .as_deref()
-                .and_then(|value| parse_retry_after(value.as_bytes()).ok()),
         };
-        failure::on_failure(&self.observations(), &event, self.payload.now_millis)
+        self.fixture
+            .cooling(CooldownSource::Callback(&attempt))
+            .await
             .map_err(|error| invalid(&error.to_string()))
     }
 
@@ -166,22 +182,47 @@ impl<'payload> Scenario<'payload> {
             .map_err(|error| invalid(&error.to_string()))
     }
 
-    fn observe(&self, key: Option<String>, cooldown: Option<bool>) -> StepOutput {
+    async fn active_cooldown_time(&self, target: &str) -> Result<Option<String>, OperationError> {
+        let mut batch = RoutingReadBatch::default();
+        let mut request = RequestReads::default();
+        let model_ids = [target.to_owned()];
+        let active = self
+            .fixture
+            .service
+            .cooldown_debug_info(&mut batch, &mut request, &model_ids)
+            .await
+            .map_err(|error| invalid(&error.to_string()))?;
+        Ok(active
+            .first()
+            .map(|entry| format!("{:.6}", entry.record.cooldown_time)))
+    }
+
+    async fn observe(
+        &self,
+        key: Option<String>,
+        cooldown: Option<bool>,
+    ) -> Result<StepOutput, OperationError> {
         let target = self.payload.catalog.target_id.as_str();
         let outcome = outcome_keys(target);
         let (tpm, rpm) = self.group_usage();
-        StepOutput {
+        let cooldown_time = self.active_cooldown_time(target).await?;
+        Ok(StepOutput {
             key,
             cooldown,
-            successes: self.counters.value(&outcome.successes).unwrap_or_default(),
-            failures: self.counters.value(&outcome.failures).unwrap_or_default(),
+            successes: self
+                .fixture
+                .counters
+                .read(&outcome.successes)
+                .unwrap_or_default(),
+            failures: self
+                .fixture
+                .counters
+                .read(&outcome.failures)
+                .unwrap_or_default(),
             tpm,
             rpm,
-            cooldown_time: self
-                .cooldowns
-                .active_time(target)
-                .map(|seconds| format!("{:.6}", seconds.0)),
-        }
+            cooldown_time,
+        })
     }
 
     // Router.get_model_group_usage: the int counters of every deployment in the group, summed per limit
@@ -191,10 +232,10 @@ impl<'payload> Scenario<'payload> {
         for index in 0..self.payload.catalog.group_size {
             let id = group_id(&self.payload.catalog.target_id, index);
             let keys = usage_keys(&id, &self.payload.catalog.model, self.now);
-            if let Some(value) = self.counters.value(&keys.tpm) {
+            if let Some(value) = self.fixture.counters.read(&keys.tpm) {
                 tpm = Some(tpm.unwrap_or_default().saturating_add(value));
             }
-            if let Some(value) = self.counters.value(&keys.rpm) {
+            if let Some(value) = self.fixture.counters.read(&keys.rpm) {
                 rpm = Some(rpm.unwrap_or_default().saturating_add(value));
             }
         }
@@ -212,21 +253,25 @@ pub(crate) fn run(
     input: &Input,
     _random: &mut InjectedRandom<'_>,
 ) -> Result<ProbeOutput, OperationError> {
-    let scenario = Scenario::new(&input.0)?;
-    let mut metadata = ObservationMetadata::default();
-    let mut steps = Vec::with_capacity(scenario.payload.steps.len());
-    for step in &scenario.payload.steps {
-        let (key, cooldown) = scenario.run_step(&mut metadata, step)?;
-        steps.push(scenario.observe(key, cooldown));
-    }
-    Ok(ProbeOutput::RouterObservations(Output { steps }))
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|source| OperationError::InvalidRequest {
+            message: format!("the scenario runtime could not start: {source}"),
+        })?;
+    let output = runtime.block_on(scenario(&input.0))?;
+    Ok(ProbeOutput::RouterObservations(output))
 }
 
-fn group_id(target_id: &str, index: u32) -> String {
-    if index == 0 {
-        return target_id.to_owned();
+async fn scenario(payload: &Payload) -> Result<Output, OperationError> {
+    let scenario = Scenario::new(payload)?;
+    let mut metadata = ObservationMetadata::default();
+    let mut steps = Vec::with_capacity(payload.steps.len());
+    for step in &payload.steps {
+        let (key, cooldown) = scenario.run_step(&mut metadata, step).await?;
+        steps.push(scenario.observe(key, cooldown).await?);
     }
-    format!("{target_id}-{index}")
+    Ok(Output { steps })
 }
 
 fn usage_with(total_tokens: i64) -> Result<Usage, OperationError> {

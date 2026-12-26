@@ -137,7 +137,7 @@ impl Parameters {
 }
 
 // LiteLLM strips trailing slashes from the base URL and reads both values from the environment
-fn resolve_connection<L>(
+pub fn resolve_connection<L>(
     base: Option<String>,
     key: Option<SecretString>,
     prefix: &str,
@@ -170,7 +170,7 @@ fn missing_environment(variable: &str, path: &str) -> ConfigError {
     }
 }
 
-fn resolve_value<L>(
+pub fn resolve_value<L>(
     configured: Option<String>,
     variable: &str,
     default: Option<&str>,

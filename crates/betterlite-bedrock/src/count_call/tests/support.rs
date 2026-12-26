@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,15 +10,18 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::SecretString;
 use serde_json::value::{RawValue, to_raw_value};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::aws_settings::sources::Credentials;
 use crate::count_call::counter::{CountTokensCall, CountTokensDeployment};
 use crate::count_call::handler::{
-    BedrockCountTokensHandler, CountTokensEnvironment, CountTokensHandler, CountTokensHandlerError,
+    BedrockCountTokensHandler, CountTokensHandler, CountTokensHandlerError,
     CountTokensHandlerRequest, CountTokensTransport, ParamMap,
 };
 use crate::count_call::reply::CountResponse;
@@ -277,36 +280,31 @@ pub(crate) struct Fixture {
     pub(crate) credentials: FixtureCredentials,
 }
 
-pub(crate) fn fixture(reply: Reply, environment: CountTokensEnvironment) -> Fixture {
+pub(crate) fn fixture(reply: Reply, secrets: LiveSecrets) -> Fixture {
     let transport = Script::replying(reply);
     let credentials = FixtureCredentials::new("AKIDEXAMPLE", "fixture-secret-key", None);
     Fixture {
         handler: BedrockCountTokensHandler {
             transport: transport.clone(),
             credentials: credentials.clone(),
-            environment,
+            session_region: None,
+            secrets,
         },
         transport,
         credentials,
     }
 }
 
-pub(crate) fn environment(entries: &[(&str, &str)]) -> CountTokensEnvironment {
-    let mut environment = CountTokensEnvironment::default();
-    for (name, value) in entries {
-        match *name {
-            "AWS_REGION_NAME" => environment.region_name = Some((*value).to_owned()),
-            "AWS_REGION" => environment.region = Some((*value).to_owned()),
-            "AWS_BEDROCK_RUNTIME_ENDPOINT" => {
-                environment.runtime_endpoint = Some((*value).to_owned());
-            }
-            "AWS_BEARER_TOKEN_BEDROCK" => {
-                environment.bearer_token = Some(SecretString::from((*value).to_owned()));
-            }
-            other => panic!("unknown environment variable {other}"),
-        }
+// the process environment as the handler reads it per count, through get_secret with no manager
+pub(crate) fn environment(entries: &[(&str, &str)]) -> LiveSecrets {
+    let map: BTreeMap<String, String> = entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(map)),
     }
-    environment
 }
 
 pub(crate) fn deployment(entries: &[(&str, Json)]) -> CountTokensDeployment {

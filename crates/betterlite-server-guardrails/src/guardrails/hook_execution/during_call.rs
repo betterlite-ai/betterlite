@@ -1,4 +1,5 @@
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
@@ -33,7 +34,10 @@ fn during_call_task(
     {
         return Ok((check != "pre_call").then_some(DuringCallTask::Guardrail));
     }
-    let event = if context.call_type == CallType::CallMcpTool {
+    let event = if matches!(
+        context.call_type,
+        HookCallType::Known(CallType::CallMcpTool)
+    ) {
         GuardrailEvent::DuringMcpCall
     } else {
         GuardrailEvent::DuringCall

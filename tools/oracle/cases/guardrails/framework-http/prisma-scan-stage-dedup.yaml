@@ -1,0 +1,74 @@
+# one Prisma AIRS guardrail scans the prompt and the answer and both scans return the same scan id: the id header lists it once, the metadata header keeps one entry per stage in stage order
+name: guardrails-framework-http-prisma-scan-stage-dedup
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: prisma-scan
+      litellm_params:
+        guardrail: panw_prisma_airs
+        mode: [pre_call, post_call]
+        api_base: "{{upstream}}"
+        api_key: oracle-prisma-key
+        profile_name: oracle-profile
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-prisma-dedup
+    x-litellm-trace-id: oracle-trace-prisma-dedup
+  body:
+    model: chat
+    guardrails: [prisma-scan]
+    messages:
+      - {role: user, content: List three prime numbers.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: allow
+      category: benign
+      scan_id: prisma-scan-oracle-1
+      report_id: Rprisma-scan-oracle-1
+      profile_name: oracle-profile
+      tr_id: oracle-call-prisma-dedup
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-prisma-dedup
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: "2, 3 and 5.", refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 5, total_tokens: 12}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      action: allow
+      category: benign
+      scan_id: prisma-scan-oracle-1
+      report_id: Rprisma-scan-oracle-1
+      profile_name: oracle-profile
+      tr_id: oracle-call-prisma-dedup
+compare:
+  headers:
+    - content-type
+    - x-litellm-applied-guardrails
+    - x-litellm-guardrail-scan-id
+    - x-litellm-guardrail-scan-metadata
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-pan-token]
+  ignore: []

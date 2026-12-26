@@ -549,7 +549,7 @@ fn a_plan_sentinel_blocks_the_pin_write() {
 fn a_pin_on_an_active_tier_without_a_pool_still_replays() {
     let mut world = World::new();
     world.session.session_affinity = true;
-    world.tiers.pools.remove("MEDIUM");
+    world.tiers.pools.shift_remove("MEDIUM");
     let context = world.context();
     let placement = world.placement(&context);
     let cache = MemoryCache::new();

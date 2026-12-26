@@ -4,13 +4,17 @@ use betterlite_config::sections::guardrail_params::params::LitellmParams;
 
 use super::kinds::{AliceArgs, CatoNetworksArgs, DynamoAiArgs, EnkryptaiArgs};
 use crate::content_filter_init::args::ContentFilterArgs;
+use crate::decision_model_guard::init::DecisionModelArgs;
 use crate::hook_initializers::agent_365::Agent365Args;
 use crate::hook_initializers::azure::AzureArgs;
 use crate::hook_initializers::ibm::IbmArgs;
 use crate::hook_initializers::model_armor::ModelArmorArgs;
 use crate::hook_initializers::openai::OpenAiArgs;
 use crate::hook_initializers::purview::PurviewArgs;
+use crate::mcp_end_user_permission::init::McpEndUserPermissionArgs;
 use crate::mcp_jwt_signer::JwtSigner;
+use crate::mcp_security::init::McpSecurityArgs;
+use crate::prompt_security_conversation::initialize::PromptSecurityArgs;
 use crate::promptguard::init::PromptGuardArgs;
 use crate::qohash::init::QohashArgs;
 use crate::qualifire::init::QualifireArgs;
@@ -45,6 +49,7 @@ pub enum HookKind {
     CiscoAiDefense(Box<CiscoArgs>),
     Conduct(Box<ConductArgs>),
     CrowdstrikeAidr(Box<CrowdStrikeArgs>),
+    DecisionModel(Box<DecisionModelArgs>),
     Deepkeep(Box<DeepKeepArgs>),
     GenericGuardrailApi(Box<GenericApiArgs>),
     Grayswan(Box<GraySwanArgs>),
@@ -66,7 +71,10 @@ pub enum HookKind {
     ModelArmor(Box<ModelArmorArgs>),
     OpenaiModeration(Box<OpenAiArgs>),
     LitellmContentFilter(Box<ContentFilterArgs>),
+    McpEndUserPermission(Box<McpEndUserPermissionArgs>),
     McpJwtSigner(Arc<JwtSigner>),
+    McpSecurity(Box<McpSecurityArgs>),
+    PromptSecurity(Box<PromptSecurityArgs>),
     Promptguard(Box<PromptGuardArgs>),
     QostodianNexus(Box<QohashArgs>),
     Qualifire(Box<QualifireArgs>),

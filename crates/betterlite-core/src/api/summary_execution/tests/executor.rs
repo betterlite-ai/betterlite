@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::selection::MockPermission;
 use betterlite_config::sections::mock_response::{MockResponse, UsageDefaults};
@@ -69,13 +70,14 @@ fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> 
         next_id: fixed_id,
         mock: MockSettings {
             responses,
+            mock_timeouts: BTreeSet::new(),
             usage,
             permission: MockPermission::default(),
         },
         mock_chat: chat::response,
         mock_embedding: embedding::response,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
-        bundled_catalog: Arc::default(),
+        model_cost: Arc::default(),
     }
 }
 
@@ -110,6 +112,8 @@ fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
+        use_xai_oauth: false,
     }
 }
 

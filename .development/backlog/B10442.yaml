@@ -1,0 +1,13 @@
+id: B10442
+milestone: M8 platform
+title: Deployment budgets follow deployments added, updated and deleted at runtime, and the first budgeted one starts the limiter
+status: todo
+depends_on: [B10416, B10417, B8610]
+file: tasks/B10442-deployment-budgets-follow-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,21 @@
+name: batch-read-routing-failures
+# a raw batch id with load balancing on and no model list reaches the missing router, a 500 with no provider call
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    enable_loadbalancing_on_batch_endpoints: true
+env: {}
+request:
+  method: GET
+  path: /v1/batches/batch_a
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the dict detail with Python repr quoting, and betterlite does not port repr text"}

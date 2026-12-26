@@ -38,9 +38,12 @@ use betterlite_provider::api::realtime_http_transport::session::{
     SessionCall, SessionEndpoint as HttpEndpoint, session_post,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
@@ -58,6 +61,11 @@ pub(super) async fn execute(
         .map_err(SdkHttpError::Serialize)?;
     let settings = load_settings(&document, env.clone())
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
+    // environment-only, as the SDK reads its provider names with no secret manager
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(env.clone())),
+    };
     let catalog = BundledCatalog::default().get();
     let known = BTreeSet::new();
     let custom = BTreeSet::new();
@@ -66,6 +74,7 @@ pub(super) async fn execute(
     let calls = RealtimeHttpCalls {
         dispatch: &dispatch,
         settings: &settings,
+        secrets: &secrets,
         resolution: ResolutionContext {
             catalog: &catalog,
             known_model_names: &known,

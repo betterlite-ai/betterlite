@@ -1,0 +1,80 @@
+# A proxy_admin_viewer and an internal_user session send the page's pause PATCH, credential POST and budget PUT and get the server's own refusal, never a client-side success; the admin's read-backs show nothing changed.
+name: ui-model-deployments-viewer-and-member-denials
+config: |
+  general_settings:
+    master_key: oracle-master
+# The stored deployment stays inactive for this pod's environment, as in model-create-success.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-viewer}, {user_id: ui-member}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: deny-model
+        litellm_params: {model: deny-backend, custom_llm_provider: openai, api_key: sk-deny-provider-1234}
+        model_info: {mode: chat, supported_environments: [staging], access_groups: [deny-group]}
+    captures: [{name: denied, source: {body: {pointer: /model_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  - request:
+      method: PATCH
+      path: &pause "/model/{{capture:denied:query}}/update"
+      headers: &viewer {content-type: application/json, authorization: Bearer sk-ui-viewer}
+      body: {blocked: true}
+    compare: &denied
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  # an internal user reaches the handler, which refuses a non-team model to anyone but a proxy admin
+  - request:
+      method: PATCH
+      path: *pause
+      headers: &member {content-type: application/json, authorization: Bearer sk-ui-member}
+      body: {blocked: true}
+    compare: *denied
+  - request:
+      method: POST
+      path: /credentials
+      headers: *viewer
+      body: &credential
+        credential_name: deny-credential
+        credential_values: {api_key: sk-deny-credential-1234}
+        credential_info: {custom_llm_provider: openai}
+    compare: *denied
+  - request: {method: POST, path: /credentials, headers: *member, body: *credential}
+    compare: *denied
+  - request: {method: PUT, path: &budget /access_group/deny-group/budget, headers: *viewer, body: {max_budget: 5.5}}
+    compare: *denied
+  - request: {method: PUT, path: *budget, headers: *member, body: {max_budget: 5.5}}
+    compare: *denied
+  # the admin still reads an unblocked model, no stored credential and a group with no budget
+  - request: {method: GET, path: "/v2/model/info?modelId={{capture:denied:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  - request: {method: GET, path: /credentials, headers: *admin, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /access_group/list, headers: *admin, body: null}
+    compare: *same

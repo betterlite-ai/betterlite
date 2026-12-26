@@ -71,7 +71,7 @@ pub(super) const CAP_THREE: &str = r#"{"gpt-4o": {"max_budget": 3, "budget_durat
 pub(super) const FALLBACK_CAPS: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}, "gpt-4o-mini": {"max_budget": 5, "budget_duration": "1d"}}"#;
 pub(super) const FALLBACK_CHAIN: &str = r#"{"gpt-4o": ["gpt-4o-mini"]}"#;
 
-pub(super) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
+pub(crate) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(1_024, Arc::new(|| 0.0_f64)).expect("the memory cache");
     Arc::new(DualCache::new(
         Arc::new(memory),
@@ -86,7 +86,7 @@ pub(super) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
-pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
+pub(crate) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     let url = serde_json::to_string(fixture.as_ref()).expect("the fixture url");
     let overrides: RedisOverrides =
         serde_json::from_str(&format!(r#"{{"url":{url}}}"#)).expect("the redis overrides");
@@ -151,7 +151,7 @@ pub(super) fn limiter_parts() -> LimiterParts {
     }
 }
 
-pub(super) fn settlement_parts() -> SettlementParts<FakeRows> {
+pub(crate) fn settlement_parts() -> SettlementParts<FakeRows> {
     SettlementParts {
         batch: Arc::new(SpendCounterScope::default()),
         reseed: Arc::new(SpendCounterReseed {
@@ -176,7 +176,7 @@ pub(super) fn settlement_parts() -> SettlementParts<FakeRows> {
     }
 }
 
-pub(super) fn services(
+pub(crate) fn services(
     cache: &Arc<DualCache<LocalMemoryOps>>,
     reservations_enabled: bool,
 ) -> BudgetServices {
@@ -189,7 +189,7 @@ pub(super) fn services(
     .expect("the budget services")
 }
 
-pub(super) fn disabled_services(cache: &Arc<DualCache<LocalMemoryOps>>) -> BudgetServices {
+pub(crate) fn disabled_services(cache: &Arc<DualCache<LocalMemoryOps>>) -> BudgetServices {
     BudgetServices::new::<_, FakeRows>(Arc::clone(cache), None, limiter_parts(), false)
         .expect("the disabled budget services")
 }
@@ -354,14 +354,14 @@ fn payload(
     payload
 }
 
-pub(super) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f64) {
+pub(crate) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f64) {
     let _counted = cache
         .in_memory_cache
         .increment_cache(key, amount, None)
         .expect("the seeded spend");
 }
 
-pub(super) async fn counter(cache: &DualCache<LocalMemoryOps>, key: &str) -> Option<Decimal> {
+pub(crate) async fn counter(cache: &DualCache<LocalMemoryOps>, key: &str) -> Option<Decimal> {
     let stored = cache.async_get_cache(key, true).await?;
     match stored {
         Json::Number(number) => amount_from_text(&number.to_string()),
@@ -374,7 +374,7 @@ pub(super) fn key_spend_key(model: &str) -> String {
     model_budget_spend_cache_key(BudgetScope::Key, KEY_TOKEN, model, "1d")
 }
 
-pub(super) struct FakeRows;
+pub(crate) struct FakeRows;
 
 impl SpendCounterRows for FakeRows {
     type Error = Infallible;

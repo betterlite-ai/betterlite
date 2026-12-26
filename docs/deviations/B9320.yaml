@@ -1,0 +1,12 @@
+task: B9320
+deviations:
+  - what: A key LiteLLM does not read inside a policies entry, a guardrails mapping, a condition, a pipeline, a pipeline step or a policy_attachments entry stops the config load with an error identifying the invalid field or guardrail shape. LiteLLM's _parse_policy and _parse_attachment read only the keys they know and drop the rest without a word.
+    why: Rule no-silent-drops. Policy, PolicyAttachment, PipelineStep and GuardrailPipeline all declare extra="forbid", so a dropped key is almost always a typo that would otherwise disable a guardrail without notice.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L209-L245
+  - what: An empty or missing pipeline steps list, an unknown pipeline mode or step action, and an attachment priority outside the 32-bit range stop the config load. LiteLLM stops at the same inputs, but later, inside init_policies, after the guardrails have loaded.
+    why: The typed section applies GuardrailPipeline's min_length and its mode and action validators and PolicyAttachment's ge and le bounds where the file is read, so startup stops before any policy or guardrail state exists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L247-L262
+  - what: A negative MAX_COMPETITOR_NAMES is a startup error naming the variable. LiteLLM's int() accepts it.
+    why: The value is a count of names, and B3252's CompetitorSettings holds it as usize, so a negative value has no meaning there.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L2053
+kept_bugs: []

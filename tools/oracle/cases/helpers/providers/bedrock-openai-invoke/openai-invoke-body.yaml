@@ -1,0 +1,167 @@
+{
+  "kind": "helper",
+  "name": "openai-invoke-body",
+  "call": {
+    "bedrock_openai_invoke": {
+      "catalog": [],
+      "action": "body",
+      "surface": "invoke",
+      "model": "bedrock/openai/custom",
+      "base": null,
+      "options": {
+        "aws_access_key_id": "fixture-value",
+        "aws_secret_access_key": "fixture-value",
+        "aws_session_token": "fixture-value",
+        "aws_region_name": "fixture-value",
+        "aws_session_name": "fixture-value",
+        "aws_profile_name": "fixture-value",
+        "aws_role_name": "fixture-value",
+        "aws_web_identity_token": "fixture-value",
+        "aws_sts_endpoint": "fixture-value",
+        "aws_bedrock_runtime_endpoint": "fixture-value",
+        "aws_external_id": "fixture-value",
+        "aws_session_tags": "fixture-value",
+        "stream": true,
+        "future": {
+          "keep": 0
+        },
+        "max_tokens": 7
+      },
+      "requested": {},
+      "stream": false,
+      "mode": "sync",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "http://fixture.test/image",
+                "detail": "high",
+                "format": "png"
+              }
+            }
+          ]
+        }
+      ],
+      "headers": {},
+      "api_key": null,
+      "bearer": null,
+      "fields": null,
+      "metadata": {},
+      "global_drop": false,
+      "drop_params": false,
+      "replace_tokens": false,
+      "supports_reasoning": true,
+      "data_urls": {}
+    }
+  },
+  "calls": [
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "headers",
+        "surface": "invoke",
+        "model": "openai.gpt-oss-120b-1:0",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {
+          "x-amzn-bedrock-request-metadata": "spoof",
+          "Authorization": "caller"
+        },
+        "api_key": null,
+        "bearer": null,
+        "fields": [
+          "user_api_key_user_id"
+        ],
+        "metadata": {
+          "user_api_key_user_id": "alice"
+        },
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "headers",
+        "surface": "invoke",
+        "model": "openai.gpt-oss-120b-1:0",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {
+          "X-Amzn-Bedrock-Request-Metadata": "spoof"
+        },
+        "api_key": null,
+        "bearer": null,
+        "fields": [],
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    },
+    {
+      "bedrock_openai_invoke": {
+        "catalog": [],
+        "action": "headers",
+        "surface": "invoke",
+        "model": "openai.gpt-oss-120b-1:0",
+        "base": null,
+        "options": {},
+        "requested": {},
+        "stream": false,
+        "mode": "sync",
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "headers": {
+          "X-Amzn-Bedrock-Request-Metadata": "keep"
+        },
+        "api_key": null,
+        "bearer": null,
+        "fields": null,
+        "metadata": {},
+        "global_drop": false,
+        "drop_params": false,
+        "replace_tokens": false,
+        "supports_reasoning": true,
+        "data_urls": {}
+      }
+    }
+  ],
+  "env": {
+    "AWS_REGION_NAME": "us-west-2",
+    "AWS_EC2_METADATA_DISABLED": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

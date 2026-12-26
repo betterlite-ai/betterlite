@@ -1,0 +1,76 @@
+id: B10272
+title: The loader accepts num_retries in a deployment's litellm_params
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.14.litellm_params.num_retries, an openai deployment with num_retries 50
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). LiteLLM keeps it on the deployment:
+  Router._set_deployment_num_retries_on_exception (router.py L3861-L3878) copies the failing deployment's
+  litellm_params.num_retries onto the exception through int(), so an integer or a numeric string works and anything else
+  is skipped, and the retry loop (L7687-L7725) uses that count when the request set no num_retries.
+
+
+  betterlite has the behavior. B017's crates/betterlite-router/src/routing_retries carries it as
+  ProviderFailure.deployment_num_retries (Option<u32>), router_predicates/mock_testing.rs reads litellm_params num_retries
+  for a single-deployment group, and B8630's stamp adapter fills the stamp from the selected deployment's litellm_params
+  map. Only the loader claim is missing.
+
+
+  Extend B306's section crates/betterlite-config/src/sections/retry_policy.rs, which reads router_settings and
+  litellm_settings num_retries. Its Raw view gains model_list with each entry's litellm_params.num_retries, and Settings
+  gains `deployment_num_retries: Vec<Option<u32>>`, one entry per model_list item in file order. Read it with
+  crate::resolve's resolve_number and parse_integer, as sections/deployment_clients.rs reads rpm, so an integer, a
+  numeric string and an os.environ/ reference work. Absent and null are None. Any other value is a ConfigError naming
+  model_list.<index>.litellm_params.num_retries. The deployment value changes nothing in the router-wide num_retries the
+  section already resolves.
+
+
+  Tests in `sections::retry_policy::tests`: values for three deployments in file order, one of them a numeric string
+  and one absent; null as None; a float, a word and a list as errors naming the path; router_settings.num_retries
+  unchanged next to a deployment value; and a config with `num_retries: 50` on a deployment loading through
+  `ConfigLoader::load` without ConfigError::Unsupported. Add config_yaml corpus seeds named
+  retry-policy-deployment-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/retry_policy.rs
+    - crates/betterlite-config/src/sections/retry_policy/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/retry-policy-deployment-*"
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.num_retries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3861-L3878
+    why: The deployment's num_retries goes onto the exception through int().
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7687-L7725
+    why: The retry loop prefers the deployment's count when the request has none.
+dod:
+  - text: The section reads litellm_params.num_retries per deployment in file order as an integer or numeric string, null and absent are None, and another value stops loading with an error naming the path.
+    proof: [settings-tests]
+  - text: A config with a deployment num_retries loads without the unsupported-keys error and leaves the router-wide num_retries unchanged.
+    proof: [settings-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: the deployment num_retries claim, its parsing or the router-wide value broke
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::retry_policy::/) - test(replays_the_config_yaml_corpus)'
+    - id: config-corpus
+      why: the new retry-policy-deployment config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/retry-policy-deployment-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Stamping the selected deployment's num_retries on a failed attempt: B8630's stamp adapter over B017's routing_retries."
+  - num_retries in router_settings and litellm_settings, which the section already reads.
+pitfalls:
+  - LiteLLM skips a deployment num_retries that int() can't read; betterlite's typed config refuses it at load, as for every section.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

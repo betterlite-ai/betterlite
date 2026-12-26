@@ -1,0 +1,123 @@
+id: B10504
+title: Moderations add the key's data and run pre_call_hook, the status and the failure hook, and rerank runs its hooks over HandlerHooks
+description: >-
+  LiteLLM's moderations handler (proxy_server.py L12398-L12509) runs add_litellm_data_to_request on the body
+  (L12434), resolves the model, runs ProxyLogging.pre_call_hook with call type moderation (L12446-L12448), routes the
+  call, spawns update_request_status(call id, "success") (L12462) and builds its custom headers with the caller's
+  user_api_key_dict and the request data (L12471-L12481). It calls no headers hook. Any failure in its try block runs
+  post_call_failure_hook with the data held so far, drops its answer and raises the handler's own error. The rerank
+  handler (rerank_endpoints/endpoints.py L27-L136) does the same with call type rerank: preparation (L68),
+  pre_call_hook (L78), the status (L90) and the failure hook (L116-L118), and no success or headers hook.
+
+
+  betterlite's routes/moderations.rs parses the body straight into ModerationRequest, never sees the caller's key
+  (its headers use KeyHeaderView::default()) and runs none of these steps, so a pre_call guardrail or the v3 limiter
+  never sees a moderation and B10450's per-call log carries no key identity. api/rerank_routes.rs runs B10481's
+  shared preparation and calls its RerankHooks port for pre_call_hook, update_request_status and
+  post_call_failure_hook in LiteLLM's order, but routes() fills the port with PassThroughHooks. This task puts
+  B10481's RoutePreparation and HandlerHooks (app/inference/handler_hooks.rs) on both routes. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  Moderations (routes/moderations.rs and routes/moderations/). ModerationState gains `preparation:
+  Arc<dyn RoutePreparation>` (B10481's ServerPreparation in production) and `hooks: Arc<dyn ModerationHooks>`, a port
+  in routes/moderations/hooks.rs (declared in routes/moderations.rs) with pre_call, succeeded and failed. The handler
+  takes the IntakeCaller extractor and the caller's UserAPIKeyAuth, keeps ModerationRequest::parse on the client body
+  so the Unsupported refusal of client fields stays, then builds the data map from the parsed body with the trusted
+  litellm_call_id on top, runs the preparation on that map's JSON bytes, resolves the model as today, runs pre_call
+  with CallType::Moderation, and takes `input` and `model` from the hooked data into the request it dispatches,
+  since a guardrail may mask the input. A served call spawns the status, and the success headers use the key's
+  KeyHeaderView and the hooked data. Every failure from the parse on runs `failed` once with the data held at that
+  point (the call id alone before the body is parsed) and answers through render_failure as today.
+
+
+  Handler hook impls. In app/inference/handler_hooks/moderation.rs and rerank.rs (declare both in
+  handler_hooks.rs) implement ModerationHooks and RerankHooks for B10481's HandlerHooks, each only converting the
+  route's types (ModerationFailure, RerankFailure, RequestData) and calling HandlerHooks' pre_call, succeeded and
+  failed. routes/moderations.rs and api/rerank_routes.rs routes() build `HandlerHooks::from_server(state)`;
+  PassThroughHooks leaves rerank's production code, into the rerank tests if they use it.
+
+
+  Tests, each named `handler_hooks_` and over a ServerState from a config.yaml against a betterlite_http_fixture mock
+  upstream with B8399's proxy_logging::testing ProxyLogging in the state's slot, in routes::moderations and
+  api::rerank_routes: the data the pre_call hook sees carries metadata.user_api_key_hash; a pre_call rejection
+  answers its error with no upstream request and runs the failure hook once; a served call records one Success
+  status and runs no headers hook; an upstream 500 runs the failure hook once. Moderations also checks that a masked
+  input set by the hook is the one sent upstream and that the success headers carry the key's x-litellm-key-spend.
+  app::inference::handler_hooks tests named `moderation_` and `rerank_`: each impl forwards one call per hook and
+  never answers the failure hook's replacement.
+
+
+  HTTP cases in tools/oracle/cases/api/handler-hooks/. moderation-rpm-limit-429.yaml, shaped like
+  limiter/rpm-limit-429.yaml: one openai/omni-moderation-latest deployment at {{upstream}} with
+  litellm_params.default_api_key_rpm_limit 0, POST /v1/moderations, so the v3 limiter's pre_call_hook refuses the
+  call before any upstream request; compare the status, the error body and the rate_limit_type and retry-after
+  headers, list reset_at and x-litellm-call-id as present, and ignore /error/message with the wall-clock reason the
+  chat case gives. rerank-pre-call-block.yaml, shaped like guardrails/unified-lifecycle/chat-pre-call-block.yaml: a
+  pre_call litellm_content_filter blocking "forbidden" with default_on, one cohere/rerank-english-v3.0 deployment at
+  {{upstream}}, POST /v1/rerank whose query holds the word; ignore /error/message with the repr reason that case
+  gives. Run both with `--self-check` first so LiteLLM's own answer fixes the shape.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/moderations.rs
+  - crates/betterlite-server/src/routes/moderations/**
+  - crates/betterlite-server/src/app/inference/handler_hooks.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks/moderation.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks/rerank.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks/tests.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks/tests/**
+  - crates/betterlite-server/src/api/rerank_routes.rs
+  - crates/betterlite-server/src/api/rerank_routes/tests.rs
+  - crates/betterlite-server/src/api/rerank_routes/tests/**
+  - tools/oracle/cases/api/handler-hooks/moderation-rpm-limit-429.yaml
+  - tools/oracle/cases/api/handler-hooks/rerank-pre-call-block.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12398-L12509
+  why: The moderations handler adds the request data, runs pre_call_hook with call type moderation, the status and the failure hook, and no headers hook.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
+  why: The rerank handler runs pre_call_hook, the status and the failure hook, and no success or headers hook.
+dod:
+- text: >-
+    Moderations prepare the data, run pre_call_hook with moderation, dispatch the hooked input, answer the key's
+    headers, and run the status and the failure hook.
+  proof: [moderation-tests, oracle]
+- text: Rerank runs its hooks over HandlerHooks in production instead of PassThroughHooks.
+  proof: [rerank-tests, no-passthrough, oracle]
+- text: The moderation, rerank and handler hook tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: moderation-tests
+    why: Moderations still run no preparation or hooks, send the unhooked input, or answer default key headers.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/handler-hooks/moderation-rpm-limit-429.yaml)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::tests::.*handler_hooks_/) | test(/^app::inference::handler_hooks::tests::.*moderation_/)'
+  - id: rerank-tests
+    why: Rerank still runs its pass-through hooks in production, or its impl answers the failure hook's replacement.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::tests::.*handler_hooks_/) | test(/^app::inference::handler_hooks::tests::.*rerank_/)'
+  - id: no-passthrough
+    why: Rerank's routes() still builds PassThroughHooks.
+    run: test -z "$(grep -n 'Arc::new(PassThroughHooks)' crates/betterlite-server/src/api/rerank_routes.rs)"
+  - id: regressions
+    why: The moderation handler's new order or the hook impls broke an existing moderation, rerank or handler hook test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/handler_hooks/moderation.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::/) | test(/^api::rerank_routes::/) | test(/^app::inference::handler_hooks::/)'
+oracle_cases:
+- tools/oracle/cases/api/handler-hooks/moderation-rpm-limit-429.yaml
+- tools/oracle/cases/api/handler-hooks/rerank-pre-call-block.yaml
+deviations: []
+out_of_scope:
+- "RoutePreparation, prepare_route_data, HandlerHooks and the audio routes: B10481. The failure exit's hook step: B10353."
+- "Moderations on the router: B10430. Rerank's router side: B8636. Each call's own logging state: B10450. All land after this task or apart from these files and keep these steps."
+pitfalls:
+- "Moderation's pre_call_hook call type is `moderation` and rerank's is `rerank`, never the a-prefixed names."
+- "Moderations and rerank call no post_call_response_headers_hook in LiteLLM; adding one changes their headers."
+- "ModerationRequest::parse refuses unknown fields, and the prepared data carries metadata and proxy_server_request, so parse the client body first, then copy only input and model back from the hooked data."
+- "LiteLLM ignores what post_call_failure_hook answers on both routes and raises its own error; never answer the replacement."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

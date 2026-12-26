@@ -1,0 +1,178 @@
+name: b8662-activity-missing-dates-user-and-database
+config: |
+  general_settings:
+    master_key: oracle-b8662-activity-nodb
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /global/activity
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-7-20x&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-7-20x&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity/model?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/provider
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/provider?start_date=2026-07-20
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/provider?end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/provider?start_date=2026-7-20x&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/provider?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-07-20&end_date=2026-07-21
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message for the missing key; the 401 status, type, param and code are the contract"}
+  - request:
+      method: GET
+      path: /global/activity?start_date=2026-7-2&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,0 +1,16 @@
+# The shared authentication layer rejects a request with no bearer before the route runs; the error
+# projection compares type, param and code, since each side words its own authentication message.
+kind: http_scenario
+name: user-search-scope-missing-bearer
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: no bearer
+    request:
+      method: GET
+      path: /user/filter/ui
+    compare:
+      headers: [content-type]
+      ignore: []

@@ -1,0 +1,21 @@
+task: B036
+deviations:
+  - what: The Codestral proxy returns 400 when a request-supplied api_base or base_url differs from the configured FIM endpoint.
+    why: A caller must not be able to redirect a configured API key to another destination, so only the configured endpoint receives it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4011-L4019
+  - what: A Codestral custom prompt template that omits roles, initial_prompt_value or final_prompt_value answers 400 naming the missing field.
+    why: LiteLLM leaves the absent key out of the template dict and the Codestral handler indexes it, so the same request fails inside the handler with a KeyError and answers 500; a 400 names what the caller must send instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/codestral/completion/handler.py#L261-L268
+  - what: An unsupported transcription parameter is dropped when the deployment's additional_drop_params names it, even where the call does not set drop_params; LiteLLM's transcription validation reads the call's drop_params and the module-level litellm.drop_params, and never a deployment's additional_drop_params list.
+    why: betterlite applies one drop policy to every provider call, so an operator who drops a parameter for a deployment expects it dropped here too; the alternative is a 400 for a deployment whose chat calls already drop it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3528-L3558
+  - what: A speech request that supplies ref_audio answers 400 with param ref_audio, before any provider call.
+    why: LiteLLM hands a string ref_audio to the Mistral Voxtral text-to-speech mapper and the other speech providers ignore it, but betterlite's speech request options carry only response_format, speed and instructions, so no provider can receive it; no-silent-drops turns the request into a named error instead of a synthesis with a different voice.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/audio_speech/transformation.py#L83-L89
+  - what: Codestral FIM returns 400 before contacting the provider when the timeout is negative or exceeds the range of std::time::Duration.
+    why: The checked Duration constructor rejects both values. LiteLLM lets a negative timeout expire with a 500 and can complete a call with an oversized timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/codestral/completion/handler.py#L406-L409
+kept_bugs:
+  - what: Transcription can forward prompt and temperature as provider extras even when drop_params removed them from the supported parameter mapping.
+    why: LiteLLM rebuilds extras from the original arguments using a shorter list of OpenAI fields. Existing xAI calls send those extras before language.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3588-L3594

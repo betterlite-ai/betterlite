@@ -1,0 +1,9 @@
+kind: helper
+name: signup-defaults-duplicate-team-ids-before-database-read
+call: {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\": [\"z\", \"a\", \"a\", \"z\"]}", "config": {}, "teams": [], "organizations": [], "connected": false, "enabled": true, "failed_team": null, "fail_save": false}}
+calls:
+  - {"b1657": {"path": "/update/internal_user_settings", "body": "{\"user_role\":\"org_admin\"}", "config": {}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+  - {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\":[\"a\",{\"team_id\":\"b\"}]}", "config": {}, "teams": [], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": false}}
+  - {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\":[\"a\"]}", "config": {}, "teams": [], "organizations": [], "connected": false, "enabled": true, "failed_team": null, "fail_save": false}}
+env: {}
+compare: {ignore: []}

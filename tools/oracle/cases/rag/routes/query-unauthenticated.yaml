@@ -1,0 +1,20 @@
+kind: http_scenario
+name: rag-query-unauthenticated
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: query-unauthenticated
+    request:
+      method: POST
+      path: /v1/rag/query
+      headers: {content-type: application/json}
+      body: {model: gpt-4o-mini, messages: [{role: user, content: hi}], retrieval_config: {vector_store_id: vs_oracle}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

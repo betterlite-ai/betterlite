@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: a callback with neither code nor state is the 400 HTML page naming both, with Python's quotes escaped
+name: mcp-oauth-browser-callback-no-params-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /callback
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,63 @@
+# The Usage page's tag view from a UTC+1 browser for 2026-01-14 to 2026-01-16. The tag list comes from the same window; the admin then reads two picked tags, one with a space in its name, as one comma-joined tags value, and every tag with none picked. The key page, an alias search, the model leaders by group, a key's detail and the per-key JSON export follow. alice, an internal user, sees only her own key's spend under the same tags, and a view-only admin reads them all.
+name: ui-usage-entity-tag
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-tag}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: bob, user_email: bob@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, role: internal_user}
+      - {token: sk-bob-batch, user_id: bob, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    finops:
+      key_metadata:
+        - {token: sk-alice-laptop, key_alias: Alice Laptop}
+        - {token: sk-bob-batch, key_alias: north+ops}
+    daily_usage:
+      - {table: tag, id: prod-before, entity_id: prod, date: "2026-01-13", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "8", prompt_tokens: 800, completion_tokens: 80, api_requests: 9, successful_requests: 9}
+      - {table: tag, id: prod-alice, entity_id: prod, date: "2026-01-14", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "1.5", prompt_tokens: 150, completion_tokens: 50, api_requests: 3, successful_requests: 3}
+      - {table: tag, id: batch-bob, entity_id: batch jobs, date: "2026-01-15", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "3", prompt_tokens: 300, completion_tokens: 90, api_requests: 6, successful_requests: 5, failed_requests: 1}
+      - {table: tag, id: batch-alice, entity_id: batch jobs, date: "2026-01-16", key_index: 1, model: claude-3-5-haiku, model_group: usage-claude, custom_llm_provider: anthropic, spend: "0.25", prompt_tokens: 25, completion_tokens: 10, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: staging-bob, entity_id: staging, date: "2026-01-15", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "0.4", prompt_tokens: 40, completion_tokens: 10, api_requests: 1, successful_requests: 1}
+steps:
+  - request: {method: GET, path: "/tag/list?start_date=2026-01-14&end_date=2026-01-16", headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the browser writes the comma as %2C and the space in "batch jobs" as +
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60&search=north%2B",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60&model_group=usage-gpt&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  # sha256 of sk-bob-batch
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&api_key=b6d27d3fb632e9ef535c6ed91ee1456bef0c055c441163184ef6ede7ab86f17b&tags=prod%2Cbatch+jobs&timezone=-60&api_key_limit=1",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *admin, body: null}
+    compare: {headers: [content-type, content-disposition, cache-control], headers_present: [], upstream_headers: [], ignore: []}
+  # an internal user's tag view is narrowed to its own keys
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60",
+      headers: {authorization: Bearer sk-alice-laptop}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/tag/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&tags=prod%2Cbatch+jobs&timezone=-60",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json

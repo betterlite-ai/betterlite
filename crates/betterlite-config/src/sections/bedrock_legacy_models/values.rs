@@ -3,11 +3,13 @@ use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number, resolve_string};
+use crate::resolve::{resolve_number, resolve_string};
 use crate::sections::bedrock_legacy_models::families::{
-    Ai21Values, AnthropicValues, CohereValues, LlamaValues, MistralValues, Penalty, Resolved,
-    TitanValues,
+    Ai21Values, AnthropicValues, CohereValues, LlamaValues, MistralValues, Penalty, PenaltyValue,
+    Resolved, StopValue, TitanValues,
 };
+
+use self::openai_shapes::{RawPenalty, RawStop, number, penalty_value, stop_value};
 
 // Every configured key keeps the class dictionary spelling it writes; resolve groups them into the family views.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -22,9 +24,9 @@ pub(super) struct ModelValues {
     pub(super) top_k: Option<Number>,
     pub(super) stop_sequences_camel: Option<Vec<String>>,
     pub(super) stop_sequences: Option<Vec<String>>,
-    pub(super) stop: Option<Vec<String>>,
+    pub(super) stop: Option<StopValue>,
     pub(super) frequence_penalty: Option<Penalty>,
-    pub(super) presence_penalty: Option<Penalty>,
+    pub(super) presence_penalty: Option<PenaltyValue>,
     pub(super) count_penalty: Option<Penalty>,
     pub(super) return_likelihood: Option<String>,
     pub(super) anthropic_version: Option<String>,
@@ -183,11 +185,11 @@ pub(super) struct RawValues {
     #[serde(rename = "stopSequences")]
     stop_sequences_camel: Option<Vec<String>>,
     stop_sequences: Option<Vec<String>>,
-    stop: Option<Vec<String>>,
+    stop: Option<RawStop>,
     #[serde(rename = "frequencePenalty")]
     frequence_penalty: Option<Penalty>,
     #[serde(rename = "presencePenalty")]
-    presence_penalty: Option<Penalty>,
+    presence_penalty: Option<RawPenalty>,
     #[serde(rename = "countPenalty")]
     count_penalty: Option<Penalty>,
     return_likelihood: Option<String>,
@@ -229,9 +231,9 @@ where
         top_k: resolve_number(raw.top_k, &path("top_k"), lookup, number)?,
         stop_sequences_camel: raw.stop_sequences_camel,
         stop_sequences: raw.stop_sequences,
-        stop: raw.stop,
+        stop: stop_value(raw.stop, &path("stop"))?,
         frequence_penalty: raw.frequence_penalty,
-        presence_penalty: raw.presence_penalty,
+        presence_penalty: penalty_value(raw.presence_penalty, &path("presencePenalty"), lookup)?,
         count_penalty: raw.count_penalty,
         return_likelihood: match raw.return_likelihood {
             None => None,
@@ -251,11 +253,4 @@ fn integer(text: &str, path: &str) -> Result<i64, ConfigError> {
     })
 }
 
-// Keep the integer or decimal spelling the YAML gave, as LiteLLM's Python value does.
-fn number(text: &str, path: &str) -> Result<Number, ConfigError> {
-    let _validated = parse_float(text, path)?;
-    text.parse().map_err(|_source| ConfigError::InvalidScalar {
-        path: path.to_owned(),
-        value: false,
-    })
-}
+mod openai_shapes;

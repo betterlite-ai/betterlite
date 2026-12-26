@@ -1,8 +1,8 @@
 id: B129
 milestone: M8 platform
 title: Secret managers
-status: todo
-depends_on: [B8500, B8610]
+status: done
+depends_on: [B8500, B8610, B10441]
 file: tasks/B129-secret-resolution-http.yaml
 covers:
   - "litellm/secret_managers/main.py"
@@ -10,7 +10,7 @@ covers:
   - "litellm/secret_managers/Readme.md"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4353

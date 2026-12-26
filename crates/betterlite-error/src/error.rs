@@ -4,6 +4,8 @@ use std::io::Error as IoError;
 use crate::envelope::WireField;
 
 pub mod details;
+pub mod exception_name;
+pub mod message;
 pub mod metadata;
 pub mod retry_policy;
 mod tests;
@@ -144,7 +146,7 @@ impl ErrorClass {
                 ctx.metadata(500, Null, Null, Absent)
             }
             Self::UnsupportedParams(ctx) => ctx.metadata(400, MISSING, Null, Absent),
-            Self::Unclassified(ctx) => ctx.metadata(500, MISSING, MISSING, Absent),
+            Self::Unclassified(ctx) => ctx.metadata(500, MISSING, MISSING, Full),
             Self::Timeout(timeout) => {
                 timeout
                     .context

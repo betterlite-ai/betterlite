@@ -1,0 +1,19 @@
+name: chat-deployment-mock-timeout
+config: |
+  model_list:
+    - model_name: timeout-model
+      litellm_params: {model: openai/gpt-mock-timeout-upstream, api_base: "{{upstream}}", api_key: oracle-key, mock_timeout: true, timeout: 0.01}
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-mock-timeout}
+  body: {model: timeout-model, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: each side words its own timeout message}

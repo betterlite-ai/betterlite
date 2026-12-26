@@ -2,7 +2,6 @@ use pyo3::prelude::*;
 
 mod convert;
 mod error;
-mod http;
 mod session;
 
 use self::error::NativeTuningError;

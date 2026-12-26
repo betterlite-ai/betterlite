@@ -1,0 +1,75 @@
+# EndUserBudgetSelect reads GET /budget/list through useBudgetOptions: the legacy route answers the whole
+# budget table as a bare array, never the paged /management/v1/budgets page. Each option shows budget_id
+# with max_budget and budget_duration as its sublabel, so one budget carries both and one carries only a rate
+# limit and no money cap. The two POST /budget/new calls are setup, as the Budgets page makes them.
+name: ui-management-selectors-budget-options-array
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-budget-options-array}
+upstream: []
+database:
+  seed:
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /budget/new
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {budget_id: monthly-cap, max_budget: 10.5, budget_duration: 30d, tpm_limit: 1000, rpm_limit: 10}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /budget_reset_at, why: &reset the reset instant comes from each server's own clock}
+  - request:
+      method: POST
+      path: /budget/new
+      headers: *admin
+      body: {budget_id: rate-only, tpm_limit: 200}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: GET
+      path: /budget/list
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/updated_at, why: *clock}
+        - {pointer: /0/budget_reset_at, why: *reset}
+        - {pointer: /1/created_at, why: *clock}
+        - {pointer: /1/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /0/budget_id
+          reference: monthly-cap
+          rust: monthly-cap
+          why: the option label and value are the budget_id of each row of the bare array
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L303-L328
+        - pointer: /0/budget_duration
+          reference: 30d
+          rust: 30d
+          why: the sublabel shows the reset period next to the cap
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/key_team_helpers/EndUserBudgetSelect.tsx#L21-L27
+        - pointer: /1/max_budget
+          reference: null
+          rust: null
+          why: a budget without a money cap lists max_budget as null, so the sublabel leaves the amount out
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/key_team_helpers/EndUserBudgetSelect.tsx#L21-L27
+        - pointer: /1/tpm_limit
+          reference: 200
+          rust: 200
+          why: the row keeps its rate limit, which the selector carries without showing
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L303-L328

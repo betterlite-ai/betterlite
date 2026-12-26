@@ -1,0 +1,40 @@
+kind: http_scenario
+name: ocr-json-and-alias
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scan
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: oracle-mistral}
+env: {}
+steps:
+  - name: versioned-document
+    request:
+      method: POST
+      path: /v1/ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: scan-versioned}
+      body: &input
+        model: scan
+        document: {type: document_url, document_url: "https://example.org/report.pdf"}
+        pages: [0]
+        include_image_base64: false
+    upstream: &answer
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          pages: [{index: 0, markdown: "# Report", dimensions: {width: 612, height: 792, dpi: 72}}]
+          usage_info: {pages_processed: 1}
+    capture: [{name: versioned_page, pointer: /body/pages/0/markdown}]
+    compare: &success
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: short-document
+    request:
+      method: POST
+      path: /ocr
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: scan-short}
+      body: *input
+    upstream: *answer
+    capture: [{name: short_page, pointer: /body/pages/0/markdown}]
+    compare: *success

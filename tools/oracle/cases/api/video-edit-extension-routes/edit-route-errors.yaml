@@ -1,0 +1,29 @@
+kind: http_scenario
+name: video-edit-route-errors
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: provider-rejects-reference
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    upstream:
+      - status: 400
+        headers: {content-type: application/json}
+        body: {error: {message: invalid video, type: invalid_request_error, param: null, code: null}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: [{pointer: /error/message, why: each SDK formats the provider failure in its own words}]

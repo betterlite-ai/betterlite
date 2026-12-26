@@ -1,0 +1,33 @@
+# A proxy_admin virtual key seeded as a hash in the database creates an internal user without a
+# key. Both gateways must return the same 200 body, so the case proves the database key lookup
+# and /user/new's no-key response together.
+name: postgres-fixture-admin-key-creates-user
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /user/new
+  headers:
+    authorization: Bearer sk-fixture-admin
+    content-type: application/json
+  body:
+    user_id: fixture-created
+    user_role: internal_user
+    auto_create_key: false
+database:
+  seed:
+    users:
+      - {user_id: fixture-admin}
+      - {user_id: fixture-internal}
+      - {user_id: fixture-seeded}
+    keys:
+      - {token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}
+      - {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

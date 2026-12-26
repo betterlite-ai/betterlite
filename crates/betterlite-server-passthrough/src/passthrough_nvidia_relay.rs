@@ -11,6 +11,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resource_hints::nvidia::{DeploymentHint, model_group_in_path};
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::request_body::JsonObject;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
@@ -138,17 +139,12 @@ fn model_group(router: Option<&dyn ModelListPort>, endpoint: &str) -> Option<Str
 }
 
 #[derive(Serialize)]
-struct RejectionBody {
-    detail: RejectionDetail,
-}
-
-#[derive(Serialize)]
 struct RejectionDetail {
     error: &'static str,
 }
 
 fn rejection() -> Response {
-    let body = RejectionBody {
+    let body = DetailBody {
         detail: RejectionDetail { error: REJECTION },
     };
     (StatusCode::BAD_REQUEST, Json(body)).into_response()

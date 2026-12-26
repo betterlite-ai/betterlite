@@ -1,0 +1,39 @@
+[
+  "{\"fallback_type\":42,\"fallback_models\":[1,\"ok\",false,\"ok\"]}",
+  [
+    {
+      "type": "missing",
+      "loc": [
+        "body",
+        "model"
+      ],
+      "msg": "Field required"
+    },
+    {
+      "type": "string_type",
+      "loc": [
+        "body",
+        "fallback_models",
+        0
+      ],
+      "msg": "Input should be a valid string"
+    },
+    {
+      "type": "string_type",
+      "loc": [
+        "body",
+        "fallback_models",
+        2
+      ],
+      "msg": "Input should be a valid string"
+    },
+    {
+      "type": "literal_error",
+      "loc": [
+        "body",
+        "fallback_type"
+      ],
+      "msg": "Input should be 'general', 'context_window' or 'content_policy'"
+    }
+  ]
+]

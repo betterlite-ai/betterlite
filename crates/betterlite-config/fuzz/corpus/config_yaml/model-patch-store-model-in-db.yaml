@@ -1,0 +1,9 @@
+model_list:
+  - model_name: patch-corpus-model
+    litellm_params:
+      model: openai/gpt-4o-mini
+    model_info:
+      base_model: openai/gpt-4o-mini
+general_settings:
+  store_model_in_db: true
+  master_key: sk-corpus-master

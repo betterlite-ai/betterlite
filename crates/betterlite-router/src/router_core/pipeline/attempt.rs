@@ -1,10 +1,9 @@
-use crate::context::RouteStage;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::least_busy::guard::InFlightCall;
 use crate::least_busy::identity::AttemptFacts;
 use crate::router_core::attempt::AttemptResult;
 use crate::router_core::error::RoutingError;
-use crate::router_core::route::{ResolvedRoute, RouteContext, no_deployment_error, stage_single};
+use crate::router_core::route::{ResolvedRoute, RouteContext};
 use crate::strategy::Strategy;
 
 use super::clients::acquire_client;
@@ -13,13 +12,9 @@ use super::clients::acquire_client;
 pub(super) async fn attempt(
     context: &RouteContext<'_>,
     resolved: ResolvedRoute,
-    picked: DeploymentSpec,
+    deployment: DeploymentSpec,
     strategy: Option<Strategy>,
 ) -> Result<AttemptResult, RoutingError> {
-    // async_routing_strategy_pre_call_checks: the picked deployment passes the router's checks before it is called or counted
-    let Some(deployment) = stage_single(context, RouteStage::ModelRateLimits, picked).await? else {
-        return Err(no_deployment_error(context, &resolved));
-    };
     let client = acquire_client(context, &resolved.group, &deployment);
     let least_busy = start_count(context, &resolved.group, &deployment).await;
     Ok(AttemptResult {

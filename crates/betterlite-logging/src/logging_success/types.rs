@@ -14,6 +14,8 @@ pub enum SuccessResult {
     Chat(Json),
     Embeddings(Json),
     Chunk(Json),
+    // a recognized typed answer other than chat, embeddings and chunks, with _hidden_params inside, priced by the log's call type
+    Typed(Json),
     // a result betterlite does not model, logged only when LiteLLM accepts it as a dict or list
     Other(Json),
 }
@@ -25,6 +27,7 @@ impl SuccessResult {
             Self::Chat(response)
             | Self::Embeddings(response)
             | Self::Chunk(response)
+            | Self::Typed(response)
             | Self::Other(response) => response,
         }
     }
@@ -50,6 +53,8 @@ pub struct SuccessRequest {
 
 #[derive(Debug, Error)]
 pub enum SuccessError {
+    #[error("{0}")]
+    LoggedResult(String),
     #[error("the standard logging payload is not valid JSON: {source}")]
     PayloadJson {
         #[source]

@@ -1,0 +1,6 @@
+name: interaction-create
+config: 'model_list: [{model_name: gemini-2.5-flash, litellm_params: {model: gemini/gemini-2.5-flash, api_key: studio, api_base: os.environ/GEMINI_API_BASE}}]'
+env: {GEMINI_API_BASE: "{{upstream}}", GEMINI_API_KEY: studio}
+request: {method: POST, path: /v1beta/interactions, headers: {authorization: Bearer oracle-master, content-type: application/json}, body: {model: gemini-2.5-flash, input: hello, previous_interaction_id: job-1, store: false}}
+upstream: [{status: 200, headers: {content-type: application/json}, body: {id: job-2, status: completed, steps: [{text: answer}]}, events: null}]
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-goog-api-key], ignore: []}

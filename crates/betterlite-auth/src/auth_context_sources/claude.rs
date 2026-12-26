@@ -103,7 +103,7 @@ pub fn claude_code_requested_group(requested: &str, names: &dyn RoutingNames) ->
     Some(model_id)
 }
 
-fn unmark_one_million(name: &str) -> &str {
+pub(crate) fn unmark_one_million(name: &str) -> &str {
     let Some(start) = name.len().checked_sub(ONE_MILLION_SUFFIX.len()) else {
         return name;
     };
@@ -116,7 +116,7 @@ fn unmark_one_million(name: &str) -> &str {
     name.get(..start).unwrap_or_default()
 }
 
-fn decoded_compatibility_id(view_id: &str) -> Option<String> {
+pub(crate) fn decoded_compatibility_id(view_id: &str) -> Option<String> {
     let unmarked = unmark_one_million(view_id);
     let encoded = unmarked.strip_prefix(CLAUDE_ROUTER_PREFIX)?;
     let model_id = String::from_utf8(hex::decode(encoded).ok()?).ok()?;

@@ -1,0 +1,119 @@
+kind: http_scenario
+name: video-remix-provider-and-model
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: fixed}
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: provider-tail-replaces-model
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpzb3JhLTI7dmlkZW9faWQ6dmlkZW9fMTIz/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new, video_id: other, model: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: public-name
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new, extra_body: {prompt: replacement}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: unresolved-keeps-body-model
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpvdGhlcjt2aWRlb19pZDp2aWRlb18xMjM=/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new, model: cinema}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: header-before-query
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOnNvcmEtMjt2aWRlb19pZDp2aWRlb18xMjM=/remix?custom_llm_provider=other
+      headers:
+        authorization: Bearer oracle-master
+        custom-llm-provider: "openai"
+        content-type: application/json
+      body: {prompt: new, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: query-before-body
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOnNvcmEtMjt2aWRlb19pZDp2aWRlb18xMjM=/remix?custom_llm_provider=openai
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+  - name: body-before-id
+    request:
+      method: POST
+      path: /videos/video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm90aGVyO21vZGVsX2lkOnNvcmEtMjt2aWRlb19pZDp2aWRlb18xMjM=/remix
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body: {prompt: new, custom_llm_provider: openai}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_new, object: video, status: queued, seconds: "4"}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]

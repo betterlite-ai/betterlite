@@ -7,7 +7,6 @@ use betterlite_config::cost_adjustments::Settings as AdjustmentSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog, UnknownFields};
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -46,7 +45,6 @@ pub fn service_from(model_cost: &[u8]) -> Result<CostService<ProviderFormulas>, 
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),
-        registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),

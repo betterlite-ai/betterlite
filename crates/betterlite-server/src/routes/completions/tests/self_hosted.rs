@@ -29,11 +29,11 @@ const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","create
 const OLLAMA_CHAT_STREAM: &str = "{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},\"done\":false}\n{\"model\":\"local-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n";
 
 fn config(source: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .expect("config")
+    config_with_lookup(source, BTreeMap::new())
+}
+
+fn config_with_lookup(source: &str, lookup: BTreeMap<String, String>) -> Config {
+    ConfigLoader { lookup }.load(source).expect("config")
 }
 
 // the chat bridge's deployment: a hosted_vllm model with its own base and the placeholder key the startup resolution stores
@@ -42,6 +42,24 @@ fn state(base: &str) -> Arc<ServerState> {
         "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\n"
     );
     state_for(&config(&source))
+}
+
+fn openai_state(base: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: oracle-key}}\n"
+    );
+    state_for(&config(&source))
+}
+
+fn experimental_openai_state(base: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}', api_key: oracle-key}}\n"
+    );
+    let lookup = BTreeMap::from([(
+        String::from("EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER"),
+        String::from("true"),
+    )]);
+    state_for(&config_with_lookup(&source, lookup))
 }
 
 // the same deployment with general_settings.always_include_stream_usage on, which asks every stream for usage
@@ -93,6 +111,60 @@ async fn hosted_vllm_buffered() {
             .sent
             .to_lowercase()
             .contains("authorization: bearer fake-api-key"),
+        "{}",
+        answered.sent
+    );
+}
+
+#[tokio::test]
+async fn openai_chat_text_stream_uses_the_sdk_accept_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = openai_state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .to_lowercase()
+            .contains("accept: application/json"),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains(r#""stream":true"#),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        !answered.sent.contains("text_completion_stream_absent"),
+        "{}",
+        answered.sent
+    );
+}
+
+#[tokio::test]
+async fn openai_experimental_text_completion_omits_default_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = experimental_openai_state(&format!("http://{address}/v1"));
+    let answered = answered(state, listener, "/v1/completions", BUFFERED, (200, REPLY)).await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered.sent.starts_with("POST /v1/chat/completions"),
+        "{}",
+        answered.sent
+    );
+    assert!(!answered.sent.contains(r#""stream""#), "{}", answered.sent);
+    assert!(
+        !answered.sent.contains("text_completion_stream_absent"),
         "{}",
         answered.sent
     );

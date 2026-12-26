@@ -20,19 +20,25 @@ pub(crate) enum DecodeError {
     CodePoint,
 }
 
-#[derive(Clone, Copy)]
-enum Endian {
+#[derive(Clone, Copy, Debug)]
+pub enum Endian {
     Little,
     Big,
 }
 
+#[must_use]
+pub fn utf32_bom(body: &[u8]) -> Option<(&[u8], Endian)> {
+    if let Some(rest) = body.strip_prefix(&UTF32_LE_BOM) {
+        return Some((rest, Endian::Little));
+    }
+    body.strip_prefix(&UTF32_BE_BOM)
+        .map(|rest| (rest, Endian::Big))
+}
+
 // json.loads reads the encoding exactly like json.detect_encoding in CPython
 pub(crate) fn decode_json_bytes(body: &[u8]) -> Result<String, DecodeError> {
-    if let Some(rest) = body.strip_prefix(&UTF32_LE_BOM) {
-        return utf32(rest, Endian::Little);
-    }
-    if let Some(rest) = body.strip_prefix(&UTF32_BE_BOM) {
-        return utf32(rest, Endian::Big);
+    if let Some((rest, endian)) = utf32_bom(body) {
+        return strict_utf32(rest, endian);
     }
     if let Some(rest) = body.strip_prefix(&UTF16_LE_BOM) {
         return utf16(rest, Endian::Little);
@@ -44,9 +50,9 @@ pub(crate) fn decode_json_bytes(body: &[u8]) -> Result<String, DecodeError> {
         return utf8(rest);
     }
     match body {
-        [0, 0, _, _, ..] => utf32(body, Endian::Big),
+        [0, 0, _, _, ..] => strict_utf32(body, Endian::Big),
         [0, _, _, _, ..] => utf16(body, Endian::Big),
-        [_, 0, 0, 0, ..] => utf32(body, Endian::Little),
+        [_, 0, 0, 0, ..] => strict_utf32(body, Endian::Little),
         [_, 0, _, _, ..] => utf16(body, Endian::Little),
         _ => utf8(body),
     }
@@ -89,15 +95,19 @@ fn utf16(body: &[u8], endian: Endian) -> Result<String, DecodeError> {
     Ok(text)
 }
 
-fn utf32(body: &[u8], endian: Endian) -> Result<String, DecodeError> {
+// Catalog JSON rejects malformed units while HTTP response text replaces each one.
+pub fn utf32(body: &[u8], endian: Endian) -> impl Iterator<Item = Option<char>> {
+    body.chunks(4).map(move |chunk| {
+        let quad = chunk.try_into().ok()?;
+        char::from_u32(partial_utf32(quad, endian))
+    })
+}
+
+fn strict_utf32(body: &[u8], endian: Endian) -> Result<String, DecodeError> {
     if !body.len().is_multiple_of(4) {
         return Err(DecodeError::TruncatedUtf32);
     }
-    body.as_chunks::<4>()
-        .0
-        .iter()
-        .map(|quad| partial_utf32(*quad, endian))
-        .map(char::from_u32)
+    utf32(body, endian)
         .collect::<Option<String>>()
         .ok_or(DecodeError::CodePoint)
 }

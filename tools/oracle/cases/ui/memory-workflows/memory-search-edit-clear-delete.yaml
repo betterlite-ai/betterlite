@@ -1,0 +1,81 @@
+# MemoryView as an admin: the default list sends page=1 and page_size=50 with no search, create omits a blank
+# metadata field, edit sends {value, metadata} with an object and then an explicit null, the search box adds
+# search before the paging fields (a key prefix or an exact memory_id), and delete sends no body before the
+# refetch. The key holds a slash and spaces, so each segment is encoded on its own and the slash stays a path
+# separator. Every request carries the JSON content type the networking helpers set.
+name: ui-memory-workflows-memory-search-edit-clear-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-memory-workflows-memory-search-edit-clear-delete}
+upstream: []
+database:
+  seed:
+    users: [{user_id: memory-admin, user_email: memory-admin@example.com}]
+    keys: [{token: sk-memory-admin, user_id: memory-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &list "/v1/memory?page=1&page_size=50", headers: &admin {authorization: Bearer sk-memory-admin, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/memory
+      headers: *admin
+      body: {key: team notes/project alpha, value: Kickoff is on Monday.}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memory_id, why: &id each database generates the memory id}
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/memory
+      headers: *admin
+      body: {key: runbooks/on call, value: Page the primary first., metadata: {source: wiki, reviewed: false}}
+    captures: [{name: runbook, source: {body: {pointer: /memory_id}}}]
+    compare: *row
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: &two_rows
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memories/0/memory_id, why: *id}
+        - {pointer: /memories/0/created_at, why: *clock}
+        - {pointer: /memories/0/updated_at, why: *clock}
+        - {pointer: /memories/1/memory_id, why: *id}
+        - {pointer: /memories/1/created_at, why: *clock}
+        - {pointer: /memories/1/updated_at, why: *clock}
+  - request:
+      method: PUT
+      path: &alpha /v1/memory/team%20notes/project%20alpha
+      headers: *admin
+      body: {value: Kickoff moved to Tuesday., metadata: {priority: high, tags: [planning, q3]}}
+    compare: *row
+  # the edit bumps updated_at, so the edited row now leads the list
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *two_rows
+  - request:
+      method: PUT
+      path: *alpha
+      headers: *admin
+      body: {value: Kickoff moved to Tuesday., metadata: null}
+    compare: *row
+  - request: {method: GET, path: "/v1/memory?search=team+notes&page=1&page_size=50", headers: *admin, body: null}
+    compare: &one_row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /memories/0/memory_id, why: *id}
+        - {pointer: /memories/0/created_at, why: *clock}
+        - {pointer: /memories/0/updated_at, why: *clock}
+  - request: {method: GET, path: "/v1/memory?search={{capture:runbook:query}}&page=1&page_size=50", headers: *admin, body: null}
+    compare: *one_row
+  - request: {method: GET, path: "/v1/memory?search=notes&page=1&page_size=50", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: DELETE, path: *alpha, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *one_row

@@ -1,0 +1,132 @@
+id: B10385
+title: Production FOCUS and Mavvrik export engines, and the FinOps exporters the configured callbacks name
+description: >-
+  `JobParts.spend_exports: Arc<dyn SpendExports>` (crates/betterlite/src/lifespan/sync_wiring/jobs.rs) has one
+  implementation, B10291's `FinopsExports<FocusF, MavvrikF, Sender, Time>` (crates/betterlite/src/background_jobs/bodies/finops.rs),
+  and nothing builds it outside tests. It needs a `FocusEngineFactory` and a `MavvrikEngineFactory`
+  (betterlite-server-spend finops/focus/export.rs and finops/mavvrik/export.rs), whose only implementations are test
+  fakes, and lists of CloudZero, FOCUS and Mavvrik loggers that nothing fills: B8749 makes the callback names
+  cloudzero, focus, mavvrik and vantage resolve to do-nothing loggers in the registry and leaves the exporters to the
+  schedule tasks. Its `callbacks: Vec<String>` is also fixed when built, while LiteLLM reads litellm.callbacks after
+  the first add_deployment has loaded the database's callbacks. This task builds the engines, the exporters and a live
+  callback name reader; B10387 builds the FinopsExports value in start.
+
+
+  What LiteLLM does. `_initialize_spend_tracking_background_jobs` (proxy_server.py L11008-L11059) runs, in order:
+  CloudZero's job when is_cloudzero_setup (cloudzero.py L340-L363, the first CloudZeroLogger, every
+  CLOUDZERO_EXPORT_INTERVAL_MINUTES), FOCUS's (focus/focus_logger.py L135-L174, the first logger whose type is exactly
+  FocusLogger), Vantage's when is_vantage_setup (vantage_logger.py L113-L130, after registering a VantageLogger from the
+  stored settings when only the database has them), and Mavvrik's (mavvrik_focus/mavvrik_focus_logger.py L245-L280,
+  forcing the instance when "mavvrik" is in litellm.callbacks). The instances come from the callback names through
+  `_init_custom_logger_compatible_class` (litellm_core_utils/litellm_logging.py L4838-L4876), one per process. Each
+  FocusLogger builds its FocusExportEngine on first use (focus_logger.py L66-L77; focus/export_engine.py), and
+  MavvrikFocusLogger always passes provider "mavvrik", format csv and its MAVVRIK_* destination config
+  (mavvrik_focus_logger.py L86-L108).
+
+
+  FOCUS engines. In crates/betterlite/src/background_jobs/bodies/finops/engines.rs write `FocusEngines`, a Clone
+  FocusEngineFactory whose `create(settings)` answers `FocusExportEngine::new(settings, destinations, source, clock)`
+  (betterlite-logging finops/focus/engine.rs). `destinations` is a FocusDestinationFactory (finops/focus/destinations/factory.rs)
+  over the resolved environment, betterlite-logging's HttpS3Client and s3 SystemClock, betterlite-bedrock's
+  AwsCredentialChain (credentials/chain/logging.rs implements betterlite-logging's AwsCredentials), a GcsBucketBase over GoogleCloudAuth and PooledGcsClient
+  built through gcs_storage_auth::initialization_behaviors::initialize, HttpCsvSender and the Mavvrik HttpTransport, each over the chat
+  executor's ProxiedClient where it takes a client. `source` is `PostgresUsageSource` over the store and `clock`
+  finops metering's SystemClock. FocusEngines holds Arcs so create can build a fresh factory per engine.
+
+
+  Mavvrik engine. No production `MavvrikExporter` exists. In the same file write `MavvrikEngine`, implementing it over
+  `FocusMavvrikDestination<HttpTransport>` (mavvrik_delivery/destination.rs). Get it from the same
+  FocusDestinationFactory: `create("mavvrik", prefix, destination_config)` and keep the `Destination::Mavvrik` variant,
+  so resolve::mavvrik stays private and the MAVVRIK_* lookups happen once; any other variant is an error, since
+  MavvrikFocusLogger always asks for mavvrik, the PostgresUsageSource and the CSV format:
+  `metrics_marker` asks the destination, `usage_rows` reads the source with the limit and window, `payload` runs the
+  FOCUS transform and serializer and answers empty bytes when the transform yields no rows, `filename` and `deliver`
+  are the engine's. Reuse FocusExportEngine's filename and payload steps (engine/filename.rs and the transform it
+  holds) rather than writing them again; move what is private into a function both call. `MavvrikEngines` is the
+  Clone MavvrikEngineFactory that builds it.
+
+
+  Exporters from the callback names. FinopsExports' `callbacks` becomes `names: CallbackNames`, an `Arc<dyn Fn() ->
+  BoxFuture<'static, Vec<String>> + Send + Sync>` read in setup() and in each job() call. B10387 builds it over
+  Started.config_sync.overlay's live config, the litellm_settings callbacks, success_callback and failure_callback
+  lists, so names the database sync added are seen, as LiteLLM's lists are after L10761. In bodies/finops/loggers.rs,
+  build each exporter once, the first time a job() call sees its name, and keep it in the FinopsExports value: the FOCUS
+  logger with `FocusLogger::new(environment, FocusLoggerParams::default(), FocusLoggerDeps { factory: FocusEngines,
+  clock, pod_lock, tasks })` as a RegisteredFocusLogger of type Focus; the CloudZero logger as the struct
+  literal `CloudZeroLogger { settings, pipeline, lease }` (finops/cloudzero/schedule.rs, all fields pub): `settings`
+  `CloudZeroSettings::resolve(None, None, None, environment)` as a bare CloudZeroLogger() reads only the environment,
+  `pipeline` an ExportPipeline over the store, the timezone database, cloudzero_routes' SystemClock and
+  `ProxiedBillingTransport` over the chat executor's client (cloudzero_routes/transport.rs, made `pub` from
+  `pub(crate)` here), and `lease` the spend leases manager (UsageExportLease is implemented for PodLockManager); and for vantage, a VantageLogger registered in
+  Started.vantage_loggers under VantageCallbackList::Callbacks unless one is there. Mavvrik keeps B10291's lazy init.
+  A logger whose constructor fails logs its error and its job is skipped, as LiteLLM's scheduler skips a missing
+  logger. `pod_lock` is B10379's spend leases manager (FocusPodLock is implemented for PodLockManager).
+
+
+  Tests in bodies/finops/tests/engines.rs and bodies/finops/tests/loggers.rs (declared from finops.rs; names start with
+  `finops_`): `finops_focus_engine_exports_to_s3` creates an engine for provider s3 with FOCUS_S3_ENDPOINT_URL pointing
+  at a local HTTP fixture and static AWS credentials in the environment, exports a window with one usage row and sees one
+  PUT of a parquet object; `finops_focus_engine_refuses_an_unknown_provider`
+  gets the destination error; `finops_mavvrik_engine_reads_the_marker_and_delivers` runs the Mavvrik logger's scheduled
+  export against a local Mavvrik fixture and sees the marker call and one delivery; `finops_names_are_read_per_call`
+  changes the names between setup() and job() and sees the change; `finops_focus_name_schedules_one_focus_job` and
+  `finops_vantage_name_registers_one_logger` check the exporters built from names, once. Update the existing
+  bodies/tests/exports.rs to the names reader.
+scope:
+  paths:
+    - crates/betterlite/src/background_jobs/bodies/finops.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/**
+    - crates/betterlite/src/background_jobs/bodies/tests/exports.rs
+    - crates/betterlite-logging/src/finops/focus/engine.rs
+    - crates/betterlite-logging/src/finops/focus/engine/filename.rs
+    - crates/betterlite-server-spend/src/finops/cloudzero_routes/transport.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11008-L11059
+    why: The FinOps export jobs in their registration order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/focus/focus_logger.py#L135-L174
+    why: The FOCUS job takes the first logger of exact type FocusLogger and its trigger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/focus/focus_logger.py#L66-L77
+    why: The engine is built on first use from the logger's provider, format, prefix and destination config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/mavvrik_focus/mavvrik_focus_logger.py#L86-L145
+    why: The Mavvrik logger's fixed provider, format and destination, and its export window over the engine's parts.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/mavvrik_focus/mavvrik_focus_logger.py#L245-L280
+    why: The Mavvrik job forces its logger when the name is configured.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/cloudzero/cloudzero.py#L340-L363
+    why: The CloudZero job takes the first CloudZeroLogger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L113-L130
+    why: The Vantage job takes the first registered VantageLogger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4838-L4876
+    why: One exporter instance per process from each callback name.
+dod:
+  - text: FocusEngines and MavvrikEngines are the production engine factories, over the real destinations, the database usage source and the clock.
+    proof: [finops-engines]
+  - text: FinopsExports reads the callback names per call and builds one FOCUS, CloudZero and Vantage exporter from them, so a configured exporter gets its job.
+    proof: [finops-loggers, exports-regression]
+checks:
+  optional: []
+  commands:
+    - id: finops-engines
+      why: there is no production FOCUS or Mavvrik engine, or it does not reach its destination
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::finops::tests::engines::finops_/)'
+    - id: finops-loggers
+      why: a configured exporter gets no logger, gets two, or the names are read once at build time
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::finops::tests::loggers::finops_/)'
+    - id: exports-regression
+      why: the names reader or the engine move broke the export registration tests or the FOCUS engine tests
+      run: grep -q 'CallbackNames' crates/betterlite/src/background_jobs/bodies/finops.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::tests::exports::/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^finops::focus::engine::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building FinopsExports in start over Started's values and the live names reader: B10387."
+  - "The do-nothing registry loggers for the four names: B8749."
+  - "The export bodies, schedules and leases: on main (B3066, B3067, B3068, B3071)."
+  - "The FinOps enterprise checks (CheckBatchCost, CheckResponsesCost, proxy_server.py L10912-L10970): litellm_enterprise only, not built."
+pitfalls:
+  - "LiteLLM's FOCUS job takes only an exact FocusLogger; a VantageLogger is a FocusLogger subclass and must not schedule the FOCUS job (FocusLoggerType::Vantage)."
+  - "FocusDestinationFactory::create consumes the factory, so FocusEngines keeps Arcs and builds one per create call."
+  - "A logger built on every job() call would give each export its own lease state; keep the first one built."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

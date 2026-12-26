@@ -1,0 +1,19 @@
+name: edge-cors-on-unauthorized
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: "/v1/chat/completions"
+  headers:
+    origin: "http://client.example"
+    accept-encoding: "identity"
+    content-type: "application/json"
+  body: {model: test, messages: []}
+compare:
+  headers: [content-type, vary, access-control-allow-origin, access-control-allow-credentials, access-control-expose-headers]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own message}]

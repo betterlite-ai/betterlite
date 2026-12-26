@@ -9,6 +9,12 @@ pub fn set_model_info(value: &mut JsonData) -> Result<(), TeamRowError> {
     {
         object.insert("members_with_roles".to_owned(), JsonData::Array(Vec::new()));
     }
+    // Prisma reads a NULL required list column as [], and LiteLLM reads every team through it
+    for field in ["admins", "members", "models"] {
+        if matches!(object.get(field), Some(JsonData::Null)) {
+            object.insert(field.to_owned(), JsonData::Array(Vec::new()));
+        }
+    }
     for field in [
         "metadata",
         "aliases",

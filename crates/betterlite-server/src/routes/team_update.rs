@@ -29,10 +29,11 @@ use chrono::Utc;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
+use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use self::effects::UpdateEffects;
-use self::state::{TeamUpdateRouteState, router_view};
+use self::state::{TeamUpdateRouteState, member_defaults, router_view};
 
 mod effects;
 mod error;
@@ -103,6 +104,9 @@ async fn update_team_handler(
     let Some(Extension(context)) = authenticated else {
         return unauthenticated();
     };
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        return error::failure(&TeamUpdateError::http(400, &error.to_string()));
+    }
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
         Err(response) => return *response,
@@ -196,15 +200,16 @@ fn effects_of<'state>(
     view: &'state DeploymentView,
 ) -> UpdateEffects<'state> {
     UpdateEffects {
-        store: state.store.as_ref(),
+        stores: state.stores.as_ref(),
+        server: &state.server,
         access: state.access.as_ref(),
         view,
         global_model_aliases: &state.global_model_aliases,
         catalog: state.catalog.as_ref(),
         router_configured: state.router_configured,
-        member_defaults: &state.member_defaults,
+        member_defaults: member_defaults(&state.server),
         member_caller: &presented.member_caller,
-        invalidation: state.invalidation.as_ref(),
+        invalidation: state.invalidation.as_deref(),
         inflight: &state.inflight,
         audit: state.audit.as_ref(),
         audit_spawner: &state.audit_spawner,

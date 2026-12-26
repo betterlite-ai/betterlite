@@ -1,0 +1,27 @@
+name: passthrough-common-routes-typesafe-headers
+# TypeSafe gets TYPESAFE_API_KEY as a Bearer header plus Content-Type application/json at TYPESAFE_API_BASE.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  TYPESAFE_API_BASE: "{{upstream}}"
+  TYPESAFE_API_KEY: oracle-typesafe-upstream-key
+request:
+  method: POST
+  path: /typesafe/v1/scan
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    text: Is this message safe?
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      flagged: false
+      id: oracle-typesafe-scan
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

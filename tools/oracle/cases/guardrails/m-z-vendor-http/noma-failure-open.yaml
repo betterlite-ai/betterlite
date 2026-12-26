@@ -1,0 +1,31 @@
+# block_failures false lets the request through after a 500 from the Noma scan, so the model answers
+name: guardrails-m-z-vendor-http-noma-failure-open
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: noma-lenient
+      litellm_params: {guardrail: noma, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-noma-key, block_failures: false}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: oracle-call-1}
+  body:
+    model: chat
+    guardrails: [noma-lenient]
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: scanner unavailable}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-noma-lenient, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The outage lasted twelve minutes.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 8, total_tokens: 17}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-noma-request-id]
+  ignore: []
