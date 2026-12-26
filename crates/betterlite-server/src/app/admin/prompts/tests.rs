@@ -43,7 +43,7 @@ use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::shared::{CacheEvents, connect_redis};
+use crate::state::shared::redis::{CacheEvents, connect_redis};
 
 const MASTER: &str = "general_settings: {master_key: oracle-master}";
 const CREATE: &str = r#"{"prompt_id":"welcome","litellm_params":{"prompt_integration":"dotprompt","dotprompt_content":"Hello"}}"#;

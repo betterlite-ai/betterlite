@@ -12,6 +12,9 @@ use super::error::ScenarioError;
 
 pub const POLLING_KEY_PREFIX: &str = "litellm:polling:response:";
 pub const POLLING_TTL_SECONDS: u64 = 3600;
+// the TLS side of the scenario's mock in a step, for a client that refuses a plain http URL, and the CA file that trusts it in env
+pub(crate) const UPSTREAM_HTTPS: &str = "{{upstream_https}}";
+pub(crate) const UPSTREAM_CA: &str = "{{upstream_ca}}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -151,6 +154,7 @@ pub(crate) fn segments(text: &str, index: usize) -> Result<Vec<Segment<'_>>, Sce
 pub(crate) struct Placeholders<'input> {
     pub(crate) index: usize,
     pub(crate) captures: &'input BTreeMap<String, CapturedValue>,
+    pub(crate) upstream_https: &'input str,
 }
 
 impl Placeholders<'_> {
@@ -164,7 +168,9 @@ impl Placeholders<'_> {
 
     fn append(&self, output: &mut String, segment: Segment<'_>) -> Result<(), ScenarioError> {
         match segment {
-            Segment::Text(chunk) => output.push_str(chunk),
+            Segment::Text(chunk) => {
+                output.push_str(&chunk.replace(UPSTREAM_HTTPS, self.upstream_https));
+            }
             Segment::Capture(name) => {
                 let value =
                     self.captures

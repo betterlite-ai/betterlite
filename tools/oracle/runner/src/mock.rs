@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
 use std::io::{Error, Write as _};
 use std::mem;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::str;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -44,6 +44,7 @@ pub struct ProviderRequest {
 }
 
 pub struct MockProvider {
+    pub address: SocketAddr,
     pub base_url: String,
     pub recording: Arc<Mutex<Recording>>,
     pub stop: Option<oneshot::Sender<()>>,
@@ -100,6 +101,7 @@ impl MockProvider {
             .spawn(move || runtime.block_on(serve_until_stopped(listener, router, stopped)))
             .map_err(HelperRunError::MockIo)?;
         Ok(Self {
+            address,
             base_url,
             recording,
             stop: Some(stop),
