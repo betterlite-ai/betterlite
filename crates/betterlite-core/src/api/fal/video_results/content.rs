@@ -114,7 +114,7 @@ const CODEC_LABELS: &str = concat!(
 );
 
 fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError> {
-    let codec = artifact_charset(headers).and_then(|label| python_codec(&label));
+    let codec = artifact_charset(headers).and_then(|label| resolve_codec(&label));
     match codec.as_deref() {
         Some("ascii") => Ok(body
             .iter()
@@ -227,7 +227,7 @@ fn table_lookup(table: &'static str, key: &str) -> Option<&'static str> {
     })
 }
 
-fn python_codec(label: &str) -> Option<String> {
+fn resolve_codec(label: &str) -> Option<String> {
     let normalized = normalize_encoding(label);
     let alias = table_lookup(CODEC_ALIASES, &normalized)
         .or_else(|| table_lookup(CODEC_ALIASES, &normalized.replace('.', "_")));
