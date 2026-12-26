@@ -57,16 +57,13 @@ pub(super) async fn transcription(
         environment: &routing.environment,
         model: &deployment.litellm_model,
     };
-    let mut request = request(&call, deployment)?;
+    let (mut request, audio) = request(&call, deployment)?;
     let drop_params =
         normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
     if let Some(flag) = drop_params {
         request
             .params
             .insert(String::from("drop_params"), JsonValue::Bool(flag));
-    }
-    if let Some(value) = text_field(call.data, "temperature") {
-        request.temperature = Some(value.parse().map_err(|_error| invalid_temperature())?);
     }
     let service = Transcriptions {
         dispatch: &dispatch,
@@ -79,10 +76,6 @@ pub(super) async fn transcription(
         logging: None,
         identify: Uuid::new_v4,
     };
-    let audio = InputAudio::Tuple(AudioTuple {
-        filename: &call.upload.filename,
-        content: Some(TupleContent::Bytes(&call.upload.file_content)),
-    });
     let answer = service
         .transcription(&request, audio)
         .await
@@ -122,22 +115,26 @@ pub(super) fn served(
     })
 }
 
-fn request(
-    call: &TranscriptionCallInput<'_>,
+fn request<'upload>(
+    call: &TranscriptionCallInput<'upload>,
     deployment: &ChatDeployment,
-) -> Result<TranscriptionCall, AudioFailure> {
+) -> Result<(TranscriptionCall, InputAudio<'upload>), AudioFailure> {
     let encoded = serde_json::to_value(call.data).map_err(|source| encode_failure(&source))?;
     let mut fields: Params =
         serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
     fields.remove("user");
-    Ok(TranscriptionCall {
+    let parsed_temperature = match text_field(call.data, "temperature") {
+        Some(value) => Some(value.parse().map_err(|_error| invalid_temperature())?),
+        None => temperature(call.data),
+    };
+    let params = TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),
         prompt: text_field(call.data, "prompt").map(str::to_owned),
         response_format: text_field(call.data, "response_format").map(str::to_owned),
         timestamp_granularities: granularities(call.data),
-        temperature: temperature(call.data),
+        temperature: parsed_temperature,
         user: text_field(call.data, "user").map(str::to_owned),
         timeout: Some(deployment.timeout_seconds),
         api_key: deployment.api_key.clone(),
@@ -152,7 +149,12 @@ fn request(
         shared_session: None,
         azure_ad_token: None,
         params: fields,
-    })
+    };
+    let audio = InputAudio::Tuple(AudioTuple {
+        filename: &call.upload.filename,
+        content: Some(TupleContent::Bytes(&call.upload.file_content)),
+    });
+    Ok((params, audio))
 }
 
 struct ServerTranscription<'deps> {
