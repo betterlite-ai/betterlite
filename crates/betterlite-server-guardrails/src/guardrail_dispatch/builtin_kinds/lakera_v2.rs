@@ -118,7 +118,7 @@ impl VendorHook for LakeraV2Vendor {
         })
     }
 }
-pub(in crate::guardrail_dispatch) fn build(
+pub(in crate::guardrail_dispatch) async fn build(
     ports: &ClassPorts,
     args: &LakeraV2Args,
     base: &GuardrailBase,
@@ -127,8 +127,10 @@ pub(in crate::guardrail_dispatch) fn build(
         args.clone(),
         base.clone(),
         ports.client.client.clone(),
+        &ports.secrets,
         &*ports.environment,
     )
+    .await
     .map_err(BuiltinBuildError::from)?;
     Ok(LiveGuardrail::Vendor(Box::new(LakeraV2Vendor {
         guardrail,

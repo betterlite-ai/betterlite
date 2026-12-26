@@ -93,16 +93,16 @@ pub fn async_failure_event(state: &LoggingState) -> AsyncFailureEvent<'_> {
     }
 }
 
-// _increment_deployment_usage's configured limits: the deployment's own, its litellm_params' and its model_info's
+// _increment_deployment_usage's configured limits: the deployment's own, its litellm_params' and those of the model info get_router_model_info answers
 #[must_use]
-pub fn deployment_usage(deployment: &DeploymentSpec) -> DeploymentUsage {
+pub fn deployment_usage(deployment: &DeploymentSpec, model_info: &JsonObject) -> DeploymentUsage {
     DeploymentUsage {
         tpm: whole_number(&deployment.extra, "tpm"),
         rpm: whole_number(&deployment.extra, "rpm"),
         params_tpm: whole_number(&deployment.litellm_params, "tpm"),
         params_rpm: whole_number(&deployment.litellm_params, "rpm"),
-        model_info_tpm: whole_number(&deployment.model_info, "tpm"),
-        model_info_rpm: whole_number(&deployment.model_info, "rpm"),
+        model_info_tpm: whole_number(model_info, "tpm"),
+        model_info_rpm: whole_number(model_info, "rpm"),
         io_token_limits: io_limits(deployment)
             .is_ok_and(|limits| limits.itpm.is_some() || limits.otpm.is_some()),
     }

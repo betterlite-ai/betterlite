@@ -5,12 +5,11 @@ use axum::routing::post;
 use tokio::sync::OnceCell;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::api::responses_routes::blocked::FailureReporter;
 use crate::api::responses_routes::handler::{CreateState, create};
-use crate::api::responses_routes::stream::StreamState;
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::route_ports::responses::ResponsesGenerator;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::shared_stream::passthrough::PassThroughHooks;
-use crate::sse_data_generator::types::SseDataGenerator;
 use crate::state::ServerState;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -23,23 +22,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         server: Arc::clone(state),
         read,
         guardrail: None,
-        failure: None,
+        failure: Some(Arc::new(FailureReporter)),
         chat,
         cache: Arc::new(OnceCell::new()),
-        generator: Arc::new(SseDataGenerator {
-            hooks: Arc::new(PassThroughHooks),
-            error_state: Arc::new(StreamState),
-            cleanup: Arc::new(StreamState),
-            router: None,
-            global_keepalive: state
-                .config
-                .sections
-                .assistant_keepalive
-                // ast-grep-ignore: no-long-names - the shared config field retains its wire name
-                .sse_keepalive_ping_interval_seconds
-                .clone(),
-            expose_fallback_errors: false,
-            is_model_router: |_model| false,
+        failures: Arc::new(OnceCell::new()),
+        generator: Arc::new(ResponsesGenerator {
+            server: Arc::clone(state),
         }),
     });
     Router::new()

@@ -130,7 +130,7 @@ impl StartupOutputs {
             cache_reinit: values.cache.reinit,
             cache_settings: values.cache.settings,
             cache_writes: values.cache_writes,
-            secrets: Arc::clone(&values.services.live_secrets.lookup),
+            legacy_providers: Arc::default(),
             plugins: Arc::default(),
             jwt_signer: values.services.jwt_signer,
             guardrails: values.services.guards,

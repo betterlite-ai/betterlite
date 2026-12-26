@@ -17,7 +17,6 @@ use betterlite_openai::text_completion_execution::{
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::{AnthropicResult, gateway::reply::AnthropicReply};
-use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -95,22 +94,17 @@ pub(super) async fn chat_bridge(
     // startup already refused a configuration whose regional runtime could not load
     let loaded = calls.state.regional_runtime.runtime.as_ref();
     let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
-        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
-    {
-        let model = &call.deployment.litellm_model;
-        let slug = model.split('/').next().unwrap_or("hosted_platform");
-        let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
-        return Err(failure);
-    }
     let mut chat = chat_input(call.request)?;
     let control = ControlOptions::default();
+    let content = &calls.state.config.sections.openai_chat_content;
     let runtimes = Runtimes {
         anthropic: Some(calls.anthropic()?),
         regional: Some(regional),
         self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
         subscription: Some(&calls.state.subscription_runtime),
         azure: &calls.state.azure_runtime.composition,
+        legacy: Some(&calls.state.shared.legacy_providers),
+        system_messages_first: content.openai_system_messages_first,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
@@ -149,11 +143,7 @@ async fn streamed_answer(
     let executor = &calls.state.executor;
     let route = StreamRoute {
         usage: StreamUsage::Text,
-        anthropic: runtimes.anthropic,
-        regional: runtimes.regional,
-        self_hosted: runtimes.self_hosted,
-        subscription: runtimes.subscription,
-        azure: runtimes.azure,
+        runtimes,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
@@ -249,7 +239,13 @@ async fn text_send(
     streamed: bool,
 ) -> Result<CompletionCallAnswer, TextCompletionFailure> {
     let execution = &calls.execution;
-    let transport = execution.text_transport(&call.deployment, call.request, streamed);
+    let agent_hosts = &calls
+        .state
+        .config
+        .sections
+        .compatible_provider_settings
+        .agent_hosts;
+    let transport = execution.text_transport(&call.deployment, call.request, streamed, agent_hosts);
     let built = transport.await.map_err(bridge_failure)?;
     let mut logger = TracingCompletionLog;
     let sent = execution.send(CompletionSend {

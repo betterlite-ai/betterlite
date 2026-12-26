@@ -68,6 +68,7 @@ fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved 
         live_secrets,
         references: environment,
         chat,
+        legacy_providers: Arc::default(),
         redis_factory: Arc::new(LiveClientFactory::new(None)),
         aws,
     }

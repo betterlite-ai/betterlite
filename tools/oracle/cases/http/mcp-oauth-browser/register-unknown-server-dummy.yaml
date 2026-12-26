@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: a named register for a server the registry lacks is the dummy reply, client_id the path name and the proxy callback
+name: mcp-oauth-browser-register-unknown-server-dummy
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /oracle_missing/register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

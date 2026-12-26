@@ -6,6 +6,7 @@ mod chat_nlp_cloud;
 pub(crate) mod compatible_gateway;
 pub mod configs;
 pub mod context;
+pub mod credentials;
 pub mod embedding;
 mod embedding_gateway;
 mod embedding_volcengine;

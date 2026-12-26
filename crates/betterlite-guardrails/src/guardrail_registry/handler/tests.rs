@@ -45,7 +45,7 @@ fn agent_handler(secrets: &LiveSecrets) -> Arc<RwLock<InMemoryGuardrailHandler>>
     };
     let handler = InMemoryGuardrailHandler::new(
         factories().with_hooks(ports),
-        Box::new(BTreeMap::<String, String>::new()),
+        secrets.clone(),
         HandlerSettings::default(),
     );
     Arc::new(RwLock::new(handler))

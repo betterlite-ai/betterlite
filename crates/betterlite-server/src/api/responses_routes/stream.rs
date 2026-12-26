@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
 
 use super::answer::{AnswerRequest, CalledRequest, RequestLog};
 use super::handler::{CreateState, request_tool_calls};
@@ -22,10 +21,7 @@ use betterlite_core::api::responses_id_security::{
 };
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::source::SourceFailure;
-use betterlite_core::api::responses_stream_errors::ResponsesStreamErrorState;
-use betterlite_core::api::responses_stream_errors::failure::{
-    FailureCause, FailureKind as CauseKind,
-};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
     GenericEvent, ResponsesAPIStreamingResponse,
@@ -40,14 +36,15 @@ use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnosti
 use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
-use uuid::Uuid;
 
 pub(super) mod cache;
 mod cost;
 mod estimate;
+mod failure;
 mod state;
 mod success;
 use self::cost::StreamCost;
+use self::failure::log_failure;
 use self::state::stream_state;
 use self::success::log_terminal;
 
@@ -57,56 +54,16 @@ use crate::messages_first_chunk::answer::first_chunk_answer;
 use crate::shared_stream::call::StreamAbort;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_data_generator::types::{
-    CleanupOutcome, ErrorStateSource, FailureKind, FailureParam, FailureType, StreamCleanup,
-    StreamErrorState, StreamFailure, StreamSource,
+    FailureKind, FailureParam, FailureType, StreamFailure, StreamSource,
 };
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 
-pub(crate) struct StreamState;
-
-impl ErrorStateSource for StreamState {
-    fn new_state(&self) -> Box<dyn StreamErrorState + Send> {
-        Box::new(FailureState(ResponsesStreamErrorState::new(
-            Arc::new(SystemTime::now),
-            Arc::new(Uuid::new_v4),
-            None,
-        )))
-    }
-}
-
-impl StreamCleanup<()> for StreamState {
-    fn finalize(&self, _outcome: CleanupOutcome<()>) {}
-}
-
-struct FailureState(ResponsesStreamErrorState);
-
-impl StreamErrorState for FailureState {
-    fn observe_chunk(&mut self, item: &StreamItem) {
-        if let StreamItem::Chunk(chunk) = item
-            && let Err(error) = self.0.observe_chunk(&Json::Object(chunk.body.clone()))
-        {
-            tracing::warn!(%error, "invalid Responses stream identity");
-        }
-    }
-    fn mark_emitted(&mut self, frame: String) -> String {
-        self.0.mark_emitted(frame)
-    }
-    fn format_failure(&mut self, failure: &StreamFailure) -> Option<String> {
-        self.0.format_failure(&FailureCause {
-            kind: CauseKind::Plain,
-            text: failure.message.clone(),
-            message: None,
-            error_type: None,
-            code: None,
-            status_code: failure
-                .status_code
-                .map(|status| Json::Number(serde_json::Number::from(status))),
-            body: failure.body.as_deref().cloned(),
-            original_exception: None,
-        })
-    }
+// what the generator reads per stream: the caller, whose key the stream hooks get, and the logging object its cleanup works on
+pub(crate) struct StreamCall {
+    pub(crate) context: Option<AuthContext>,
+    pub(crate) logging: Arc<Mutex<LoggingState>>,
 }
 
 pub(super) async fn answer(
@@ -137,7 +94,10 @@ pub(super) async fn answer(
                 hidden: IndexMap::new(),
                 snapshot: None,
             },
-            key: (),
+            key: StreamCall {
+                context: request.context.cloned(),
+                logging: Arc::clone(&called.log.state),
+            },
             request_data,
             request: None,
             responses_stream_errors: true,
@@ -175,10 +135,12 @@ fn events(
         let policy = ResponsesIdSecurity { settings: &server.config.sections.responses_id_security, cipher: &cipher, limits: ApiLimits::default() };
         let mut rewritten = BTreeMap::new();
         let mut terminal = false;
+        let mut broken = None;
         while let Some(payload) = source.next_payload().await {
             let bytes = match payload {
                 Ok(bytes) => bytes,
-                Err(error) => { yield Err(failure(match error { SourceFailure::Decode(text) => text, SourceFailure::Transport(transport) => transport.message })); return; }
+                // the iterator stops cleanly on a read or protocol error once a terminal event came in
+                Err(error) => { broken = match error { SourceFailure::Transport(transport) if terminal && transport.is_transport() => None, SourceFailure::Transport(transport) => Some(transport.message), SourceFailure::Decode(text) => Some(text) }; break; }
             };
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &setup.custom_llm_provider, &policy, context.as_ref(), &mut rewritten) {
@@ -186,16 +148,18 @@ fn events(
                     let event_terminal = restates_terminal_event(body.get("type"));
                     terminal |= event_terminal;
                     if let Err(error) = restate_stream_event(&setup.custom_llm_provider, event_terminal, &mut body) {
-                        yield Err(failure(error.to_string()));
-                        return;
+                        broken = Some(error.to_string());
+                        break;
                     }
                     if let Some(completed) = cost.stamp(&mut body, &mut state).await { log_terminal(&log, &mut state, completed, &server.executor.redactor).await; }
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
-                Err(error) => { yield Err(failure(error.to_string())); return; }
+                Err(error) => { broken = Some(error.to_string()); break; }
             }
         }
-        if !terminal { yield Err(failure(String::from("Responses stream ended before a terminal event"))); }
+        if broken.is_none() && !terminal { broken = Some(String::from("Responses stream ended before a terminal event")); }
+        // _handle_failure runs on any error the iterator raises, after the terminal event too
+        if let Some(message) = broken { log_failure(&log, &mut state, &message, &server.executor.redactor).await; yield Err(failure(message)); }
     }.boxed()
 }
 

@@ -4,6 +4,7 @@ mod blocked_create_body_and_stream;
 mod call_hooks;
 mod create_route_aliases;
 mod create_stream_failure_and_security;
+mod failure_log;
 mod failure_reporter;
 mod polling_admission_and_owner;
 mod session_history;

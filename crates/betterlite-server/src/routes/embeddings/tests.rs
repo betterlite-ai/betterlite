@@ -802,6 +802,8 @@ fn embedding_router(
             self_hosted: None,
             subscription: None,
             azure,
+            legacy: None,
+            system_messages_first: false,
         },
     )
 }

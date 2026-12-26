@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-mod support;
-
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -10,21 +8,18 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use chrono::{Local, Timelike as _};
 use tokio::time::sleep;
 
-use self::support::{
-    HELLO, boot, chat, count, hashed, header_text, key, provider_calls, settles_to, stop,
+use crate::app::inference::tests::booted_proxy::{
+    ANSWER, CONFIG, HELLO, Stored, answering, boot, chat, count, hashed, header_text, key,
+    provider_calls, settles_to, stop,
 };
 
 // hooks/__init__.py compares the lowercased value with "true"
 const LEGACY: &[(&str, &str)] = &[(LEGACY_RATE_LIMITING_VARIABLE, "TRUE")];
-const ANSWER: &str = r#"{"id":"chatcmpl-priority-parity","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
 const FIRST_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"session_id":"first-session"}}"#;
 const SECOND_SESSION: &str = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"session_id":"second-session"}}"#;
 const FIRST_COUNT: &str = "{session_iterations:first-session}:count";
 // the legacy minute key must not roll over between a call and its release
 const LAST_SAFE_SECOND: u32 = 45;
-
-// the oracle cases' deployment, with retries off so every refusal is the hook's
-const CONFIG: &str = "general_settings:\n  master_key: sk-priority-master\nmodel_list:\n  - model_name: limited-chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: '{upstream}'\n      api_key: oracle-key\nrouter_settings:\n  num_retries: 0\n";
 
 // precise_minute as the legacy handler formats it, from a moment with at least 15 seconds left in the minute
 async fn roomy_minute() -> String {
@@ -39,7 +34,7 @@ async fn roomy_minute() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_time_header() {
     let auth = key(r#"{"max_parallel_requests":0}"#);
-    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, ANSWER)).await;
+    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, answering(ANSWER))).await;
     let refused = chat(&proxy, HELLO).await;
     assert_eq!(
         refused.status,
@@ -60,7 +55,7 @@ async fn legacy_time_header() {
 async fn legacy_completion_releases() {
     let auth = key(r#"{"max_parallel_requests":1}"#);
     let hash = hashed(&auth);
-    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, ANSWER)).await;
+    let proxy = Box::pin(boot(CONFIG, LEGACY, auth, answering(ANSWER))).await;
     let counter = format!("{hash}::{}::request_count", roomy_minute().await);
     let first = chat(&proxy, HELLO).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
@@ -70,7 +65,7 @@ async fn legacy_completion_releases() {
         current_tpm: 7_i64,
         current_rpm: 1_i64,
     };
-    settles_to(&proxy, &counter, released).await;
+    settles_to(&proxy, &counter, Stored::Minute(released)).await;
     let next = chat(&proxy, HELLO).await;
     assert_eq!(next.status, StatusCode::OK, "{}", next.text);
     assert_eq!(provider_calls(&proxy), 2);
@@ -80,7 +75,7 @@ async fn legacy_completion_releases() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_rejections_keep_count() {
     let auth = key(r#"{"metadata":{"max_iterations":1}}"#);
-    let proxy = Box::pin(boot(CONFIG, &[], auth, ANSWER)).await;
+    let proxy = Box::pin(boot(CONFIG, &[], auth, answering(ANSWER))).await;
     assert_eq!(chat(&proxy, FIRST_SESSION).await.status, StatusCode::OK);
     let refused = chat(&proxy, FIRST_SESSION).await;
     assert_eq!(

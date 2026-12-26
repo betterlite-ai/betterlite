@@ -46,6 +46,7 @@ use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
 use crate::server::shared_state::shared_from_process;
 
@@ -231,6 +232,22 @@ fn chat_setup(address: SocketAddr) -> ChatExecutor {
     chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor")
 }
 
+// a stream route that reaches no runtime but the given Azure composition
+fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
+    StreamRoute {
+        usage,
+        runtimes: Runtimes {
+            anthropic: None,
+            regional: None,
+            self_hosted: None,
+            subscription: None,
+            azure,
+            legacy: None,
+            system_messages_first: false,
+        },
+    }
+}
+
 // the provider's body for one stream request, read before it answers with an empty event stream
 async fn provider_body(usage: StreamUsage, request: &str) -> Json {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -246,14 +263,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &azure,
-        },
+        bare_route(usage, &azure),
     )
     .await
     .expect("provider stream");
@@ -338,14 +348,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage: StreamUsage::Text,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &Arc::new(Composition::default()),
-        },
+        bare_route(StreamUsage::Text, &Arc::new(Composition::default())),
     )
     .await
     .expect("provider stream");

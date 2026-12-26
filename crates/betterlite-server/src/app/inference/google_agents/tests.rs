@@ -51,6 +51,8 @@ const AGENT_REPLY: &str = r#"{"name":"agents/agent-1","displayName":"Agent one"}
 const NOT_FOUND_REPLY: &str =
     r#"{"error":{"code":404,"message":"agent not found","status":"NOT_FOUND"}}"#;
 const CALLER_TEMPLATE: &str = r#"{"api_key":"caller-key","page_size":2,"page_token":"next"}"#;
+// a banned key that names no URL, so the client-side credentials opt-in admits it
+const CREDENTIAL_TEMPLATE: &str = r#"{"api_key":"caller-key","aws_role_name":"caller-role"}"#;
 const REDACTOR_KEY_LENGTH: usize = 20;
 
 // common_processing_pre_call_logic as the routes see it: the data back with its call id, and a fresh logging object
@@ -135,7 +137,7 @@ fn harness(state: &Arc<ServerState>) -> Harness {
         Arc::<RecordingProxyHooks>::clone(&hooks),
     );
     let calls = router_calls(state).unwrap();
-    let agents = GoogleAgents::new(state, &calls, &BTreeMap::new()).unwrap();
+    let agents = GoogleAgents::new(state, &calls.generic, &BTreeMap::new()).unwrap();
     let router = routes(AgentCollectionState {
         pre_call: Arc::new(PassingPreCall),
         processing: Arc::new(agents),
@@ -344,13 +346,21 @@ async fn without_a_router_or_api_key_an_admin_gets_the_route_not_found_error() {
     assert!(matches!(gemini.finish(), Err(FixtureError::NoRequest)));
 }
 
+// a template api_base stays refused once client-side credentials are allowed, B884's security decision
+#[rstest]
+#[case::strict_destination("", "api_base")]
+#[case::opted_in_destination(CLIENT_CREDENTIALS, "api_base")]
+#[case::strict_credential("", "aws_role_name")]
 #[tokio::test]
-async fn a_template_api_base_is_the_auth_stage_refusal_before_any_call() {
+async fn a_banned_template_key_is_the_auth_stage_refusal_before_any_call(
+    #[case] settings: &str,
+    #[case] field: &str,
+) {
     let gemini = upstream("200 OK", AGENT_REPLY);
-    let state = configured(&gemini, "");
+    let state = configured(&gemini, settings);
     let harness = harness(&state);
     let body = format!(
-        r#"{{"name":"agent-1","litellm_params_template":{{"api_key":"caller-key","api_base":"http://{}"}}}}"#,
+        r#"{{"name":"agent-1","litellm_params_template":{{"api_key":"caller-key","{field}":"http://{}"}}}}"#,
         gemini.address
     );
     let created = request(&state, Method::POST, AGENTS_PATH, Some(&body), user());
@@ -367,15 +377,11 @@ async fn a_template_api_base_is_the_auth_stage_refusal_before_any_call() {
 }
 
 #[tokio::test]
-async fn a_template_api_base_reaches_its_host_once_client_side_credentials_are_allowed() {
+async fn a_template_credential_reaches_gemini_once_client_side_credentials_are_allowed() {
     let gemini = upstream("200 OK", AGENT_REPLY);
     let state = configured(&gemini, CLIENT_CREDENTIALS);
     let harness = harness(&state);
-    let template = format!(
-        r#"{{"api_key":"caller-key","api_base":"http://{}"}}"#,
-        gemini.address
-    );
-    let uri = templated("/v1beta/agents/agent-1", &template);
+    let uri = templated("/v1beta/agents/agent-1", CREDENTIAL_TEMPLATE);
     let answered = send(
         harness.router,
         request(&state, Method::GET, &uri, None, user()),
