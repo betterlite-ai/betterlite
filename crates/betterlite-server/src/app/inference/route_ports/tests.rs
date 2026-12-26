@@ -197,7 +197,7 @@ fn late_server(installs: Option<Config>) -> (Arc<ServerState>, Arc<LateModels>) 
     });
     let port: Arc<dyn ModelReadThrough> = Arc::<LateModels>::clone(&models);
     let config = empty_config();
-    let (executor, memory) = executor_and_shared(&config);
+    let (executor, memory) = executor_and_shared(&config, BTreeMap::new());
     let mut server = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
     server.model_read_through.read_through = Some(port);
     *models.router.lock().unwrap() = Some(Arc::clone(&server.shared.router));

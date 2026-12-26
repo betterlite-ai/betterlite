@@ -34,6 +34,19 @@ use crate::state::shared::routed_stores;
 pub type BedrockCountTokens =
     CountTokensAdapter<BedrockCountTokensHandler<ProxiedClient, AwsCredentialChain>>;
 
+// the Bedrock model info both count routes build: the shared live secrets and boto3's profile region
+pub(crate) fn bedrock_model_info(state: &ServerState) -> BedrockModelInfo {
+    BedrockModelInfo {
+        session_region: state
+            .config
+            .sections
+            .bedrock_aws_endpoints
+            .session_region
+            .clone(),
+        secrets: state.shared.live_secrets.clone(),
+    }
+}
+
 // The values Shared does not hold: the credential router, the handler factory, the settings store, the grant read tracker and the vector endpoint tables
 pub struct PortInputs {
     pub credentials: Arc<RwLock<PassthroughEndpointRouter>>,
@@ -61,7 +74,7 @@ impl PassThroughPorts {
     #[must_use]
     pub fn new(state: &Arc<ServerState>, inputs: PortInputs) -> Self {
         let shared = &state.shared;
-        let counter = BedrockModelInfo::default()
+        let counter = bedrock_model_info(state)
             .get_token_counter(shared.client.clone(), shared.aws_credentials.clone());
         let milvus = MilvusProviderPorts {
             secrets: Arc::clone(&shared.secrets),
