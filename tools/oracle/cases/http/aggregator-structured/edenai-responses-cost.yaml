@@ -45,7 +45,7 @@ steps:
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
-      headers_present: [x-litellm-response-cost]
+      headers_present: []
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}

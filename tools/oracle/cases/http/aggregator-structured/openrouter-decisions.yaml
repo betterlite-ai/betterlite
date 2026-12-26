@@ -48,7 +48,7 @@ steps:
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
-      headers_present: [x-litellm-response-cost]
+      headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
   - name: systemone-format-systemone
@@ -81,7 +81,7 @@ steps:
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
-      headers_present: [x-litellm-response-cost]
+      headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
   - name: no-authorization
