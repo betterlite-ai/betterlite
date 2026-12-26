@@ -333,13 +333,16 @@ async def both_calls(router: _native.NativeRouter) -> tuple[str, str]:
         "messages": [{"role": "user", "content": "queued"}],
         "priority": 0,
     }
-    chat = asyncio.ensure_future(router.acompletion(json.dumps(request)))
-    messages = asyncio.ensure_future(
-        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32))
+    first, second = await asyncio.gather(
+        router.acompletion(json.dumps(request)),
+        router.anthropic_messages(request_text("claude-group", "Hi", max_tokens=32)),
+        return_exceptions=True,
     )
-    first = TEXT.validate_python(await chat)
-    second = TEXT.validate_python(await messages)
-    return first, second
+    if isinstance(first, BaseException):
+        raise first
+    if isinstance(second, BaseException):
+        raise second
+    return TEXT.validate_python(first), TEXT.validate_python(second)
 
 
 def test_async_calls_priority(
@@ -381,19 +384,25 @@ async def chat_stream_session(
     return chunks, hidden
 
 
-def test_streams(
+def test_async_chat_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with RouterServer() as chat, MessagesServer() as messages:
         prepare_env(monkeypatch, chat, messages)
         router = router_for(chat, messages)
         chunks, hidden = asyncio.run(chat_stream_session(router))
-        body, messages_hidden, model = asyncio.run(messages_stream_session(router))
         url = chat.url
-        messages_url = messages.url
     assert contents_of(chunks) == list(STREAM_PARTS)
     assert hidden["api_base"] == url
     assert TEXT.validate_python(hidden["model_id"])
+
+
+def test_messages_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    with RouterServer() as chat, MessagesServer() as messages:
+        prepare_env(monkeypatch, chat, messages)
+        router = router_for(chat, messages)
+        body, messages_hidden, model = asyncio.run(messages_stream_session(router))
+        messages_url = messages.url
     assert b"message_stop" in body
     assert model == f"anthropic/{MESSAGES_MODEL}"
     assert messages_hidden["api_base"] == messages_url
