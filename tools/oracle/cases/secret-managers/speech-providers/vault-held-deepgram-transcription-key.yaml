@@ -12,6 +12,8 @@ files:
           model: deepgram/nova-2
           api_base: "{{upstream}}"
     router_settings: {num_retries: 0}
+    # Deepgram rejects response_format before authentication unless unsupported parameters are dropped.
+    litellm_settings: {drop_params: true}
     general_settings:
       master_key: sk-test
       key_management_system: hashicorp_vault
