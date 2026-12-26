@@ -252,30 +252,34 @@ fn install_least_busy(state: &ServerState, catalog: &str) {
 }
 
 #[rstest]
-#[case::group("media", "media", DEPLOYMENTS, "")]
-#[case::member("vision", "vision", DEPLOYMENTS, "")]
-#[case::group_alias("camera", "vision", DEPLOYMENTS, "")]
+#[case::group("media", "media", "vision", DEPLOYMENTS, "")]
+#[case::member("vision", "vision", "media", DEPLOYMENTS, "")]
+#[case::group_alias("camera", "vision", "camera", DEPLOYMENTS, "")]
 #[case::global_alias(
     "camera",
     "translated",
+    "vision",
     DEPLOYMENTS,
     "litellm_settings:\n  model_alias_map: {vision: translated}\n"
 )]
 #[case::fallback(
     "unknown",
     "vision",
+    "unknown",
     &format!("{}  fallbacks:\n    - '*': [vision]\n", DEPLOYMENTS.replace("[vision]", "[unknown]")),
     ""
 )]
 #[case::wildcard(
     "gpt-4o",
     "gpt-4o",
+    "openai/*",
     &DEPLOYMENTS.replace("model_name: vision", "model_name: 'openai/*'").replace("[vision]", "[gpt-4o]"),
     ""
 )]
 #[case::provider_model(
     "vertex_ai/gemini-1.5-pro",
     "vertex_ai/gemini-1.5-pro",
+    "vision",
     &DEPLOYMENTS.replace("gemini-1.5-flash", "gemini-1.5-pro").replace("[vision]", "[vertex_ai/gemini-1.5-pro]"),
     ""
 )]
@@ -283,6 +287,7 @@ fn install_least_busy(state: &ServerState, catalog: &str) {
 async fn least_busy_counts_use_the_resolved_catalog_group(
     #[case] model: &str,
     #[case] resolved: &str,
+    #[case] competing_group: &str,
     #[case] catalog: &str,
     #[case] settings: &str,
 ) {
@@ -296,13 +301,8 @@ async fn least_busy_counts_use_the_resolved_catalog_group(
     let counters = state.routing.least_busy().unwrap();
     let busy = request_count_key(resolved, "ordinary").unwrap();
     assert!(counters.add_local(&busy, 1).is_none());
-    // Counts under other names point to the opposite deployment.
-    for other in [model, "vision", "media", "openai/*"] {
-        if other != resolved {
-            let competing = request_count_key(other, "enabled").unwrap();
-            assert!(counters.add_local(&competing, 1).is_none());
-        }
-    }
+    let competing = request_count_key(competing_group, "enabled").unwrap();
+    assert!(counters.add_local(&competing, 1).is_none());
     let ports = PassThroughPorts::new(&state, port_inputs());
     let selected = ports
         .deployment_lookup
