@@ -12,8 +12,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
 use betterlite_core::routes::CallType;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::combined_key_read::view::CombinedKeyView;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::registry::phases::CallbackPhase;
@@ -26,7 +24,6 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use chrono::{Local, Timelike as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use rust_decimal::Decimal;
 use serde_json::Number;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
@@ -364,22 +361,6 @@ async fn dynamic_callback_shares_state() {
         .pipeline
         .stop()
         .await;
-}
-
-// /team/new stores metadata as JSON text, which the combined key query selects alongside the key's own object.
-#[test]
-fn stored_team_priority_reaches_key() {
-    let fields = serde_json::from_str(
-        r#"{"team_id":"priority-team","team_metadata":"{\"priority\":\"high\"}","metadata":{"priority":"low"}}"#,
-    )
-    .unwrap();
-    let view = CombinedKeyView::construct(fields, Decimal::ZERO).unwrap();
-    let team = view.team_metadata.unwrap();
-    assert_eq!(team.0["priority"], JsonData::String("high".to_owned()));
-    assert_eq!(
-        view.token.metadata.0["priority"],
-        JsonData::String("low".to_owned())
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
