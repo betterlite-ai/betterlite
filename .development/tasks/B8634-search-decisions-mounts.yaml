@@ -27,6 +27,8 @@ description: >-
   Booted cases from B040 and B9751, which need this decisions mount. self-hosted-compatible/media/decisions makes an OpenAI-format and a SystemOne-format request to hosted_vllm through POST /v1/decisions and /decisions with a named choice question, using B3510's request and response records, and checks B3513 and B3514's selected config, the upstream /v1/systemone URL and no Authorization when the placeholder key resolves to None. ui/guardrail-forms/decision-questions-and-model-groups replays the guardrails page DecisionTestSection request described in B9751's task file: POST /v1/decisions with an OpenAI decision deployment and deterministic answers, reading answers[].name, type and probability.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/tests.rs"
+  - "crates/betterlite-server/src/app/inference/route_ports/tests.rs"
   - crates/betterlite-server/src/app/inference.rs
   - crates/betterlite-server/src/app/inference/search_routes.rs
   - crates/betterlite-server/src/app/inference/search_routes/**
