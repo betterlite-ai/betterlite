@@ -3,10 +3,10 @@ mod ports;
 use std::sync::Arc;
 
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_redact::error::RedactionError;
 use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_compaction::armings::ArmingsError;
 use betterlite_router::routing_timeouts::error::TimeoutError;
+use betterlite_router_ports::completion_ports::routing::ToolCallViews;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
@@ -38,8 +38,6 @@ pub(super) enum BuildError {
     Messages(#[source] Box<MessagesBuildError>),
     #[error("the router timeouts are invalid: {0}")]
     Timeout(#[source] Box<TimeoutError>),
-    #[error("the tool call cache could not be built: {0}")]
-    Redaction(#[source] Box<RedactionError>),
     #[error("the call executors could not be registered: {0}")]
     Executors(#[source] Box<DuplicateCallType>),
     #[error("the fallback chains could not be read: {0}")]
@@ -50,6 +48,7 @@ pub(super) struct AssemblyInput {
     pub(super) config: RouterConfig,
     pub(super) client: ProxiedClient,
     pub(super) caches: RouterCaches,
+    pub(super) tool_calls: Arc<dyn ToolCallViews>,
     pub(super) scheduler: Arc<RequestScheduler>,
     pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) runtime: Handle,

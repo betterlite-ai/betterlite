@@ -1,0 +1,60 @@
+name: usage-chat-trimmed-model-history
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: " openai/gpt-4o-mini "
+    messages:
+      - {role: user, content: "Message 1"}
+      - {role: assistant, content: "Message 2"}
+      - {role: user, content: "Message 3"}
+      - {role: assistant, content: "Message 4"}
+      - {role: user, content: "Message 5"}
+      - {role: assistant, content: "Message 6"}
+      - {role: user, content: "Message 7"}
+      - {role: assistant, content: "Message 8"}
+      - {role: user, content: "Message 9"}
+      - {role: assistant, content: "Message 10"}
+      - {role: user, content: "Message 11"}
+      - {role: assistant, content: "Message 12"}
+      - {role: user, content: "Message 13"}
+      - {role: assistant, content: "Message 14"}
+      - {role: user, content: "Message 15"}
+      - {role: assistant, content: "Message 16"}
+      - {role: user, content: "Message 17"}
+      - {role: assistant, content: "Message 18"}
+      - {role: user, content: "Message 19"}
+      - {role: assistant, content: "Message 20"}
+      - {role: user, content: "Message 21"}
+      - {role: assistant, content: "Message 22"}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-history
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: stop
+          message:
+            role: assistant
+            content: "Continuing the usage discussion."
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: [content-type, cache-control, x-accel-buffering]
+  upstream_headers: [authorization]
+  ignore: []
