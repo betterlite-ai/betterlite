@@ -1,0 +1,75 @@
+id: B10640
+title: "Server app-layer tests red on main since 12-25: inference, pass-through, callbacks, agents and MCP"
+description: >-
+  main's scheduled run 51966913627 (https://github.com/betterlite-ai/betterlite/actions/runs/51966913627) at
+  88d53afcce3 fails these betterlite-server app-layer tests. The panics differ: a whole upstream body is no buffered
+  reply (pass_through llm_pipeline), there is no reactor running (agents api), two configured positions (callbacks
+  hooks), the rate limit answer body differs (limit_parity), You passed in model=user-model (user_router), and
+  assertion mismatches in router_calls, router_completion, failure_logging and shared_stream_ports. They first fail
+  between 2026-12-25 21:17 UTC and 2026-12-26 11:17 UTC; the last green run was 51657116136 at ca3db2dd1 (2026-12-24
+  19:57 UTC), and most merges in ca3db2dd1..88d53afcce3 are lane and force merges that landed on lint alone, some with
+  compile repairs that filled new parameters with None or an empty map. Find each cause in that range and fix it where
+  it was introduced.
+
+
+  The failing tests: `app::agents::a2a_ports::tests::agentcore_runtime::post_stream_line_past_the_bound_is_a_line_failure` (betterlite-server); `app::agents::api::tests::without_a_router_there_is_no_embedder` (betterlite-server); `app::agents::auth_ports::tests::managed_ceilings_read_the_record_groups_from_the_writer` (betterlite-server); `app::agents::auth_ports::tests::unmanaged_ceiling_reads_the_registered_agent_groups_through_the_cache` (betterlite-server); `app::callbacks::hooks::tests::batch_redis::configured_builds_one_batch_redis_hook_for_the_name` (betterlite-server); `app::callbacks::hooks::tests::batch_redis::startup_puts_the_hook_where_its_name_is_listed` (betterlite-server); `app::callbacks::hooks::tests::hook_detect_prompt_injection_builds_once_for_both_positions` (betterlite-server); `app::inference::failure_logging::tests::failure_log_call_step_cools_the_picked_deployment_through_the_routers_listener` (betterlite-server); `app::inference::failure_logging::tests::failure_log_proxy_only_failure_reaches_the_routers_listener` (betterlite-server); `app::inference::fine_tuning::tests::router_create_retries_a_500_on_the_other_deployment` (betterlite-server); `app::inference::google::tests::the_agent_list_with_the_master_key_reaches_the_handler` (betterlite-server); `app::inference::limit_parity::tests::proxy_rejection_refunds` (betterlite-server); `app::inference::limit_parity::tests::stream_usage_is_settled` (betterlite-server); `app::inference::limit_parity::tests::summary_usage_is_charged` (betterlite-server); `app::inference::limit_parity::tests::usage_settles_before_next_call` (betterlite-server); `app::inference::router_calls::decisions::tests::decisions_executors_register_each_call_type_once` (betterlite-server); `app::inference::router_calls::route_embedder::tests::route_embedder_query_runs_the_async_embedding_call_with_the_caller_fields` (betterlite-server); `app::inference::router_calls::tests::batch::batch_cancel_reads_the_credential_stored_after_assembly` (betterlite-server); `app::inference::router_calls::tests::compaction::compaction_reaches_the_messages_upstream` (betterlite-server); `app::inference::router_completion::tests::applied_checks::applied_checks_keep_the_last_list_through_a_null` (betterlite-server); `app::inference::router_completion::tests::applied_checks::applied_checks_turn_the_rate_limit_check_on_and_off_for_the_selection` (betterlite-server); `app::inference::router_completion::tests::check_loggers::check_loggers_pin_the_deployment_that_served_a_long_prompt` (betterlite-server); `app::inference::sdk_hooks::tests::messages_failure_hook_keeps_the_upstream_error` (betterlite-server); `app::inference::shared_stream_ports::tests::messages_stream_gets_ping_event` (betterlite-server); `app::inference::user_router::tests::refuse_an_aleph_alpha_row_with_a_config_yaml_id_the_proxy_aleph_key` (betterlite-server); `app::mcp::oauth_flows::gateway::tests::with_a_redis_client_the_guard_is_shared_and_fails_closed_on_a_fault` (betterlite-server); `app::mcp::toolsets::cache::tests::the_name_lookup_reads_back_a_found_toolset_and_the_not_found_sentinel` (betterlite-server); `app::pass_through::llm_pipeline::tests::hop_router_calls::hop_a_full_reply_is_buffered_with_the_relay_arguments` (betterlite-server); `app::pass_through::llm_pipeline::tests::hop_router_calls::hop_an_error_status_is_the_upstream_status` (betterlite-server); `app::pass_through::llm_pipeline::tests::views_router_answers::views_map_a_team_public_name_and_check_the_blocked_group` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10640.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/agents/a2a_ports/**
+    - crates/betterlite-server/src/app/agents/a2a_ports.rs
+    - crates/betterlite-server/src/app/agents/api/**
+    - crates/betterlite-server/src/app/agents/api.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/**
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/inference/failure_logging/**
+    - crates/betterlite-server/src/app/inference/failure_logging.rs
+    - crates/betterlite-server/src/app/inference/fine_tuning/**
+    - crates/betterlite-server/src/app/inference/fine_tuning.rs
+    - crates/betterlite-server/src/app/inference/google/**
+    - crates/betterlite-server/src/app/inference/google.rs
+    - crates/betterlite-server/src/app/inference/limit_parity/**
+    - crates/betterlite-server/src/app/inference/limit_parity.rs
+    - crates/betterlite-server/src/app/inference/router_calls/**
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/sdk_hooks/**
+    - crates/betterlite-server/src/app/inference/sdk_hooks.rs
+    - crates/betterlite-server/src/app/inference/shared_stream_ports/**
+    - crates/betterlite-server/src/app/inference/shared_stream_ports.rs
+    - crates/betterlite-server/src/app/inference/user_router/**
+    - crates/betterlite-server/src/app/inference/user_router.rs
+    - crates/betterlite-server/src/app/mcp/oauth_flows/**
+    - crates/betterlite-server/src/app/mcp/oauth_flows.rs
+    - crates/betterlite-server/src/app/pass_through/llm_pipeline/**
+    - crates/betterlite-server/src/app/pass_through/llm_pipeline.rs
+    - docs/deviations/B10640.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::agents::a2a_ports::/) | test(/^app::agents::api::/) | test(/^app::agents::auth_ports::/) | test(/^app::callbacks::hooks::/) | test(/^app::inference::failure_logging::/) | test(/^app::inference::fine_tuning::/) | test(/^app::inference::google::/) | test(/^app::inference::limit_parity::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::sdk_hooks::/) | test(/^app::inference::shared_stream_ports::/) | test(/^app::inference::user_router::/) | test(/^app::mcp::oauth_flows::/) | test(/^app::mcp::toolsets::/) | test(/^app::pass_through::llm_pipeline::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 2000
+  max_new_expects: 0
