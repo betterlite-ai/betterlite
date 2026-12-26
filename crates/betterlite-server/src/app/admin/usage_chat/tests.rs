@@ -155,7 +155,7 @@ async fn usage_parts_with_database() {
     let state = server("http://127.0.0.1:1/v1".to_owned(), Some(Arc::clone(&store)));
     let mounted = chat_state(&state);
     assert!(Arc::ptr_eq(
-        mounted.factory.database.as_ref().unwrap(),
+        &mounted.factory.database.as_ref().unwrap().writer,
         &store
     ));
     let parts = mounted.factory.parts();

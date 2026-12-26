@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_policy_store::blockers::{BlockedChange, change_blocked_tools};
 use betterlite_db::tool_policy_store::policy_update::update_tool_policy;
@@ -26,30 +27,33 @@ pub(crate) async fn update_policy(
     body: Bytes,
 ) -> Result<Json<ToolPolicyUpdateResponse>, ToolPolicyError> {
     let request = decode_tool_policy(&body)?;
-    let database = state.store.as_deref().ok_or(ToolPolicyError::NoDatabase)?;
+    let stores = state.store.as_ref().ok_or(ToolPolicyError::NoDatabase)?;
     let authenticated = caller.map(|Extension(context)| context);
     let response = match (&request.team_id, &request.key_hash) {
         (Some(team), None) => {
-            update_scoped(&state, database, &request, Scoped::Team(team.as_str())).await?
+            update_scoped(&state, stores, &request, Scoped::Team(team.as_str())).await?
         }
         (None, Some(key)) => {
-            update_scoped(&state, database, &request, Scoped::Key(key.as_str())).await?
+            update_scoped(&state, stores, &request, Scoped::Key(key.as_str())).await?
         }
         (Some(_), Some(_)) => return Err(ToolPolicyError::scope_exclusive()),
-        (None, None) => update_global(&state, database, &request, authenticated.as_ref()).await?,
+        (None, None) => {
+            update_global(&state, &stores.writer, &request, authenticated.as_ref()).await?
+        }
     };
     Ok(Json(response))
 }
 
 async fn update_scoped(
     state: &ToolPolicyState,
-    database: &PostgresStore,
+    stores: &RoutedStores,
     request: &ToolPolicyUpdateRequest,
     scope: Scoped<'_>,
 ) -> Result<ToolPolicyUpdateResponse, ToolPolicyError> {
-    let Some(permission_id) = object_permission_id(database, scope).await? else {
+    let Some(permission_id) = object_permission_id(stores, scope).await? else {
         return Err(ToolPolicyError::scope_not_found());
     };
+    let database = stores.writer.as_ref();
     let change = if request.input_policy == Some(ToolInputPolicy::Blocked) {
         BlockedChange::Add
     } else {
@@ -132,16 +136,17 @@ pub(crate) async fn delete_override(
     raw_query: &[u8],
 ) -> Result<Json<DeletedOverride>, ToolPolicyError> {
     let query = decode_override_query(raw_query);
-    let database = state.store.as_deref().ok_or(ToolPolicyError::NoDatabase)?;
+    let stores = state.store.as_ref().ok_or(ToolPolicyError::NoDatabase)?;
     let scope = match (query.team_id.as_deref(), query.key_hash.as_deref()) {
         (Some(team), None) => Scoped::Team(team),
         (None, Some(key)) => Scoped::Key(key),
         (Some(_), Some(_)) => return Err(ToolPolicyError::scope_exclusive()),
         (None, None) => return Err(ToolPolicyError::missing_override_scope()),
     };
-    let Some(permission_id) = object_permission_id(database, scope).await? else {
+    let Some(permission_id) = object_permission_id(stores, scope).await? else {
         return Err(ToolPolicyError::scope_not_found());
     };
+    let database = stores.writer.as_ref();
     let client = database.session().await?;
     let removed = change_blocked_tools(
         Some(client),

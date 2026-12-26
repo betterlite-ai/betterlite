@@ -1,6 +1,7 @@
 pub(crate) mod responses;
 pub(crate) mod router_rerank;
 mod tests;
+pub(crate) mod vector_store;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,11 +42,27 @@ pub(crate) struct RerankExecutor {
 pub(crate) fn rerank_executor(
     state: &Arc<ServerState>,
 ) -> Result<(String, Arc<dyn GenericCallExecutor>), RouterCallsError> {
+    let metadata = router_metadata(state)?;
+    let direct = DirectRerank::from_server(state);
+    let start = Instant::now();
+    let clock = Arc::new(SdkRuntime { start });
+    let executor: Arc<dyn GenericCallExecutor> = Arc::new(RerankExecutor {
+        direct,
+        metadata,
+        clock,
+    });
+    Ok((String::from(ARERANK), executor))
+}
+
+// the update_response_metadata step a router executor runs, over the server's cost service and its own token counter
+pub(crate) fn router_metadata(
+    state: &Arc<ServerState>,
+) -> Result<AttemptMetadata, RouterCallsError> {
     let client = Arc::new(state.shared.client.clone());
     let snapshot = state.shared.model_cost.load();
     let counter = runtime_counter(&state.config, &client, &snapshot.catalog)
         .map_err(|source| RouterPortError::Counter(Box::new(source)))?;
-    let metadata = AttemptMetadata {
+    Ok(AttemptMetadata {
         service: state.cost_service.service.as_ref().ok().map(Arc::clone),
         counter: Arc::new(TokenizerCounter {
             counter: Arc::new(counter),
@@ -53,15 +70,7 @@ pub(crate) fn rerank_executor(
         detailed_timing: state.config.sections.detailed_timing.enabled,
         vertex: state.config.sections.vertex_credential_sources.clone(),
         mantle: attempt_mantle(state),
-    };
-    let executor: Arc<dyn GenericCallExecutor> = Arc::new(RerankExecutor {
-        direct: DirectRerank::from_server(state),
-        metadata,
-        clock: Arc::new(SdkRuntime {
-            start: Instant::now(),
-        }),
-    });
-    Ok((String::from(ARERANK), executor))
+    })
 }
 
 #[async_trait]

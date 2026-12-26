@@ -8,6 +8,7 @@ use tower::ServiceExt as _;
 
 use super::support::{authenticated, body_json, upgrade, upgrade_anonymous};
 use super::testing::{RecordingRelay, RecordingRouteHandler, RecordingServe, credentials};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::DISABLED_WS_CLOSE_REASON;
 use crate::passthrough_openai_routes::helpers::MISSING_OPENAI_KEY;
 use crate::passthrough_openai_routes::ports::PassThroughRoutePort;
@@ -51,7 +52,7 @@ fn harness(
     let allowlists: Arc<dyn ModelAllowlistPort> = Arc::new(StaticAllowlists::new(Vec::new()));
     let router = openai_router(OpenAiRouterDeps {
         handler: handler_port,
-        credentials: Arc::new(credentials(environment)),
+        credentials: Arc::new(SharedEndpointRouter::from(credentials(environment))),
         sockets,
         relay: relay_port,
         allowlists,
