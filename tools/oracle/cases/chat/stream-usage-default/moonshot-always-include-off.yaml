@@ -1,0 +1,47 @@
+name: chat-stream-usage-default-moonshot-always-include-off
+config: |
+  general_settings:
+    always_include_stream_usage: false
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: moonshot-model
+      litellm_params: {"model": "moonshot/kimi-k2.5", "api_base": "{{upstream}}/v1", "api_key": "oracle-moonshot"}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-moonshot-always-include-off
+  body:
+    model: moonshot-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: true
+upstream:
+  - status: 200
+    headers:
+      content-type: text/event-stream
+    events:
+      - '{"id":"chatcmpl-moonshot-stream","object":"chat.completion.chunk","created":1700000000,"model":"kimi-k2.5","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-moonshot-stream","object":"chat.completion.chunk","created":1700000000,"model":"kimi-k2.5","choices":[{"index":0,"delta":{"content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-moonshot-stream","object":"chat.completion.chunk","created":1700000000,"model":"kimi-k2.5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-model-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /0/id
+      why: LiteLLM generates a stream id for each gateway process.
+    - pointer: /0/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /1/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /1/created
+      why: LiteLLM timestamps stream chunks.
+    - pointer: /2/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /2/created
+      why: LiteLLM timestamps stream chunks.

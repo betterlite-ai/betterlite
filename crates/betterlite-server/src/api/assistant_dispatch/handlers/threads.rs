@@ -41,6 +41,7 @@ where
     let threads = AssistantThreads {
         transport: Arc::clone(&dispatcher.transport),
         resources: &resources,
+        secrets: dispatcher.secrets,
         azure: dispatcher.azure,
         environment: dispatcher.environment,
         sources: &dispatcher.sources,

@@ -23,6 +23,7 @@ enum ErrorKind {
     Proxy(u16),
     Guardrail,
     Sensitive,
+    Provider(u16),
     Other,
 }
 
@@ -55,6 +56,10 @@ fn error(kind: ErrorKind) -> ProxyHookError {
             sticky_session_routing: false,
             detection_info: BTreeMap::new(),
         })),
+        ErrorKind::Provider(status) => ProxyHookError::Provider {
+            status,
+            message: "rate limited".to_owned(),
+        },
         ErrorKind::Other => other_error("plain"),
     }
 }
@@ -66,6 +71,7 @@ fn error(kind: ErrorKind) -> ProxyHookError {
 #[case::management_route(ErrorKind::Http(500), Some("/key/generate"), None, false)]
 #[case::missing_route(ErrorKind::Http(500), None, None, false)]
 #[case::plain_error(ErrorKind::Other, Some("/v1/chat/completions"), None, false)]
+#[case::provider_error(ErrorKind::Provider(429), Some("/v1/chat/completions"), None, false)]
 #[case::auth_error_type(
     ErrorKind::Other,
     Some("/v1/chat/completions"),

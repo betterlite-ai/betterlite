@@ -85,6 +85,7 @@ fn plain(status: Option<u16>, message: &str) -> PlainFailure {
         timeout: None,
         attribute_error: false,
         cooldown_seconds: None,
+        hook: None,
     }
 }
 
@@ -671,6 +672,44 @@ async fn provider_headers_answer_unless_the_call_failure_has_its_own(
 #[case::other(ProxyHookError::Other("hook broke".to_owned()), None)]
 fn a_hook_error_keeps_its_status(#[case] error: ProxyHookError, #[case] expected: Option<u16>) {
     assert_eq!(failure_status(&LlmApiFailure::from(error)), expected);
+}
+
+#[rstest]
+#[case::guardrail(ProxyHookError::GuardrailRaised {
+    message: "blocked".to_owned(),
+    guardrail_name: Some("lakera".to_owned()),
+    status: 422,
+    blocked_content: true,
+})]
+#[case::rejected(ProxyHookError::RejectedRequest { message: "no".to_owned(), model: "m".to_owned() })]
+#[case::provider(ProxyHookError::Provider { status: 429, message: "slow down".to_owned() })]
+#[case::other(ProxyHookError::Other("hook broke".to_owned()))]
+fn the_failure_callbacks_get_a_hook_error_back_as_raised(#[case] error: ProxyHookError) {
+    assert_eq!(
+        ProxyHookError::from(&LlmApiFailure::from(error.clone())),
+        error
+    );
+}
+
+#[test]
+fn a_call_failure_with_a_status_reaches_the_failure_callbacks_as_a_provider_error() {
+    let failure = LlmApiFailure::from(CallFailure {
+        status: Some(429),
+        message: "No deployments available".to_owned(),
+        error_type: Some("rate_limit_error".to_owned()),
+        param: None,
+        headers: BTreeMap::new(),
+        timeout: None,
+        cooldown: None,
+        provider_headers: None,
+    });
+    let expected = ProxyHookError::Provider {
+        status: 429,
+        message: "No deployments available".to_owned(),
+    };
+    assert_eq!(ProxyHookError::from(&failure), expected);
+    let unknown = ProxyHookError::Other("boom".to_owned());
+    assert_eq!(ProxyHookError::from(&other(plain(None, "boom"))), unknown);
 }
 
 #[test]
