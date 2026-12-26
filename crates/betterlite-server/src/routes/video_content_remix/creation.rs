@@ -207,7 +207,8 @@ impl VideoHttpConfig for Creator {
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), Failure> {
         if let Self::Queued(queue) = self {
-            return queue.content(video_id, variant, context.api_base);
+            let url = queue.content_url(video_id, variant, context.api_base)?;
+            return Ok((url, Params::new()));
         }
         self.openai()
             .transform_video_content_request(video_id, variant, context)

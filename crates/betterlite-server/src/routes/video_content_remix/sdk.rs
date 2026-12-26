@@ -184,6 +184,32 @@ impl Calls {
         }
     }
 
+    fn content_call(
+        &self,
+        input: Content,
+    ) -> (
+        VideoContentCaller<Creators, ContentTransportHandler>,
+        VideoContentRequest,
+    ) {
+        let caller = VideoContentCaller {
+            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &input.kwargs),
+            handler: ContentTransportHandler,
+            redactor: self.caller.redactor.clone(),
+            request_timeout: self.caller.request_timeout,
+        };
+        let request = VideoContentRequest {
+            video_id: input.video_id,
+            custom_llm_provider: input.custom_llm_provider,
+            extra_headers: input.extra_headers,
+            variant: None,
+            extra_body: None,
+            extra_query: None,
+            timeout: None,
+            kwargs: input.kwargs,
+        };
+        (caller, request)
+    }
+
     // Remix and list read the same configs, redactor and timeout
     pub(super) fn deps<'deps, 'env>(
         &'deps self,
@@ -204,23 +230,8 @@ impl Calls {
 impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
         let (input, mut logging) = self.prepare::<Content>(fields)?;
-        let call = VideoContentRequest {
-            video_id: input.video_id,
-            custom_llm_provider: input.custom_llm_provider,
-            extra_headers: input.extra_headers,
-            variant: None,
-            extra_body: None,
-            extra_query: None,
-            timeout: None,
-            kwargs: input.kwargs,
-        };
-        let caller = VideoContentCaller {
-            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &call.kwargs),
-            handler: ContentTransportHandler,
-            redactor: self.caller.redactor.clone(),
-            request_timeout: self.caller.request_timeout,
-        };
-        match Box::pin(caller.avideo_content(call, None, &mut logging)).await {
+        let (caller, request) = self.content_call(input);
+        match Box::pin(caller.avideo_content(request, None, &mut logging)).await {
             Ok(bytes) => Ok(bytes),
             Err(VideoContentCallError::Mapped { class, message }) => {
                 Err(VideoRouterError::Mapped { class, message })

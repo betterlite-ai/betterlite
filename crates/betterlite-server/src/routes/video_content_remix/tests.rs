@@ -497,13 +497,31 @@ async fn hosted_vllm_refuses_a_private_reference() {
 }
 
 mod media_providers {
+    use super::super::openai::AuthorizationError;
     use super::{
-        Creator, Creators, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse,
+        Creator, Creators, Failure, HeaderMap, Headers, HttpReply, Json, Params, UpstreamResponse,
         VideoConfigTag, VideoEnvironment, VideoLogging, VideoRequestContext, configured, hosted,
     };
     use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders as _;
     use betterlite_core::api::videos_http_transport::video_config::VideoHttpConfig as _;
     use rstest::rstest;
+
+    #[tokio::test]
+    async fn missing_credentials() {
+        let Creator::Hosted(host) = hosted(&configured("cinema")) else {
+            panic!("expected hosted")
+        };
+        let params = Params::new();
+        let creators = Creators::for_call(host, 0, &params);
+        assert!(matches!(
+            creators.fal.get_complete_url("demo", None, &params),
+            Err(Failure::Queue(AuthorizationError::Fal(_)))
+        ));
+        assert!(matches!(
+            creators.runway.get_complete_url("demo", None, &params),
+            Err(Failure::Queue(AuthorizationError::Runway(_)))
+        ));
+    }
 
     #[rstest]
     #[case::fal(

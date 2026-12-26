@@ -1,6 +1,6 @@
 mod retrieve;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
@@ -26,7 +26,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::SecretString;
 
 use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::{Failure, OpenAi, params_api_key};
+use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
 
 pub(super) enum Job {
     Fal(OnceLock<StatusRequest>),
@@ -36,7 +36,7 @@ pub(super) enum Job {
 pub(super) struct Queue {
     pub(super) openai: OpenAi,
     pub(super) job: Job,
-    pub(super) auth: Result<BTreeMap<String, String>, String>,
+    auth: Result<BTreeMap<String, String>, AuthorizationError>,
     pub(super) now: i64,
 }
 
@@ -66,12 +66,12 @@ impl Creators {
             fal: queued(
                 Job::Fal(OnceLock::new()),
                 fal.authorize(&empty, key.as_ref(), None)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| AuthorizationError::Fal(Arc::new(error))),
             ),
             runway: queued(
                 Job::Runway,
                 credentials::validate_environment(&empty, &runway, &version)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| AuthorizationError::Runway(Arc::new(error))),
             ),
             openai: Creator::OpenAi(hosted.openai.clone()),
             hosted: Creator::Hosted(hosted),
@@ -98,10 +98,7 @@ impl VideoContentProviders for Creators {
 
 impl Queue {
     pub(super) fn headers(&self, input: &Headers) -> Result<Headers, Failure> {
-        let auth = self
-            .auth
-            .as_ref()
-            .map_err(|message| Failure::Queue(message.clone()))?;
+        let auth = self.auth.as_ref().map_err(Clone::clone)?;
         let mut headers = input.clone();
         headers.extend(auth.clone());
         Ok(headers)
@@ -109,9 +106,7 @@ impl Queue {
 
     pub(super) fn base(&self, base: Option<&str>) -> Result<String, Failure> {
         // The generation and content header hook is infallible. Reject absent credentials before building the outbound request.
-        if let Err(message) = &self.auth {
-            return Err(Failure::Queue(message.clone()));
-        }
+        self.auth.as_ref().map_err(Clone::clone)?;
         Ok(match self.job {
             Job::Fal(_) => settings::complete_url(base),
             Job::Runway => base.unwrap_or(video_create::DEFAULT_API_BASE).to_owned(),
@@ -169,19 +164,17 @@ impl Queue {
         Ok(transcode(&video)?)
     }
 
-    pub(super) fn content(
+    pub(super) fn content_url(
         &self,
         id: &str,
         variant: Option<&str>,
         base: &str,
-    ) -> Result<(String, Params), Failure> {
-        let url = match self.job {
-            Job::Fal(_) => urls::job_urls(id, base)?.content,
-            Job::Runway => {
-                lifecycle_request(LifecycleOperation::Content { variant }, id, Some(base))?.url
-            }
-        };
-        Ok((url, Params::new()))
+    ) -> Result<String, Failure> {
+        if let Job::Fal(_) = self.job {
+            return Ok(urls::job_urls(id, base)?.content);
+        }
+        let request = lifecycle_request(LifecycleOperation::Content { variant }, id, Some(base))?;
+        Ok(request.url)
     }
 
     pub(super) fn clients(&self) -> VideoClients<'_, ProxiedClient> {

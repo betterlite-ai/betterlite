@@ -36,6 +36,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Clone)]
@@ -46,6 +47,15 @@ pub(super) struct OpenAi {
     pub(super) upload: Option<VideoUpload>,
 }
 
+// Both the header and URL hooks can report the same credential validation failure.
+#[derive(Clone, Debug, Error)]
+pub(super) enum AuthorizationError {
+    #[error(transparent)]
+    Fal(Arc<FalVideoError>),
+    #[error(transparent)]
+    Runway(Arc<RunwayVideoError>),
+}
+
 #[derive(Debug, Error)]
 pub(super) enum Failure {
     #[error(transparent)]
@@ -54,8 +64,8 @@ pub(super) enum Failure {
     Shape(#[from] ResponseRewriteError),
     #[error("the route does not support this video operation")]
     Operation,
-    #[error("{0}")]
-    Queue(String),
+    #[error(transparent)]
+    Queue(#[from] AuthorizationError),
     #[error(transparent)]
     Fal(#[from] FalVideoError),
     #[error(transparent)]
