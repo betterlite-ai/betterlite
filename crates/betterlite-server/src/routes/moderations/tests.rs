@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod handler_hooks;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::str::from_utf8;
