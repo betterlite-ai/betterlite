@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -111,10 +112,21 @@ async fn legacy_completion_releases() {
     stop(&proxy).await;
 }
 
+// The binary installs the model router separately from the HTTP application.
+fn install_model_router(state: &ServerState) {
+    let installed = state
+        .shared
+        .router
+        .install_from_config(&state.config, false, RouterConstruction::default())
+        .unwrap();
+    assert!(installed);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn zero_tokens_before_requests() {
     let config = include_str!("fixtures/zero.yaml");
     let proxy = Box::pin(boot(config, &[], key("{}"), answering(ANSWER))).await;
+    install_model_router(&proxy.state);
     let refused = chat(&proxy, HELLO).await;
     assert_eq!(
         refused.status,
@@ -213,6 +225,7 @@ async fn dynamic_callback_shares_state() {
     let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let provider = serve(response, Duration::ZERO).unwrap();
     let (router, state) = Box::pin(redis_application(&provider, &redis)).await;
+    install_model_router(&state);
     assert_single_handler(&state).await;
     let first = post_chat(router.clone()).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
@@ -250,6 +263,7 @@ async fn team_priority_and_key_charge() {
         r#"{"team_id":"priority-team","team_metadata":{"priority":"high"},"metadata":{"priority":"low"}}"#,
     );
     let proxy = Box::pin(boot(config, &[], auth, answering(ANSWER))).await;
+    install_model_router(&proxy.state);
     let first = chat(&proxy, HELLO).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
     assert_eq!(header_text(&first, PRIORITY), Some("high"));
