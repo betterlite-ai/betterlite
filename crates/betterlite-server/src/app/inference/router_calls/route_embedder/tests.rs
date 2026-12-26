@@ -15,6 +15,7 @@ use betterlite_sdk::router_call_contract::{
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_semantic::EmbedError;
 use indexmap::IndexMap;
+use uuid::Uuid;
 
 use super::{Embed, query_request, route_embed};
 use crate::app::inference::router_calls::assemble;
@@ -192,9 +193,11 @@ async fn route_embedder_documents_run_the_blocking_embedding_call() {
 #[tokio::test]
 async fn route_embedder_query_runs_the_async_embedding_call_with_the_caller_fields() {
     let calls = calls(Answer::Vectors);
+    let request = query_request("embed", "the whole question", &caller());
+    assert!(!request.contains_key("litellm_trace_id"));
     let call = Embed::Query {
         text: String::from("the whole"),
-        request: Box::new(query_request("embed", "the whole question", &caller())),
+        request: Box::new(request),
     };
     let vectors = route_embed(&calls.single, "embed", call).await.unwrap();
     assert_eq!(vectors, decoded());
@@ -224,7 +227,10 @@ async fn route_embedder_query_runs_the_async_embedding_call_with_the_caller_fiel
         args.get("litellm_session_id"),
         Some(&Json::Text(String::from("session-1")))
     );
-    assert!(!args.contains_key("litellm_trace_id"));
+    let Some(Json::Text(trace)) = args.get("litellm_trace_id") else {
+        panic!("the fallback dispatcher must assign a trace id");
+    };
+    assert_eq!(Uuid::parse_str(trace).unwrap().get_version_num(), 4);
     drop(seen);
 }
 
