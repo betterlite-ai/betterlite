@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::table::columns::TokenColumn;
 use betterlite_db::key_repository::table::{
@@ -10,7 +11,6 @@ use betterlite_db::key_repository::table::{
 };
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use serde::Deserialize;
 
 use crate::member_request_contracts::organization::OrganizationTableWithMembers;
@@ -163,18 +163,15 @@ enum TokenAction {
     Delete,
 }
 
-// one repository build for the two token-table operations, so the filter and table encoding live in one place
+// one repository build for the token find_many (prisma_client.db) and delete_many (the writer), so the filter and table encoding live in one place
 async fn apply_token_action(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     organization_id: &str,
     action: TokenAction,
 ) -> Result<Vec<String>, LegacyError> {
-    let client = StoreTableClient {
-        store,
-        attributes: &[TOKEN_TABLE_ATTRIBUTE],
-    };
+    let routing = stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
     let repository = VerificationTokenRepository {
-        database: Some(WriterPinnedClient::Writer(&client)),
+        database: Some(WriterPinnedClient::Routed(&routing)),
     };
     let table = repository.table()?;
     let filter = organization_filter(organization_id);
@@ -212,18 +209,18 @@ impl OrganizationTables for PostgresOrganizationTables {
 
     async fn read_token_hashes(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         organization_id: &str,
     ) -> Result<Vec<String>, LegacyError> {
-        apply_token_action(store, organization_id, TokenAction::Hashes).await
+        apply_token_action(stores, organization_id, TokenAction::Hashes).await
     }
 
     async fn delete_tokens(
         &self,
-        store: &PostgresStore,
+        stores: &RoutedStores,
         organization_id: &str,
     ) -> Result<(), LegacyError> {
-        apply_token_action(store, organization_id, TokenAction::Delete)
+        apply_token_action(stores, organization_id, TokenAction::Delete)
             .await
             .map(|_| ())
     }

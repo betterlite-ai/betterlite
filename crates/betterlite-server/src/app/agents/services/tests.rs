@@ -80,7 +80,7 @@ fn support_groups() -> Vec<String> {
 // a copy of the test server's shared parts with a database handle that never connects
 fn shared_with_database(state: &ServerState) -> Shared {
     let mut memory = shared(
-        Arc::clone(&state.shared.bundled_catalog),
+        Arc::clone(&state.shared.model_cost),
         state.shared.client.clone(),
         BTreeMap::new(),
     )

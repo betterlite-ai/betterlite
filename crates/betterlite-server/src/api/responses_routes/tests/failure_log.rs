@@ -50,7 +50,7 @@ struct Exchange {
 // the server over a config, with recording proxy hooks in its slot and a recording failure logger in its registry
 fn recorded_state(config: &Config) -> (Arc<ServerState>, TestProxyLogging, Arc<SeenFailures>) {
     let test = proxy_logging().unwrap();
-    let (executor, mut shared) = executor_and_shared(config);
+    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new());
     shared.proxy_logging = Arc::clone(&test.logging);
     let state = Arc::new(ServerState::new(
         config,

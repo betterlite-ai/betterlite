@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -82,7 +82,7 @@ struct Environment {
 struct Fixture {
     postgres: PostgresFixture,
     store: PostgresStore,
-    availability: Availability,
+    stores: RoutedStores,
 }
 
 impl Fixture {
@@ -117,8 +117,10 @@ impl Fixture {
             .expect("the seed commits");
         Self {
             postgres,
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+                pool: Some(pool.clone()),
+            })),
             store: PostgresStore { pool: Some(pool) },
-            availability: Availability::default(),
         }
     }
 
@@ -196,8 +198,7 @@ async fn member_hydration_fills_email_and_alias() {
     let fixture = Fixture::start(HYDRATION_SEED).await;
     let recording = RecordingUsers {
         inner: PostgresTeamInfoStore {
-            store: &fixture.store,
-            availability: &fixture.availability,
+            stores: &fixture.stores,
         },
         calls: Mutex::new(Vec::new()),
     };
@@ -236,8 +237,7 @@ async fn member_hydration_reads_every_id_once() {
     let fixture = Fixture::start(HYDRATION_SEED).await;
     let recording = RecordingUsers {
         inner: PostgresTeamInfoStore {
-            store: &fixture.store,
-            availability: &fixture.availability,
+            stores: &fixture.stores,
         },
         calls: Mutex::new(Vec::new()),
     };
@@ -275,8 +275,7 @@ async fn member_hydration_reads_every_id_once() {
 async fn default_budget_missing_row_keeps_the_team() {
     let fixture = Fixture::start(BUDGET_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -304,8 +303,7 @@ async fn default_budget_missing_row_keeps_the_team() {
 async fn default_budget_found_row_is_attached() {
     let fixture = Fixture::start(BUDGET_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -337,8 +335,7 @@ async fn default_budget_found_row_is_attached() {
 async fn team_keys_keep_the_stored_rows_and_the_limit() {
     let fixture = Fixture::start(KEY_TEAM_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let limited = store
         .keys("t1", Some(1))
@@ -365,8 +362,7 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
 async fn encoded_json_columns_decode_after_team_writes() {
     let fixture = Fixture::start(ENCODED_JSON_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -404,8 +400,7 @@ async fn encoded_json_columns_decode_after_team_writes() {
 async fn model_aliases_text_reads_as_the_map() {
     let fixture = Fixture::start(MODEL_ALIAS_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -439,8 +434,7 @@ async fn model_aliases_text_reads_as_the_map() {
 async fn access_groups_resolve_only_the_requested_ids() {
     let fixture = Fixture::start(ACCESS_GROUP_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let requested = [
         String::from("ag-two"),

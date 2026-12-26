@@ -14,10 +14,13 @@ use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex;
 
 use super::convert::failures::{TuningFailure, wire_failure};
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
@@ -28,17 +31,21 @@ mod tests;
 // Everything one Python session owns: the environment snapshot and the HTTP client every call goes through.
 pub(crate) struct TuningCore {
     environment: BTreeMap<String, String>,
+    secrets: LiveSecrets,
     dispatch: WireDispatch,
 }
 
 impl TuningCore {
-    fn build() -> Result<Self, Raised> {
-        let environment = process_environment();
+    fn build(environment: BTreeMap<String, String>) -> Result<Self, Raised> {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
             .map_err(|source| wire_failure(WireError::Proxy { source }))?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| wire_failure(WireError::Client { source }))?;
         Ok(Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(environment.clone())),
+            },
             environment,
             dispatch: WireDispatch { client },
         })
@@ -63,6 +70,7 @@ impl TuningCore {
         let service = FineTuningCreate {
             dispatch,
             settings: resource_sdk(settings),
+            secrets: self.secrets.clone(),
         };
         let job = service
             .create(&request)
@@ -84,6 +92,7 @@ impl TuningCore {
                 let service = FineTuningRead {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let outcome = service.run(&input).await.map_err(TuningFailure::Read)?;
                 read_text(outcome)
@@ -96,6 +105,7 @@ impl TuningCore {
                 let service = FineTuningCancel {
                     dispatch: self.dispatch.clone(),
                     settings: self.settings_of(settings)?,
+                    secrets: self.secrets.clone(),
                 };
                 let job = service.run(&request).await.map_err(TuningFailure::Cancel)?;
                 serde_json::to_string(&job).map_err(|source| {
@@ -151,7 +161,7 @@ pub(crate) struct NativeTuningSession {
 impl NativeTuningSession {
     #[new]
     fn new() -> PyResult<Self> {
-        let core = TuningCore::build().map_err(Raised::into_pyerr)?;
+        let core = TuningCore::build(process_environment()).map_err(Raised::into_pyerr)?;
         Ok(Self {
             core: Arc::new(core),
         })

@@ -1,0 +1,311 @@
+#![cfg(test)]
+
+mod error_bodies;
+mod list_scope;
+mod support;
+
+use std::sync::Arc;
+
+use axum::http::header::ALLOW;
+use axum::http::{Method, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::container_ownership::ContainerForwardingParams;
+use betterlite_core::api::container_ownership::errors::ContainerOwnershipError;
+use rstest::rstest;
+
+use self::support::{Call, FakeOwners, Fakes, admin, object, reply};
+use super::error::OwnerError;
+use crate::api::container_file_requests::ContainerRequestData;
+use crate::api::container_file_requests::tests::support::{FakeAccess, FakeProcessing, caller};
+
+const CONTAINER: &str = r#"{"id":"cntr_1"}"#;
+
+fn json(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap()
+}
+
+fn route_types(fakes: &Fakes) -> Vec<String> {
+    let processed = fakes.processing.processed();
+    processed.into_iter().map(|call| call.route_type).collect()
+}
+
+#[rstest]
+#[case::create_v1(Method::POST, "/v1/containers", Some("acreate_container"), None)]
+#[case::create_bare(Method::POST, "/containers", Some("acreate_container"), None)]
+#[case::list_v1(Method::GET, "/v1/containers", Some("alist_containers"), None)]
+#[case::list_bare(Method::GET, "/containers", Some("alist_containers"), None)]
+#[case::retrieve_v1(
+    Method::GET,
+    "/v1/containers/cntr_1",
+    Some("aretrieve_container"),
+    None
+)]
+#[case::retrieve_bare(Method::GET, "/containers/cntr_1", Some("aretrieve_container"), None)]
+#[case::delete_v1(
+    Method::DELETE,
+    "/v1/containers/cntr_1",
+    Some("adelete_container"),
+    None
+)]
+#[case::delete_bare(Method::DELETE, "/containers/cntr_1", Some("adelete_container"), None)]
+#[case::put_collection(Method::PUT, "/v1/containers", None, Some("POST"))]
+#[case::delete_collection(Method::DELETE, "/containers", None, Some("POST"))]
+#[case::head_collection(Method::HEAD, "/v1/containers", None, Some("POST"))]
+#[case::head_bare_collection(Method::HEAD, "/containers", None, Some("POST"))]
+#[case::post_item(Method::POST, "/v1/containers/cntr_1", None, Some("GET"))]
+#[case::patch_item(Method::PATCH, "/containers/cntr_1", None, Some("GET"))]
+#[case::head_item(Method::HEAD, "/v1/containers/cntr_1", None, Some("GET"))]
+#[case::head_bare_item(Method::HEAD, "/containers/cntr_1", None, Some("GET"))]
+#[tokio::test]
+async fn route_aliases(
+    #[case] method: Method,
+    #[case] uri: &str,
+    #[case] route: Option<&str>,
+    #[case] allow: Option<&str>,
+) {
+    let fakes = Fakes::new(FakeProcessing::replying(reply(CONTAINER)));
+    let call = Call {
+        method,
+        uri,
+        header: None,
+        body: "{}",
+    };
+    let response = fakes.respond(call, Some(admin())).await;
+    let status = response.status();
+    let allowed = response
+        .headers()
+        .get(ALLOW)
+        .map(|value| value.to_str().unwrap().to_owned());
+    if let Some(route_type) = route {
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(route_types(&fakes), vec![route_type.to_owned()]);
+    } else {
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{uri}");
+        assert_eq!(allowed.as_deref(), allow, "{uri}");
+        assert!(route_types(&fakes).is_empty());
+    }
+}
+
+#[rstest]
+#[case::create_v1(Method::POST, "/v1/containers")]
+#[case::create_bare(Method::POST, "/containers")]
+#[case::list_v1(Method::GET, "/v1/containers")]
+#[case::list_bare(Method::GET, "/containers")]
+#[case::retrieve_v1(Method::GET, "/v1/containers/cntr_1")]
+#[case::retrieve_bare(Method::GET, "/containers/cntr_1")]
+#[case::delete_v1(Method::DELETE, "/v1/containers/cntr_1")]
+#[case::delete_bare(Method::DELETE, "/containers/cntr_1")]
+#[tokio::test]
+async fn auth_failures(#[case] method: Method, #[case] uri: &str) {
+    let fakes = Fakes::new(FakeProcessing::default());
+    let call = Call {
+        method,
+        uri,
+        header: None,
+        body: "{}",
+    };
+    let (status, _body) = fakes.send(call, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    assert!(route_types(&fakes).is_empty());
+    assert!(fakes.access.events().is_empty());
+    assert!(fakes.owners.recorded().is_empty());
+}
+
+#[rstest]
+#[case::header(Some("azure"), "?custom_llm_provider=bedrock", "vertex_ai", "azure")]
+#[case::query(None, "?custom_llm_provider=bedrock", "vertex_ai", "bedrock")]
+#[case::body(None, "", "vertex_ai", "vertex_ai")]
+#[case::default(None, "", "", "openai")]
+#[case::empty_values(Some(""), "?custom_llm_provider=", "", "openai")]
+#[tokio::test]
+async fn create_data(
+    #[case] header: Option<&str>,
+    #[case] query: &str,
+    #[case] in_body: &str,
+    #[case] picked: &str,
+) {
+    let fakes = Fakes::new(FakeProcessing::replying(reply(CONTAINER)));
+    let uri = format!("/v1/containers{query}");
+    let body = format!(r#"{{"name":"box","custom_llm_provider":"{in_body}"}}"#);
+    let call = Call {
+        method: Method::POST,
+        uri: &uri,
+        header,
+        body: &body,
+    };
+    let (status, _answer) = fakes.send(call, Some(caller("alice"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let processed = fakes.processing.processed();
+    assert_eq!(processed.len(), 1);
+    assert_eq!(processed[0].route_type, "acreate_container");
+    assert_eq!(processed[0].model, None);
+    let expected = format!(r#"{{"name":"box","custom_llm_provider":"{picked}"}}"#);
+    assert_eq!(
+        processed[0].data,
+        ContainerRequestData::Json(object(&expected))
+    );
+    assert!(
+        fakes.access.events().is_empty(),
+        "create runs no access check"
+    );
+}
+
+#[rstest]
+#[case::recorded(None, StatusCode::OK, None)]
+#[case::no_scope(
+    Some(OwnerError::Ownership(ContainerOwnershipError::NoIdentityScope)),
+    StatusCode::FORBIDDEN,
+    Some("Unable to record container ownership: caller has no identity scope.")
+)]
+#[case::forbidden(
+    Some(OwnerError::Ownership(ContainerOwnershipError::Forbidden)),
+    StatusCode::FORBIDDEN,
+    Some("Forbidden")
+)]
+#[case::untrackable(
+    Some(OwnerError::Ownership(ContainerOwnershipError::ConflictingPurpose)),
+    StatusCode::INTERNAL_SERVER_ERROR,
+    Some("Unable to track container")
+)]
+#[case::swallowed(
+    Some(OwnerError::Ownership(ContainerOwnershipError::Encode(
+        serde_json::from_str::<u8>("x").unwrap_err()
+    ))),
+    StatusCode::OK,
+    None
+)]
+#[tokio::test]
+async fn create_owner(
+    #[case] failure: Option<OwnerError>,
+    #[case] expected: StatusCode,
+    #[case] detail: Option<&str>,
+) {
+    let mut fakes = Fakes::new(FakeProcessing::replying(reply(CONTAINER)));
+    let swallowed = failure.is_some() && detail.is_none();
+    if let Some(error) = failure {
+        fakes.owners = Arc::new(FakeOwners::failing(error));
+    }
+    let call = Call::new(
+        Method::POST,
+        "/v1/containers?custom_llm_provider=azure",
+        r#"{"name":"box"}"#,
+    );
+    let (status, body) = fakes.send(call, Some(caller("alice"))).await;
+    assert_eq!(status, expected);
+    let recorded = vec![(object(CONTAINER), "azure".to_owned())];
+    assert_eq!(
+        fakes.owners.recorded(),
+        recorded,
+        "recorded once, with the pick"
+    );
+    assert!(
+        fakes.processing.failures().is_empty(),
+        "no exception handling"
+    );
+    match detail {
+        Some(text) => assert_eq!(body, json(&format!(r#"{{"detail":"{text}"}}"#))),
+        None if swallowed => assert_eq!(body, json(CONTAINER)),
+        None => assert_eq!(body, json(r#"{"id":"cntr_1","recorded":true}"#)),
+    }
+}
+
+#[rstest]
+#[case::bare(
+    "/v1/containers",
+    r#"{"query_params":{},"model":null,"order":null,"custom_llm_provider":"openai","after":null,"limit":null}"#
+)]
+#[case::declared_and_unknown(
+    "/containers?after=cntr_0&limit=5&order=desc&model=gpt&extra=x&extra=y",
+    r#"{"query_params":{"after":"cntr_0","limit":"5","order":"desc","model":"gpt","extra":"y"},"model":"gpt","order":"desc","custom_llm_provider":"openai","after":"cntr_0","limit":5}"#
+)]
+#[case::query_provider(
+    "/v1/containers?custom_llm_provider=azure",
+    r#"{"query_params":{"custom_llm_provider":"azure"},"model":null,"order":null,"custom_llm_provider":"azure","after":null,"limit":null}"#
+)]
+#[tokio::test]
+async fn list_data(#[case] uri: &str, #[case] expected: &str) {
+    let fakes = Fakes::new(FakeProcessing::replying(reply(r#"{"data":[]}"#)));
+    let (status, _body) = fakes
+        .send(Call::new(Method::GET, uri, ""), Some(admin()))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let processed = fakes.processing.processed();
+    assert_eq!(processed.len(), 1);
+    assert_eq!(processed[0].route_type, "alist_containers");
+    assert_eq!(
+        processed[0].data,
+        ContainerRequestData::Json(object(expected))
+    );
+}
+
+#[rstest]
+#[case::retrieve_v1(Method::GET, "/v1/containers/cntr_wrapped", "aretrieve_container")]
+#[case::retrieve_bare(Method::GET, "/containers/cntr_wrapped", "aretrieve_container")]
+#[case::delete_v1(Method::DELETE, "/v1/containers/cntr_wrapped", "adelete_container")]
+#[case::delete_bare(Method::DELETE, "/containers/cntr_wrapped", "adelete_container")]
+#[tokio::test]
+async fn item_flow(#[case] method: Method, #[case] path: &str, #[case] route_type: &str) {
+    let mut access = FakeAccess::granting();
+    access.forwarding = ContainerForwardingParams {
+        container_id: "cntr_upstream".to_owned(),
+        custom_llm_provider: "azure".to_owned(),
+        model_id: Some("model-1".to_owned()),
+    };
+    let mut fakes = Fakes::new(FakeProcessing::replying(reply(r#"{"id":"cntr_upstream"}"#)));
+    fakes.access = Arc::new(access);
+    let uri = format!("{path}?custom_llm_provider=bedrock&extra=1");
+    let call = Call {
+        method,
+        uri: &uri,
+        header: None,
+        body: "",
+    };
+    let (status, body) = fakes.send(call, Some(caller("alice"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json(r#"{"id":"cntr_upstream"}"#),
+        "the reply is unchanged"
+    );
+    assert_eq!(route_types(&fakes), vec![route_type.to_owned()]);
+    let forwarded =
+        r#"{"container_id":"cntr_upstream","custom_llm_provider":"azure","model_id":"model-1"}"#;
+    let processed = fakes.processing.processed();
+    assert_eq!(
+        processed[0].data,
+        ContainerRequestData::Json(object(forwarded))
+    );
+    let events = vec![
+        "check:cntr_wrapped:alice:bedrock".to_owned(),
+        "forward:cntr_wrapped:cntr-upstream:openai".to_owned(),
+    ];
+    assert_eq!(fakes.access.events(), events);
+}
+
+#[rstest]
+#[case::retrieve(Method::GET)]
+#[case::delete(Method::DELETE)]
+#[tokio::test]
+async fn item_access(#[case] method: Method) {
+    let mut access = FakeAccess::granting();
+    access.deny = true;
+    let mut fakes = Fakes::new(FakeProcessing::default());
+    fakes.access = Arc::new(access);
+    let call = Call {
+        method,
+        uri: "/v1/containers/cntr_1?custom_llm_provider=bedrock",
+        header: Some("azure"),
+        body: "",
+    };
+    let (status, body) = fakes.send(call, Some(caller("mallory"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, json(r#"{"detail":"Forbidden"}"#));
+    assert!(route_types(&fakes).is_empty(), "no provider request");
+    assert!(fakes.processing.failures().is_empty());
+    let checked = vec!["check:cntr_1:mallory:azure".to_owned()];
+    assert_eq!(
+        fakes.access.events(),
+        checked,
+        "the header pick reaches the check"
+    );
+}

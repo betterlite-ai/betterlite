@@ -29,12 +29,13 @@ async fn intake_service_requires_valid_logging() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let startup = StartupOutputs::in_memory(&chat.model_cost).expect("startup outputs");
     let inputs = ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port: 0,
-        startup: StartupOutputs::in_memory().expect("startup outputs"),
+        startup,
     };
     let error = run_with_listener(inputs, listener)
         .await

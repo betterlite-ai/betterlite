@@ -40,14 +40,14 @@ pub(super) async fn execute(
     data: &mut JsonObject,
 ) -> Result<BatchRead, TuningError> {
     let sections = &call.route.server.config.sections;
-    let query = call.parts.uri.query();
+    let query = call.front.parts.uri.query();
     let providers = BatchReadProviders {
         // FastAPI reads retrieve_batch's provider parameter from the query on the two routes without a provider segment
         path: call
             .provider
             .clone()
             .or_else(|| last_query_value(query, "provider")),
-        header: header_text(&call.parts.headers, "custom-llm-provider"),
+        header: header_text(&call.front.parts.headers, "custom-llm-provider"),
         query: last_query_value(query, PROVIDER),
     };
     match plan(ids, sections.batch_read_routes.loadbalancing, providers) {
@@ -69,9 +69,9 @@ async fn by_model(
     let route = call.route;
     let access = &route.access;
     let credentials = access
-        .credentials(call.principal, model, MODEL_OPERATION_CONTEXT)
+        .credentials(call.front.principal, model, MODEL_OPERATION_CONTEXT)
         .await?;
-    let original_batch_id = get_original_file_id(&call.batch_id);
+    let original_batch_id = get_original_file_id(call.front.batch_id);
     let _snapshot =
         prepare_data_with_credentials(data, &credentials, Some(original_batch_id.as_str()), false);
     model_read_data(data, &original_batch_id, model).map_err(|error| raised(&error, None))?;
@@ -133,7 +133,9 @@ async fn by_provider(
     provider: &str,
 ) -> Result<BatchRead, TuningError> {
     let route = call.route;
-    route.access.apply_team(data, call.principal, provider)?;
+    route
+        .access
+        .apply_team(data, call.front.principal, provider)?;
     route.access.unservable(data, requested, &call.not_found)?;
     let read = Box::pin(route.provider.read(data, provider)).await;
     let batch = read.map_err(|error| raised(&error, error.status()))?;

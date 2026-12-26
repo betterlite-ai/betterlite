@@ -11,10 +11,8 @@ use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{LiteLLMBudgetTable, Timestamp};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::prometheus::budget_gauges::lists::BudgetTableSnapshot;
 use betterlite_logging::prometheus::budget_lookups::lookups::{
     BudgetLookupError, BudgetLookups, UserLookupOptions,
@@ -28,7 +26,7 @@ use serde::Deserialize;
 
 use crate::state::central_auth_checks::build::{GatewayCache, tracker};
 use crate::state::end_user_identity::{ResolverSettings, user_lookup};
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, shared_stores};
 
 use super::teams::team_lookup;
 
@@ -46,8 +44,7 @@ pub struct SharedBudgetLookups {
     orgs: OrgLookup,
     users: Option<Arc<UserLookup>>,
     cache: Arc<GatewayCache>,
-    database: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    database: Option<RoutedStores>,
 }
 
 impl SharedBudgetLookups {
@@ -55,12 +52,13 @@ impl SharedBudgetLookups {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let settings = ResolverSettings::new(config);
         let tasks = &shared.http.tracker;
+        let routed = shared_stores(shared);
         let orgs = OrgLookup {
-            store: shared.db.as_ref().map(|store| -> Arc<dyn OrgStore> {
+            store: routed.as_ref().map(|stores| -> Arc<dyn OrgStore> {
                 Arc::new(DatabaseOrgStore {
-                    reader: store.as_ref().clone(),
-                    writer: store.as_ref().clone(),
-                    availability: Arc::new(Availability::default()),
+                    reader: stores.reader.as_ref().clone(),
+                    writer: stores.writer.as_ref().clone(),
+                    availability: Arc::clone(&stores.availability),
                     default_deadline_seconds: settings.deadline_seconds,
                     tracker: Arc::new(tracker()),
                     tasks: tasks.clone(),
@@ -71,14 +69,12 @@ impl SharedBudgetLookups {
             }),
             in_memory_ttl: config.sections.auth_org_lookup.in_memory_ttl,
         };
-        let routed = shared.db.clone().map(RoutedStores::writer_only);
         Self {
             teams: team_lookup(config, shared, &settings),
             orgs,
             users: user_lookup(routed.as_ref(), &shared.auth_cache, &settings, tasks),
             cache: Arc::clone(&shared.auth_cache),
-            database: shared.db.clone(),
-            availability: Availability::default(),
+            database: routed,
         }
     }
 }
@@ -221,13 +217,10 @@ impl BudgetLookups for SharedBudgetLookups {
         &self,
         budget_id: &str,
     ) -> Result<Option<BudgetTableSnapshot>, BudgetLookupError> {
-        let Some(database) = self.database.as_deref() else {
+        let Some(stores) = self.database.as_ref() else {
             return Ok(None);
         };
-        let rows = PostgresTeamInfoStore {
-            store: database,
-            availability: &self.availability,
-        };
+        let rows = PostgresTeamInfoStore { stores };
         let found = rows
             .budget(budget_id)
             .await
