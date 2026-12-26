@@ -1,0 +1,111 @@
+name: legacy-dynamic-limits-dynamic-default-pool
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [dynamic_rate_limiter_v3]
+    priority_reservation: {high: 0.75}
+    priority_reservation_settings: {saturation_threshold: 0.0, saturation_check_cache_ttl: 0}
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 8
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-default-pool-first
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: First., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-default-pool-second
+      object: chat.completion
+      created: 1700000001
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Second., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner}
+    captures:
+      - {name: plain-key, source: {body: {pointer: /key}}, secret: true}
+    compare: &issued
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key}
+        - {pointer: /key_name, why: the name abbreviates the generated key}
+        - {pointer: /token, why: the token hashes the generated key}
+        - {pointer: /token_id, why: the ID hashes the generated key}
+        - {pointer: /created_at, why: each database records its own creation time}
+        - {pointer: /updated_at, why: each database records its own update time}
+        - {pointer: /router_settings, why: LiteLLM generates UpdateRouterConfig defaults for the omitted settings per docs/deviations/B770.yaml}
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, metadata: {priority: medium}}
+    captures:
+      - {name: medium-key, source: {body: {pointer: /key}}, secret: true}
+    compare: *issued
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:plain-key:raw}}
+      body:
+        model: limited-chat
+        messages: [{role: user, content: First call.}]
+        stream: false
+    compare: &quota
+      headers: &limits
+        - content-type
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-priority_model-limit-requests
+        - x-ratelimit-priority_model-remaining-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present: *limits
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # Medium has no reservation, so it takes the last of the two default slots even though its header says medium.
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:medium-key:raw}}
+      body:
+        model: limited-chat
+        messages: [{role: user, content: Second call.}]
+        stream: false
+    compare: *quota
