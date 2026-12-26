@@ -2,6 +2,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::decisions::Json;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use chrono::DateTime;
 use rstest::rstest;
 
@@ -9,7 +10,10 @@ use crate::cooldown_decisions::failure::{
     ErrorStatus, FailureClass, FailureFacts, Seconds, TimeoutFacts,
 };
 use crate::cooldown_policy::failed_call::{CallWindow, FailedCall, caller_timeout};
+use crate::cooldown_policy::service::CooldownSource;
 use crate::router_observations::tests::logged::{logging_state, object};
+
+use super::support::{Fixture, attempt, deployment, harness, policy};
 
 // 2015-10-21T07:27:30Z, thirty seconds before the retry-after date the cases send
 const NOW_MILLIS: i64 = 1_445_412_450_000;
@@ -460,4 +464,23 @@ fn from_attempt_needs_the_stamped_id_and_defaults_missing_facts() {
             elapsed_seconds: Some(Seconds(0.0_f64)),
         })
     );
+}
+
+#[tokio::test]
+async fn from_attempt_plain_exception_has_no_status_and_never_cools() {
+    let error = CallError::from(plain_error("missing credentials"));
+    let now = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    let call = FailedCall::from_attempt(&object(STAMPED), &error.class, now, now).unwrap();
+    assert_eq!(call.failure.class, FailureClass::Unclassified);
+    assert_eq!(call.failure.status, ErrorStatus::Text(String::new()));
+    let fixture = Fixture::new(vec![deployment("gpt", "dep-1")]);
+    let router = harness(fixture, policy(0));
+    let failed = attempt(&call.deployment_id, &call.failure);
+    let cooled = router
+        .cooling(CooldownSource::Callback(&failed))
+        .await
+        .unwrap();
+    assert!(!cooled);
+    assert_eq!(router.counters.failures_for_minute("dep-1"), 1);
+    assert!(router.events.recorded().is_empty());
 }

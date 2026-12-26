@@ -5,6 +5,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::spend_metadata::merged_spend_metadata;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_sdk::call_wrapper::error::class_status;
 use chrono::{DateTime, FixedOffset};
 
 use crate::cooldown_decisions::failure::{
@@ -50,7 +51,7 @@ impl FailedCall {
             started: Some(started),
             ended: Some(ended),
         };
-        let status = ErrorStatus::Code(i64::from(error.metadata().status_code));
+        let status = error_status(class_status(error));
         Some(Self {
             deployment_id,
             failure: failure_facts(FailureClass::from(error), status, params, &message, window),
@@ -81,10 +82,7 @@ impl FailedCall {
             ended: moment("end_time"),
         };
         let message = exception.message.clone().unwrap_or_default();
-        let status = exception.status_code.map_or_else(
-            || ErrorStatus::Text(String::new()),
-            |code| ErrorStatus::Code(i64::from(code)),
-        );
+        let status = error_status(exception.status_code);
         let class = failure_class(exception);
         Some(Self {
             deployment_id,
@@ -94,6 +92,13 @@ impl FailedCall {
             exception: message,
         })
     }
+}
+
+fn error_status(status: Option<u16>) -> ErrorStatus {
+    status.map_or_else(
+        || ErrorStatus::Text(String::new()),
+        |code| ErrorStatus::Code(i64::from(code)),
+    )
 }
 
 // the guards deployment_callback_on_failure reads; no betterlite code tags an exception the way mark_advisor_orchestration_failure does
