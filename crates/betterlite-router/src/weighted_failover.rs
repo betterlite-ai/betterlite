@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 mod tests;
 
 const SIMPLE_SHUFFLE: &str = "simple-shuffle";
-const EXCLUDED_IDS: &str = "_failover_excluded_ids";
+pub const FAILOVER_EXCLUDED_IDS: &str = "_failover_excluded_ids";
+pub const EXCLUDED_DEPLOYMENT_IDS: &str = "_excluded_deployment_ids";
 
 // B399 asks for this plan after the order fallbacks and before the generic fallback walk, and B016's selection filters with drop_excluded after order filtering and before the retry skip
 #[derive(Debug, Clone, Copy)]
@@ -63,7 +64,7 @@ pub fn plan_weighted_failover(
     }
     let excluded_deployment_ids: Vec<String> = excluded.into_iter().collect();
     fields.insert(
-        EXCLUDED_IDS.to_owned(),
+        FAILOVER_EXCLUDED_IDS.to_owned(),
         excluded_values(&excluded_deployment_ids),
     );
     Some(FailoverEntry {
@@ -74,7 +75,7 @@ pub fn plan_weighted_failover(
 
 // LiteLLM rebuilds this list from a set on every hop, so the first-seen order here is deliberate
 fn earlier_exclusions(metadata: &Map<String, Value>) -> IndexSet<String> {
-    let Some(Value::Array(entries)) = metadata.get(EXCLUDED_IDS) else {
+    let Some(Value::Array(entries)) = metadata.get(FAILOVER_EXCLUDED_IDS) else {
         return IndexSet::new();
     };
     entries

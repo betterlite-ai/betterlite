@@ -446,6 +446,7 @@ pub(crate) fn cooled_walk(
             access: None,
             budget: None,
             services,
+            strategy: RoutingStrategy::SimpleShuffle,
         }),
     }
 }

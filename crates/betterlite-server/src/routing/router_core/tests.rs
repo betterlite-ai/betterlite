@@ -2,6 +2,7 @@
 
 mod budget_stage;
 mod health_filter;
+mod indexes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -414,25 +415,36 @@ async fn selected_from(
     services: &dyn RouteServices,
     deployments: &[DeploymentSpec],
 ) -> Result<DeploymentSpec, RoutingError> {
+    let mut index = DeploymentCatalog::default();
+    index.model_names.insert(String::from("g"));
+    for deployment in deployments {
+        index.index_patterns(deployment).unwrap();
+        index.push(deployment.clone());
+    }
+    routed_over(services, "g", &index, &BTreeMap::new()).await
+}
+
+// one route of the model over a catalog and the model_group_alias it resolves through, returning the chosen deployment
+async fn routed_over(
+    services: &dyn RouteServices,
+    model: &str,
+    index: &DeploymentCatalog,
+    aliases: &BTreeMap<String, String>,
+) -> Result<DeploymentSpec, RoutingError> {
     let facts = RequestFacts::default();
-    let request = request(&facts);
+    let mut request = request(&facts);
+    request.model = model;
     let (limits, params) = (NoLimits, NoParams);
     let inputs = inputs(&request, &limits, &params);
     let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
     // the catalog view is not Sync, so its borrow ends before the route's await
     let prepared = {
-        let mut index = DeploymentCatalog::default();
-        index.model_names.insert(String::from("g"));
-        for deployment in deployments {
-            index.index_patterns(deployment).unwrap();
-            index.push(deployment.clone());
-        }
-        let aliases = BTreeMap::new();
+        let model_alias = BTreeMap::new();
         let view = OpenView;
         let resolver = CatalogResolver {
-            catalog: &index,
-            model_group_alias: &aliases,
-            model_alias_map: &aliases,
+            catalog: index,
+            model_group_alias: aliases,
+            model_alias_map: &model_alias,
             view: &view,
         };
         let groups = RoutingGroups::default();

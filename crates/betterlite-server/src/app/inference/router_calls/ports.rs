@@ -31,6 +31,7 @@ use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::retry_policy;
 use crate::routing::router_core::startup::startup_services;
 use crate::routing::routing_timeouts as timeouts;
+use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::ServerState;
 
 // B10552's adapters over the startup router: the generic call's parts and the single calls' blocking walk.
@@ -152,6 +153,7 @@ fn fallbacks_config(state: &Arc<ServerState>) -> Result<FallbacksConfig, RouterC
         access: Some(access),
         budget: Some(budget),
         services: route_services,
+        strategy: strategy_from_config(state.config.router_settings.routing_strategy),
     })
 }
 

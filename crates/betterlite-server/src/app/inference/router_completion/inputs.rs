@@ -178,6 +178,7 @@ impl Inputs {
             access,
             budget,
             services: Arc::clone(&self.services),
+            strategy: strategy_from_config(state.config.router_settings.routing_strategy),
         }
     }
 

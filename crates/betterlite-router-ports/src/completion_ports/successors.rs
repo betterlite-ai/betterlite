@@ -6,43 +6,50 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
 use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
-    FallbackFailure, FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket,
-    OrderExternal, OrderFallbacks, OrdinaryFallbacks, SuccessorRequest, TargetSource,
-    WeightedFailover,
+    FallbackFailure, FallbackSuccessor, FallbackTarget as PolicyTarget, OrderExternal,
+    OrderFallbacks, OrdinaryFallbacks, SuccessorRequest, TargetSource,
 };
 use betterlite_router::fallback_categories::decide::decide;
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request, get_pre_routing_selection,
 };
 use betterlite_router::router_core::headers::Response;
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::weighted_failover::FailoverInputs;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
+use self::failover::{Failover, FailoverHop};
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
 use super::fallback_support::provider_failure;
 use crate::proxy_router::router::ProxyRouter;
 
+mod failover;
+
 pub(super) struct Successors {
     pub(super) chains: Arc<ParsedChains>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
+    // the cooldown list _maybe_run_weighted_failover leaves out of the group's remaining deployments
+    pub(super) services: Arc<dyn RouteServices>,
+    pub(super) strategy: RoutingStrategy,
 }
 
 // the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
 enum Next {
     Stop,
     Run(Vec<FallbackTarget>),
-    WeightedFailover,
+    WeightedFailover(PolicyTarget),
 }
 
 struct Resolved<'chain> {
@@ -112,28 +119,33 @@ impl Successors {
         }
     }
 
-    // _get_deployment_order of every deployment get_model_list returns for the order group
-    fn order_levels(
+    // get_model_list for the order group, whose orders the order fallbacks read and whose ids a weighted failover re-picks among
+    fn order_deployments(
         &self,
         group: &str,
         request: &JsonMap,
-    ) -> Result<Vec<Option<i64>>, FallbackError> {
+    ) -> Result<Vec<DeploymentSpec>, FallbackError> {
         let metadata = object(request, "metadata");
         let team_id = text(&metadata, "user_api_key_team_id");
         let indexes = self.router.indexes_snapshot();
         let queries = self.router.catalog_queries(&self.snapshot, &indexes);
-        let deployments = queries
+        queries
             .lookup
             .get_model_list(Some(group), team_id)
             .map_err(|error| {
                 FallbackError::Provider(Box::new(provider_failure(RouterError::from(
                     error.to_string(),
                 ))))
-            })?;
-        Ok(deployments.iter().map(OrderedDeployment::order).collect())
+            })
     }
 
-    fn next(&self, failed: &FailedHop<'_>, walk: &Walk<'_, '_>) -> Result<Next, FallbackError> {
+    fn next(
+        &self,
+        failed: &FailedHop<'_>,
+        walk: &Walk<'_, '_>,
+        cooling: &[String],
+        may_fail_over: bool,
+    ) -> Result<Next, FallbackError> {
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let lookup = fallback_lookup_groups(&state, group);
@@ -141,9 +153,10 @@ impl Successors {
         let order_group = get_pre_routing_selection(&state)
             .or(group)
             .unwrap_or_default();
-        let levels = self.order_levels(order_group, failed.request)?;
+        let deployments = self.order_deployments(order_group, failed.request)?;
+        let levels: Vec<Option<i64>> = deployments.iter().map(OrderedDeployment::order).collect();
         let class = failed.error.class();
-        let applied = self.router.applied_settings();
+        let parts = failover::parts(self, failed, &deployments, cooling, may_fail_over);
         let request = SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,
@@ -155,7 +168,7 @@ impl Successors {
                 current_target: failed.request.get("_target_order").and_then(integer),
                 external: resolved.external(),
             },
-            weighted_failover: weighted_failover(applied.enable_weighted_failover.unwrap_or(false)),
+            weighted_failover: parts.request(failed),
             context_window: resolved.window.chain(),
             content_policy: resolved.policy.chain(),
             ordinary: resolved.ordinary(),
@@ -170,7 +183,10 @@ impl Successors {
     ) -> Result<Next, FallbackError> {
         let targets = match decision {
             FallbackSuccessor::Stop(_) => return Ok(Next::Stop),
-            FallbackSuccessor::RunWeightedFailover { .. } => return Ok(Next::WeightedFailover),
+            FallbackSuccessor::RunWeightedFailover { targets, .. } => {
+                let entry = targets.into_iter().next();
+                return Ok(entry.map_or(Next::Stop, Next::WeightedFailover));
+            }
             FallbackSuccessor::RunClientFallbacks => self.chains.client_targets(),
             FallbackSuccessor::RunTargets { source, .. } => {
                 let chain = resolved.source(source).targets();
@@ -200,22 +216,6 @@ const fn failure_of(class: &ErrorClass) -> FallbackFailure {
         FallbackFailure::ContentPolicy
     } else {
         FallbackFailure::Ordinary
-    }
-}
-
-// enable_weighted_failover as update_settings left it; a failed hop reaches the walk without the deployment id the planner excludes, so no failover is planned yet
-const fn weighted_failover(enabled: bool) -> WeightedFailover<'static> {
-    WeightedFailover {
-        enabled,
-        inputs: FailoverInputs {
-            strategy: "",
-            failed_deployment_id: None,
-            model_group: "",
-            deployment_ids: &[],
-            cooldown_ids: &[],
-        },
-        metadata_key: MetadataBucket::Metadata,
-        prior_excluded_ids: &[],
     }
 }
 
@@ -264,19 +264,27 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let targets = match self.next(&failed, walk)? {
+        let cooling = self.services.cooldown_list();
+        let (walked, targets) = match self.next(&failed, walk, &cooling, true)? {
             Next::Stop => return Err(failed.error),
-            Next::WeightedFailover => {
-                return Err(FallbackError::Unsupported {
-                    feature: "weighted failover",
-                });
+            Next::Run(targets) => (failed, targets),
+            Next::WeightedFailover(target) => {
+                let planned = FailoverHop { failed, target };
+                let regular = match failover::run(self, source, walk, planned, random).await? {
+                    Failover::Answered(response) => return Ok(response),
+                    Failover::Regular(original) => original,
+                };
+                // a failed re-pick goes on to the regular fallbacks, which plan no second failover
+                match self.next(&regular, walk, &cooling, false)? {
+                    Next::Run(chain) => (regular, chain),
+                    Next::Stop | Next::WeightedFailover(_) => return Err(regular.error),
+                }
             }
-            Next::Run(targets) => targets,
         };
-        stamp_attempted(failed.request, walk, failed.group.as_deref());
+        stamp_attempted(walked.request, walk, walked.group.as_deref());
         let chain: Vec<&FallbackTarget> = targets.iter().collect();
         let hop = ChainHop {
-            failed,
+            failed: walked,
             chain: &chain,
         };
         run_async_fallback(source, self, hop, walk, random).await

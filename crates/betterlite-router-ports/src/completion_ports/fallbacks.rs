@@ -18,6 +18,7 @@ use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
 };
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::FallbackRuns;
 use betterlite_sdk::router_completion::types::{
@@ -48,6 +49,8 @@ pub struct FallbacksConfig {
     pub access: Option<Arc<dyn FallbackAccessCheck>>,
     pub budget: Option<Arc<dyn FallbackBudgetCheck>>,
     pub services: Arc<dyn RouteServices>,
+    // the router's routing_strategy, which a weighted failover requires to be simple-shuffle
+    pub strategy: RoutingStrategy,
 }
 
 pub struct FallbacksAdapter {
@@ -139,6 +142,8 @@ impl FallbacksAdapter {
             chains,
             router,
             snapshot,
+            services: Arc::clone(&self.config.services),
+            strategy: self.config.strategy,
         };
         let response = walk_hops(&mut source, &mut successors, &mut run.request, &engine_run)
             .await

@@ -8,6 +8,7 @@ use betterlite_router::deployment_clients::credentials::{
     ClientsideCredentials, clientside_deployment, is_clientside_credential,
 };
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
+use betterlite_router::weighted_failover::EXCLUDED_DEPLOYMENT_IDS;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_generic::ports::GenericDeployments;
@@ -64,6 +65,7 @@ impl GenericDeployments for GenericDeploymentsAdapter {
         request.insert(String::from("timeout"), timeout);
         apply_defaults(request, metadata_key, &self.config.default_litellm_params)?;
         request.shift_remove(RETRY_SKIPPED);
+        request.shift_remove(EXCLUDED_DEPLOYMENT_IDS);
         Ok(())
     }
 }

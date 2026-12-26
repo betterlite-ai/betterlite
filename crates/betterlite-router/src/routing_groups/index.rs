@@ -9,6 +9,7 @@ use crate::routing_groups::priority::{group_row, prioritized};
 use crate::strategy_dispatch::args::SelectorArgs;
 use crate::strategy_dispatch::groups::{GroupStrategy, RoutingGroupRoute, RoutingGroups};
 use crate::strategy_dispatch::service::StrategyDispatch;
+use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // Router._routing_groups plus the names that shadow a same-named group.
 #[derive(Clone, Debug, Default)]
@@ -135,6 +136,22 @@ impl RoutingGroupIndex {
             .into_iter()
             .flat_map(|group| group_rows(group, deployments_of))
             .collect()
+    }
+
+    // _get_routing_context: the callable group, else the last strategy group listing the model; a priority group routes as simple-shuffle
+    #[must_use]
+    pub fn routing_strategy(&self, name: &str) -> Option<RoutingStrategy> {
+        let resolved = self.aliases.get(name).map_or(name, String::as_str);
+        let group = self.callable_group(resolved).or_else(|| {
+            self.groups.values().rev().find(|group| {
+                !matches!(group.routing_strategy, GroupStrategy::Priority)
+                    && group.models.iter().any(|member| member == resolved)
+            })
+        })?;
+        match group.routing_strategy {
+            GroupStrategy::Priority => Some(RoutingStrategy::SimpleShuffle),
+            GroupStrategy::Routing(strategy) => Some(strategy),
+        }
     }
 }
 

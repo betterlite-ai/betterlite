@@ -60,7 +60,8 @@ fn deployment_for<'session>(
 ) -> Result<&'session ChatDeployment, VideoRouterError> {
     let executor = &session.server.executor;
     let router = session.server.shared.router.get();
-    let target = router
+    let indexes = router.map(|view| view.indexes_snapshot());
+    let target = indexes
         .as_ref()
         .and_then(|view| view.aliases.get(model))
         .and_then(|alias| alias.resolved())
