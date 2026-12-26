@@ -7,12 +7,15 @@ use axum::response::Response;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListQuery;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
-use betterlite_models::model_registration::JsonObject;
+use serde::de::DeserializeOwned;
 // _read_request_body over the shared decoder; the create route reads its body the same way
-pub(crate) async fn request_body(
+pub(crate) async fn request_body<Target>(
     limits: &ApiLimits,
     body: Body,
-) -> Result<JsonObject, Box<Response>> {
+) -> Result<Target, Box<Response>>
+where
+    Target: DeserializeOwned,
+{
     let bytes = to_bytes(body, limits.max_json_bytes)
         .await
         .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))?;
@@ -22,7 +25,7 @@ pub(crate) async fn request_body(
         DecodedJson::Parsed { body: parsed, .. } => {
             let json = serde_json::to_string(&parsed)
                 .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))?;
-            serde_json::from_str::<JsonObject>(&json)
+            serde_json::from_str::<Target>(&json)
                 .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))
         }
         DecodedJson::Unreadable(_) => Err(Box::new(body_failure(&RequestBodyError::InvalidJson))),

@@ -48,6 +48,8 @@ fn command(config: &Path, port: u16) -> Command {
         "--port",
         &port.to_string(),
     ]);
+    // start seeds the cost map from the bundled asset, so the server never reaches GitHub in CI
+    command.env("LITELLM_LOCAL_MODEL_COST_MAP", "True");
     command
 }
 

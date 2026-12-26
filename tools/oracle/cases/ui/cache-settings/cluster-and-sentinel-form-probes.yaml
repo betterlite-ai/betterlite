@@ -1,0 +1,83 @@
+# The response-cache tab's Test Connection button with the cluster and the sentinel selection. buildCachePayload
+# sends type redis, every visible field that holds a value, the port's default "6379" as text, both SSL switches as
+# explicit booleans and each node list parsed from its JSON text; blank fields are left out. Cluster sends
+# redis_startup_nodes, sentinel sends sentinel_nodes, service_name and sentinel_password. Nothing listens on
+# 127.0.0.1 ports 1 and 2, so each probe answers HTTP 200 with status failed. Its message and error carry the Redis
+# client's own connection error text (redis-py on one side, the Rust client on the other), so those two fields are
+# left out of the compare. No row is stored, so the closing read is still empty.
+name: ui-cache-settings-cluster-and-sentinel-form-probes
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-cache-settings-cluster-and-sentinel-form-probes}
+upstream: []
+database:
+  seed:
+    users: [{user_id: cache-admin, user_email: admin@example.com}]
+    keys: [{token: sk-cache-admin, user_id: cache-admin, role: proxy_admin}]
+steps:
+  # cluster: one startup node typed, host left blank, the default port kept
+  - request:
+      method: POST
+      path: /cache/settings/test
+      headers: &admin {authorization: Bearer sk-cache-admin, content-type: application/json}
+      body:
+        cache_settings:
+          type: redis
+          port: "6379"
+          password: cluster-secret
+          redis_startup_nodes: [{host: 127.0.0.1, port: "1"}]
+          ssl: false
+          ssl_check_hostname: false
+    compare: &probe
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /message
+          why: past its fixed prefix the message quotes the Redis client's own connection error text
+        - pointer: /error
+          why: the Redis client's own connection error text, worded by redis-py in LiteLLM and by the Rust client in betterlite
+  # sentinel: one [host, port] pair, the master's service name and both passwords
+  - request:
+      method: POST
+      path: /cache/settings/test
+      headers: *admin
+      body:
+        cache_settings:
+          type: redis
+          port: "6379"
+          password: node-secret
+          sentinel_nodes: [["127.0.0.1", 1]]
+          service_name: cache-master
+          sentinel_password: sentinel-secret
+          ssl: false
+          ssl_check_hostname: false
+    compare: *probe
+  # cluster again with two nodes, a username, SSL on with a cert policy, and the cache management fields
+  - request:
+      method: POST
+      path: /cache/settings/test
+      headers: *admin
+      body:
+        cache_settings:
+          type: redis
+          port: "6379"
+          username: cache-user
+          password: cluster-secret
+          redis_startup_nodes: [{host: 127.0.0.1, port: "1"}, {host: 127.0.0.1, port: "2"}]
+          ssl: true
+          ssl_cert_reqs: required
+          ssl_check_hostname: true
+          namespace: ui-cache
+          ttl: 600
+          max_connections: 20
+    compare: *probe
+  # a probe stores nothing, so the page still loads an empty form
+  - request: {method: GET, path: /cache/settings, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /fields
+          why: the page renders its own CACHE_FIELDS table and reads only current_values from this response

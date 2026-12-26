@@ -2,21 +2,20 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::auxiliary_repository::session::AutoRouterSessionRepository;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::autorouter::AutoRouterSession;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::{PublishChange, redis_config_change_publisher};
 use chrono::NaiveDateTime;
 use tokio_postgres::types::ToSql;
 
-use crate::app::spend::cli_writer_store;
 use crate::benchmark_aggregates::decode::decode_session_agg_rows;
 use crate::benchmark_aggregates::row::SessionAggRow;
 use crate::benchmark_aggregates::window::BenchmarkWindow;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use super::error::ReadApiError;
 use super::store::AutoRouterReadStore;
@@ -102,8 +101,7 @@ FROM (
 "#;
 
 pub(crate) struct PgAutoRouterReads {
-    pub(crate) store: PostgresStore,
-    pub(crate) availability: Availability,
+    pub(crate) stores: RoutedStores,
 }
 
 #[async_trait]
@@ -114,7 +112,7 @@ impl AutoRouterReadStore for PgAutoRouterReads {
         api_key: Option<&str>,
         user_id: Option<&str>,
     ) -> Result<Vec<SessionAggRow>, ReadApiError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         // the SQL casts its window bounds to timestamp, so they bind as timestamps, not text
         let start = window
             .query_start
@@ -140,25 +138,18 @@ impl AutoRouterReadStore for PgAutoRouterReads {
         api_key: &str,
         session_id: &str,
     ) -> Result<Option<AutoRouterSession>, ReadApiError> {
-        let client = PrismaClient {
-            writer: &self.store,
-            reader: &self.store,
-            availability: &self.availability,
-        };
         let publish: PublishChange<TableError> = redis_config_change_publisher(None);
-        AutoRouterSessionRepository::new(Some(client), publish)
+        AutoRouterSessionRepository::new(Some(self.stores.client()), publish)
             .find_latest_for_key(api_key, session_id)
             .await
             .map_err(ReadApiError::from)
     }
 }
 
-// the route reads through the proxy's writer pool, the one the cache activity routes already open
+// prisma_client.db: the query_raw rollup and the session find_first both read the reader
 #[must_use]
 pub(crate) fn reads_from_state(state: &Arc<ServerState>) -> Option<Arc<dyn AutoRouterReadStore>> {
-    let store = cli_writer_store(state)?;
     Some(Arc::new(PgAutoRouterReads {
-        store: PostgresStore::clone(&store),
-        availability: Availability::default(),
+        stores: routed_stores(state)?,
     }))
 }
