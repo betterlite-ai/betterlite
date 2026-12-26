@@ -8,7 +8,7 @@ upstream: []
 request:
   method: GET
   path: /v1/search/tools
-  headers: {}
+  headers: {connection: close}
   body: null
 compare:
   headers: [content-type]

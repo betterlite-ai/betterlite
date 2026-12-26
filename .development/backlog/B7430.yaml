@@ -1,7 +1,7 @@
 id: B7430
 milestone: M5 api families
 title: Container router wrappers and route choice
-status: todo
+status: done
 depends_on: [B016, B6021, B014, B903, B3360, B3363, B3366, B3367, B3368, B3369, B3370, B9964, B8631, B10154]
 file: tasks/B7430-container-router-calls.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/route_llm_request.py"
 parent: B094
 split_from: B3372
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4721
