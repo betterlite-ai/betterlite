@@ -10,9 +10,11 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_K
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_server_base::auth_context::testing::master_caller;
+use rstest::rstest;
 
 use super::hosted::{UPSTREAM, loaded};
 use super::{PATH, error_body, error_param_is_null, error_text, request};
+use crate::app::inference::handler_hooks::tests::limiter_refusal;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
@@ -87,6 +89,29 @@ async fn handler_hooks_refusal_skips_rerank_and_ignores_the_replacement() {
     assert_eq!(test.hooks.calls().failures, 1);
     drain_tasks(&state).await;
     assert!(test.statuses.statuses().is_empty());
+}
+
+#[rstest]
+#[case::dynamic("null")]
+#[case::unknown_descriptor(r#"{"retry-after":"1","x-litellm-priority":"default"}"#)]
+#[tokio::test]
+async fn handler_hooks_wrap_rerank_limits_with_only_the_call_id(#[case] headers: &str) {
+    let upstream = serve(reply("200 OK", &HEADERS, UPSTREAM), Duration::ZERO).unwrap();
+    let (app, state, test) = gateway(upstream.address);
+    test.hooks.set_pre_call(Err(limiter_refusal(headers)));
+    let exchange = exchanged(app, request(PATH, BODY, Some(CALL_ID)), upstream).await;
+    assert_eq!(exchange.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(exchange.headers["x-litellm-call-id"], CALL_ID);
+    assert!(!exchange.headers.contains_key("retry-after"));
+    assert!(!exchange.headers.contains_key("x-litellm-priority"));
+    let error = error_body(exchange.body.as_bytes());
+    assert_eq!(error_text(&error, "message"), "limited");
+    assert_eq!(error_text(&error, "type"), "throttling_error");
+    assert_eq!(error_text(&error, "code"), "429");
+    assert!(error_param_is_null(&error));
+    assert!(exchange.sent.is_empty());
+    assert_eq!(test.hooks.calls().failures, 1);
+    drain_tasks(&state).await;
 }
 
 #[tokio::test]

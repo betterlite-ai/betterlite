@@ -8,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::operation::moderation::ModerationFailure;
 use betterlite_core::routes::CallType;
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio_util::task::TaskTracker;
 
@@ -17,8 +18,22 @@ use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure, succes
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::adapters::limiter::error::rate_limited_error;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
 use crate::routes::chat::call_hooks::CallFailure;
+
+pub(crate) fn limiter_refusal(headers: &str) -> ProxyHookError {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("limited")),
+        headers: serde_json::from_str(headers).unwrap(),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .unwrap();
+    rate_limited_error(&limited)
+}
 
 // JSON for the tests through serde_json's parser, so no banned object path reaches the lint table
 fn object(text: &str) -> JsonMap {

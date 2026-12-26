@@ -1,7 +1,7 @@
 mod audio;
 pub(crate) mod moderation;
 mod rerank;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -96,11 +96,14 @@ impl HandlerHooks {
     }
 }
 
-// The v3 adapter carries ProxyRateLimitError as a proxy error. These handlers catch its HTTPException side and supply only the call id.
+// Limiter callbacks and built-in hooks encode ProxyRateLimitError as two kinds of proxy 429, even without headers.
 pub(crate) fn handler_error(mut error: ProxyHookError) -> ProxyHookError {
     if let ProxyHookError::Proxy(exception) = &mut error
         && exception.code == "429"
-        && exception.headers.contains_key("rate_limit_type")
+        && matches!(
+            exception.error_type.as_str(),
+            "rate_limit_error" | "throttling_error"
+        )
     {
         exception.error_type = String::from("throttling_error");
         exception.headers.clear();

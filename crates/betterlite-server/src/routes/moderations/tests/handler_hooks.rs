@@ -18,6 +18,7 @@ use super::super::{Call, Failure, ModerationState};
 use super::{ErrorReply, PROVIDER_500, answer, request, routes};
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup::RoutePreparation;
+use crate::app::inference::handler_hooks::tests::limiter_refusal;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::management_effects::wrapper::default_management_auth;
@@ -115,13 +116,12 @@ async fn handler_hooks_rejection_keeps_the_error_and_skips_dispatch() {
 }
 
 #[rstest]
-#[case::proxy(409, "rate_limit_type", "conflict", true)]
-#[case::proxy_429(429, "retry-after", "conflict", true)]
-#[case::limiter(429, "rate_limit_type", "throttling_error", false)]
+#[case::proxy(409, "rate_limit_error", true)]
+#[case::proxy_429(429, "conflict", true)]
+#[case::builtin_limiter(429, "throttling_error", false)]
 #[tokio::test]
 async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     #[case] status: u16,
-    #[case] header: &str,
     #[case] kind: &str,
     #[case] keeps_headers: bool,
 ) {
@@ -130,8 +130,8 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     let raised = ProxyException::new(ProxyExceptionInit {
         message: String::from("refused"),
         code: ExceptionCode::Status(i64::from(status)),
-        error_type: String::from("conflict"),
-        headers: BTreeMap::from([(header.to_owned(), String::from("1"))]),
+        error_type: kind.to_owned(),
+        headers: BTreeMap::from([(String::from("retry-after"), String::from("1"))]),
         param: None,
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
@@ -140,7 +140,7 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     test.hooks.set_pre_call(Err(original.clone()));
     let exchange = exchanged(app, request(PATH, BODY), upstream).await;
     assert_eq!(exchange.status.as_u16(), status);
-    assert_eq!(exchange.headers.contains_key(header), keeps_headers);
+    assert_eq!(exchange.headers.contains_key("retry-after"), keeps_headers);
     assert_eq!(exchange.headers["x-litellm-call-id"], "caller-id");
     let error = serde_json::from_str::<ErrorReply>(&exchange.body)
         .unwrap()
@@ -151,6 +151,36 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     assert_eq!(test.hooks.handed_failures()[0].error, original);
     assert!(exchange.sent.is_empty());
     assert_eq!(test.hooks.calls().failures, 1);
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::dynamic("null")]
+#[case::unknown_descriptor(r#"{"retry-after":"1","x-litellm-priority":"default"}"#)]
+#[case::v3(r#"{"rate_limit_type":"requests","reset_at":"soon","retry-after":"1"}"#)]
+#[tokio::test]
+async fn handler_hooks_wrap_moderation_limits_with_only_the_call_id(#[case] headers: &str) {
+    let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let original = limiter_refusal(headers);
+    test.hooks.set_pre_call(Err(original.clone()));
+    let exchange = exchanged(app, request(PATH, BODY), upstream).await;
+    assert_eq!(exchange.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(exchange.headers["x-litellm-call-id"], "caller-id");
+    assert!(!exchange.headers.contains_key("retry-after"));
+    assert!(!exchange.headers.contains_key("x-litellm-priority"));
+    assert!(!exchange.headers.contains_key("rate_limit_type"));
+    assert!(!exchange.headers.contains_key("reset_at"));
+    let error = serde_json::from_str::<ErrorReply>(&exchange.body)
+        .unwrap()
+        .error;
+    assert_eq!(error.kind.as_deref(), Some("throttling_error"));
+    assert_eq!(error.code, "429");
+    assert_eq!(error.param, None);
+    assert_eq!(error.message, "limited");
+    assert!(exchange.sent.is_empty());
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(test.hooks.handed_failures()[0].error, original);
     drain_tasks(&state).await;
 }
 
