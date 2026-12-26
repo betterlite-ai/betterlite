@@ -13,7 +13,10 @@ pub fn is_recognized_call_type(result: &SuccessResult, call_type: &str) -> bool 
         return true;
     }
     match result {
-        SuccessResult::Chat(_) | SuccessResult::Embeddings(_) | SuccessResult::Chunk(_) => true,
+        SuccessResult::Chat(_)
+        | SuccessResult::Embeddings(_)
+        | SuccessResult::Chunk(_)
+        | SuccessResult::Typed(_) => true,
         SuccessResult::Other(Json::Object(fields)) => matches!(
             fields.get("object"),
             Some(Json::Text(object))
