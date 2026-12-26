@@ -82,6 +82,7 @@ const fn logged_result(result: &mut SuccessResult) -> &mut Json {
         SuccessResult::Chat(response)
         | SuccessResult::Embeddings(response)
         | SuccessResult::Chunk(response)
+        | SuccessResult::Typed(response)
         | SuccessResult::Other(response) => response,
     }
 }
@@ -114,7 +115,9 @@ fn admitted<'call>(
 fn redact_logged_call(details: &mut IndexMap<String, Json>, result: &mut SuccessResult) {
     redact_request_fields(details);
     match result {
-        SuccessResult::Chat(response) | SuccessResult::Other(response) => {
+        SuccessResult::Chat(response)
+        | SuccessResult::Typed(response)
+        | SuccessResult::Other(response) => {
             if *response != Json::Null {
                 *response = redact_response(mem::replace(response, Json::Null));
             }
