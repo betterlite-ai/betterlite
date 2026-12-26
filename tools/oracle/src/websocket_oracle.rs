@@ -269,14 +269,15 @@ const fn peer_name(direction: Direction) -> &'static str {
 }
 
 pub fn close_matches(expected: Option<&Close>, observed: Option<&Close>) -> Result<(), String> {
-    let (Some(wanted), Some(actual)) = (expected, observed) else {
-        return first_mismatch(&[(expected.is_none() == observed.is_none(), "/close")]);
-    };
-    first_mismatch(&[
-        (wanted.initiator == actual.initiator, "/close/initiator"),
-        (wanted.code == actual.code, "/close/code"),
-        (wanted.reason == actual.reason, "/close/reason"),
-    ])
+    match (expected, observed) {
+        (None, None) => Ok(()),
+        (Some(wanted), Some(actual)) => first_mismatch(&[
+            (wanted.initiator == actual.initiator, "/close/initiator"),
+            (wanted.code == actual.code, "/close/code"),
+            (wanted.reason == actual.reason, "/close/reason"),
+        ]),
+        (None, Some(_)) | (Some(_), None) => Err("/close".to_owned()),
+    }
 }
 
 pub mod decode;

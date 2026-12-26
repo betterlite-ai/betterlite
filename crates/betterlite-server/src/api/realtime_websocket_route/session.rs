@@ -200,7 +200,7 @@ impl Session {
             .executor
             .deployments
             .iter()
-            .position(|row| std::ptr::eq(row, deployment))
+            .position(|row| std::ptr::addr_eq(row, deployment))
             .and_then(|index| server.config.model_list.get(index));
         params.api_key.clone_from(&deployment.api_key);
         if let Some(row) = entry {
