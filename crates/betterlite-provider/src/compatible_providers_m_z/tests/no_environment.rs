@@ -43,6 +43,20 @@ fn no_environment_global_key() {
     "https://api.sambanova.ai/v1/chat/completions"
 )]
 #[case::wandb("wandb", "WANDB", "https://api.inference.wandb.ai/v1/chat/completions")]
+#[case::llama(
+    "meta_llama",
+    "LLAMA",
+    "https://api.llama.com/compat/v1/chat/completions"
+)]
+#[case::novita("novita", "NOVITA", "https://api.novita.ai/v3/openai/chat/completions")]
+#[case::nscale(
+    "nscale",
+    "NSCALE",
+    "https://inference.api.nscale.com/v1/chat/completions"
+)]
+#[case::v0("v0", "V0", "https://api.v0.dev/v1/chat/completions")]
+#[case::morph("morph", "MORPH", "https://api.morphllm.com/v1/chat/completions")]
+#[case::sail("sail", "SAIL", "https://api.sailresearch.com/v1/chat/completions")]
 fn no_environment_chat_defaults(#[case] slug: &str, #[case] prefix: &str, #[case] expected: &str) {
     let call = deployment(
         "litellm_settings: {openai_key: shared}",

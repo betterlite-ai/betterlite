@@ -111,3 +111,25 @@ fn keeps_gdc_base() {
     let loaded = settings("litellm_settings:\n  gdc_api_base: https://gdc.test\n", &[]);
     assert_eq!(loaded.gdc_api_base.as_deref(), Some("https://gdc.test"));
 }
+
+#[rstest]
+#[case::global_drop_params("true", true)]
+#[case::global_keep_params("false", false)]
+fn compatible_providers(#[case] value: &str, #[case] expected: bool) {
+    let source = format!("litellm_settings: {{drop_params: {value}}}");
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let sections = loaded.sections;
+    assert_eq!(sections.hosted_chat_settings.drop_params, expected);
+    assert_eq!(
+        sections
+            .compatible_provider_settings
+            .hosted_chat
+            .drop_params,
+        expected
+    );
+    assert_eq!(sections.compatible_providers_m_z.drop_params, expected);
+}

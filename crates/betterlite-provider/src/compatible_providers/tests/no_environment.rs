@@ -69,6 +69,22 @@ fn no_environment_featherless() {
     "GALADRIEL_API_BASE",
     "https://api.galadriel.com/v1/chat/completions"
 )]
+#[case::aiml("aiml", "AIML_API_BASE", "https://api.aimlapi.com/v1/chat/completions")]
+#[case::featherless(
+    "featherless_ai",
+    "FEATHERLESS_AI_API_BASE",
+    "https://api.featherless.ai/v1/chat/completions"
+)]
+#[case::featherless_alias(
+    "featherless_ai",
+    "FEATHERLESS_API_BASE",
+    "https://api.featherless.ai/v1/chat/completions"
+)]
+#[case::friendliai(
+    "friendliai",
+    "FRIENDLI_API_BASE",
+    "https://api.friendli.ai/serverless/v1/chat/completions"
+)]
 fn no_environment_public_base(#[case] slug: &str, #[case] name: &str, #[case] expected: &str) {
     let mut call = deployment(
         "",
