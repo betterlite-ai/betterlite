@@ -1,0 +1,84 @@
+kind: http_scenario
+name: aggregator-media-openrouter-edit
+config: |-
+  model_list:
+    - model_name: openrouter-image
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-id}
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # the upload becomes a JSON chat request: the image as a data URL first, the prompt second, modalities [image, text]
+  - name: v1-edit-reaches-the-chat-endpoint
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: &edit_body
+        parts:
+          - {name: model, text: openrouter-image}
+          - {name: prompt, text: turn the sky into a starry night}
+          - {name: size, text: 1024x1536}
+          - {name: quality, text: medium}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: &edit_reply
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-starry-night
+          object: chat.completion
+          created: 1700000500
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here is the edited image.
+                images:
+                  - {type: image_url, image_url: {url: "data:image/png;base64,c3RhcnJ5LW5pZ2h0"}}
+          usage:
+            prompt_tokens: 270
+            completion_tokens: 1295
+            total_tokens: 1565
+            prompt_tokens_details: {image_tokens: 258}
+            completion_tokens_details: {image_tokens: 1290}
+            cost: 0.0387243
+    compare: &edit_compare
+      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: short-alias-edit
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: *edit_body
+    upstream: *edit_reply
+    compare: *edit_compare
+  # the deployment path names the model, so the form carries none
+  - name: deployment-path-edit
+    request:
+      method: POST
+      path: /openai/deployments/openrouter-image/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: prompt, text: turn the sky into a starry night}
+          - {name: size, text: 1024x1536}
+          - {name: quality, text: medium}
+          - {name: image, filename: image.png, content_type: image/png, fixture: self-hosted-compatible/image.png}
+    upstream: *edit_reply
+    compare: *edit_compare

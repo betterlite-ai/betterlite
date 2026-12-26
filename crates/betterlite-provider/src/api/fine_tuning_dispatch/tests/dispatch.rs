@@ -11,7 +11,7 @@ use betterlite_core::api::fine_tuning_cancel_call::{
     FineTuningCancelValues, OpenAiFineTuningCancel,
 };
 use betterlite_core::api::fine_tuning_create::{
-    FineTuningCreateDispatch as _, FineTuningCreateTarget, VertexCreateCall,
+    FineTuningCreateDispatch as _, FineTuningCreateTarget,
 };
 use betterlite_core::api::fine_tuning_read::{
     AzureReadCall, FineTuningReadDispatch as _, OpenAiReadCall, ReadOperation, ReadTarget,
@@ -21,12 +21,13 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
-use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::JobStatus;
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::SecretString;
 
-use super::{azure_create, data, openai_create, openai_timeout};
+use super::vertex::tuning;
+use super::{azure_create, openai_create, openai_timeout};
 use crate::api::fine_tuning_dispatch::error::FineTuningDispatchError;
 use crate::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
 
@@ -35,7 +36,7 @@ const AZURE_JOB: &str = r#"{"id":"ft_az","object":"fine_tuning.job","created_at"
 const ERROR_BODY: &str =
     r#"{"error":{"message":"slow down","type":"rate_limit","param":null,"code":"429"}}"#;
 
-fn client() -> ProxiedClient {
+pub(super) fn client() -> ProxiedClient {
     let environment: BTreeMap<String, String> = BTreeMap::new();
     let policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &environment).expect("the proxy resolves");
@@ -64,6 +65,7 @@ async fn dispatch_create_posts_the_built_request_and_answers_the_job() {
     call.api_base = format!("http://{}/v1/", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let job = dispatch
@@ -92,6 +94,7 @@ async fn dispatch_create_sends_the_integrations_list() {
     call.api_base = format!("http://{}/v1", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: Some(vec![Json::Text("wandb".to_owned())]),
     };
     dispatch
@@ -117,6 +120,7 @@ async fn dispatch_create_answers_the_azure_job() {
     call.api_base = Some(format!("http://{}", serving.address));
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let job = dispatch
@@ -150,6 +154,7 @@ async fn dispatch_create_answers_the_provider_error() {
     call.api_base = format!("http://{}/v1", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let error = dispatch
@@ -185,6 +190,7 @@ async fn dispatch_create_treats_a_non_success_status_as_a_provider_error() {
     call.api_base = format!("http://{}/v1", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let error = dispatch
@@ -205,6 +211,7 @@ async fn dispatch_create_answers_a_decode_failure() {
     call.api_base = format!("http://{}/v1", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let error = dispatch
@@ -222,6 +229,7 @@ async fn dispatch_create_answers_a_transport_failure() {
     call.api_base = format!("http://{}/v1", refused.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let error = dispatch
@@ -239,6 +247,7 @@ async fn dispatch_create_answers_a_buffered_transport_failure() {
     call.api_base = format!("http://{}/v1", serving.address);
     let dispatch = CreateDispatch {
         inner: WireDispatch { client: client() },
+        vertex: tuning(None),
         integrations: None,
     };
     let error = dispatch
@@ -247,29 +256,6 @@ async fn dispatch_create_answers_a_buffered_transport_failure() {
         .expect_err("the reply stops before its content length");
     assert!(matches!(error, FineTuningDispatchError::Transport { .. }));
     let _request = serving.finish().expect("the server saw the request");
-}
-
-#[tokio::test]
-async fn dispatch_create_rejects_the_vertex_target() {
-    let vertex = VertexCreateCall {
-        is_async: false,
-        data: data(),
-        original_hyperparameters: Extra::new(),
-        api_base: "http://127.0.0.1:9/v1".to_owned(),
-        vertex_project: None,
-        vertex_location: None,
-        vertex_credentials: None,
-        timeout: openai_timeout(),
-    };
-    let dispatch = CreateDispatch {
-        inner: WireDispatch { client: client() },
-        integrations: None,
-    };
-    let error = dispatch
-        .create(FineTuningCreateTarget::Vertex(vertex))
-        .await
-        .expect_err("the vertex arm is not built yet");
-    assert!(matches!(error, FineTuningDispatchError::Vertex));
 }
 
 #[tokio::test]

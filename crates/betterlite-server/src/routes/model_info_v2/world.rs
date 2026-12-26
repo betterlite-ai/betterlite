@@ -8,10 +8,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_management::model_info_v2::overlay::ConfigOverlayPort;
 use betterlite_server_mcp::agent_endpoints::agent_models::{
     AgentModelRows, json_row, model_info, model_rows,
 };
+use betterlite_server_ops::settings_api::overlay::ReloadOverlay;
 use tokio_util::task::TaskTracker;
 
 use crate::cache_settings_read::route::stored_cipher;
@@ -22,8 +22,6 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
-use super::overlay::PendingConfigOverlay;
-
 // Everything GET /v2/model/info answers from: the proxy's router handle, its rows' decryption inputs and the config reload port.
 pub(super) struct World {
     pub(super) routers: Arc<RouterHandle>,
@@ -32,7 +30,7 @@ pub(super) struct World {
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<BTreeMap<String, String>>,
     pub(super) warnings: Arc<Warnings>,
-    pub(super) overlay: Arc<dyn ConfigOverlayPort>,
+    pub(super) overlay: ReloadOverlay,
 }
 
 impl World {
@@ -44,7 +42,7 @@ impl World {
             secrets: Arc::clone(&state.shared.secrets),
             environment: Arc::new(state.shared.environment.clone()),
             warnings: Arc::new(Warnings::default()),
-            overlay: Arc::new(PendingConfigOverlay),
+            overlay: ReloadOverlay(Arc::clone(&state.shared.config_sync.config_overlay)),
         }
     }
 

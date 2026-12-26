@@ -1,0 +1,76 @@
+# The Prompt Caching tab sends the General tab's two calls for enable_anthropic_prompt_caching, anthropic_prompt_caching_ttl and openai_system_messages_first. These are litellm settings shown on the general list: an update sets the module value and stores it under litellm_settings, a delete puts the default back and drops the stored key, and each answers with its own message rather than the config row. The /config/list reads show field_value, stored_in_db, field_options and field_tab for the three.
+name: ui-routing-settings-prompt-caching-fields
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request: {method: GET, path: &list "/config/list?config_type=general_settings", headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: &field_update /config/field/update
+      headers: *admin
+      body: {field_name: enable_anthropic_prompt_caching, field_value: true, config_type: general_settings}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Field enable_anthropic_prompt_caching updated
+          rust: Field enable_anthropic_prompt_caching updated
+          why: a litellm setting on the general list answers with a message, not the general_settings row
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18699-L18712
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: anthropic_prompt_caching_ttl, field_value: 1h, config_type: general_settings}
+    compare: *same
+  - request:
+      method: POST
+      path: *field_update
+      headers: *admin
+      body: {field_name: openai_system_messages_first, field_value: true, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *same
+  # the TTL Select cleared in the form
+  - request:
+      method: POST
+      path: &field_delete /config/field/delete
+      headers: *admin
+      body: {field_name: anthropic_prompt_caching_ttl, config_type: general_settings}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Field anthropic_prompt_caching_ttl reset
+          rust: Field anthropic_prompt_caching_ttl reset
+          why: the reset puts the module default back and drops the stored litellm_settings key
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18715-L18725
+  # reset on the Anthropic switch
+  - request:
+      method: POST
+      path: *field_delete
+      headers: *admin
+      body: {field_name: enable_anthropic_prompt_caching, config_type: general_settings}
+    compare: *same
+  - request: {method: GET, path: *list, headers: *admin, body: null}
+    compare: *same

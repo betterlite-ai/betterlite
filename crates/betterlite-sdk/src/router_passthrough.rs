@@ -46,17 +46,13 @@ impl PassthroughRouterCalls for RouterPassthroughCalls {
 // factory_function's allm_passthrough_route branch: the caller's provider is dropped, its client kept, and a model with no deployment still goes out once
 pub async fn route_passthrough_call(
     generic: &RouterGeneric,
-    request: GenericRequest,
+    mut request: GenericRequest,
 ) -> Result<PassthroughReply, PassthroughCallError> {
-    let GenericRequest {
-        call_type,
-        mut args,
-    } = request;
-    args.shift_remove(CUSTOM_LLM_PROVIDER);
-    args.insert(String::from(PASSTHROUGH_ON_NO_DEPLOYMENT), Json::Bool(true));
-    let answer = generic
-        .generic_call(GenericRequest { call_type, args })
-        .await;
+    request.args.shift_remove(CUSTOM_LLM_PROVIDER);
+    request
+        .args
+        .insert(String::from(PASSTHROUGH_ON_NO_DEPLOYMENT), Json::Bool(true));
+    let answer = generic.generic_call(request).await;
     route::passthrough_answer(answer)
 }
 
