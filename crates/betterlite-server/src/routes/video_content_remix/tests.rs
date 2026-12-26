@@ -859,49 +859,77 @@ mod media_providers {
         }
         assert!(origin.finish().unwrap().line.starts_with("GET "));
     }
-    use betterlite_core::api::fal::video_prepare::error::get_error_class as fal_failure;
+    use axum::http::HeaderValue;
     use betterlite_core::api::fal::video_results::error::VideoResultsError;
-    use betterlite_core::api::runway::video_create::error::get_error_class as runway_failure;
-    use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
-    use std::collections::BTreeMap;
 
+    #[rstest]
+    #[case::fal_result(VideoConfigTag::FalAi, false, 404)]
+    #[case::fal_artifact(VideoConfigTag::FalAi, true, 403)]
+    #[case::runway_artifact(VideoConfigTag::RunwayMl, true, 403)]
     #[tokio::test]
-    async fn content_error_headers() {
+    async fn content_error_headers(
+        #[case] tag: VideoConfigTag,
+        #[case] artifact: bool,
+        #[case] expected_status: u16,
+    ) {
         let Creator::Hosted(host) = hosted(&configured("cinema")) else {
             panic!("expected hosted")
         };
         let creators = Creators::for_call(host, 0, &Params::new());
-        let headers = BTreeMap::from([("x-request-id".to_owned(), "original".to_owned())]);
-        let result = Failure::Result(VideoResultsError::Upstream(fal_failure(
-            "missing", 404, &headers,
-        )));
-        let artifact = Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(runway_failure(
-            "denied", 403, &headers,
-        )));
-        let denied = reply("403 Forbidden", &[("x-request-id", "original")], "denied");
-        let origin = serve(denied, Duration::ZERO).unwrap();
-        let url = format!("http://{}/movie", origin.address);
+        let (provider, _source) = creators.video_config(&tag).unwrap();
+        let origin = artifact.then(|| {
+            let denied = reply("403 Forbidden", &[("x-request-id", "original")], "denied");
+            serve(denied, Duration::ZERO).unwrap()
+        });
+        let raw = if let Some(server) = &origin {
+            let url = format!("http://{}/movie", server.address);
+            UpstreamResponse {
+                status: 200,
+                headers: HeaderMap::new(),
+                body: format!(r#"{{"video":{{"url":"{url}"}},"output":["{url}"]}}"#).into_bytes(),
+            }
+        } else {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-request-id", HeaderValue::from_static("original"));
+            UpstreamResponse {
+                status: 404,
+                headers,
+                body: br#"{"detail":"missing"}"#.to_vec(),
+            }
+        };
+        let failure = provider
+            .async_transform_video_content_response(&raw, &mut VideoLogging::default())
+            .await
+            .unwrap_err();
+        let facts = provider.error_facts(&failure);
+        assert_eq!(facts.status_code, Some(expected_status));
+        assert_eq!(facts.headers.get("x-request-id").unwrap(), "original");
+        if let Some(server) = origin {
+            assert_eq!(server.finish().unwrap().line, "GET /movie HTTP/1.1");
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_content_url() {
+        let Creator::Hosted(host) = hosted(&configured("cinema")) else {
+            panic!("expected hosted")
+        };
+        let creators = Creators::for_call(host, 0, &Params::new());
         let raw = UpstreamResponse {
             status: 200,
             headers: HeaderMap::new(),
-            body: format!(r#"{{"video":{{"url":"{url}"}}}}"#).into_bytes(),
+            body: b"{}".to_vec(),
         };
-        let download = creators
+        let failure = creators
             .fal
             .async_transform_video_content_response(&raw, &mut VideoLogging::default())
             .await
             .unwrap_err();
-        assert!(origin.finish().unwrap().line.starts_with("GET "));
-        for facts in [
-            creators.fal.error_facts(&result),
-            creators.fal.error_facts(&download),
-            creators.runway.error_facts(&artifact),
-        ] {
-            assert_eq!(facts.headers.get("x-request-id").unwrap(), "original");
-        }
-        let missing = creators
-            .fal
-            .error_facts(&Failure::Result(VideoResultsError::MissingVideoUrl));
+        assert!(matches!(
+            failure,
+            Failure::Result(VideoResultsError::MissingVideoUrl)
+        ));
+        let missing = creators.fal.error_facts(&failure);
         assert_eq!(missing.status_code, None);
         assert!(missing.headers.is_empty());
     }
