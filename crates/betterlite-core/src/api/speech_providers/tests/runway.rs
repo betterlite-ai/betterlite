@@ -1,0 +1,258 @@
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use betterlite_config::sections::speech_call::Settings;
+use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag::RunwayML;
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::files::transport::StreamReply;
+use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use http::HeaderMap;
+use rstest::rstest;
+use secrecy::SecretString;
+use url::Url;
+
+use super::providers::{client, mapped_call};
+use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
+use crate::api::runway::tasks::poll::TaskTransport;
+use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
+use crate::api::speech_call::error::SpeechCallError;
+use crate::api::speech_call::operations::SpeechOperations as _;
+
+const BASE: &str = "RUNWAYML_API_BASE";
+const SECRET: &str = "RUNWAYML_API_SECRET";
+const KEY: &str = "RUNWAYML_API_KEY";
+const CREATE: &str = r#"{"id":"job-1","status":"PENDING"}"#;
+
+struct LocalRunway {
+    http: ProxiedClient,
+    base: String,
+}
+
+impl SpeechTransport for LocalRunway {
+    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+        SpeechTransport::send(&self.http, request).await
+    }
+}
+
+impl TaskTransport for LocalRunway {
+    async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
+        // LiteLLM polls the fixed Runway host even when api_base points to our fixture.
+        assert_eq!(url.as_str(), "https://api.dev.runwayml.com/v1/tasks/job-1");
+        let local = Url::parse(&self.base).unwrap().join(url.path()).unwrap();
+        TaskTransport::get(&self.http, local, headers).await
+    }
+}
+
+impl ArtifactTransport for LocalRunway {
+    async fn fetch(
+        &self,
+        request: OutboundRequest,
+        max_bytes: usize,
+    ) -> Result<UpstreamResponse, TransportError> {
+        assert!(request.headers.is_empty());
+        assert_eq!(request.deadline, Duration::from_secs(10));
+        self.http.fetch(request, max_bytes).await
+    }
+}
+
+fn local_servers() -> (Serving, Serving<Vec<Request>>) {
+    let audio = serve(
+        reply("200 OK", &[("content-type", "audio/mpeg")], "ID3-audio"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let done = format!(
+        r#"{{"status":"SUCCEEDED","output":["http://{}/clip.mp3"]}}"#,
+        audio.address
+    );
+    let server = serve_each(vec![
+        reply("200 OK", &[], CREATE),
+        reply("200 OK", &[], r#"{"status":"RUNNING"}"#),
+        reply("200 OK", &[], &done),
+    ])
+    .unwrap();
+    (audio, server)
+}
+
+#[tokio::test]
+async fn speech_polls_and_downloads() {
+    let (audio, server) = local_servers();
+    let transport = LocalRunway {
+        http: client(),
+        base: format!("http://{}", server.address),
+    };
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(
+        &configs,
+        RunwayML,
+        Some(SpeechVoice::Name(String::from("echo"))),
+        r#"{"speed":1.5,"response_format":"wav"}"#,
+    );
+    call.api_base = Some(format!("{}/custom/", transport.base));
+    call.api_key = Some(SecretString::from("given"));
+    let reader = Arc::new(RecordingReader::default());
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let answer = operations.execute(call).await.unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.headers["content-type"], "audio/mpeg");
+    assert_eq!(answer.body, b"ID3-audio");
+    assert!(reader.reads.lock().unwrap().is_empty());
+    assert_requests(&server.finish().unwrap());
+    let download = audio.finish().unwrap();
+    assert_eq!(download.line, "GET /clip.mp3 HTTP/1.1");
+    assert!(!download.head.contains("authorization:"));
+    assert!(!download.head.contains("x-runway-version:"));
+}
+
+fn assert_requests(requests: &[Request]) {
+    let [create, running, done] = requests else {
+        panic!("expected a create and two polls")
+    };
+    assert_eq!(create.line, "POST /custom/v1/text_to_speech HTTP/1.1");
+    assert!(create.head.contains("authorization: Bearer given"));
+    assert!(create.head.contains("x-runway-version: 2024-11-06"));
+    assert!(create.head.contains("content-type: application/json"));
+    assert!(create.head.contains("x-request-id: speech-test"));
+    assert_eq!(
+        object(&create.body),
+        object(
+            r#"{"model":"eleven_multilingual_v2","promptText":"hello","voice":{"type":"runway-preset","presetId":"James"}}"#
+        )
+    );
+    assert_eq!(running.line, "GET /v1/tasks/job-1 HTTP/1.1");
+    assert_eq!(done.line, running.line);
+    assert!(running.head.contains("authorization: Bearer given"));
+    assert!(done.head.contains("x-runway-version: 2024-11-06"));
+    assert!(!running.head.contains("x-request-id:"));
+    assert!(!done.head.contains("content-type:"));
+}
+
+#[rstest]
+#[case::failed(
+    r#"{"status":"FAILED","failure":"denied","failureCode":"bad_input"}"#,
+    "RunwayML TTS failed: denied (code: bad_input)"
+)]
+#[case::cancelled(r#"{"status":"CANCELLED"}"#, "RunwayML TTS was cancelled")]
+#[case::unknown(r#"{"status":"other"}"#, "Unknown RunwayML task status: OTHER")]
+#[case::empty(
+    r#"{"status":"SUCCEEDED"}"#,
+    "RunwayML TTS response missing audio URL in output"
+)]
+#[tokio::test]
+async fn speech_failed_task(#[case] poll: &str, #[case] message: &str) {
+    let server = serve_each(vec![
+        reply("200 OK", &[], CREATE),
+        reply("200 OK", &[], poll),
+    ])
+    .unwrap();
+    let transport = LocalRunway {
+        http: client(),
+        base: format!("http://{}", server.address),
+    };
+    let configs = SpeechProviderConfigs::default();
+    let voice = SpeechVoice::Options(object(r#"{"type":"special","id":"original"}"#));
+    let call = mapped_call(&configs, RunwayML, Some(voice), "{}");
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().extend([
+        (BASE.to_owned(), transport.base.clone()),
+        (SECRET.to_owned(), String::new()),
+        (KEY.to_owned(), String::from("fallback")),
+    ]);
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Sdk {
+            class: "ValueError",
+            ..
+        }
+    ));
+    assert_eq!(error.to_string(), message);
+    assert_eq!(*reader.reads.lock().unwrap(), [BASE, SECRET, KEY]);
+    let requests = server.finish().unwrap();
+    assert!(requests[0].head.contains("authorization: Bearer fallback"));
+    assert!(requests[0].body.contains("original"));
+    assert!(requests[1].head.contains("authorization: Bearer fallback"));
+}
+
+#[tokio::test]
+async fn speech_secret_stops_lookup() {
+    let configs = SpeechProviderConfigs::default();
+    let call = mapped_call(&configs, RunwayML, None, "{}");
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(SECRET.to_owned(), String::from("first"));
+    let capture = SpeechRequestCapture {
+        request: Mutex::default(),
+    };
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    secrets.environment.lock().await.insert(
+        String::from("RUNWAYML_DEFAULT_API_VERSION"),
+        String::from("2030-01-01"),
+    );
+    let operations = ProviderSpeechOperations {
+        transport: &capture,
+        settings: &Settings::default(),
+        secrets: &secrets,
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Provider { status: 200, .. }
+    ));
+    assert_eq!(*reader.reads.lock().unwrap(), [BASE, SECRET]);
+    let sent = capture.request.lock().unwrap().take().unwrap();
+    assert_eq!(
+        sent.url.as_str(),
+        "https://api.dev.runwayml.com/v1/text_to_speech"
+    );
+    assert_eq!(sent.headers["authorization"], "Bearer first");
+    assert_eq!(sent.headers["x-runway-version"], "2030-01-01");
+}
+
+#[tokio::test]
+async fn speech_no_key() {
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.api_base = Some(String::from("http://127.0.0.1:9"));
+    let reader = Arc::new(RecordingReader::default());
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Sdk {
+            class: "ValueError",
+            ..
+        }
+    ));
+    assert!(error.to_string().contains(SECRET));
+    assert_eq!(*reader.reads.lock().unwrap(), [SECRET, KEY]);
+}

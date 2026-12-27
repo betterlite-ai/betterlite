@@ -1,0 +1,32 @@
+kind: http_scenario
+name: runway-speech-polling
+config: |-
+  model_list:
+    - model_name: runway-voice
+      litellm_params:
+        model: runwayml/eleven_multilingual_v2
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # An id would send the poll to api.dev.runwayml.com. speech_polls_and_downloads redirects that host to a fixture.
+  - name: require-task-id-before-polling
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}

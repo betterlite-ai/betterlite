@@ -1,0 +1,31 @@
+kind: http_scenario
+name: minimax-speech
+config: |-
+  model_list:
+    - model_name: minimax-voice
+      litellm_params:
+        model: minimax/speech-02-hd
+        api_base: "{{upstream}}"
+        api_key: sk-minimax
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: decode-hex-audio
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: nova, speed: 1.5, response_format: wav}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "524946462d617564696f"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []

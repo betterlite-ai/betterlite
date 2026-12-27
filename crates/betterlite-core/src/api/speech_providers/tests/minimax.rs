@@ -1,0 +1,203 @@
+#![cfg(test)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use betterlite_config::sections::speech_call::Settings;
+use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag::Minimax;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use rstest::rstest;
+use secrecy::SecretString;
+
+use super::providers::{client, mapped_call};
+use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
+use crate::api::speech_call::error::SpeechCallError;
+use crate::api::speech_call::operations::SpeechOperations as _;
+
+const KEY: &str = "MINIMAX_API_KEY";
+const BASE: &str = "MINIMAX_API_BASE";
+
+#[rstest]
+#[case::first(r#"{"voice_id":" NoVa ","id":"echo","name":"alloy"}"#, "female-yujie")]
+#[case::second(r#"{"voice_id":" ","id":"echo","name":"alloy"}"#, "male-qn-jingying")]
+#[case::last(r#"{"voice_id":"","id":"","name":" custom "}"#, "custom")]
+#[case::default("{}", "male-qn-qingse")]
+#[tokio::test]
+async fn speech_dict_voices(#[case] fields: &str, #[case] expected: &str) {
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(
+        &configs,
+        Minimax,
+        Some(SpeechVoice::Options(object(fields))),
+        r#"{"speed":2.5,"response_format":"wav","instructions":"omit","extra_body":{"pitch":3}}"#,
+    );
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"status":0,"data":{"audio":"00ff41"}}"#,
+    );
+    let server = serve(answer, Duration::ZERO).unwrap();
+    call.api_base = Some(format!("http://{}/custom///", server.address));
+    call.api_key = Some(SecretString::from("given"));
+    let reader = Arc::new(RecordingReader::default());
+    let settings = Settings {
+        api_key: Some(SecretString::from("global")),
+        ..Settings::default()
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &settings,
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let audio = operations.execute(call).await.unwrap();
+    assert_eq!(audio.status, 200);
+    assert_eq!(audio.body, b"\x00\xffA");
+    assert_eq!(audio.headers["content-length"], "3");
+    assert!(reader.reads.lock().unwrap().is_empty());
+    assert_submission(&server.finish().unwrap(), expected);
+}
+
+fn assert_submission(sent: &Request, expected: &str) {
+    assert_eq!(sent.line, "POST /custom/v1/t2a_v2 HTTP/1.1");
+    assert!(sent.head.contains("authorization: Bearer given"));
+    assert!(sent.head.contains("content-type: application/json"));
+    assert!(sent.head.contains("x-request-id: speech-test"));
+    assert_eq!(
+        object(&sent.body),
+        object(&format!(
+            r#"{{
+        "model":"speech-02-hd","text":"hello","stream":false,"output_format":"hex",
+        "voice_setting":{{"voice_id":"{expected}","speed":2.0,"vol":1.0,"pitch":3}},
+        "audio_setting":{{"sample_rate":32000,"bitrate":128000,"format":"wav","channel":1}}
+    }}"#
+        ))
+    );
+}
+
+#[tokio::test]
+async fn speech_live_key_rotation() {
+    let answer = reply("200 OK", &[], r#"{"audio_file":"YWJj"}"#);
+    let server = serve_each(vec![answer.clone(), answer]).unwrap();
+    let reader = Arc::new(RecordingReader::default());
+    reader.answers.lock().unwrap().extend([
+        (KEY.to_owned(), String::from("first")),
+        (BASE.to_owned(), format!("http://{}", server.address)),
+    ]);
+    let configs = SpeechProviderConfigs::default();
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let call = || {
+        mapped_call(
+            &configs,
+            Minimax,
+            Some(SpeechVoice::Name(String::from("onyx"))),
+            "{}",
+        )
+    };
+    assert_eq!(operations.execute(call()).await.unwrap().body, b"abc");
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(KEY.to_owned(), String::from("second"));
+    assert_eq!(operations.execute(call()).await.unwrap().body, b"abc");
+    let requests = server.finish().unwrap();
+    assert!(requests[0].head.contains("authorization: Bearer first"));
+    assert!(requests[1].head.contains("authorization: Bearer second"));
+    assert!(requests[1].body.contains("male-qn-badao"));
+    assert_eq!(*reader.reads.lock().unwrap(), [KEY, BASE, KEY, BASE]);
+}
+
+#[rstest]
+#[case::global("{}", "global")]
+#[case::resolved(r#"{"api_key":"resolved"}"#, "resolved")]
+#[tokio::test]
+async fn speech_key_tiers(#[case] record: &str, #[case] key: &str) {
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, Minimax, None, "{}");
+    call.litellm_params = object(record);
+    let reader = Arc::new(RecordingReader::default());
+    let settings = Settings {
+        api_key: Some(SecretString::from("global")),
+        ..Settings::default()
+    };
+    let capture = SpeechRequestCapture {
+        request: Mutex::default(),
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &capture,
+        settings: &settings,
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Provider { status: 500, .. }
+    ));
+    let sent = capture.request.lock().unwrap().take().unwrap();
+    assert_eq!(sent.url.as_str(), "https://api.minimax.io/v1/t2a_v2");
+    assert_eq!(sent.headers["authorization"], format!("Bearer {key}"));
+    assert_eq!(*reader.reads.lock().unwrap(), [BASE]);
+}
+
+#[tokio::test]
+async fn speech_missing_key() {
+    let configs = SpeechProviderConfigs::default();
+    let call = mapped_call(&configs, Minimax, None, "{}");
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(KEY.to_owned(), String::new());
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Sdk {
+            class: "ValueError",
+            ..
+        }
+    ));
+    assert!(error.to_string().contains(KEY));
+    assert_eq!(*reader.reads.lock().unwrap(), [KEY]);
+}
+
+#[rstest]
+#[case::status(r#"{"status":2,"ced":"key rejected"}"#, 200, "key rejected")]
+#[case::url(r#"{"data":{"audio_url":"https://invalid.test"}}"#, 500, "URL output")]
+#[case::missing("{}", 500, "No audio")]
+#[case::invalid(r#"{"audio_file":"X"}"#, 500, "decode")]
+#[tokio::test]
+async fn speech_reply_errors(#[case] body: &str, #[case] status: u16, #[case] detail: &str) {
+    let server = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, Minimax, None, "{}");
+    call.api_key = Some(SecretString::from("given"));
+    call.api_base = Some(format!("http://{}", server.address));
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    server.finish().unwrap();
+    assert!(matches!(error, SpeechCallError::Provider { status: actual, .. } if actual == status));
+    assert!(error.to_string().contains(detail));
+}
