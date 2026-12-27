@@ -646,21 +646,9 @@ fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*
 #[case::integer_true("max_concurrent_requests", "true", "1")]
 #[case::integer_prefix("max_concurrent_requests", r#""0__01""#, "1")]
 #[case::integer_zero_fraction("max_concurrent_requests", r#""-00.00""#, "0")]
-#[case::integer_min(
-    "max_concurrent_requests",
-    "-9223372036854775808",
-    "-9223372036854775808"
-)]
-#[case::integer_max(
-    "max_concurrent_requests",
-    "9223372036854775807",
-    "9223372036854775807"
-)]
-#[case::integer_inner_float(
-    "max_concurrent_requests",
-    "9223372036854774784.0",
-    "9223372036854774784"
-)]
+#[case::integer_min("max_concurrent_requests", "-2147483648", "-2147483648")]
+#[case::integer_max("max_concurrent_requests", "2147483647", "2147483647")]
+#[case::integer_inner_float("max_concurrent_requests", "2147483647.0", "2147483647")]
 #[case::integer_bool("max_concurrent_requests", "false", "0")]
 #[case::integer_float("max_concurrent_requests", "-2.0", "-2")]
 #[case::integer_exponent("max_concurrent_requests", "1e2", "100")]

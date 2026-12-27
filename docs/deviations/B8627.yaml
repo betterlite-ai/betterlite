@@ -21,8 +21,8 @@ deviations:
   - what: A PUT that otherwise passes model validation returns 422 at timeout if the value is NaN or infinite.
     why: Pydantic accepts non-finite floats. Forwarding them as standard JSON would fail with a server error or clear the setting as null.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1758
-  - what: An otherwise writable PUT returns 422 at the affected field if a stored JSON value exceeds 1 MiB or max_concurrent_requests cannot fit the request model's signed 64-bit integer.
-    why: The storage decoder bounds each mcp_info value and each environment variable's JSON members independently, including quotes and escapes. Rejecting an unrepresentable value before writing prevents partial updates and integer clamping.
+  - what: An otherwise writable PUT returns 422 at the affected field if a stored JSON value exceeds 1 MiB or max_concurrent_requests exceeds the PostgreSQL INTEGER range.
+    why: The storage decoder bounds each mcp_info value and each environment variable's JSON members independently, including quotes and escapes. Checking the column's signed 32-bit range prevents a database error on an integer the model accepts.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2973-L2987
   - what: An otherwise writable PUT returns 422 if the serialized encrypted credentials, encrypted static_headers or env map, or any global env_vars value would exceed the 1 MiB decoder limit.
     why: Encryption and base64 expand the stored value. Oversized ciphertext can break credential merging before identifier checks, hide a server on reload or silently clear a global environment value.

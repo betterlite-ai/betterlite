@@ -236,7 +236,11 @@ fn exceeds_storage(name: &str, value: &RequestJson) -> Result<bool, UpdateError>
     let maps = match (name, value) {
         ("env_vars", RequestJson::List(entries)) => entries.as_slice(),
         ("mcp_info", RequestJson::Object(_)) => slice::from_ref(value),
-        ("max_concurrent_requests", RequestJson::Number(number)) => return Ok(!number.is_i64()),
+        ("max_concurrent_requests", RequestJson::Number(number)) => {
+            return Ok(number
+                .as_i64()
+                .is_none_or(|whole| i32::try_from(whole).is_err()));
+        }
         _ => {
             let encoded = serde_json::to_vec(value).map_err(UpdateError::Encoding)?;
             return Ok(encoded.len() > MAX_STORED_BYTES);

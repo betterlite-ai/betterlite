@@ -502,6 +502,24 @@ async fn seed_identifier_cases(db: &AgentDatabase, app: &Router) {
     "9223372036854775808",
     StatusCode::UNPROCESSABLE_ENTITY
 )]
+#[case::above_column_max(
+    "",
+    "max_concurrent_requests",
+    "2147483648",
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::below_column_min(
+    "",
+    "max_concurrent_requests",
+    "-2147483649",
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::alias_before_column_limit(
+    r#""alias":"hidden","#,
+    "max_concurrent_requests",
+    "2147483648",
+    StatusCode::BAD_REQUEST
+)]
 #[case::storage("", "mcp_info", r#"{"notes":"X"}"#, StatusCode::UNPROCESSABLE_ENTITY)]
 #[case::own_alias(
     r#""alias":"docs_search","#,
@@ -577,7 +595,25 @@ async fn admin_writes_never_omit_oversized_fields(
     let row = store.get_server("docs").await.unwrap().unwrap();
     assert_eq!(row.description, before.description);
     assert_eq!(row.mcp_info, before.mcp_info);
+    assert_eq!(row.max_concurrent_requests, before.max_concurrent_requests);
     assert_eq!(row.updated_at, before.updated_at);
+    db.close().await;
+}
+
+#[rstest]
+#[case::maximum(i64::from(i32::MAX))]
+#[case::minimum(i64::from(i32::MIN))]
+#[tokio::test]
+async fn concurrency_limit_fits_the_database_column(#[case] limit: i64) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":{limit}}}"#);
+    send(&app, "PUT", SERVER, &body, StatusCode::ACCEPTED).await;
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(row.max_concurrent_requests, Some(limit));
     db.close().await;
 }
 
