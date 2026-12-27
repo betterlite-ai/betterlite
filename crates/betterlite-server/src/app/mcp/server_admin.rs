@@ -12,6 +12,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp::server_admin::{ServerAdmin, routes as admin_routes};
@@ -56,6 +57,10 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
         caches: Arc::clone(&mcp.tokens.caches),
         publish: redis_config_change_publisher(shared.redis.usage.clone()),
     });
+    let guard = WriteGuard {
+        writer: Arc::new(Semaphore::new(1)),
+        rules: Arc::clone(&mcp.core.payload),
+    };
     admin_routes(ServerAdmin {
         database: shared.db.clone(),
         store: Arc::<Store>::clone(&store),
@@ -74,23 +79,25 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
             registry: Arc::clone(&registry.servers),
         }),
     })
-    .route_layer(from_fn_with_state(Arc::new(Semaphore::new(1)), guard_write))
+    .route_layer(from_fn_with_state(guard, guard_write))
 }
 
-async fn guard_write(
-    State(writer): State<Arc<Semaphore>>,
-    request: Request,
-    next: Next,
-) -> Response {
+#[derive(Clone)]
+struct WriteGuard {
+    writer: Arc<Semaphore>,
+    rules: Arc<PayloadRules>,
+}
+
+async fn guard_write(State(guard): State<WriteGuard>, request: Request, next: Next) -> Response {
     match (request.method().as_str(), request.uri().path()) {
         ("POST", "/v1/mcp/make_public") => {
             // ConfigStore returns a plain map, so keep the reload, save and registry update in one writer turn.
-            let Ok(_permit) = writer.acquire().await else {
+            let Ok(_permit) = guard.writer.acquire().await else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
             next.run(request).await
         }
-        ("PUT", "/v1/mcp/server") => check_update_fields(request, next).await,
+        ("PUT", "/v1/mcp/server") => check_update_fields(request, next, &guard.rules.stdio).await,
         _ => next.run(request).await,
     }
 }

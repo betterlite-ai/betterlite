@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_with::{Map, serde_as};
 
-use super::{Location, UpdateError, typed_failure};
+use super::{IssueKind, Location, UpdateError};
 
 // Keep entries in input order until duplicate keys have been checked, including escaped spellings.
 #[serde_as]
@@ -27,14 +27,12 @@ pub(super) fn check(
     let remaining = depth
         .checked_sub(1)
         .ok_or_else(|| UpdateError::TooDeep { loc: loc.clone() })?;
-    let invalid = |source| typed_failure(loc.clone(), source);
-    // Serde accepts positional arrays for structs, but the MCP wire models require named fields.
-    let requires_object = match loc.as_slice() {
-        [_, Location::Field(field)] => field == "credentials",
-        [_, Location::Field(field), Location::Index(_)] => field == "env_vars",
-        _ => false,
+    let invalid = |source| UpdateError::Invalid {
+        kind: IssueKind::ValueError,
+        loc: loc.clone(),
+        source,
     };
-    if requires_object || text.starts_with('{') {
+    if text.starts_with('{') {
         let entries: Entries<'_> = serde_json::from_str(text).map_err(invalid)?;
         let mut seen = BTreeSet::new();
         for (key, value) in &entries.0 {

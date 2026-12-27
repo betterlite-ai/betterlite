@@ -17,6 +17,7 @@ ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", 
 
 [dependencies]
 betterlite-auth = { path = "../../betterlite-auth" }
+betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }

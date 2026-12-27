@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use axum::Router;
 use axum::http::StatusCode;
+use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_db::mcp_stored_contracts::MAX_STORED_DEPTH;
 use rstest::rstest;
 
@@ -55,6 +56,7 @@ async fn required_update_fields_are_named_at_their_full_path(
 
 #[rstest]
 #[case::http(r#"{"transport":"http"}"#)]
+#[case::array(r#"{"transport":"http","credentials":["private"]}"#)]
 #[case::sse(r#"{"transport":"sse","credentials":"private"}"#)]
 #[case::protocol(
     r#"{"server_id":"docs","transport":"http","mcp_info":{"protocol_version":"private"}}"#
@@ -105,7 +107,8 @@ async fn invalid_protocol_reports_both_literal_branches(#[case] body: &str) {
 #[tokio::test]
 async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     let body = r#"{"server_id":"docs","credentials":"sk-sensitive-placeholder"}"#;
-    let error = validate_update_fields(body.as_bytes()).unwrap_err();
+    let error =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap_err();
     assert!(error.source().unwrap().is::<serde_json::Error>());
     assert_eq!(format!("{error:?}"), "Invalid MCP server update field");
     assert!(!error.to_string().contains("sk-sensitive-placeholder"));
@@ -281,7 +284,8 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
 ) {
     let value = "9".repeat(digits);
     let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":"{prefix}{value}"}}"#);
-    let error = validate_update_fields(body.as_bytes()).unwrap_err();
+    let error =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap_err();
     assert_eq!(format!("{error:?}"), "Invalid MCP server update field");
     let app = router(state_for(&config()), Router::new(), Router::new());
     let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
@@ -296,16 +300,17 @@ fn nested_maps_obey_the_mcp_depth_limit() {
     let depth = MAX_STORED_DEPTH - 2;
     let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
     let at_limit = format!(r#"{{"server_id":"docs","mcp_info":{{"x":{nested}}}}}"#);
-    validate_update_fields(at_limit.as_bytes()).unwrap();
+    validate_update_fields(at_limit.as_bytes(), &PayloadRules::default().stdio).unwrap();
     let over_limit = format!(r#"{{"server_id":"docs","mcp_info":{{"x":[{nested}]}}}}"#);
-    let error = validate_update_fields(over_limit.as_bytes()).unwrap_err();
+    let error =
+        validate_update_fields(over_limit.as_bytes(), &PayloadRules::default().stdio).unwrap_err();
     assert!(error.to_string().contains("depth"));
 }
 
 #[rstest]
 fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*")] seed: PathBuf) {
     let bytes = fs::read(&seed).unwrap();
-    let result = validate_update_fields(&bytes);
+    let result = validate_update_fields(&bytes, &PayloadRules::default().stdio);
     let name = seed.file_name().unwrap().to_str().unwrap();
     if name.starts_with("valid-") {
         result.unwrap();

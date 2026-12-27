@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -24,7 +25,7 @@ use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::{guard_write, is_admin_write};
+use super::{WriteGuard, guard_write, is_admin_write};
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
 use crate::routes::key_auth::with_key_auth;
@@ -129,10 +130,14 @@ async fn authenticated_catalog_reads_keep_their_own_deadline() {
 #[tokio::test]
 async fn a_busy_publication_writer_only_blocks_publication() {
     let writer = Arc::new(Semaphore::new(0));
+    let guard = WriteGuard {
+        writer: Arc::clone(&writer),
+        rules: Arc::new(PayloadRules::default()),
+    };
     let app = Router::new()
         .route(PUBLIC, post(|| async { StatusCode::ACCEPTED }))
         .route(SERVER, post(|| async { StatusCode::CREATED }))
-        .route_layer(from_fn_with_state(Arc::clone(&writer), guard_write));
+        .route_layer(from_fn_with_state(guard, guard_write));
     let mut waiting = pin!(send(
         &app,
         "POST",
