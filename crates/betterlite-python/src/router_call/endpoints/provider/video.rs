@@ -61,11 +61,11 @@ impl Video {
             wire::prepare(self.1, &self.0, fields, custom.as_deref(), upload)?;
         let sent = self.0.client.send_buffered(outbound);
         let response = sent.await.map_err(internal)?;
-        if response.status >= 400 {
-            let mode = if matches!(self.1, Kind::Generation | Kind::Edit | Kind::Remix) {
-                error::UpstreamMode::Wrapped
-            } else {
+        if response.status >= 400 && !matches!(self.1, Kind::Content | Kind::List) {
+            let mode = if self.1 == Kind::Status {
                 error::UpstreamMode::Raw
+            } else {
+                error::UpstreamMode::Wrapped
             };
             return Err(error::upstream(&response, &model, &self.0.redactor, mode));
         }
@@ -110,7 +110,7 @@ fn answer(
         Kind::Generation => {
             convert(&create::create_response(model, &body, Some(provider)).map_err(internal)?)?
         }
-        Kind::List => convert(&list::list_response(&body, Some(provider)).map_err(internal)?)?,
+        Kind::List => return list_answer(&body, provider),
         Kind::Status => {
             convert(&status::status_response(&body, Some(provider)).map_err(internal)?)?
         }
@@ -286,4 +286,13 @@ fn media_bytes(body: MediaBody<'_>) -> Result<Vec<u8>, GenericError> {
             Ok(bytes)
         }
     }
+}
+fn list_answer(body: &[u8], provider: &str) -> Result<VideoReply, GenericError> {
+    let fields: RequestMap = serde_json::from_slice(body).map_err(internal)?;
+    // The typed list would synthesize data: [] on a provider error envelope.
+    if !fields.contains_key("data") {
+        return Ok(VideoReply::Json(convert(&fields)?));
+    }
+    let page = list::list_response(body, Some(provider)).map_err(internal)?;
+    Ok(VideoReply::Json(convert(&page)?))
 }

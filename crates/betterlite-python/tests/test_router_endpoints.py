@@ -92,14 +92,16 @@ class Reference(Protocol):
 LITELLM: Reference = importlib.import_module("litellm")
 
 
-def router_for(base: str | None, model: str, key: str = GOOD_KEY) -> RouterEndpoints:
+def router_for(
+    base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
+) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
         "model": f"openai/{model}", "api_key": key,
     }
     if base is not None:
         params["api_base"] = base
     entry: dict[str, JsonValue] = {
-        "model_name": "public", "litellm_params": params, "model_info": {"id": "east"},
+        "model_name": group, "litellm_params": params, "model_info": {"id": "east"},
     }
     settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
     native = NativeRouter(json.dumps(settings), TOOL_CALLS)
@@ -198,17 +200,28 @@ def test_calls_media() -> None:
 
 @pytest.mark.parametrize(
     "options",
-    [{"drop_params": True}, {"timeout": httpx.Timeout(6, connect=2)}],
+    [
+        {"model": "public", "drop_params": True},
+        {"model": "public", "timeout": httpx.Timeout(6, connect=2)},
+        {},
+    ],
 )
 def test_calls_moderation(options: dict[str, CallValue]) -> None:
     with closing(EndpointServer()) as server:
         model = "omni-moderation-latest"
-        router = router_for(f"{server.url}/v1", model)
-        match asyncio.run(router.amoderation(model="public", input="hello", **options)):
+        base = f"{server.url}/v1"
+        router = router_for(base, model)
+        if "model" in options:
+            expected = f"openai/{model}"
+            pending = router.amoderation(input="hello", **options)
+        else:
+            expected = None
+            pending = router.amoderation(input="hello", api_base=base, api_key=GOOD_KEY)
+        match asyncio.run(pending):
             case OpenAIModerationResponse() as decision:
                 assert decision.results[0].flagged is False
                 hidden = decision._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L124
-                assert hidden["litellm_model_name"] == f"openai/{model}"
+                assert hidden["litellm_model_name"] == expected
                 assert hidden["litellm_call_id"]
                 assert hidden["response_cost"] == 0.0
                 assert hidden["additional_headers"] == {}
@@ -450,6 +463,18 @@ def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
         assert not alternate.calls
 
 
+def test_calls_base_url_group() -> None:
+    with FileCallServer() as server:
+        router = router_for(server.url, GOOD_MODEL, group="base_url")
+        asyncio.run(router.acreate_file(
+            "base_url", purpose="assistants", file=("rows.jsonl", b"row1"),
+            fallbacks=[{"base_url": ["secondary"]}],
+        ))
+        (sent,) = server.calls
+        assert sent["path"] == FILES_PATH
+        assert b"row1" in sent["body"]
+
+
 @pytest.mark.parametrize("operation", ["create", "retrieve", "cancel", "file"])
 @pytest.mark.parametrize(
     ("count", "size", "limit"), [(33000, 1, "256 header fields"), (1, 65534, "64 KiB")],
@@ -600,10 +625,45 @@ def test_calls_vector_bad_request() -> None:
     check_bodyless(raised.value, HTTPStatus.TOO_MANY_REQUESTS)
 
 
+@pytest.mark.parametrize(
+    ("status", "kind", "expected"),
+    [(400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError)],
+)
+def test_calls_edit_error(
+    status: int, kind: str, expected: type[BadRequestError | RateLimitError],
+) -> None:
+    with (
+        rejecting_provider(status, "dall-e-2", kind=kind) as router,
+        pytest.raises(expected) as raised,
+    ):
+        asyncio.run(router.aimage_edit(model="public", image=b"image", prompt="cat"))
+    assert raised.value.status_code == status
+    response = raised.value.response
+    assert response is not None
+    assert not response.headers
+
+
+@pytest.mark.parametrize("operation", ["vector", "edit"])
+def test_calls_wrapped_timeout(operation: str) -> None:
+    with rejecting_provider(504, "dall-e-2", kind="gateway_timeout") as router:
+        if operation == "edit":
+            pending = router.aimage_edit(model="public", image=b"image", prompt="cat")
+        else:
+            pending = router.avector_store_search(
+                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+            )
+        with pytest.raises(Timeout) as raised:
+            asyncio.run(pending)
+    assert raised.value.status_code == HTTPStatus.GATEWAY_TIMEOUT
+
+
 VIDEO_ERROR_CASES: tuple[tuple[str, dict[str, CallValue]], ...] = (
-    ("avideo_generation", {}),
-    ("avideo_edit", {"video_id": "vid-1"}),
-    ("avideo_remix", {"video_id": "vid-1"}),
+    ("avideo_generation", {"prompt": "cat"}),
+    ("avideo_edit", {"prompt": "cat", "video_id": "vid-1"}),
+    ("avideo_remix", {"prompt": "cat", "video_id": "vid-1"}),
+    ("avideo_extension", {"prompt": "cat", "video_id": "vid-1", "seconds": "4"}),
+    ("avideo_create_character", {"name": "hero", "video": ("clip.mp4", b"video")}),
+    ("avideo_get_character", {"character_id": "char-1"}),
 )
 
 
@@ -614,11 +674,25 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
             "avideo_generation": router.avideo_generation,
             "avideo_edit": router.avideo_edit,
             "avideo_remix": router.avideo_remix,
+            "avideo_extension": router.avideo_extension,
+            "avideo_create_character": router.avideo_create_character,
+            "avideo_get_character": router.avideo_get_character,
         }
         video = methods[operation]
         with pytest.raises(BadRequestError) as raised:
-            asyncio.run(video(model="public", prompt="cat", **arguments))
+            asyncio.run(video(model="public", **arguments))
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
+
+
+def test_calls_video_get_errors() -> None:
+    expected = {
+        "error": {"message": "rejected", "type": "bad_input", "param": "input", "code": "denied"},
+    }
+    with rejecting_provider(400, "sora-2", kind="bad_input") as router:
+        content = asyncio.run(router.avideo_content(model="public", video_id="vid-1"))
+        listed = asyncio.run(router.avideo_list(model="public"))
+    assert content == json.dumps(expected).encode()
+    assert listed == expected
 
 
 def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:

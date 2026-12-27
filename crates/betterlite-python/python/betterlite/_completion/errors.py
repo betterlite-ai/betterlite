@@ -108,7 +108,6 @@ def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, Js
             APIStatusError.__init__(error, error.message, response=response, body=body)
         case exceptions.Timeout() | SdkAPIError():
             APIError.__init__(error, error.message, response.request, body=body)
-            error.status_code = response.status_code
             error.response = response
         case object():
             pass
@@ -135,7 +134,10 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "UnprocessableEntityError":
             error = exceptions.UnprocessableEntityError(message, model, provider, response)
         case "Timeout":
-            error = exceptions.Timeout(message, model, provider, headers=headers)
+            error = exceptions.Timeout(
+                message, model, provider, headers=headers,
+                exception_status_code=payload.get("status_code"),
+            )
         case "RateLimitError":
             error = exceptions.RateLimitError(
                 message, provider, model, headers=headers, body=body,

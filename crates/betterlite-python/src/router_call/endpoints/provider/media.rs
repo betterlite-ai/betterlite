@@ -53,7 +53,8 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     let call_id = opt_text(&mut args, "litellm_call_id")?
         .unwrap_or_else(|| (state.executor.next_id)().to_string());
     let fields = collect(&mut args, "input");
-    let ignored = "model timeout request_timeout drop_params organization base_url deployment_id api_type user \
+    let model = args.shift_remove("model").unwrap_or(Json::Null);
+    let ignored = "timeout request_timeout drop_params organization base_url deployment_id api_type user \
                    extra_headers extra_body default_headers extra_query headers";
     for key in ignored.split_whitespace() {
         args.shift_remove(key);
@@ -66,10 +67,7 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
         .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?;
     // Moderation has no billable usage.
     let hidden = RequestMap::from([
-        (
-            "litellm_model_name".to_owned(),
-            Json::Text(deployment.litellm_model),
-        ),
+        ("litellm_model_name".to_owned(), model),
         ("litellm_call_id".to_owned(), Json::Text(call_id)),
         ("response_cost".to_owned(), Json::Number(Number::from(0_u8))),
         (

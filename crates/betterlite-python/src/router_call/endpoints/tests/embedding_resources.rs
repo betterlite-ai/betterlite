@@ -1,4 +1,22 @@
 #[test]
+fn endpoint_model_free_moderation() {
+    let (result, line, _head, body) =
+        call_server("moderation", arguments(r#"{"input":"hi"}"#), MODERATION);
+    assert!(line.starts_with("POST /v1/moderations "));
+    assert_eq!(
+        arguments(&body),
+        arguments(r#"{"input":"hi","model":"omni-moderation-latest"}"#)
+    );
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected a moderation response");
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("missing moderation metadata");
+    };
+    assert_eq!(hidden.get("litellm_model_name"), Some(&Json::Null));
+}
+
+#[test]
 fn endpoint_embedding_plain_dispatch_hidden_params() {
     let args = arguments(
         r#"{"model":"openai/small","input":"hi","model_info":{"id":"east"},"dimensions":2,"allowed_openai_params":["dimensions"],"extra_query":{"foo":"bar"}}"#,

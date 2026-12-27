@@ -48,6 +48,48 @@
     "BadRequestError",
     400
 )]
+#[case::video_extension(
+    "avideo_extension",
+    r#"{"model":"openai/sora-2","prompt":"cat","video_id":"vid-1","seconds":"4"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+#[case::create_character(
+    "avideo_create_character",
+    r#"{"model":"openai/sora-2","name":"hero","video":"clip.mp4"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+#[case::get_character(
+    "avideo_get_character",
+    r#"{"model":"openai/sora-2","character_id":"char-1"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+#[case::edit_limited(
+    "aimage_edit",
+    r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#,
+    "429 Too Many Requests",
+    "RateLimitError",
+    429
+)]
+#[case::edit_gateway_timeout(
+    "aimage_edit",
+    r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#,
+    "504 Gateway Timeout",
+    "Timeout",
+    504
+)]
+#[case::vector_gateway_timeout(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs-1","query":"trees"}"#,
+    "504 Gateway Timeout",
+    "Timeout",
+    504
+)]
 fn endpoint_provider_failure(
     #[case] name: &str,
     #[case] request: &str,
@@ -55,8 +97,12 @@ fn endpoint_provider_failure(
     #[case] kind: &str,
     #[case] code: u16,
 ) {
-    let body = if kind == "RateLimitError" && name == "avector_store_search" {
+    let body = if kind == "RateLimitError" && name != "aembedding" {
         r#"{"error":{"message":"rate limit exceeded","type":"rate_limit_error","code":"denied","param":"input"}}"#
+    } else if kind == "Timeout" {
+        r#"{"error":{"message":"timeout","type":"gateway_timeout"}}"#
+    } else if name.starts_with("avideo") {
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input","code":"denied"}}"#
     } else {
         r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#
     };
@@ -85,7 +131,7 @@ fn endpoint_provider_failure(
     assert_eq!(payload.status_code, Some(code));
     assert!(payload.headers.is_empty());
     assert!(payload.sdk_body.is_none());
-    if name == "avector_store_search" {
+    if matches!(name, "avector_store_search" | "aimage_edit") {
         let GenericError::Failed(details) = &error else {
             panic!("expected a provider failure");
         };
@@ -105,6 +151,55 @@ fn endpoint_provider_failure(
         assert_eq!(payload.body, None);
     }
     server.finish().unwrap();
+}
+
+#[test]
+fn endpoint_video_status_error() {
+    let response =
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input","code":"denied"}}"#;
+    let (result, line, _body) = resource(
+        "avideo_status",
+        r#"{"model":"openai/sora-2","video_id":"vid-1"}"#,
+        response,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("GET /v1/videos/vid-1 "));
+    let Err(error) = result else {
+        panic!("expected a status error");
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("expected provider status fields");
+    };
+    assert_eq!(
+        fields.get("type"),
+        Some(&Json::Text("bad_input".to_owned()))
+    );
+    assert_eq!(fields.get("param"), Some(&Json::Text("input".to_owned())));
+    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+}
+
+#[test]
+fn endpoint_video_get_errors() {
+    let body = r#"{"error":{"message":"rejected","type":"bad_input"}}"#;
+    let (content, line, _) = resource(
+        "avideo_content",
+        r#"{"model":"openai/sora-2","video_id":"vid-1"}"#,
+        body,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("GET /v1/videos/vid-1/content "));
+    assert!(matches!(content.unwrap(), GenericOutcome::Bytes(bytes) if bytes == body.as_bytes()));
+    let (page, request, _) = resource(
+        "avideo_list",
+        r#"{"model":"openai/sora-2"}"#,
+        body,
+        "400 Bad Request",
+    );
+    assert!(request.starts_with("GET /v1/videos "));
+    assert!(
+        matches!(page.unwrap(), GenericOutcome::Json(Json::Object(fields)) if fields == arguments(body))
+    );
 }
 
 #[test]

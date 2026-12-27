@@ -98,6 +98,16 @@ fn endpoint_arguments(#[case] name: &str, #[case] text: &str, #[case] expected: 
     r#"{"model":"m","fallbacks":[{"model":"m","fallbacks":[{"model":"m","base_url":"https://unused.invalid"}]}]}"#,
     "base_url"
 )]
+#[case::upload_parameter_list(
+    "acreate_file",
+    r#"{"model":"m","content_policy_fallbacks":[{"tags":["a"],"model":"m","api_base":"https://unused.invalid"}]}"#,
+    "api_base"
+)]
+#[case::upload_context(
+    "acreate_file",
+    r#"{"model":"m","context_window_fallbacks":[{"m":[{"model":"m","base_url":"https://unused.invalid"}]}]}"#,
+    "base_url"
+)]
 #[case::fallback_base(
     "acreate_batch",
     r#"{"model":"m","fallbacks":[{"model":"m","api_base":"https://unused.invalid"}]}"#,

@@ -30,4 +30,10 @@ deviations:
   - what: File uploads use the read phase of a structured timeout as the total deadline, defaulting to 600 seconds when absent.
     why: The pooled client validates all phases but keeps its configured connect timeout and has no separate per-request write or pool timeout.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L203-L216
-kept_bugs: []
+kept_bugs:
+  - what: Video content returns the provider's raw bytes even for an HTTP error.
+    why: Callers can inspect the body returned by LiteLLM's GET handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7536-L7546
+  - what: Video listing decodes a JSON error response as a result even for an HTTP error.
+    why: LiteLLM hands the GET response to the list transformer and callers can read the original error fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8510-L8520
