@@ -7,8 +7,11 @@ import { chooseSelectOption, renderWithProviders, screen, waitFor } from "../tes
 import { freezeBerlinWinter, stubFetch, thawClock } from "./usageFetch";
 
 const CSV =
-  "date,entity_id,entity_alias,api_key,key_alias,user_id,user_email,model,spend,flat_cost,prompt_tokens,completion_tokens,api_requests,successful_requests,failed_requests,cache_read_input_tokens,cache_creation_input_tokens\r\n2026-01-14,team-north,North,dd91c1e3,north+ops,tara,tara@example.org,gpt-4o-mini,2.0,0.0,200,50,4,4,0,0,0\r\n";
+  "date,entity_id,entity_alias,api_key,key_alias,user_id,user_email,model,spend,flat_cost,prompt_tokens,completion_tokens,api_requests,successful_requests,failed_requests,cache_read_input_tokens,cache_creation_input_tokens\r\n" +
+  '2026-01-14,team-north,"North, Inc.",,,,,,2.0,0.0,200,60,4,4,0,0,0\r\n';
 const JSON_ROWS = '[{"date":"2026-01-14","entity_id":"team-north","user_id":"tara","spend":2.0}]';
+const taraKey = "dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6";
+const teamExport = `/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=${taraKey}&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60`;
 
 const range = { from: new Date(2026, 0, 14, 12), to: new Date(2026, 0, 16, 12) };
 
@@ -31,7 +34,9 @@ const renderModal = (entityType: EntityType) =>
             accessToken: "sk-usage-session",
             startTime: range.from,
             endTime: range.to,
-            entityIds: ["team-north"],
+            model: "gpt-4o-mini",
+            apiKey: taraKey,
+            entityIds: ["team-north", "team-south"],
           },
           exportType,
           format,
@@ -43,7 +48,7 @@ const renderModal = (entityType: EntityType) =>
 let offset: MockInstance;
 let anchorClick: MockInstance;
 let created: Blob[];
-let saved: string[];
+let saved: { filename: string; href: string }[];
 
 beforeEach(() => {
   offset = freezeBerlinWinter();
@@ -60,7 +65,7 @@ beforeEach(() => {
     },
   );
   anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-    saved.push(this.download);
+    saved.push({ filename: this.download, href: this.href });
   });
 });
 
@@ -76,12 +81,14 @@ it("usageDownloadUsesBlob: the CSV download is the HTTP body, byte for byte", as
 
   await user.click(screen.getByRole("button", { name: "Export CSV" }));
 
-  await waitFor(() => expect(saved).toEqual(["team_usage_daily_2026-01-14_2026-01-16.csv"]));
-  expect(seen.map((sent) => sent.path)).toEqual([
-    "/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north&exclude_team_ids=litellm-dashboard&timezone=-60&export_type=daily&format=csv",
-  ]);
+  await waitFor(() =>
+    expect(saved).toEqual([{ filename: "team_usage_daily_2026-01-14_2026-01-16.csv", href: "blob:usage-export" }]),
+  );
+  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=daily&format=csv`]);
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:usage-export");
   expect(created).toHaveLength(1);
-  expect(await created[0].text()).toBe(CSV);
+  expect(created[0].type).toMatch(/^text\/csv/);
+  expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(new TextEncoder().encode(CSV));
 });
 
 it("usageDownloadUsesBlob: the team modal offers the per-user JSON export and saves its body", async () => {
@@ -95,16 +102,31 @@ it("usageDownloadUsesBlob: the team modal offers the per-user JSON export and sa
   await chooseSelectOption(user, screen.getByRole("combobox"), "JSON (includes metadata)");
   await user.click(screen.getByRole("button", { name: "Export JSON" }));
 
-  await waitFor(() => expect(saved).toEqual(["team_usage_daily_with_users_2026-01-14_2026-01-16.json"]));
-  expect(seen.map((sent) => sent.path)).toEqual([
-    "/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&team_ids=team-north&exclude_team_ids=litellm-dashboard&timezone=-60&export_type=daily_with_users&format=json",
-  ]);
+  await waitFor(() =>
+    expect(saved).toEqual([
+      { filename: "team_usage_daily_with_users_2026-01-14_2026-01-16.json", href: "blob:usage-export" },
+    ]),
+  );
+  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=daily_with_users&format=json`]);
+  expect(created[0].type).toBe("application/json");
   expect(await created[0].text()).toBe(JSON_ROWS);
 });
+
+it.each(["team", "tag", "organization", "customer", "agent"] as const)(
+  "usageDownloadUsesBlob: %s supports all four breakdowns",
+  (entity) => {
+    renderModal(entity);
+    expect(screen.getAllByRole("radio")).toHaveLength(4);
+    expect(screen.getByRole("radio", { name: /and user/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /and model/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /and key/ })).toBeInTheDocument();
+  },
+);
 
 it("usageDownloadUsesBlob: the user modal never offers the per-user export", () => {
   renderModal("user");
 
+  expect(screen.getAllByRole("radio")).toHaveLength(3);
   expect(screen.getByRole("radio", { name: /Day-by-day breakdown by user and key/ })).toBeInTheDocument();
   expect(screen.queryByRole("radio", { name: /and user/ })).not.toBeInTheDocument();
 });

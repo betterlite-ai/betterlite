@@ -3,6 +3,7 @@ import { vi, type MockInstance } from "vitest";
 export interface SeenRequest {
   method: string;
   path: string;
+  authorization: string | null;
   body: unknown;
 }
 
@@ -17,7 +18,8 @@ export const stubFetch = (
   const transport = vi.fn(async (url: string | URL, init: RequestInit = {}) => {
     const { pathname, search, searchParams } = new URL(String(url), window.location.origin);
     const body = init.body ? JSON.parse(String(init.body)) : null;
-    seen.push({ method: init.method ?? "GET", path: pathname + search, body });
+    const authorization = new Headers(init.headers).get("authorization");
+    seen.push({ method: init.method ?? "GET", path: pathname + search, authorization, body });
     return answer(pathname, { body, query: searchParams });
   });
   vi.stubGlobal("fetch", transport);

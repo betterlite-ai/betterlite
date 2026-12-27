@@ -3,7 +3,7 @@ config: |
   general_settings: {master_key: sk-test}
   model_list:
     - model_name: usage-gpt
-      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream}
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
       model_info: {id: mini-deployment}
 env: {ORACLE_CASE_GROUP: ui-usage-legacy-load-and-filter}
 upstream: []
