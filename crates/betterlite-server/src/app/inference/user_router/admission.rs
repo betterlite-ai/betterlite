@@ -59,7 +59,6 @@ pub(super) fn router_parts(
 ) -> RouterParts {
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     restore_declared_params(&mut parts, config);
-    apply_limit_defaults(&mut parts, config);
     parts
 }
 
@@ -143,9 +142,10 @@ fn retain_admitted_rows(document: &mut UserDocument, admitted: &[bool]) {
 }
 
 fn restore_declared_params(parts: &mut RouterParts, config: &Config) {
-    // RouterParts::from_config drops custom_llm_provider and keeps typed params only, so admission restores both from the declared sections
+    // RouterParts::from_config drops custom_llm_provider and typed params, and the limit defaults live only in config sections
     let providers = &config.sections.provider_resolution.deployments;
     let tag_rows = &config.sections.tag_matchers.deployments;
+    let limits = &config.sections.auth_limit_inputs.deployments;
     for (index, entry) in parts.entries.iter_mut().enumerate() {
         if let Some(provider) = providers.get(index).and_then(Option::as_ref) {
             entry.litellm_params.insert(
@@ -159,26 +159,21 @@ fn restore_declared_params(parts: &mut RouterParts, config: &Config) {
                 .litellm_params
                 .insert("tag_regex".to_owned(), Json::List(values));
         }
-    }
-}
-
-fn apply_limit_defaults(parts: &mut RouterParts, config: &Config) {
-    let limits = &config.sections.auth_limit_inputs.deployments;
-    for (entry, defaults) in parts.entries.iter_mut().zip(limits) {
-        let limited = [
-            (
-                "default_api_key_rpm_limit",
-                &defaults.default_api_key_rpm_limit,
-            ),
-            (
-                "default_api_key_tpm_limit",
-                &defaults.default_api_key_tpm_limit,
-            ),
-        ];
-        for (key, limit) in limited {
-            if let Some(value) = limit {
-                entry.litellm_params.insert(key.to_owned(), value.clone());
-            }
+        if let Some(value) = limits
+            .get(index)
+            .and_then(|row| row.default_api_key_rpm_limit.as_ref())
+        {
+            entry
+                .litellm_params
+                .insert("default_api_key_rpm_limit".to_owned(), value.clone());
+        }
+        if let Some(value) = limits
+            .get(index)
+            .and_then(|row| row.default_api_key_tpm_limit.as_ref())
+        {
+            entry
+                .litellm_params
+                .insert("default_api_key_tpm_limit".to_owned(), value.clone());
         }
     }
 }
