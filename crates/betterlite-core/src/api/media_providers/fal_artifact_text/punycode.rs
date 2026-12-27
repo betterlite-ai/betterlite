@@ -17,14 +17,7 @@ struct PunycodeDecoder {
     previous_pos: Option<u128>,
     codepoint: u128,
 }
-pub(super) fn decode(body: &[u8]) -> String {
-    let text = decode_punycode_text(body, Mode::Replace);
-    text.unwrap_or_default()
-}
-pub(super) fn decode_strict(body: &[u8]) -> Option<String> {
-    decode_punycode_text(body, Mode::Strict)
-}
-fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
+pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
     let (base_bytes, extended) = punycode_parts(body);
     let base = decode_punycode_base(base_bytes, mode)?;
     let mut decoder = PunycodeDecoder {
@@ -66,7 +59,8 @@ impl PunycodeDecoder {
     fn run(&mut self, extended: &[u8]) -> Option<()> {
         while self.ext_position < extended.len() {
             let start = self.ext_position;
-            let modulus = self.modulus()?;
+            let length = self.base.len().checked_add(1_usize)?;
+            let modulus = u128::try_from(length).ok()?;
             let outcome = decode_generalized(extended, start, self.bias_value, modulus);
             let NumberResult::Complete { next, delta } = outcome else {
                 return match self.mode {
@@ -78,12 +72,9 @@ impl PunycodeDecoder {
         }
         Some(())
     }
-    fn modulus(&self) -> Option<u128> {
-        let length = self.base.len().checked_add(1_usize)?;
-        u128::try_from(length).ok()
-    }
     fn apply(&mut self, start: usize, next: usize, delta: DeltaValue) -> Option<()> {
-        let modulus = self.modulus()?;
+        let length = self.base.len().checked_add(1_usize)?;
+        let modulus = u128::try_from(length).ok()?;
         let (exact_total, overflow_modulo) = total_position(self.previous_pos, delta, modulus);
         let insert_at = match exact_total {
             Some(total) => total.rem_euclid(modulus),
@@ -136,6 +127,7 @@ fn total_position(
     delta: DeltaValue,
     modulus: u128,
 ) -> (Option<u128>, u128) {
+    let offset = previous.map_or(0_u128, |value| value.saturating_add(1_u128));
     match delta {
         DeltaValue::Exact(value) => {
             let exact = match previous {
@@ -144,15 +136,13 @@ fn total_position(
                     .checked_add(1_u128)
                     .and_then(|shifted| shifted.checked_add(value)),
             };
-            let residue = shifted_modulo(previous, value.rem_euclid(modulus), modulus);
+            let residue = offset
+                .wrapping_add(value.rem_euclid(modulus))
+                .rem_euclid(modulus);
             (exact, residue)
         }
-        DeltaValue::Overflow(residue) => (None, shifted_modulo(previous, residue, modulus)),
+        DeltaValue::Overflow(residue) => (None, offset.wrapping_add(residue).rem_euclid(modulus)),
     }
-}
-fn shifted_modulo(previous: Option<u128>, extra: u128, modulus: u128) -> u128 {
-    let offset = previous.map_or(0_u128, |value| value.saturating_add(1_u128));
-    offset.wrapping_add(extra).rem_euclid(modulus)
 }
 fn decode_generalized(extended: &[u8], start: usize, bias: u32, modulus: u128) -> NumberResult {
     let mut result = Some(0_u128);
@@ -169,7 +159,10 @@ fn decode_generalized(extended: &[u8], start: usize, bias: u32, modulus: u128) -
         let Some(digit) = punycode_digit(raw) else {
             return NumberResult::Malformed;
         };
-        let cutoff = threshold(step, bias);
+        let cutoff = 36_u32
+            .saturating_mul(step.saturating_add(1_u32))
+            .saturating_sub(bias)
+            .clamp(1_u32, 26_u32);
         let amount = u128::from(digit);
         let term_mod = amount.wrapping_mul(weight_mod).rem_euclid(modulus);
         result_mod = result_mod.wrapping_add(term_mod).rem_euclid(modulus);
@@ -208,10 +201,6 @@ fn punycode_digit(byte: u8) -> Option<u32> {
         }
         _ => None,
     }
-}
-fn threshold(position: u32, bias: u32) -> u32 {
-    let width = 36_u32.saturating_mul(position.saturating_add(1_u32));
-    width.saturating_sub(bias).clamp(1_u32, 26_u32)
 }
 fn adapt(delta: u128, first: bool, numchars: u128) -> u32 {
     let mut scaled = if first {

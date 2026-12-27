@@ -1,17 +1,10 @@
 use super::codecs::Mode;
-pub(super) fn decode(body: &[u8]) -> String {
-    let text = decode_text(body, Mode::Replace);
-    text.unwrap_or_default()
-}
-pub(super) fn decode_strict(body: &[u8]) -> Option<String> {
-    decode_text(body, Mode::Strict)
-}
 fn base64_value(byte: u8) -> Option<u32> {
     let index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         .find(char::from(byte))?;
     u32::try_from(index).ok()
 }
-fn decode_text(body: &[u8], mode: Mode) -> Option<String> {
+pub(super) fn decode_text(body: &[u8], mode: Mode) -> Option<String> {
     let mut text = String::new();
     let mut index = 0_usize;
     while let Some(&byte) = body.get(index) {

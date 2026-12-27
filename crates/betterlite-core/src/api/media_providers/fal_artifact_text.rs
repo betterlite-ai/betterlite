@@ -2,7 +2,7 @@ use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use std::str;
 mod codecs;
-mod parameter;
+pub(crate) mod parameter;
 mod punycode;
 mod tables;
 mod utf7;
@@ -17,10 +17,6 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
     };
     decode_module(module, body)
 }
-pub(crate) fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
-    let module = resolve_codec(label)?;
-    parameter::decode(module, body)
-}
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
 const NON_TEXT_NAMES: &str =
     "base64_codec bz2_codec hex_codec idna quopri_codec rot_13 undefined uu_codec zlib_codec";
@@ -30,16 +26,26 @@ const EXACT_CODECS: &[(&str, DecodeFn)] = &[
     ("charmap", LATIN),
     ("latin_1", LATIN),
     ("utf_16", decode_utf16),
-    ("utf_7", |body| Ok(utf7::decode(body))),
+    ("utf_7", |body| {
+        Ok(utf7::decode_text(body, codecs::Mode::Replace).unwrap_or_default())
+    }),
     ("utf_8", |body| body_text(&HeaderMap::new(), body)),
     ("utf_8_sig", |body| {
         body_text(&HeaderMap::new(), body)
             .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
     }),
-    ("hz", |body| Ok(codecs::hz(body))),
-    ("unicode_escape", |body| Ok(codecs::esc(body, false))),
-    ("raw_unicode_escape", |body| Ok(codecs::esc(body, true))),
-    ("punycode", |body| Ok(punycode::decode(body))),
+    ("hz", |body| {
+        Ok(codecs::hz_text(body, codecs::Mode::Replace).unwrap_or_default())
+    }),
+    ("unicode_escape", |body| {
+        Ok(codecs::esc_text(body, false, codecs::Mode::Replace).unwrap_or_default())
+    }),
+    ("raw_unicode_escape", |body| {
+        Ok(codecs::esc_text(body, true, codecs::Mode::Replace).unwrap_or_default())
+    }),
+    ("punycode", |body| {
+        Ok(punycode::decode_punycode_text(body, codecs::Mode::Replace).unwrap_or_default())
+    }),
     ("johab", |body| Ok(decode_ascii(body))),
 ];
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
@@ -47,7 +53,7 @@ fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
         return Err(DecodeError::MissingUtf32Bom);
     }
     if module == "iso2022_kr" || module.starts_with("iso2022_jp_") {
-        return Ok(codecs::iso(body, module));
+        return Ok(codecs::iso_text(body, module, codecs::Mode::Replace).unwrap_or_default());
     }
     if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
         return (entry.1)(body);
@@ -89,7 +95,7 @@ fn known_module(name: &str) -> Option<&'static str> {
         .split_whitespace()
         .find(|module| *module == name)
 }
-fn resolve_codec(label: &str) -> Option<&'static str> {
+pub(crate) fn resolve_codec(label: &str) -> Option<&'static str> {
     let normalized = normalize_encoding(label);
     let alias = table_lookup(CODEC_ALIASES, &normalized)
         .or_else(|| table_lookup(CODEC_ALIASES, &normalized.replace('.', "_")));

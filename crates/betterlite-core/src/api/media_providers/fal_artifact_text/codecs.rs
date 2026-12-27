@@ -56,10 +56,6 @@ fn digit_escape(body: &[u8], start: usize, spec: Digits, mode: Mode) -> (usize, 
         },
     }
 }
-fn simple_escape(kind: u8) -> Option<char> {
-    let position = SIMPLE_KEYS.find(char::from(kind))?;
-    SIMPLE_VALUES.chars().nth(position)
-}
 struct EscapeParser<'body> {
     body: &'body [u8],
     raw: bool,
@@ -69,7 +65,13 @@ impl EscapeParser<'_> {
     fn decode(&self, slash: usize) -> Option<(usize, String)> {
         let kind_index = slash.saturating_add(1_usize);
         let Some(&kind) = self.body.get(kind_index) else {
-            return self.trailing(slash);
+            return match self.mode {
+                Mode::Replace => {
+                    let value = if self.raw { "\\" } else { "\u{fffd}" };
+                    Some((kind_index, value.to_owned()))
+                }
+                Mode::Strict => self.raw.then(|| (kind_index, "\\".to_owned())),
+            };
         };
         let after = kind_index.saturating_add(1_usize);
         if !self.raw && kind == b'\n' {
@@ -91,7 +93,9 @@ impl EscapeParser<'_> {
     }
     fn literal(&self, kind: u8, after: usize) -> (usize, String) {
         if !self.raw
-            && let Some(ch) = simple_escape(kind)
+            && let Some(ch) = SIMPLE_KEYS
+                .find(char::from(kind))
+                .and_then(|position| SIMPLE_VALUES.chars().nth(position))
         {
             return (after, ch.to_string());
         }
@@ -113,18 +117,8 @@ impl EscapeParser<'_> {
             Mode::Replace => Some((after, "\\N".to_owned())),
         }
     }
-    fn trailing(&self, slash: usize) -> Option<(usize, String)> {
-        let next = slash.saturating_add(1_usize);
-        match self.mode {
-            Mode::Replace => {
-                let value = if self.raw { "\\" } else { "\u{fffd}" };
-                Some((next, value.to_owned()))
-            }
-            Mode::Strict => self.raw.then(|| (next, "\\".to_owned())),
-        }
-    }
 }
-fn esc_text(body: &[u8], raw: bool, mode: Mode) -> Option<String> {
+pub(super) fn esc_text(body: &[u8], raw: bool, mode: Mode) -> Option<String> {
     let parser = EscapeParser { body, raw, mode };
     let (mut text, mut index) = (String::new(), 0_usize);
     while let Some(&byte) = body.get(index) {
@@ -139,21 +133,7 @@ fn esc_text(body: &[u8], raw: bool, mode: Mode) -> Option<String> {
     }
     Some(text)
 }
-pub(super) fn esc(body: &[u8], raw: bool) -> String {
-    let text = esc_text(body, raw, Mode::Replace);
-    text.unwrap_or_default()
-}
-pub(super) fn esc_strict(body: &[u8], raw: bool) -> Option<String> {
-    esc_text(body, raw, Mode::Strict)
-}
-pub(super) fn hz(body: &[u8]) -> String {
-    let text = hz_text(body, Mode::Replace);
-    text.unwrap_or_default()
-}
-pub(super) fn hz_strict(body: &[u8]) -> Option<String> {
-    hz_text(body, Mode::Strict)
-}
-fn hz_text(body: &[u8], mode: Mode) -> Option<String> {
+pub(super) fn hz_text(body: &[u8], mode: Mode) -> Option<String> {
     let (mut text, mut gb, mut rest) = (String::new(), false, body);
     while !rest.is_empty() {
         rest = hz_step(&mut gb, rest, &mut text, mode)?;
@@ -201,14 +181,7 @@ fn hz_step<'rest>(
     text.extend(out);
     rest.get(step..)
 }
-pub(super) fn iso(body: &[u8], codec: &str) -> String {
-    let text = iso_text(body, codec, Mode::Replace);
-    text.unwrap_or_default()
-}
-pub(super) fn iso_strict(body: &[u8], codec: &str) -> Option<String> {
-    iso_text(body, codec, Mode::Strict)
-}
-fn iso_text(body: &[u8], codec: &str, mode: Mode) -> Option<String> {
+pub(super) fn iso_text(body: &[u8], codec: &str, mode: Mode) -> Option<String> {
     let (mut output, mut offset) = (String::new(), 0_usize);
     while offset < body.len() {
         let tail = body.get(offset..).unwrap_or_default();

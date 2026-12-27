@@ -9,7 +9,7 @@ use url::Url;
 use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::decode::{FalVideoReply, decode_fal_video_reply};
 use crate::api::fal::video_prepare::error::get_error_class;
-use crate::api::media_providers::fal_artifact_text::{decode_artifact, decode_parameter};
+use crate::api::media_providers::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
 
 use super::UpstreamReply;
 use super::error::VideoResultsError;
@@ -182,8 +182,9 @@ fn group_charset(mut entries: Vec<Continuation>) -> Option<String> {
         return plain;
     };
     let pcharset = if first.is_empty() { "us-ascii" } else { first };
-    let decoded =
-        decode_parameter(pcharset, &raw_unicode_bytes(body)).unwrap_or_else(|| body.to_owned());
+    let decoded = resolve_codec(pcharset)
+        .and_then(|module| parameter::decode(module, &raw_unicode_bytes(body)))
+        .unwrap_or_else(|| body.to_owned());
     decoded.is_ascii().then(|| decoded.to_ascii_lowercase())
 }
 fn raw_unicode_bytes(text: &str) -> Vec<u8> {

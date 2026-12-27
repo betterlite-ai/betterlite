@@ -213,7 +213,11 @@ async fn topaz_errors() {
 
 use betterlite_http::proxy::limits::body_text::DecodeError;
 
-use super::fal_artifact_text::{decode_artifact, decode_parameter};
+use super::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
+
+fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
+    resolve_codec(label).and_then(|module| parameter::decode(module, body))
+}
 
 #[rstest]
 #[case::generic_utf16_marked_le(
@@ -565,7 +569,7 @@ fn punycode_overflow() {
         "R?\u{65}\u{71}\u{75}\u{65}\u{73}\u{74} timed out"
     );
     assert_eq!(decode_parameter("punycode", &body), None);
-    body.extend_from_slice(b"ba");
+    body.extend_from_slice(&[b'b', b'a']);
     assert_eq!(
         decode_artifact("punycode", &body).unwrap(),
         "R?\u{65}?\u{71}\u{75}\u{65}\u{73}\u{74} timed out"
