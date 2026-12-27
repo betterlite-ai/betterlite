@@ -155,7 +155,8 @@ pub fn mount(
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     let classes = &state.shared.guardrails.classes;
     let bare = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()));
-    match (router_embedder(state), bare) {
+    let inputs = (router_embedder(state), bare);
+    match inputs {
         (Ok(router), Ok(caller)) => {
             let embedder: Arc<dyn GuardEmbedder> = Arc::new(RouterGuardEmbedder { router, caller });
             if classes.embedder().set(embedder).is_err() {
