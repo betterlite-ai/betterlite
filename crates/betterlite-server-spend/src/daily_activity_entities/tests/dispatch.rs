@@ -134,7 +134,7 @@ async fn dispatch_customer_arm_builds_the_alias_metadata() {
 }
 
 #[tokio::test]
-async fn dispatch_agent_arm_answers_not_built() {
+async fn dispatch_agent_denial() {
     let caller = auth(None, Some("proxy_admin"));
     let lookup = user_lookup().unwrap();
     let result = resolve_entity_scope(
@@ -143,10 +143,7 @@ async fn dispatch_agent_arm_answers_not_built() {
         &EMPTY_QUERY,
     )
     .await;
-    assert!(matches!(
-        result,
-        Err(EntityScopeError::NotBuilt { entity: "agent" })
-    ));
+    assert!(matches!(result, Err(EntityScopeError::Agent(_))));
 }
 
 #[rstest]
