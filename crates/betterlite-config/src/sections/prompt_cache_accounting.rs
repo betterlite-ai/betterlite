@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
@@ -8,6 +9,7 @@ mod tests;
 
 const TTL_PATH: &str = "litellm_settings.anthropic_prompt_caching_ttl";
 const TTL_ENVIRONMENT_VARIABLE: &str = "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL";
+const ENABLE_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -17,7 +19,17 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawSettings {
+    #[serde(rename = "enable_anthropic_prompt_caching")]
+    enabled: Option<CacheFlag>,
     anthropic_prompt_caching_ttl: Option<String>,
+}
+
+// LiteLLM checks identity with true, so a quoted "true" does not enable the hook.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CacheFlag {
+    Boolean(bool),
+    Other(IgnoredAny),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +50,7 @@ impl CacheTtl {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    pub enabled: bool,
     pub ttl: Option<CacheTtl>,
 }
 
@@ -54,13 +67,21 @@ impl Section for Raw {
             None => lookup.lookup(TTL_ENVIRONMENT_VARIABLE),
         };
         Ok(Settings {
+            enabled: match self.litellm_settings.enabled {
+                Some(CacheFlag::Boolean(enabled)) => enabled,
+                Some(CacheFlag::Other(_)) => false,
+                None => lookup
+                    .lookup(ENABLE_ENV)
+                    .is_some_and(|text| text.eq_ignore_ascii_case("true")),
+            },
             ttl: configured.as_deref().and_then(ttl_from_setting),
         })
     }
 }
 
 // LiteLLM's Literal holds only these two spellings; any other value leaves Anthropic's 5-minute ephemeral default.
-fn ttl_from_setting(setting: &str) -> Option<CacheTtl> {
+#[must_use]
+pub fn ttl_from_setting(setting: &str) -> Option<CacheTtl> {
     match setting {
         "5m" => Some(CacheTtl::FiveMinutes),
         "1h" => Some(CacheTtl::OneHour),
