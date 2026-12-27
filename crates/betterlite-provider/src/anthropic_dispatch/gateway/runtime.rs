@@ -2,7 +2,6 @@ use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_c
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::option_primitives::OptionDefaults;
@@ -45,6 +44,7 @@ use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
+use crate::self_hosted_dispatch::runtime::MediaClient;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -126,11 +126,25 @@ impl AnthropicRuntime {
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
+        let media = MediaClient {
+            client: Arc::new(client.clone()),
+            urls: user_urls(config),
+        };
+        Self::with_media(config, media, catalog, beta, secrets)
+    }
+
+    pub fn with_media(
+        config: &Config,
+        media: MediaClient,
+        catalog: Arc<ModelCatalog>,
+        beta: Arc<BetaConfigLoader>,
+        secrets: LiveSecrets,
+    ) -> Result<Self, RuntimeError> {
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
+            counter: runtime_counter(config, &media.client, &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
@@ -144,7 +158,6 @@ impl AnthropicRuntime {
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            fetcher: fetcher(config, client)?,
             defaults,
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
@@ -158,7 +171,8 @@ impl AnthropicRuntime {
             hf: hf(),
             stream_logger: TracingStreamLogger,
             max_event_bytes: ApiLimits::default().max_event_bytes,
-            max_error_body_bytes: client.limits.body_bytes,
+            max_error_body_bytes: media.client.limits.body_bytes,
+            fetcher: media.fetcher(config)?,
             secrets,
         })
     }
@@ -241,23 +255,6 @@ fn environment(config: &Config) -> BTreeMap<String, String> {
                 .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
         })
         .collect()
-}
-
-fn fetcher(
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<Fetcher<SystemResolver>, RuntimeError> {
-    let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    Ok(Fetcher::new(
-        client.clone(),
-        user_urls(config),
-        max_download_size_mb,
-        Arc::new(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-        }),
-    )?)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {

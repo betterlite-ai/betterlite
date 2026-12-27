@@ -5,10 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::ModelDeployment;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -232,18 +230,13 @@ fn route_runtime(
 }
 
 fn media_fetcher(state: &ServerState) -> Result<Fetcher<SystemResolver>, UtilityRouteError> {
-    let policy = &state.config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
     Fetcher::new(
         state.shared.client.clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
+        state
+            .shared
+            .config_sync
+            .runtime_overrides
+            .user_urls(&state.config.sections.user_url_policy),
         state
             .config
             .sections

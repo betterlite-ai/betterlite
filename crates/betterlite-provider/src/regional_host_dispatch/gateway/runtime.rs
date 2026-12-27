@@ -3,13 +3,13 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
-use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_config::sections::{compatible_provider_settings, compatible_providers_m_z};
 use betterlite_config::types::Config;
 use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
 use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::info::ModelQuery;
@@ -22,11 +22,13 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
+use crate::bedrock_dispatch::runtime::user_urls;
 use crate::embedding_rerank_providers::FamilySettings;
 use crate::hosted_platform_dispatch::gateway::HostedSettings;
 use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
 };
+use crate::self_hosted_dispatch::runtime::MediaClient;
 
 // The image upload cache LiteLLM keeps in one process-wide dict becomes one map per deployment.
 const UPLOADER_CAPACITY: usize = 1024;
@@ -41,7 +43,7 @@ pub(crate) struct ReasoningFlags {
 
 pub struct RegionalRuntime {
     pub(crate) keys: RegionalKeys,
-    pub(super) policy: UserUrlPolicy,
+    pub(super) urls: UserUrlFetcher<SystemResolver>,
     pub(super) client: ProxiedClient,
     // the one bundled model cost map, for the capability answers a provider config asks the catalog
     pub(super) catalog: Arc<ModelCatalog>,
@@ -72,6 +74,20 @@ impl RegionalRuntime {
         catalog: Arc<ModelCatalog>,
         secrets: LiveSecrets,
     ) -> Result<Self, RegionalRuntimeError> {
+        let media = MediaClient {
+            client: Arc::new(client.clone()),
+            urls: user_urls(config),
+        };
+        Self::with_media(config, media, catalog, secrets)
+    }
+
+    pub fn with_media(
+        config: &Config,
+        media: MediaClient,
+        catalog: Arc<ModelCatalog>,
+        secrets: LiveSecrets,
+    ) -> Result<Self, RegionalRuntimeError> {
+        let client = Arc::unwrap_or_clone(media.client);
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
             secrets.clone(),
             client.client.clone(),
@@ -85,8 +101,8 @@ impl RegionalRuntime {
         };
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
-            policy: config.sections.user_url_policy.clone(),
-            client: client.clone(),
+            urls: media.urls,
+            client,
             catalog,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
@@ -136,7 +152,7 @@ impl RegionalRuntime {
         });
         let deps = GigachatUploadDeps {
             client: &self.client,
-            policy: &self.policy,
+            urls: &self.urls,
             bearer,
             ids,
         };

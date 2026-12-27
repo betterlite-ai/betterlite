@@ -19,8 +19,9 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::{chat_deployment_id, user_urls};
+use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
+use betterlite_provider::self_hosted_dispatch::runtime::MediaClient;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
@@ -35,6 +36,7 @@ use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
+use crate::state::shared::Shared;
 
 // the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
 pub(crate) use crate::server::error::ChatSetupError;
@@ -187,13 +189,29 @@ fn unix_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+impl Shared {
+    pub(crate) fn media_client(&self, config: &Config) -> MediaClient {
+        MediaClient {
+            client: Arc::new(self.client.clone()),
+            urls: self
+                .config_sync
+                .runtime_overrides
+                .user_urls(&config.sections.user_url_policy),
+        }
+    }
+}
+
 fn chat_fetcher(
     config: &Config,
     client: &ProxiedClient,
+    shared: &Shared,
 ) -> Result<Fetcher<SystemResolver>, VertexEmbeddingSetupError> {
     Fetcher::new(
         client.clone(),
-        user_urls(config),
+        shared
+            .config_sync
+            .runtime_overrides
+            .user_urls(&config.sections.user_url_policy),
         config.sections.image_url_download.max_download_size_mb,
         vertex_embedding::media_clock(),
     )

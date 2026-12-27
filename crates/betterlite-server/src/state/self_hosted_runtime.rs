@@ -15,10 +15,10 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime = SelfHostedRuntime::new(
+        let runtime = SelfHostedRuntime::with_media(
             config,
             shared.environment.clone(),
-            &Arc::new(shared.client.clone()),
+            shared.media_client(config),
             &shared.model_cost.load().catalog,
         )
         .map(Arc::new)

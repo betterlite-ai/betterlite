@@ -5,7 +5,6 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
@@ -90,6 +89,15 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
     handler::router(Arc::new(route_services))
 }
 
+fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemResolver>) {
+    let urls = state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .user_urls(&state.config.sections.user_url_policy);
+    (AdvisorSettings::from_config(&state.config), urls.validator)
+}
+
 fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
@@ -100,14 +108,10 @@ fn dispatch_and_routing(
         dispatch: Arc::clone(&dispatch_slot),
         routing: Arc::clone(&routing_slot),
     });
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &state.config.sections.user_url_policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
+    let (settings, validator) = advisor_policy(state);
     let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
     let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
-        settings: AdvisorSettings::from_config(&state.config),
+        settings,
         transports: gateway,
         ids,
         url_validation: Arc::new(validator),
