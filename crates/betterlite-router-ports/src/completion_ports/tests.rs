@@ -81,6 +81,7 @@ fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDi
     let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let model_alias = BTreeMap::new();
     let view = RoutingView {
+        tag_group: None,
         indexes: &router.indexes_snapshot(),
         router,
         snapshot: &snapshot,

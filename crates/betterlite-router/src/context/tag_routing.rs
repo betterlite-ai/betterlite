@@ -3,7 +3,7 @@ use std::future::{Ready, ready};
 
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
-use crate::router_core::route::RouteContext;
+use crate::router_core::route::{RouteContext, RouteKind};
 use crate::router_predicates::JsonMap;
 use crate::router_runtime_settings::applied::AppliedSettings;
 use crate::tag_routing::deployment::TagDeployment;
@@ -17,6 +17,7 @@ pub(super) const CONFIGURED: bool = true;
 // Keep the policy and the request it filters together across the asynchronous selection stages.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TagInputs {
+    pub group: Vec<TagDeployment>,
     router: TagRouter,
     kwargs: RequestKwargs,
 }
@@ -50,6 +51,7 @@ impl TagInputs {
             RequestKwargs::from_object(&object, model)
         };
         Ok(Self {
+            group: Vec::new(),
             router: TagRouter { policy },
             kwargs,
         })
@@ -61,6 +63,9 @@ pub(super) fn apply(
     candidates: CandidateSet,
     route: &RouteContext<'_>,
 ) -> Ready<Result<CandidateSet, RoutingError>> {
+    if route.policy.kind == RouteKind::Blocking {
+        return ready(Ok(candidates));
+    }
     let kwargs = route
         .policy
         .prompt
@@ -78,24 +83,23 @@ pub(super) fn apply(
     };
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
-    let outcome = router.route(&TagRequest {
+    let request = TagRequest {
         model: route.request.model,
-        group: None,
+        group: route.policy.tags.map(|tags| tags.group.as_slice()),
         healthy: &tagged,
         kwargs: arguments,
-    });
-    match outcome {
-        Ok(resolved) => {
-            let selected = deployments
-                .into_iter()
-                .enumerate()
-                .filter(|(index, _deployment)| resolved.selected.contains(index))
-                .map(|(_index, deployment)| deployment)
-                .collect();
-            ready(Ok(CandidateSet {
-                deployments: selected,
-            }))
-        }
-        Err(error) => ready(Err(RoutingError::TagRouting(error))),
-    }
+    };
+    let outcome = match router.route(&request) {
+        Ok(resolved) => resolved,
+        Err(error) => return ready(Err(RoutingError::TagRouting(error))),
+    };
+    let selected = deployments
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _deployment)| outcome.selected.contains(index))
+        .map(|(_index, deployment)| deployment)
+        .collect();
+    ready(Ok(CandidateSet {
+        deployments: selected,
+    }))
 }

@@ -54,6 +54,7 @@ fn provider_and_retry_candidates() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
+        tag_group: None,
         indexes: &router.indexes_snapshot(),
         router: &router,
         snapshot: &snapshot,

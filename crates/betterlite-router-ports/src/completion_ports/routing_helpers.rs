@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::router_weights::{Group, Weights};
@@ -18,6 +19,7 @@ use betterlite_router::static_eligibility::tokens::{
 };
 use betterlite_router::strategy_dispatch::groups::RoutingGroups;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
+use betterlite_router::tag_routing::deployment::TagDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
@@ -31,6 +33,7 @@ use crate::proxy_router::router::ProxyRouter;
 const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
+    pub(super) tag_group: Option<Cell<Vec<TagDeployment>>>,
     pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
@@ -62,6 +65,10 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         _team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
+        // The resolver supplies the full group here, after alias and group expansion but before cooldown.
+        if let Some(group) = &self.tag_group {
+            group.set(deployments.iter().map(TagDeployment::from_spec).collect());
+        }
         Ok(deployments)
     }
 

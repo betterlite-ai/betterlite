@@ -55,6 +55,7 @@ pub struct RoutePolicy<'request> {
 pub enum RouteKind {
     #[default]
     Selection,
+    Blocking,
     HealthProbe,
 }
 

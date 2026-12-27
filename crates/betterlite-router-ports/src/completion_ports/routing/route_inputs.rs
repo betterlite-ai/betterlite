@@ -32,7 +32,7 @@ pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
-    pub(super) tags: TagInputs,
+    pub(super) tags: Option<TagInputs>,
     pub(super) excluded: Vec<String>,
     pub(super) skipped: Vec<String>,
     pub(super) scoped: Option<Group>,
@@ -64,14 +64,17 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let indexes = router.indexes_snapshot();
-    let tags = TagInputs::from_request(
-        selection.0,
-        selection.3,
-        adapter.config.services.tag_policy(),
-        &router.applied_settings(),
-    )?;
+    let tags = match shape.kind {
+        RouteKind::Blocking => None,
+        RouteKind::Selection | RouteKind::HealthProbe => Some(TagInputs::from_request(
+            selection.0,
+            selection.3,
+            adapter.config.services.tag_policy(),
+            &router.applied_settings(),
+        )?),
+    };
     let facts = adapter.route_facts(&snapshot, selection).await;
-    let inputs = RouteInputs {
+    let mut inputs = RouteInputs {
         model: selection.0,
         snapshot,
         facts,
@@ -81,7 +84,7 @@ pub(super) async fn prepared_route<'route>(
         scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
     };
-    let (dispatch, resolved) = adapter.prepare_route(router, &inputs, &indexes)?;
+    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes)?;
     Ok((inputs, dispatch, resolved))
 }
 
@@ -99,7 +102,7 @@ pub(super) fn route_context<'route>(
         limits,
         params,
         policy: RoutePolicy {
-            tags: Some(&inputs.tags),
+            tags: inputs.tags.as_ref(),
             enable_pre_call_checks: adapter.config.enable_pre_call_checks,
             drop_params: adapter.config.drop_params,
             prompt: PromptInputs::default(),

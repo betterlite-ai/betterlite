@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -79,7 +80,7 @@ impl RoutingAdapter {
     fn prepare_route(
         &self,
         router: &ProxyRouter,
-        inputs: &RouteInputs<'_>,
+        inputs: &mut RouteInputs<'_>,
         indexes: &RouterIndexes,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
@@ -88,6 +89,7 @@ impl RoutingAdapter {
         let aliases = indexes.alias_targets();
         let model_alias = BTreeMap::new();
         let view = RoutingView {
+            tag_group: inputs.tags.as_ref().map(|_| Cell::default()),
             router,
             snapshot,
             indexes,
@@ -112,6 +114,9 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
+        if let (Some(tags), Some(group)) = (&mut inputs.tags, view.tag_group) {
+            tags.group = group.into_inner();
+        }
         Ok((dispatch, resolved))
     }
 
@@ -139,6 +144,7 @@ impl RoutingAdapter {
         router: &ProxyRouter,
         selection: &Selection<'_>,
         affinity: Option<&Mutex<AffinityRequest>>,
+        kind: RouteKind,
     ) -> Result<Deployment, RouterError> {
         if let Some(handle) = selection.5 {
             handle
@@ -148,7 +154,7 @@ impl RoutingAdapter {
         let shape = RouteShape {
             specific_deployment: selection.2.is_some(),
             affinity,
-            kind: RouteKind::Selection,
+            kind,
         };
         let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
@@ -178,7 +184,8 @@ impl Routing for RoutingAdapter {
     // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
-        self.pick(&router, selection, None).await
+        self.pick(&router, selection, None, RouteKind::Blocking)
+            .await
     }
 
     // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
@@ -187,7 +194,12 @@ impl Routing for RoutingAdapter {
         let router = self.source.current()?;
         let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
         let deployment = self
-            .pick(&router, selection, parts.as_ref().map(|held| &held.lent))
+            .pick(
+                &router,
+                selection,
+                parts.as_ref().map(|held| &held.lent),
+                RouteKind::Selection,
+            )
             .await?;
         Ok(Picked {
             deployment,
