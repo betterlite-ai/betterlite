@@ -1,0 +1,17 @@
+name: models-blocked-retrieve-not-found
+config: |
+  model_list:
+    - {model_name: paused, litellm_params: {model: openai/oracle-paused}, model_info: {id: first, blocked: true}}
+    - {model_name: paused, litellm_params: {model: openai/oracle-other}, model_info: {id: second, blocked: true}}
+env: {}
+request:
+  method: GET
+  path: /v1/models/paused
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /detail, why: "betterlite writes its own HTTP error message"}]
