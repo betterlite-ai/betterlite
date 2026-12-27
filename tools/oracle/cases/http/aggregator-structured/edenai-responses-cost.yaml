@@ -3,6 +3,9 @@ kind: http_scenario
 name: http-aggregator-structured-edenai-responses-cost
 config: |
   general_settings: {master_key: oracle-master}
+  litellm_settings:
+    cache: true
+    cache_params: {type: local}
   model_list:
     - model_name: eden-nano
       litellm_params:
@@ -55,7 +58,7 @@ steps:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
   # Hold usage constant to distinguish the requested tier from what the provider actually served.
   - name: requested-flex-without-served-tier
-    request:
+    request: &requested_flex
       method: POST
       path: /v1/responses
       headers: *client
@@ -88,12 +91,25 @@ steps:
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: *wrapped_id
+  # Cache replay clears the request options. Without a served tier the same usage gets the base rate.
+  - name: replay-without-served-tier-drops-requested-flex
+    request: *requested_flex
+    upstream: []
+    capture:
+      - {name: replayed_base_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_total, pointer: /body/usage/total_tokens}
+    compare: &replay
+      body: whole
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: []
+      ignore: *wrapped_id
   - name: provider-served-flex
-    request:
+    request: &served_flex
       method: POST
       path: /v1/responses
       headers: *client
-      body: {model: tiered, input: Say yes.}
+      body: {model: tiered, input: Reply yes.}
     upstream:
       - status: 200
         headers: {content-type: application/json}
@@ -112,12 +128,19 @@ steps:
     capture:
       - {name: served_flex_cost, pointer: /headers/x-litellm-response-cost}
     compare: *priced
+  - name: replay-preserves-served-flex
+    request: *served_flex
+    upstream: []
+    capture:
+      - {name: replayed_flex_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_tier, pointer: /body/service_tier}
+    compare: *replay
   - name: served-default-overrides-requested-flex
     request:
       method: POST
       path: /v1/responses
       headers: *client
-      body: {model: tiered, input: Say yes., service_tier: flex}
+      body: {model: tiered, input: Answer yes., service_tier: flex}
     upstream:
       - status: 200
         headers: {content-type: application/json}
@@ -168,7 +191,7 @@ steps:
       - {name: web_call, pointer: /body/output/0/type}
     compare: *priced
   - name: completed-file-search-uses-the-requested-tool
-    request:
+    request: &file_request
       method: POST
       path: /v1/responses
       headers: *client
@@ -195,6 +218,13 @@ steps:
       - {name: file_cost, pointer: /headers/x-litellm-response-cost}
       - {name: file_call, pointer: /body/output/0/type}
     compare: *priced
+  - name: replay-preserves-file-search-fee
+    request: *file_request
+    upstream: []
+    capture:
+      - {name: replayed_file_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: replayed_file_call, pointer: /body/output/0/type}
+    compare: *replay
   - name: provider-error
     request:
       method: POST

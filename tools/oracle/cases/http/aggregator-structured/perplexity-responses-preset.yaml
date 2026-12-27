@@ -9,6 +9,11 @@ config: |
         model: perplexity/preset/fast-search
         api_key: oracle-perplexity-key
         api_base: "{{upstream}}"
+    - model_name: pplx-sonar
+      litellm_params:
+        model: perplexity/sonar
+        api_key: oracle-perplexity-key
+        api_base: "{{upstream}}"
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -16,7 +21,7 @@ steps:
     request:
       method: POST
       path: /responses
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      headers: &client {authorization: Bearer oracle-master, content-type: application/json}
       body:
         model: pplx-fast-search
         input:
@@ -42,13 +47,59 @@ steps:
           usage: {input_tokens: 12, output_tokens: 11, total_tokens: 23}
     capture:
       - {name: answer, pointer: /body/output/0/content/0/text}
-    compare:
+    compare: &priced
       body: whole
       headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  # With identical output and usage, only the requested context changes Sonar's fee from 0.008 to 0.005.
+  - name: sonar-default-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: pplx-sonar
+        input: Search for otters.
+        tools: [{type: web_search_preview}]
+    upstream: &search_result
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_sonar_search
+          object: response
+          created_at: 1741476610
+          status: completed
+          model: sonar
+          output:
+            - type: web_search_call
+              id: ws_otters
+              status: completed
+              action: {type: search, query: otters}
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 12, output_tokens: 2, total_tokens: 14}
+    capture:
+      - {name: default_context_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: default_search_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: sonar-low-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: pplx-sonar
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: low}]
+    upstream: *search_result
+    capture:
+      - {name: low_context_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: low_search_call, pointer: /body/output/0/type}
+    compare: *priced
   - name: provider-error
     request:
       method: POST
