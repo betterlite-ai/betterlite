@@ -707,11 +707,15 @@ fn endpoint_store(
     );
 }
 
-#[test]
-fn endpoint_native_text() {
-    let args = r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","allow_client_keepalive_override":false,"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}"#;
+#[rstest]
+#[case::disabled(false)]
+#[case::enabled(true)]
+fn endpoint_native_text(#[case] allow_override: bool) {
+    let args = format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","allow_client_keepalive_override":{allow_override},"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}}"#
+    );
     let answer = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
-    let (result, line, body) = resource("text_completion", args, answer, "200 OK");
+    let (result, line, body) = resource("text_completion", &args, answer, "200 OK");
     assert!(line.starts_with("POST /v1/completions"));
     assert_eq!(
         arguments(&body).get("prompt"),

@@ -106,7 +106,7 @@ impl Resources {
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
     async fn text(&self, mut args: RequestMap) -> Answer {
-        // The router supplies these inactive deployment controls even for a plain text call.
+        // Router deployment controls stay out of the legacy provider request.
         for flag in [
             "allow_client_keepalive_override",
             "merge_reasoning_content_in_choices",
@@ -114,9 +114,7 @@ impl Resources {
             "use_litellm_proxy",
             "use_xai_oauth",
         ] {
-            if args.get(flag) == Some(&Json::Bool(false)) {
-                args.shift_remove(flag);
-            }
+            args.shift_remove(flag);
         }
         if matches!(args.get("model"), Some(Json::Text(model)) if !model.contains('/')) {
             args.entry("custom_llm_provider".to_owned())
