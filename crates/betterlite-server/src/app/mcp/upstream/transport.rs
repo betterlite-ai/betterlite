@@ -1,4 +1,4 @@
-use super::failure::report_headers;
+use super::failure::{ServiceInitError, report_headers};
 use crate::api::request_intake::apply_edge_overrides;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::failure_logging::FailureExit;
@@ -34,7 +34,6 @@ use betterlite_sdk::completion_call::request::{
     chat_body, chat_operation, dispatch_model_id, execute,
 };
 use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acompletion};
-use betterlite_server_mcp::mcp::sampling_handler::ports::SamplingCallError::{self, Failed};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use secrecy::SecretString;
 use serde_json::Number;
@@ -239,23 +238,23 @@ impl CallTarget for Target {
     }
 }
 impl Services {
-    pub(super) async fn shared(state: &Arc<ServerState>) -> Result<Arc<Self>, SamplingCallError> {
+    pub(super) async fn shared(state: &Arc<ServerState>) -> Result<Arc<Self>, ServiceInitError> {
         let mcp = McpState::shared(state);
-        let runtime = mcp.upstream.as_ref();
-        let upstream = runtime.map_err(|err| Failed(err.to_string()))?;
+        let upstream = mcp.upstream.as_ref().map_err(Arc::clone)?;
         let cache = &upstream.lifecycle.transport;
-        let init = || async {
-            let calls = state.chat_calls().map_err(|err| Failed(err.to_string()))?;
-            let env = state.shared.environment.clone();
-            let costs = Arc::clone(&state.executor.model_cost);
-            let azure = Arc::clone(&state.azure_runtime.composition);
-            Ok::<_, SamplingCallError>(Arc::new(Self {
-                client: Client::over_calls(state, calls),
-                rows: RowInputs::new(&state.config, env, costs, azure),
-            }))
-        };
-        let shared = cache.get_or_try_init(init).await?;
-        Ok(Arc::clone(shared))
+        cache
+            .get_or_try_init(|| async {
+                let calls = state.chat_calls()?;
+                let env = state.shared.environment.clone();
+                let costs = Arc::clone(&state.executor.model_cost);
+                let azure = Arc::clone(&state.azure_runtime.composition);
+                Ok(Arc::new(Self {
+                    client: Client::over_calls(state, calls),
+                    rows: RowInputs::new(&state.config, env, costs, azure),
+                }))
+            })
+            .await
+            .map(Arc::clone)
     }
 
     // A row added after startup exists only in the live router's merged attempt arguments.

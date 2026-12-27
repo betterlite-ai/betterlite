@@ -134,6 +134,7 @@ async fn gateway(extra: &str) -> Gateway {
             fields.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             if status == StatusCode::TOO_MANY_REQUESTS {
                 fields.insert("set-cookie", HeaderValue::from_static("session=private"));
+                fields.insert("llm_provider-set-cookie", HeaderValue::from_static("id=x"));
                 fields.insert("x-api-key", HeaderValue::from_static("private"));
                 fields.insert("www-authenticate", HeaderValue::from_static("Bearer"));
                 fields.insert("proxy-authenticate", HeaderValue::from_static("Basic"));
@@ -147,8 +148,7 @@ async fn gateway(extra: &str) -> Gateway {
     tasks.spawn(async move {
         axum::serve(listener, provider).await.unwrap();
     });
-    let yaml = settings(address, extra);
-    let (_routes, state) = Box::pin(booted(&yaml)).await;
+    let (_routes, state) = Box::pin(booted(&settings(address, extra))).await;
     assert!(install_router(&state, false));
     Box::pin(start(&state)).await.unwrap();
     Gateway {
@@ -250,6 +250,7 @@ async fn failure_omits_credentials() {
         .as_ref()
         .unwrap();
     assert!(!headers.contains_key("set-cookie"));
+    assert!(!headers.contains_key("llm_provider-set-cookie"));
     assert!(!headers.contains_key("x-api-key"));
     assert!(!headers.contains_key("www-authenticate"));
     assert!(!headers.contains_key("proxy-authenticate"));

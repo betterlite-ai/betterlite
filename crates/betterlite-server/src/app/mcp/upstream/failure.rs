@@ -1,5 +1,8 @@
 mod tests;
+use super::UpstreamBuildError;
 use super::capture::request;
+use crate::server::error::ChatCallsError;
+use betterlite_error::envelope::is_unsafe_header_name;
 use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -9,14 +12,27 @@ use betterlite_server_mcp::mcp::debug::preview::upstream::{
 };
 use http::StatusCode;
 use indexmap::IndexMap;
+use std::sync::Arc;
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ServiceInitError {
+    #[error("{0}")]
+    Upstream(#[from] Arc<UpstreamBuildError>),
+    #[error("{0}")]
+    Chat(#[from] Arc<ChatCallsError>),
+}
 
 pub(super) fn report_headers(headers: &ResponseHeaders) -> IndexMap<String, String> {
-    let response_credentials = ["set-cookie", "www-authenticate", "proxy-authenticate"];
-    let hidden = CREDENTIAL_HEADER_NAMES.iter().chain(&response_credentials);
     headers
         .0
         .iter()
-        .filter(|(name, _)| !hidden.clone().any(|key| name.eq_ignore_ascii_case(key)))
+        .filter(|(name, _)| {
+            !is_unsafe_header_name(name)
+                && !name.eq_ignore_ascii_case("www-authenticate")
+                && !CREDENTIAL_HEADER_NAMES
+                    .iter()
+                    .any(|key| name.eq_ignore_ascii_case(key))
+        })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
 }

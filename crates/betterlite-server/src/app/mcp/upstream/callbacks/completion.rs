@@ -130,7 +130,9 @@ impl SamplingPipeline for Gateway {
         let target = Target {
             state: Arc::clone(&self.state),
             clock: Arc::clone(&router.completion.parts.clock),
-            services: Services::shared(&self.state).await?,
+            services: Services::shared(&self.state)
+                .await
+                .map_err(|error| Failed(error.to_string()))?,
             key: convert(&enriched.shift_remove("api_key")).map_err(hook_error)?,
             intake: output,
         };
