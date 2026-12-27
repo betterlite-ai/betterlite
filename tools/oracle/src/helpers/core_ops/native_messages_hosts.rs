@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_core::api::messages_native_transform::capabilities::ThinkingCapabilities;
-use betterlite_core::messages_host_binding::live::{CallSources, SourceRequest, read_sources};
+use betterlite_core::messages_host_binding::live::{
+    CallSources, HostStep, SourceRequest, read_sources,
+};
 use betterlite_core::messages_host_binding::{MessagesHostConfig, NativeHost};
 use betterlite_core::native_messages_hosts::deepseek;
 use betterlite_core::native_messages_hosts::error::HostError;
@@ -133,12 +135,11 @@ fn sources(
 
 fn url(call: &UrlCall, runtime: &Runtime) -> HelperResult {
     let mut urls = Vec::with_capacity(call.api_bases.len());
-    let headers = IndexMap::new();
     for api_base in &call.api_bases {
         let request = SourceRequest {
             api_key: None,
             api_base: api_base.as_deref(),
-            headers: &headers,
+            step: HostStep::UrlOnly,
             global_api_key: None,
             use_bearer_for_custom_base: false,
         };
@@ -163,7 +164,7 @@ fn environment(call: &EnvironmentCall, runtime: &Runtime) -> HelperResult {
     let input = SourceRequest {
         api_key: explicit.as_ref(),
         api_base: call.api_base.as_deref(),
-        headers: &call.headers,
+        step: HostStep::Request(&call.headers),
         global_api_key: global.as_ref(),
         use_bearer_for_custom_base: false,
     };

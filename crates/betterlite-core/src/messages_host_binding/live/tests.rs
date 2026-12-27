@@ -1,17 +1,29 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
+use betterlite_config::loader::{ConfigLoader, EnvironmentLookup as _};
 use betterlite_config::sections::anthropic_credentials::DEFAULT_API_BASE;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve_each;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_secret_managers::cyberark::CyberArkSecretManager;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::conjur_http::ConjurHttpTransport;
+use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
+use tokio::time::Instant;
 
-use super::{AnthropicReads, SourceRequest, anthropic_settings, read_sources};
+use super::{AnthropicReads, HostStep, SourceRequest, anthropic_settings, read_sources};
 use crate::api::anthropic_beta_filter::Headers;
 use crate::json_messages_policy::JsonMessagesPolicy;
 use crate::messages_host_binding::{MessagesHostConfig, select_messages_host};
@@ -43,7 +55,7 @@ const fn request(headers: &Headers) -> SourceRequest<'_> {
     SourceRequest {
         api_key: None,
         api_base: None,
-        headers,
+        step: HostStep::Request(headers),
         global_api_key: None,
         use_bearer_for_custom_base: true,
     }
@@ -180,7 +192,7 @@ async fn live_eden_lookup(
     #[case] global: Option<&str>,
     #[case] expected: &[&str],
 ) {
-    let (secrets, reader) = vault(&[(EDEN, "eden"), (EDEN_BASE, "https://eden")]);
+    let (secrets, reader) = vault(&[(EDEN, "private-key"), (EDEN_BASE, "https://eden")]);
     let config = select_messages_host("edenai").unwrap();
     let explicit = key.map(SecretString::from);
     let global_key = global.map(SecretString::from);
@@ -190,7 +202,7 @@ async fn live_eden_lookup(
     input.api_key = explicit.as_ref();
     input.global_api_key = global_key.as_ref();
     let sources = read_sources(&secrets, &config, input).await.unwrap();
-    let answer = expected.contains(&EDEN).then_some("eden");
+    let answer = expected.contains(&EDEN).then_some("private-key");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), expected);
     assert_eq!(
         sources
@@ -209,37 +221,75 @@ async fn live_eden_lookup(
         global
     );
     assert_eq!(sources.eden.api_base.as_deref(), Some("https://eden"));
-    assert_eq!(sources.lookup.get(EDEN).map(String::as_str), answer);
+    assert_eq!(sources.lookup.lookup(EDEN).as_deref(), answer);
+    assert!(!format!("{:?}", sources.lookup).contains("private-key"));
     assert_eq!(
-        sources.lookup.get(EDEN_BASE).map(String::as_str),
+        sources.lookup.lookup(EDEN_BASE).as_deref(),
         Some("https://eden")
     );
 }
 
 #[tokio::test]
-async fn live_json_before_global() {
+async fn live_configured_eden_global() {
+    let lookup = BTreeMap::from([("SHARED_KEY".to_owned(), "configured".to_owned())]);
+    let settings = ConfigLoader { lookup }
+        .load("litellm_settings:\n  api_key: os.environ/SHARED_KEY\n")
+        .unwrap()
+        .sections
+        .native_messages_hosts_settings;
+    let (secrets, reader) = vault(&[(EDEN, "lower-priority")]);
+    let config = select_messages_host("edenai").unwrap();
+    let headers = Headers::new();
+    let mut input = request(&headers);
+    input.global_api_key = settings.global_api_key.as_ref();
+    let sources = read_sources(&secrets, &config, input).await.unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [EDEN_BASE]);
+    assert_eq!(
+        sources.eden.global_api_key.unwrap().expose_secret(),
+        "configured"
+    );
+}
+
+#[rstest]
+#[case::managed(&[("CORTECS_API_KEY", "managed-secret")], Some("global"), Some("managed-secret"), None)]
+#[case::missing(&[("CORTECS_API_BASE", "https://managed")], None, None, Some("https://managed"))]
+#[tokio::test]
+async fn live_json_before_global(
+    #[case] answers: &[(&str, &str)],
+    #[case] global: Option<&str>,
+    #[case] expected_key: Option<&str>,
+    #[case] expected_base: Option<&str>,
+) {
     let registry = JSONProviderRegistry::load();
     let descriptor = registry.get("cortecs").unwrap().clone();
     let config = MessagesHostConfig::Json(Box::new(JsonMessagesPolicy { descriptor }));
-    let (secrets, reader) = vault(&[("CORTECS_API_KEY", "host")]);
-    let global = SecretString::from("global");
+    let (secrets, reader) = vault(answers);
+    let global_key = global.map(SecretString::from);
     let headers = Headers::new();
     let mut input = request(&headers);
-    input.global_api_key = Some(&global);
+    input.global_api_key = global_key.as_ref();
     let sources = read_sources(&secrets, &config, input).await.unwrap();
     assert_eq!(
         *reader.reads.lock().unwrap(),
         ["CORTECS_API_KEY", "CORTECS_API_BASE"]
     );
-    assert_eq!(sources.lookup.get("CORTECS_API_KEY").unwrap(), "host");
-    assert!(!sources.lookup.contains_key("CORTECS_API_BASE"));
+    assert_eq!(
+        sources.lookup.lookup("CORTECS_API_KEY").as_deref(),
+        expected_key
+    );
+    assert_eq!(
+        sources.lookup.lookup("CORTECS_API_BASE").as_deref(),
+        expected_base
+    );
+    assert!(!format!("{:?}", sources.lookup).contains("managed-secret"));
 }
 
 #[rstest]
 #[case::empty_key(&[(KEY, ""), (BASE, "https://first")], &[KEY, BASE], Some(""), None, "https://first")]
 #[case::empty_token(&[(TOKEN, ""), (BASE, ""), (URL, "https://second")], &[KEY, TOKEN, BASE, URL], None, Some(""), "https://second")]
-#[case::missing(&[], &[KEY, TOKEN, BASE, URL], None, None, DEFAULT_API_BASE)]
-#[case::boolean(&[(KEY, "True"), (TOKEN, "False")], &[KEY, TOKEN, BASE, URL], None, None, DEFAULT_API_BASE)]
+#[case::missing(&[(BASE, "https://unused")], &[KEY, TOKEN], None, None, DEFAULT_API_BASE)]
+#[case::boolean(&[(KEY, "True"), (TOKEN, "False")], &[KEY, TOKEN], None, None, DEFAULT_API_BASE)]
+#[case::default_base(&[(KEY, "managed")], &[KEY, BASE, URL], Some("managed"), None, DEFAULT_API_BASE)]
 #[tokio::test]
 async fn live_anthropic_chains(
     #[case] answers: &[(&str, &str)],
@@ -313,15 +363,69 @@ async fn live_outside_hosted_keys() {
 
 #[tokio::test]
 async fn live_eden_missing_key() {
-    let (secrets, reader) = vault(&[(EDEN, ""), (EDEN_BASE, "False")]);
+    let (secrets, reader) = vault(&[(EDEN_BASE, "https://unused")]);
     let config = select_messages_host("edenai").unwrap();
     let sources = read_sources(&secrets, &config, request(&Headers::new()))
         .await
         .unwrap();
-    assert_eq!(*reader.reads.lock().unwrap(), [EDEN, EDEN_BASE]);
+    assert_eq!(*reader.reads.lock().unwrap(), [EDEN]);
     assert!(sources.eden.api_key.is_none());
     assert!(sources.eden.api_base.is_none());
-    assert!(sources.lookup.is_empty());
+    assert!(sources.lookup.lookup(EDEN).is_none());
+    assert!(sources.lookup.lookup(EDEN_BASE).is_none());
+}
+
+#[rstest]
+#[case::tencent("tencent", TENCENT)]
+#[case::minimax("minimax", MINIMAX)]
+#[tokio::test]
+async fn live_parent_rejects_before_url(#[case] provider: &str, #[case] key: &str) {
+    let (secrets, reader) = vault(&[]);
+    let config = select_messages_host(provider).unwrap();
+    let sources = read_sources(&secrets, &config, request(&Headers::new()))
+        .await
+        .unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [key, KEY, TOKEN]);
+    assert!(sources.host.api_base.is_none());
+    assert!(sources.host.fallback_api_base.is_none());
+}
+
+#[tokio::test]
+async fn live_parent_header_reaches_url() {
+    let (secrets, reader) = vault(&[("MINIMAX_API_BASE", "https://managed")]);
+    let config = select_messages_host("minimax").unwrap();
+    let headers = Headers::from([("Authorization".to_owned(), "Bearer caller".to_owned())]);
+    let sources = read_sources(&secrets, &config, request(&headers))
+        .await
+        .unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [MINIMAX, "MINIMAX_API_BASE"]);
+    assert_eq!(sources.host.api_base.as_deref(), Some("https://managed"));
+}
+
+#[rstest]
+#[case::tencent("tencent", "TENCENT_ANTHROPIC_API_BASE")]
+#[case::eden("edenai", EDEN_BASE)]
+#[tokio::test]
+async fn live_url_only(#[case] provider: &str, #[case] base: &str) {
+    let (secrets, reader) = vault(&[(base, "https://base")]);
+    let config = select_messages_host(provider).unwrap();
+    let input = SourceRequest {
+        step: HostStep::UrlOnly,
+        api_key: None,
+        api_base: None,
+        global_api_key: None,
+        use_bearer_for_custom_base: false,
+    };
+    let sources = read_sources(&secrets, &config, input).await.unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [base]);
+    assert_eq!(
+        sources
+            .host
+            .api_base
+            .as_deref()
+            .or(sources.eden.api_base.as_deref()),
+        Some("https://base")
+    );
 }
 
 #[tokio::test]
@@ -334,7 +438,7 @@ async fn live_passthrough_without_names() {
         .await
         .unwrap();
     assert!(reader.reads.lock().unwrap().is_empty());
-    assert!(sources.lookup.is_empty());
+    assert!(sources.lookup.lookup(KEY).is_none());
     assert!(sources.anthropic.api_key.is_none());
     assert_eq!(sources.anthropic.api_base, DEFAULT_API_BASE);
 }
@@ -354,4 +458,55 @@ async fn live_manager_miss_uses_environment() {
     let settings = anthropic_settings(&secrets, reads).await.unwrap();
     assert_eq!(settings.api_key.unwrap().expose_secret(), "local");
     assert_eq!(*reader.reads.lock().unwrap(), [KEY]);
+}
+
+fn cyberark(address: SocketAddr) -> LiveSecrets {
+    let environment = BTreeMap::from([
+        ("CYBERARK_API_BASE".to_owned(), format!("http://{address}")),
+        ("CYBERARK_API_KEY".to_owned(), "test-key".to_owned()),
+    ]);
+    let transport = ConjurHttpTransport {
+        exchange: Arc::new(ReqwestExchange::default()),
+    };
+    let manager = Arc::new(
+        CyberArkSecretManager::new(&environment, transport, Arc::new(Instant::now)).unwrap(),
+    );
+    let reader = Arc::clone(&manager);
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    *secrets.lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::CyberArk(reader),
+        writer: Some(manager),
+        system: Some(KeyManagementSystem::Cyberark),
+        settings: Some(SecretManagerSettings::default()),
+        hosted_keys: Some(vec![KEY.to_owned()]),
+        access_mode: SecretAccessMode::ReadOnly,
+    }));
+    secrets
+}
+
+#[tokio::test]
+async fn live_uncached_cyberark() {
+    let server = serve_each(vec![
+        reply("200 OK", &[], "token"),
+        reply("200 OK", &[], "conjur-only"),
+    ])
+    .unwrap();
+    let secrets = cyberark(server.address);
+    let reads = AnthropicReads {
+        key: true,
+        base: false,
+    };
+    let settings = anthropic_settings(&secrets, reads).await.unwrap();
+    assert_eq!(settings.api_key.unwrap().expose_secret(), "conjur-only");
+    let calls = server.finish().unwrap();
+    assert_eq!(
+        calls.last().unwrap().line,
+        format!("GET /secrets/default/variable/{KEY} HTTP/1.1")
+    );
+    *secrets.lookup.manager.write().unwrap() = None;
+    let next = anthropic_settings(&secrets, reads).await.unwrap();
+    assert!(next.api_key.is_none());
 }

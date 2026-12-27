@@ -652,6 +652,7 @@ fn error_plain_failure_names_the_exception_class() {
 #[case::header(None, Some("X-Api-Key"), None, &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
 #[case::authorization(None, Some("Authorization"), Some(""), &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
 #[case::managed(None, None, None, &["ANTHROPIC_API_KEY", "ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
+#[case::explicit_key(Some("call"), None, None, &["ANTHROPIC_API_BASE"], "https://vault/v1/messages")]
 #[tokio::test]
 async fn live_target_reads(
     #[case] key: Option<&str>,
@@ -697,4 +698,32 @@ async fn live_target_reads(
             "Bearer sk-ant-oat-managed"
         );
     }
+}
+
+#[tokio::test]
+async fn live_target_rejects_before_url() {
+    let reader = Arc::new(RecordingReader::default());
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let target = LiveAnthropicTarget {
+        secrets: &secrets,
+        use_bearer_for_custom_base: false,
+    };
+    let input = TargetCall {
+        model: "claude-sonnet-4-5",
+        provider: "anthropic",
+        headers: IndexMap::new(),
+        optional_params: &IndexMap::new(),
+        messages: &[],
+        api_key: None,
+        api_base: None,
+    };
+    let Err(failure) = target.prepare(input, &context(&redactor())).await else {
+        panic!("a credential is required");
+    };
+    assert_eq!(failure.status, Some(401));
+    assert_eq!(failure.class, "AuthenticationError");
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    );
 }

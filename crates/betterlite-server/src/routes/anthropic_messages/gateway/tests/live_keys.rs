@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use betterlite_core::edenai_messages::descriptor;
@@ -12,9 +13,19 @@ use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::send::TargetCall;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
+use betterlite_secret_managers::secret_read_dispatch::reqwest_exchange::ReqwestExchange;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_read_dispatch::vault_http::VaultHttpTransport;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use betterlite_secret_managers::vault::HashicorpSecretManager;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::time::Instant;
 
 use super::super::live_keys::sources;
 use super::{GatewayMessagesDispatch, MESSAGE, answering, clock, load, no_interceptors, object};
@@ -69,6 +80,57 @@ fn assert_credential(request: &Request, expected: &str) {
         .map(|(name, value)| format!("{}: {}", name.to_ascii_lowercase(), value.trim()))
         .collect();
     assert_eq!(credentials, [expected]);
+}
+
+fn install_vault(secrets: &LiveSecrets, address: SocketAddr, name: &str) {
+    let environment = BTreeMap::from([
+        ("HCP_VAULT_ADDR".to_owned(), format!("http://{address}")),
+        ("HCP_VAULT_TOKEN".to_owned(), "fixture-token".to_owned()),
+    ]);
+    let transport = VaultHttpTransport {
+        exchange: Arc::new(ReqwestExchange::default()),
+        tls: TlsVerification::Enabled,
+    };
+    let vault = Arc::new(
+        HashicorpSecretManager::new(&environment, transport, Arc::new(Instant::now)).unwrap(),
+    );
+    let reader = Arc::clone(&vault);
+    *secrets.lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Vault(reader),
+        writer: Some(vault),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        settings: Some(SecretManagerSettings::default()),
+        hosted_keys: Some(vec![name.to_owned()]),
+        access_mode: SecretAccessMode::ReadOnly,
+    }));
+}
+
+#[rstest]
+#[case::anthropic(CLAUDE, KEY, "x-api-key: vault-only")]
+#[case::deepseek("deepseek/deepseek-chat", "DEEPSEEK_API_KEY", "x-api-key: vault-only")]
+#[case::eden(
+    "edenai/google/gemini-2.5-pro",
+    "EDENAI_API_KEY",
+    "authorization: Bearer vault-only"
+)]
+#[tokio::test]
+async fn live_keys_uncached_vault(#[case] model: &str, #[case] name: &str, #[case] header: &str) {
+    let vault = answering(r#"{"data":{"data":{"key":"vault-only"}}}"#);
+    let upstream = answering(MESSAGE);
+    let setup = gateway(
+        model,
+        &format!("http://{}", upstream.address),
+        None,
+        &[name],
+    );
+    install_vault(&setup.state.shared.live_secrets, vault.address, name);
+    setup.dispatch.dispatch(setup.data, None).await.unwrap();
+    assert_eq!(
+        vault.finish().unwrap().line,
+        format!("GET /v1/secret/data/{name} HTTP/1.1")
+    );
+    assert_credential(&upstream.finish().unwrap(), header);
+    assert!(setup.reader.reads.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

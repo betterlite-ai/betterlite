@@ -9,7 +9,7 @@ use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::messages_host_binding::error::MessagesHostError;
-use betterlite_core::messages_host_binding::live::{SourceRequest, read_sources};
+use betterlite_core::messages_host_binding::live::{HostStep, SourceRequest, read_sources};
 use betterlite_core::messages_host_binding::{
     MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSources,
     PreparedHostRequest, select_messages_host,
@@ -119,7 +119,7 @@ async fn prepared_steps(
     let request = SourceRequest {
         api_key: explicit.as_ref(),
         api_base: input.api_base.as_deref(),
-        headers: &input.headers,
+        step: HostStep::Request(&input.headers),
         global_api_key: hosts.global_api_key.as_ref(),
         use_bearer_for_custom_base: false,
     };
