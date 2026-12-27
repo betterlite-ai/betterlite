@@ -215,9 +215,8 @@ fn storage(
     let environment = Arc::new(shared.environment.clone());
     let auth = Arc::clone(&environment);
     let client = shared.client.clone();
-    let transport = Arc::new(PooledTransport { client });
     let azure = AzureFileStorageDeps {
-        transport,
+        transport: Arc::new(PooledTransport { client }),
         clock: Arc::new(SystemClock),
         environment,
         ids: Arc::new(RandomIds),
