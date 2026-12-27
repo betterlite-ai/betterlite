@@ -101,6 +101,32 @@ upstream:
       - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":0.00019}}'
       - '[DONE]'
+  # Only the combined content and finish event carries the cache breakdown and reasoning count.
+  - status: 200
+    headers: *sse
+    events:
+      - >-
+        {"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13,"cache_read_input_tokens":2,
+        "cache_creation_input_tokens":3,"reasoning_tokens":1,
+        "prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_5m_input_tokens":3}}}}
+      - '{"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}'
+      - '[DONE]'
+  # A provider may end after its answer without a finish reason or usage.
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-estimate","object":"chat.completion.chunk","created":1700000024,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}]}'
+      - '[DONE]'
+  # An empty delta updates the counts without adding a visible logprobs event.
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":3,"total_tokens":3}}'
+      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
 steps:
   - request:
       method: POST
@@ -232,3 +258,43 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: &auth {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-counters
+        messages: [{role: user, content: Greet me.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: &combined
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: *timestamp}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-estimate
+        messages: [{role: user, content: Hi}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-revised
+        messages: [{role: user, content: Say hello.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined

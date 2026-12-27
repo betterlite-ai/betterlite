@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::str;
 
-use betterlite_provider::bedrock_dispatch::frames::projection::consolidate;
+use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{QuotedCost, completion};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -30,7 +30,8 @@ fn replay(root: &Path) -> usize {
             .chunks(7)
             .map(|part| Ok(part.to_vec()))
             .collect::<Vec<_>>();
-        let output = consolidate(stream::iter(fragments).boxed());
+        let request = br#"{"messages":[{"role":"user","content":"Hi"}],"stream_options":{"include_usage":true}}"#;
+        let output = consolidate(stream::iter(fragments).boxed(), request);
         let frames = block_on(output.try_collect::<Vec<_>>());
         match name {
             b"invalid-truncated" | b"invalid-fields" => {
@@ -41,7 +42,9 @@ fn replay(root: &Path) -> usize {
                 check_buffered(name, &body);
             }
             b"stream-correction" | b"stream-empty" | b"stream-content" | b"stream-eof"
-            | b"stream-no-report" | b"stream-revised" => check_stream(name, &frames.unwrap()),
+            | b"stream-no-report" | b"stream-revised" | b"stream-length" | b"stream-combined" => {
+                check_stream(name, &frames.unwrap())
+            }
             _ => {}
         }
         count = count.saturating_add(1);
@@ -75,27 +78,79 @@ fn check_stream(name: &[u8], frames: &[Vec<u8>]) {
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
     let content = str::from_utf8(events.first().unwrap()).unwrap();
     assert!(content.contains(r#""search_results":[]"#), "{content}");
+    let (last, visible) = events.split_last().unwrap();
+    let [first, finish] = visible else {
+        panic!("expected content and a separate finish frame")
+    };
+    let initial = str::from_utf8(first).unwrap();
+    assert!(!initial.contains(r#""finish_reason":""#), "{initial}");
+    assert!(!initial.contains("usage"), "{initial}");
+    let ending = str::from_utf8(finish).unwrap();
+    let reason = if name == b"stream-length" {
+        "length"
+    } else {
+        "stop"
+    };
+    assert!(
+        ending.contains(&format!(r#""finish_reason":"{reason}""#)),
+        "{ending}"
+    );
+    assert!(!ending.contains("usage"), "{ending}");
+    assert!(!ending.contains("Hello."), "{ending}");
+    let bytes = last.strip_prefix(b"data: ").unwrap();
+    let projected = frame(bytes, "client", true, UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    let summary = serde_json::to_string(&projected).unwrap();
+    assert!(
+        frame(bytes, "client", false, UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
     if name == b"stream-no-report" {
-        assert_eq!(events.len(), 1);
-        assert!(!content.contains("usage"));
+        assert!(summary.contains(r#""prompt_tokens":8"#), "{summary}");
+        assert!(summary.contains(r#""completion_tokens":2"#), "{summary}");
+        assert!(summary.contains(r#""total_tokens":10"#), "{summary}");
+        assert!(!summary.contains(r#""cost""#), "{summary}");
         return;
     }
-    let (last, visible) = events.split_last().unwrap();
-    let earlier = String::from_utf8(visible.concat()).unwrap();
-    assert!(!earlier.contains("usage"), "{earlier}");
-    assert!(earlier.contains(r#""finish_reason":"stop""#), "{earlier}");
-    let summary = str::from_utf8(last).unwrap();
-    assert!(summary.contains(r#""choices":[]"#), "{summary}");
+    check_report(name, &summary);
+}
+
+fn check_report(name: &[u8], summary: &str) {
     assert!(summary.contains(r#""prompt_tokens":5"#), "{summary}");
     if name == b"stream-revised" {
-        assert!(earlier.contains("logprobs"), "{earlier}");
         assert!(summary.contains(r#""total_tokens":8"#), "{summary}");
         assert!(summary.contains(r#""cost":0.1"#), "{summary}");
         return;
     }
-    assert_eq!(visible.len(), 2);
+
     assert!(summary.contains(r#""total_tokens":7"#), "{summary}");
+    if name == b"stream-combined" {
+        assert!(
+            summary.contains(r#""cache_creation_input_tokens":3"#),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(r#""cache_read_input_tokens":2"#),
+            "{summary}"
+        );
+        assert!(summary.contains(r#""cached_tokens":2"#), "{summary}");
+        assert!(summary.contains(r#""cache_write_tokens":3"#), "{summary}");
+        assert!(
+            summary.contains(r#""cache_creation_tokens":3"#),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":3}"#),
+            "{summary}"
+        );
+        assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
+        assert!(summary.contains(r#""text_tokens":1"#), "{summary}");
+        return;
+    }
     let price = match name {
+        b"stream-length" => return,
         b"stream-correction" => {
             assert!(summary.contains(r#""cached_tokens":4"#), "{summary}");
             assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
@@ -106,4 +161,22 @@ fn check_stream(name: &[u8], frames: &[Vec<u8>]) {
         _ => r#""unpriced""#,
     };
     assert!(summary.contains(&format!(r#""cost":{price}"#)), "{summary}");
+}
+
+#[test]
+fn stream_without_usage_request_ends_after_finish() {
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-no-report");
+    let input = stream::iter([Ok(source.to_vec())]).boxed();
+    let output = consolidate(input, br#"{"stream_options":{"include_usage":false}}"#);
+    let frames = block_on(output.try_collect::<Vec<_>>()).unwrap();
+    let [content, finish, done] = frames.as_slice() else {
+        panic!("unexpected frame count")
+    };
+    assert!(str::from_utf8(content).unwrap().contains("Hello."));
+    assert!(
+        str::from_utf8(finish)
+            .unwrap()
+            .contains(r#""finish_reason":"stop""#)
+    );
+    assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
 }

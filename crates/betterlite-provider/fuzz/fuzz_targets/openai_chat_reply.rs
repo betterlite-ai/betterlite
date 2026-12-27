@@ -12,5 +12,7 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|bytes: &[u8]| {
     let _buffered = completion(bytes, Some("client"));
     let input = stream::iter([Ok(bytes.to_vec())]).boxed();
-    let _frames = block_on(consolidate(input).try_collect::<Vec<_>>());
+    let _frames = block_on(
+        consolidate(input, br#"{"stream_options":{"include_usage":true}}"#).try_collect::<Vec<_>>(),
+    );
 });
