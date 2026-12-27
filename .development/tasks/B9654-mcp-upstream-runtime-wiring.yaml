@@ -30,6 +30,8 @@ scope:
     - crates/betterlite-server-mcp/src/mcp/tool_listing/tests/support.rs
     - crates/betterlite-server-mcp/src/mcp/ops_listing/tests/fixtures/native_tools.rs
     - crates/betterlite-server-mcp/src/mcp/semantic_filter/tests/support.rs
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/server/startup_error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/experimental_mcp_client/client.py#L787-L815
