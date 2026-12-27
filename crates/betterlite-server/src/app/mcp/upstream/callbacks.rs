@@ -1,22 +1,21 @@
 mod checks;
 mod completion;
+mod elicitation;
 mod headers;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::client::sdk_runtime::handler::SamplingRequest;
-use betterlite_mcp::request_context::elicitation::{
-    DownstreamElicitSession, ElicitRequestParams, ElicitResult,
-};
+use betterlite_mcp::client::sdk_runtime::handler::{SamplingRequest, ServerRequestHandlers};
+use betterlite_mcp::client::sessions::negotiate::ClientCapabilities as EnabledCallbacks;
 use betterlite_mcp::request_context::legacy_callbacks::{
-    CallerCapture, CapturedElicitation, SamplingCall, SamplingHandler,
+    CallerCapture, SamplingCall, SamplingHandler,
 };
 use betterlite_mcp::sampling_convert::model_preferences::ModelInfo;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
@@ -35,29 +34,27 @@ use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::shared::shared_stores;
 
-// A process-wide listing has no downstream MCP session. The legacy responder declines in that case.
-enum NoPeer {}
+pub(super) struct Factory {
+    pub(super) state: Weak<ServerState>,
+    pub(super) timeout: Duration,
+}
 
-impl DownstreamElicitSession for NoPeer {
-    type Error = Infallible;
-
-    async fn elicit(&self, _params: &ElicitRequestParams) -> Result<ElicitResult, Self::Error> {
-        match *self {}
+impl CallbackFactory for Factory {
+    fn handlers(
+        &self,
+        caller: CallerCapture<UserAPIKeyAuth>,
+        enabled: EnabledCallbacks,
+    ) -> ServerRequestHandlers {
+        LegacyCallbacks {
+            sampling: Sampling(Weak::clone(&self.state)),
+            elicitation: Arc::new(elicitation::capture(self.timeout)),
+        }
+        .handlers(caller, enabled)
     }
 }
 
 #[derive(Clone)]
 struct Sampling(Weak<ServerState>);
-
-pub(super) fn factory(state: &Arc<ServerState>) -> Box<dyn CallbackFactory> {
-    Box::new(LegacyCallbacks {
-        sampling: Sampling(Arc::downgrade(state)),
-        elicitation: Arc::new(CapturedElicitation::<NoPeer> {
-            session: None,
-            capabilities: None,
-        }),
-    })
-}
 
 impl SamplingHandler<UserAPIKeyAuth> for Sampling {
     type Context = ();

@@ -82,7 +82,10 @@ impl McpUpstream {
             tokens,
             shared,
             settings,
-            callbacks::factory(state),
+            Box::new(callbacks::Factory {
+                state: Arc::downgrade(state),
+                timeout: timeouts.client,
+            }),
         )?);
         let (fetcher, guard) = listing::fetcher(core, shared, &runtime);
         let listing = listing::build(core, &clients, fetcher, timeouts.listing, redactor);
