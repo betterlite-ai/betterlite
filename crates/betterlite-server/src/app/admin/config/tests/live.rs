@@ -1,11 +1,20 @@
 use super::super::{callbacks, update_state};
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HookOverrides, ProxyCallback, ProxyCallbackSource,
+};
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_server_ops::config_update::store::ConfigUpdateStore;
+use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterHook, SemanticToolFilterSettings,
     SemanticToolIndex,
 };
+use betterlite_server_ops::search_settings_routes::reload::LiveWebsearch;
+use futures_util::future::{BoxFuture, ready};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex as SyncMutex;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -538,5 +547,100 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     drop(app);
     drop(state);
     started.service.shutdown().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[derive(Default)]
+struct SearchCallback(SyncMutex<Option<WebsearchParams>>);
+
+impl WebsearchInterception for SearchCallback {
+    fn is_registered(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+
+    fn apply(&self, params: Option<&WebsearchParams>) {
+        *self.0.lock().unwrap() = params.cloned();
+    }
+}
+
+impl ProxyCallbackSource for SearchCallback {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        let logger: Arc<dyn ProxyCallback> = Arc::new(WebLogger);
+        Box::pin(ready(
+            self.is_registered().then_some(logger).into_iter().collect(),
+        ))
+    }
+}
+
+struct WebLogger;
+
+impl ProxyCallback for WebLogger {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+    fn class_name(&self) -> &str {
+        "WebSearchInterceptionLogger"
+    }
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+}
+
+#[derive(Deserialize)]
+struct WebStatus {
+    active_on_this_pod: bool,
+}
+
+#[tokio::test]
+async fn oneshot_websearch_patch_reconfigures_the_registered_logger_before_reply() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
+    let logger = Arc::new(SearchCallback::default());
+    let source = LiveWebsearch {
+        config: Arc::clone(&state.shared.config_sync.live_config),
+        callbacks: Arc::clone(&logger),
+        applied: SyncMutex::default(),
+    };
+    add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(source));
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    for (body, enabled) in [
+        (
+            r#"{"enabled":true,"search_tool_name":"catalog","enabled_providers":["bedrock"]}"#,
+            true,
+        ),
+        (r#"{"enabled":false}"#, false),
+    ] {
+        patch(&app, "/update/websearch_interception_settings", body).await;
+        assert_eq!(logger.is_registered(), enabled);
+        if enabled {
+            let params = logger.0.lock().unwrap().clone().unwrap();
+            assert_eq!(params.search_tool_name.as_deref(), Some("catalog"));
+        }
+        let (code, response) = send(
+            &app,
+            Method::GET,
+            "/get/websearch_interception_settings",
+            Some(MASTER_KEY),
+            "",
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK);
+        let status: WebStatus = serde_json::from_slice(&response).unwrap();
+        assert_eq!(status.active_on_this_pod, enabled);
+    }
+    started.service.shutdown().await;
+    drop(app);
     fixture.close_async().await.unwrap();
 }

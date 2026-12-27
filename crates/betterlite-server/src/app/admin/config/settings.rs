@@ -18,7 +18,7 @@ use betterlite_server_management::{
 };
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::{
-    config_overlay_port::{ConfigOverlayPort, runtime_overrides::RuntimeOverrides},
+    config_overlay_port::ConfigOverlayPort,
     db_settings_reload::{
         SettingsReloadError,
         ports::{SemanticFilterConfig, SemanticFilterReload as _},
@@ -36,6 +36,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use self::audit::SettingsAudit;
+use crate::proxy_logging::state::{ProxyLogging, callbacks::callbacks};
 use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
 use crate::state::ServerState;
@@ -122,7 +123,8 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
         callbacks: Arc::clone(&shared.callbacks),
         reinitialize: Arc::new(SearchUpdates {
             overlay: Arc::clone(&shared.config_sync.config_overlay),
-            overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+            live: Arc::clone(&shared.config_sync.live_config),
+            logging: Arc::clone(&shared.proxy_logging),
             filter: Arc::clone(&shared.semantic_filter),
             runtime: Mutex::default(),
         }),
@@ -132,7 +134,8 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
 
 struct SearchUpdates {
     overlay: Arc<dyn ConfigOverlayPort>,
-    overrides: Arc<RuntimeOverrides>,
+    live: Arc<AsyncMutex<ProxyConfigState>>,
+    logging: Arc<ProxyLogging>,
     filter: Arc<SemanticFilterSlot>,
     runtime: Mutex<Option<Arc<dyn SemanticFilterRuntime>>>,
 }
@@ -171,10 +174,28 @@ impl SearchReload for SearchUpdates {
                 };
                 let _installed = self.filter.rebuild(&settings, runtime.as_ref()).await;
             }
-            SearchKind::ToolSearch => self.overrides.set(key, value.clone()),
-            SearchKind::WebSearch => tracing::warn!("web search reload is unavailable on this pod"),
+            SearchKind::ToolSearch => (),
+            SearchKind::WebSearch => {
+                self.live
+                    .lock()
+                    .await
+                    .litellm_settings
+                    .insert(key, value.clone())
+                    .map_err(|error| {
+                        tracing::warn!(%error, "web search is owned by the config file");
+                        SettingsReloadError::LitellmSettingsNotAnObject
+                    })?;
+                let _active = self.websearch_active().await;
+            }
         }
         Ok(())
+    }
+
+    async fn websearch_active(&self) -> bool {
+        callbacks(&self.logging)
+            .await
+            .iter()
+            .any(|entry| entry.class_name() == "WebSearchInterceptionLogger")
     }
 }
 

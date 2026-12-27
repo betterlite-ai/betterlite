@@ -43,7 +43,7 @@ pub(super) async fn read(
         .map_err(SettingsUpdateError::from)?;
     let (values, active_on_this_pod) = match kind {
         SearchKind::WebSearch => {
-            let registered = active(state);
+            let registered = active(state) || state.reinitialize.websearch_active().await;
             (
                 websearch_values(&config.values, registered),
                 Some(registered),

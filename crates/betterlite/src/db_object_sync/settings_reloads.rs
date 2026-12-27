@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use crate::db_config_overlay::tracebacks::follow_tracebacks;
+use crate::lifespan::sync_wiring::overlay::OverlayBuild;
 use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -14,7 +15,9 @@ use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::tool_spend::RetryPause;
-use betterlite_server::proxy_logging::state::installed_semantic_filter;
+use betterlite_server::proxy_logging::state::{
+    ProxyLogging, callbacks::add_proxy_callbacks, installed_semantic_filter,
+};
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -27,6 +30,8 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::search_settings_routes::reload::LiveWebsearch;
+use std::sync::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -45,6 +50,26 @@ mod rows;
 pub mod secret_manager;
 pub mod semantic_filter;
 pub mod websearch;
+
+#[must_use]
+pub(crate) fn websearch_source(
+    logging: &ProxyLogging,
+    overlay: &OverlayBuild,
+) -> Arc<WebsearchCallbacks> {
+    let Ok(state) = overlay.state.try_lock() else {
+        return Arc::new(WebsearchCallbacks::new(logging));
+    };
+    let callbacks = Arc::new(WebsearchCallbacks {
+        logger: Arc::default(),
+    });
+    let source = LiveWebsearch {
+        config: state.live_config(),
+        callbacks: Arc::clone(&callbacks),
+        applied: Mutex::default(),
+    };
+    add_proxy_callbacks(logging, Arc::new(source));
+    callbacks
+}
 
 mod tests;
 
