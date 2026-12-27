@@ -42,12 +42,12 @@ pub(super) struct RouteImageOperations<'call> {
     pub(super) entry: Option<&'call ModelDeployment>,
     pub(super) prompt_override: Option<Json>,
     pub(super) kept: Mutex<Option<Kept>>,
-    // the config B998 picked for the call, which tells the OpenAI arm a ModelScope call from a plain OpenAI one
+    // ModelScope credentials and CometAPI response conversion depend on the config behind the OpenAI arm
     pub(super) picked: Mutex<Option<ImageGenerationConfigTag>>,
 }
 
 impl RouteImageOperations<'_> {
-    // the route answers the SDK's own body when the OpenAI arm ran, and B998's response for every other arm
+    // CometAPI sends the SDK request but returns LiteLLM's converted ImageResponse
     pub(super) fn finish(
         &self,
         answer: Result<ImageGenerationAnswer, ImageGenerationException>,
@@ -58,7 +58,18 @@ impl RouteImageOperations<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         match (answer, kept) {
-            (Ok(_answer), Some(Kept::Sdk(result))) => Ok(result),
+            (Ok(_answer), Some(Kept::Sdk(result))) => {
+                let picked = self
+                    .picked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if matches!(picked, Some(ImageGenerationConfigTag::CometApi(_))) {
+                    answered(result.reply)
+                } else {
+                    Ok(result)
+                }
+            }
             (Ok(_answer), Some(Kept::Reply(reply))) => answered(reply),
             (Ok(planned), None) => generated(planned.response),
             (Err(ImageGenerationException::Mapped { class, message }), _kept) => Err(
@@ -178,7 +189,7 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
             return None;
         };
         let tag = select_image_generation(model.unwrap_or_default(), *id)?;
-        RouteMapper::for_tag(&tag)?;
+        RouteMapper::for_tag(&tag, &self.calls.executor.model_cost)?;
         *self.picked.lock().unwrap_or_else(PoisonError::into_inner) = Some(tag.clone());
         Some(tag)
     }
@@ -187,8 +198,8 @@ impl ImageGenerationOperations for RouteImageOperations<'_> {
         &self,
         config: &ImageGenerationConfigTag,
     ) -> Option<Box<dyn OptionalParamsMapper + '_>> {
-        let mapper: Box<dyn OptionalParamsMapper> = Box::new(RouteMapper::for_tag(config)?);
-        Some(mapper)
+        let mapper = RouteMapper::for_tag(config, &self.calls.executor.model_cost)?;
+        Some(Box::new(mapper))
     }
 
     fn bedrock_mapper(&self) -> Option<&dyn OptionalParamsMapper> {

@@ -1,0 +1,26 @@
+kind: http_scenario
+name: fal-stream-rejected
+config: |-
+  model_list:
+    - model_name: vision
+      litellm_params:
+        model: fal_ai/fal-ai/vision
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-0}
+  general_settings:
+    master_key: sk-test
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: reject-before-network
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: vision, messages: [{role: user, content: [{type: text, text: describe}, {type: image_url, image_url: {url: "https://example.org/view.png"}}]}], temperature: 0.4, headers: {x-example: keep}, stream: true}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}

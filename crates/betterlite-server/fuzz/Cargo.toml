@@ -21,6 +21,7 @@ betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
+betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-prompts = { path = "../../betterlite-prompts" }
 betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-base = { path = "../../betterlite-server-base" }
@@ -31,6 +32,7 @@ libfuzzer-sys = "0.4.9"
 serde.workspace = true
 serde_json = "1.0.154"
 thiserror.workspace = true
+uuid.workspace = true
 
 [[bin]]
 name = "assistant_body"
@@ -306,6 +308,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "together_rerank_reply"
+path = "fuzz_targets/together_rerank_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "image_routes"
 path = "fuzz_targets/image_routes.rs"
 test = false
@@ -392,6 +401,13 @@ bench = false
 [[bin]]
 name = "preview_config"
 path = "fuzz_targets/preview_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_ws_auth"
+path = "fuzz_targets/responses_ws_auth.rs"
 test = false
 doc = false
 bench = false

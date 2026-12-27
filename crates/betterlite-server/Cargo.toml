@@ -86,6 +86,7 @@ hex.workspace = true
 http = "1.5.0"
 http-body = "1.1.0"
 httpdate = "1.0.3"
+hyper = { version = "1.12.0", features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "tokio", "service"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -118,7 +119,7 @@ tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["timeout", "util"] }
-tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs"] }
+tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
@@ -128,6 +129,8 @@ uuid.workspace = true
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+# Match betterlite-server-ops tests so running both suites together reuses the server test build.
+betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
@@ -151,6 +154,7 @@ signal-hook = { version = "0.4.6", default-features = false }
 temp-env = { version = "0.3.6", features = ["async_closure"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 tower = { workspace = true, features = ["util"] }
 zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
 

@@ -1,4 +1,5 @@
 use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
+use crate::api::responses_ws_auth::live::retain_headers;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
@@ -92,11 +93,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
-    if matched.is_some_and(|path| {
-        let pattern = path.as_str();
-        matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
-    }) {
+    if let Some(pattern @ (LIST_PATH | GET_PATH)) = matched.map(MatchedPath::as_str)
+        && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
@@ -105,7 +104,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     let mcp_write =
         matched.is_some_and(|path| server_admin::is_admin_write(path.as_str(), &method));
-    let admitted = mark_admitted(request);
+    let mut admitted = mark_admitted(request);
+    retain_headers(&mut admitted, &route);
     match (route.as_str(), method.as_str()) {
         _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
@@ -140,10 +140,9 @@ fn mark_admitted(mut request: Request) -> Request {
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if matches!(
-        Operation::resolve(path, method),
-        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
-    ) {
+    if let Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_)) =
+        Operation::resolve(path, method)
+    {
         *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
