@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::SocketAddr;
 use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
+    extract::ConnectInfo,
     http::{Method, Request, StatusCode, header},
     routing,
 };
@@ -83,8 +85,7 @@ impl Gateway {
         env.extend(environment_map(extra));
         env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
         env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
-        let config = load_config(yaml, &[("ENABLE_STORAGE", "1")]);
-        env.insert("ENABLE_STORAGE".to_owned(), "1".to_owned());
+        let config = load_config(yaml, extra);
         let mut launch = lifespan_inputs(config, env, Arc::new(detached_startup()));
         let startup::Startup { chat, started } =
             Box::pin(startup::start(&mut launch)).await.unwrap();
@@ -125,6 +126,7 @@ impl Gateway {
         let request = Request::builder()
             .method(method)
             .uri(path)
+            .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 3], 5000))))
             .header(header::AUTHORIZATION, "Bearer sk-config-master")
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-forwarded-for", from)
@@ -230,6 +232,37 @@ async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay(
 }
 
 #[tokio::test]
+async fn oneshot_reload_stops_trusting_forwarded_ips_when_yaml_removes_the_flag() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    let db = &app.started.database.as_ref().unwrap().store;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    set_general_settings(db, r#"{"allowed_ips":["10.0.0.1"]}"#).await;
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    let yaml = CONFIG.replace("  use_x_forwarded_for: true\n", "");
+    fs::write(app.directory.path().join("config.yaml"), yaml).unwrap();
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_reload_removes_the_yaml_allowlist() {
+    let yaml = CONFIG.replace(
+        "general_settings:",
+        "general_settings:\n  allowed_ips: [10.0.0.1]",
+    );
+    let app = Gateway::start(&yaml, &[]).await;
+    app.request(SECOND, PLUGINS, "", StatusCode::FORBIDDEN)
+        .await;
+    fs::write(app.directory.path().join("config.yaml"), CONFIG).unwrap();
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    overlay.reload_config().await.unwrap();
+    app.request(SECOND, PLUGINS, "", StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
     let app = Gateway::start(CONFIG, &[]).await;
     let db = &app.started.database.as_ref().unwrap().store;
@@ -273,9 +306,37 @@ async fn oneshot_yaml_environment_enables_ui_writes_with_a_database(
 ) {
     let base = CONFIG.replace("  store_model_in_db: true\n", general);
     let yaml = format!("{base}{environment}");
-    let app = Gateway::start(&yaml, &[]).await;
+    let app = Gateway::start(&yaml, &[("ENABLE_STORAGE", "1")]).await;
     assert!(app.started.database.is_some());
     app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[rstest]
+#[case::process_disables("False", "True", false)]
+#[case::process_enables("True", "False", true)]
+#[tokio::test]
+async fn oneshot_storage_reference_uses_the_process_environment(
+    #[case] process: &str,
+    #[case] overlay: &str,
+    #[case] enabled: bool,
+) {
+    let base = CONFIG.replace(
+        "store_model_in_db: true",
+        "store_model_in_db: os.environ/ENABLE_STORAGE",
+    );
+    let yaml = format!("{base}environment_variables:\n  ENABLE_STORAGE: \"{overlay}\"\n");
+    let app = Gateway::start(&yaml, &[("ENABLE_STORAGE", process)]).await;
+    assert!(app.started.database.is_some());
+    assert_eq!(
+        app.launch.environment.get("ENABLE_STORAGE").unwrap(),
+        overlay
+    );
+    if enabled {
+        app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    } else {
+        app.disabled().await;
+    }
     app.stop().await;
 }
 
