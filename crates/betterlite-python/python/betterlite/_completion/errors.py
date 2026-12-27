@@ -7,6 +7,7 @@ from typing_extensions import NotRequired, TypedDict
 from betterlite import exceptions
 from betterlite._native import NativeError
 from betterlite.exceptions._http import Request, Response
+from betterlite.exceptions._openai_base import APIError, APIStatusError
 
 
 class ErrorPayload(TypedDict):
@@ -16,6 +17,7 @@ class ErrorPayload(TypedDict):
     llm_provider: NotRequired[str | None]
     model: NotRequired[str | None]
     body: NotRequired[JsonValue]
+    sdk_body: NotRequired[dict[str, JsonValue]]
     headers: NotRequired[dict[str, str] | None]
     response_headers: NotRequired[dict[str, str]]
 
@@ -87,8 +89,18 @@ def _response(payload: ErrorPayload) -> Response:
         status_code=_status_value(payload.get("status_code")),
         request=Request(method="POST", url="https://api.openai.com/v1"),
         headers=payload.get("response_headers", payload.get("headers")),
-        content=_body_content(payload.get("body")),
+        content=_body_content(payload.get("sdk_body", payload.get("body"))),
     )
+
+
+def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, JsonValue]) -> None:
+    match error:
+        case APIStatusError():
+            APIStatusError.__init__(error, error.message, response=response, body=body)
+        case APIError():
+            APIError.__init__(error, error.message, response.request, body=body)
+        case object():
+            pass
 
 
 # one dispatch over the native error types: each class is built with its own constructor's fields
@@ -172,6 +184,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             pass
     if error is None:
         raise UnknownNativeError(payload["type"])
+    if "sdk_body" in payload:
+        _apply_sdk_body(error, response, payload["sdk_body"])
     return error
 
 

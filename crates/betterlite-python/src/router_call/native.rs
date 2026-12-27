@@ -133,12 +133,20 @@ impl NativeRouter {
     #[cfg_attr(test, mutants::skip)]
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
         let call = generic_request(request)?;
+        let direct_sdk = matches!(
+            call.call_type.as_str(),
+            "acreate_batch" | "aretrieve_batch" | "moderation"
+        );
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
-            let outcome = generic
-                .generic_call(call)
-                .await
-                .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+            let outcome = generic.generic_call(call).await.map_err(|error| {
+                let payload = if direct_sdk {
+                    NativeErrorPayload::from_sdk_error(&error)
+                } else {
+                    NativeErrorPayload::from_generic_error(&error)
+                };
+                native(payload)
+            })?;
             Python::attach(|attached| generic_answer(attached, outcome))
         })
     }

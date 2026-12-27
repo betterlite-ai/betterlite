@@ -39,6 +39,72 @@ pub fn map_openai_exception(input: &OpenaiExceptionInput) -> ErrorClass {
     )
 }
 
+// A direct SDK status already has a class. Its body remains available even when that class's normal metadata omits or rewrites fields.
+#[must_use]
+pub fn map_openai_sdk_status(input: &OpenaiExceptionInput) -> ErrorClass {
+    let message = resolve_message(input);
+    let context = openai_context(input, message, flat_body(input));
+    match input.status_code {
+        Some(code @ 403) => ErrorClass::PermissionDenied(Box::new(ResponseDetails::with_status(
+            context,
+            Some(code),
+        ))),
+        Some(code @ 422) => ErrorClass::UnprocessableEntity(Box::new(
+            ResponseDetails::with_status(context, Some(code)),
+        )),
+        status => status_class(status, context),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OpenaiSdkBody {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub param: Option<String>,
+    pub code: Option<String>,
+}
+
+#[must_use]
+pub fn sdk_body(class: &ErrorClass) -> Option<OpenaiSdkBody> {
+    macro_rules! fields {
+        ($details:expr) => {
+            (
+                &$details.body_type,
+                &$details.body_param,
+                &$details.body_code,
+            )
+        };
+    }
+    let (kind, param, code) = match class {
+        ErrorClass::BadRequest(details) => fields!(details),
+        ErrorClass::Authentication(details) => fields!(details),
+        ErrorClass::PermissionDenied(details) => fields!(details),
+        ErrorClass::NotFound(details) => fields!(details),
+        ErrorClass::UnprocessableEntity(details) => fields!(details),
+        ErrorClass::RateLimit(details) => fields!(details.context),
+        ErrorClass::Timeout(details) => fields!(details.context),
+        ErrorClass::Api(details) => fields!(details.context),
+        ErrorClass::BadGateway(details)
+        | ErrorClass::InternalServer(details)
+        | ErrorClass::ServiceUnavailable(details) => fields!(details),
+        ErrorClass::ApiConnection(_)
+        | ErrorClass::ApiResponseValidation(_)
+        | ErrorClass::BudgetExceeded(_)
+        | ErrorClass::ContentPolicyViolation(_)
+        | ErrorClass::ContextWindowExceeded(_)
+        | ErrorClass::GuardrailRaised(_)
+        | ErrorClass::JsonSchemaValidation(_)
+        | ErrorClass::MidStreamFallback(_)
+        | ErrorClass::Unclassified(_)
+        | ErrorClass::UnsupportedParams(_) => return None,
+    };
+    Some(OpenaiSdkBody {
+        kind: kind.clone(),
+        param: param.clone(),
+        code: code.clone(),
+    })
+}
+
 // custom_llm_provider == "openai" becomes "OpenAIException"; every other provider is Title-cased plus "Exception"
 fn exception_provider(custom_llm_provider: &str) -> String {
     if custom_llm_provider == "openai" {

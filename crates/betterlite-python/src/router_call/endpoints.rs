@@ -12,7 +12,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_batch_calls::RouterBatchCalls;
+use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -45,18 +45,28 @@ enum Error {
 impl From<Error> for PyErr {
     #[cfg_attr(test, mutants::skip)]
     fn from(error: Error) -> Self {
-        let payload = match error {
-            Error::Convert(conversion) => return Self::from(conversion),
-            Error::Call(call) | Error::Retrieve(Retrieve::Attempt(call)) => {
-                NativeErrorPayload::from_generic_error(&call)
+        error.into_py(false)
+    }
+}
+impl Error {
+    #[cfg_attr(test, mutants::skip)]
+    fn into_py(self, direct_sdk: bool) -> PyErr {
+        let payload = match self {
+            Self::Convert(conversion) => return PyErr::from(conversion),
+            Self::Call(call) | Self::Retrieve(Retrieve::Attempt(call)) => {
+                if direct_sdk {
+                    NativeErrorPayload::from_sdk_error(&call)
+                } else {
+                    NativeErrorPayload::from_generic_error(&call)
+                }
             }
-            Error::Retrieve(Retrieve::Models(models)) => {
+            Self::Retrieve(Retrieve::Models(models)) => {
                 NativeErrorPayload::from_router_error(&models.0)
             }
-            Error::Retrieve(Retrieve::Healthy(healthy)) => {
+            Self::Retrieve(Retrieve::Healthy(healthy)) => {
                 NativeErrorPayload::from_router_error(&healthy.0)
             }
-            Error::Retrieve(
+            Self::Retrieve(
                 other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)),
             ) => NativeErrorPayload::plain("Exception", other.to_string()),
         };
@@ -198,7 +208,16 @@ impl Endpoints {
             call,
             Routed::Factory(RouterCallType::Responses | RouterCallType::Aresponses)
         );
-        let outcome = self.route(call, args).await?;
+        let direct_sdk = matches!(
+            call,
+            Routed::Batch(BatchCall::Create, _)
+                | Routed::Retrieve(_)
+                | Routed::Factory(RouterCallType::Moderation)
+        );
+        let outcome = self
+            .route(call, args)
+            .await
+            .map_err(|error| error.into_py(direct_sdk))?;
         Python::attach(|py| {
             if responses && let GenericOutcome::Stream(source) = outcome {
                 return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));

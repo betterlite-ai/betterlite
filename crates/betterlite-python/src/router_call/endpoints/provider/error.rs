@@ -1,7 +1,9 @@
 use crate::images::error::context;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::error::ErrorClass;
-use betterlite_error::openai::{OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception};
+use betterlite_error::openai::{
+    OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception, map_openai_sdk_status,
+};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::files::error::StatusError;
@@ -56,6 +58,30 @@ pub(super) fn provider(error: StatusError, model: &str, redactor: &Redactor) -> 
         Some(body),
     )
 }
+
+pub(super) fn sdk_status(
+    error: StatusError,
+    model: &str,
+    headers: ResponseHeaders,
+    redactor: &Redactor,
+) -> GenericError {
+    let input = OpenaiExceptionInput {
+        model: model.to_owned(),
+        custom_llm_provider: "openai".to_owned(),
+        error_str: redactor.redact_internal_details(&error.message),
+        status_code: Some(error.status),
+        status_code_is_synthesized: false,
+        message: None,
+        body: Some(OpenaiErrorBody {
+            kind: error.error_type,
+            param: error.param,
+            code: error.code,
+            message: None,
+            error: None,
+        }),
+    };
+    GenericError::from(map_openai_sdk_status(&input)).with_response_headers(headers)
+}
 pub(super) fn openai(
     model: &str,
     provider: &str,
@@ -85,11 +111,8 @@ pub(super) fn upstream(
         details.param = None;
         details.code = None;
     }
-    let mut error = GenericError::from(provider(details, model, redactor));
-    if let GenericError::Failed(failure) = &mut error {
-        failure.response_headers = Some(Box::new(ResponseHeaders::from(&response.headers)));
-    }
-    error
+    let headers = ResponseHeaders::from(&response.headers);
+    GenericError::from(provider(details, model, redactor)).with_response_headers(headers)
 }
 pub(super) fn transport(error: TransportError) -> GenericError {
     if matches!(

@@ -9,12 +9,16 @@ use betterlite_core::api::batch_provider_read::{
 };
 use betterlite_openai::batches::{
     BatchOperation,
+    decode::decode_batch_object,
     error::{BatchesError, SdkError},
+    http::sdk_body,
     records::{BatchCreate, BatchObject, BatchQuery},
-    sdk::{ClientSettings, Connection, Timeout},
+    sdk::{ClientSettings, Connection, Timeout, TimeoutError},
 };
 use betterlite_openai::files::error::StatusError;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 macro_rules! openai_batch {
     ($transport:ident, $call:ident, $base:expr, $timeout:expr, $retries:expr, $op:expr) => {{
@@ -32,44 +36,75 @@ macro_rules! openai_batch {
 pub(super) struct Transport<'call> {
     pub(super) shared: &'call BatchTransport,
     // The core port returns a status-only failure, so this slot keeps each attempt's SDK fields.
-    pub(super) rejected: &'call Mutex<Option<StatusError>>,
+    pub(super) rejected: &'call Mutex<Option<Rejection>>,
+}
+
+pub(super) struct Rejection {
+    pub(super) details: StatusError,
+    pub(super) headers: ResponseHeaders,
 }
 
 impl Transport<'_> {
     async fn openai(
         &self,
         is_async: bool,
-        settings: ClientSettings,
+        mut settings: ClientSettings,
         operation: BatchOperation<'_>,
     ) -> Result<BatchObject, BatchesError> {
-        let client = Connection {
+        set_deadline(&mut settings)?;
+        let connection = Connection {
             is_async,
             settings,
             client: None,
         };
-        let result = openai_batches(&self.shared.client)
-            .batch(client, operation)
-            .await;
-        if let Err(BatchesError::Sdk { source }) = &result
-            && let SdkError::Status {
+        let client = openai_batches(&self.shared.client)
+            .get_openai_client(connection)?
+            .ok_or(BatchesError::NotInitialized)?;
+        let response = client.batch_response(operation).await?;
+        let headers = (!(200..300).contains(&response.status))
+            .then(|| ResponseHeaders::from(&response.headers));
+        let result = sdk_body(response);
+        if let (
+            Err(SdkError::Status {
                 status,
                 error_type,
                 param,
                 code,
                 message,
-            } = source
+            }),
+            Some(headers),
+        ) = (&result, headers)
         {
             let mut saved = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
-            *saved = Some(StatusError {
-                status: *status,
-                error_type: error_type.clone(),
-                param: param.clone(),
-                code: code.clone(),
-                message: message.clone(),
+            *saved = Some(Rejection {
+                details: StatusError {
+                    status: *status,
+                    error_type: error_type.clone(),
+                    param: param.clone(),
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+                headers,
             });
         }
-        result
+        Ok(decode_batch_object(&result?)?)
     }
+}
+
+fn set_deadline(settings: &mut ClientSettings) -> Result<(), SdkError> {
+    if let Some(timeout @ Timeout::Phases(phases)) = &settings.timeout {
+        let other_phases = [phases.connect, phases.write, phases.pool];
+        for seconds in other_phases.into_iter().flatten() {
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_invalid| SdkError::InvalidTimeout { seconds })?;
+        }
+        // The shared pooled client applies the read phase as a total deadline.
+        let deadline = timeout
+            .duration()
+            .map_err(|TimeoutError::Invalid { seconds }| SdkError::InvalidTimeout { seconds })?;
+        settings.timeout = Some(Timeout::Seconds(deadline.as_secs_f64()));
+    }
+    Ok(())
 }
 
 impl BatchCreateTransport for Transport<'_> {

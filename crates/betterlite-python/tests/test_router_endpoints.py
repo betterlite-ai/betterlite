@@ -57,7 +57,12 @@ from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
-from betterlite.exceptions import AuthenticationError, BadRequestError, RateLimitError
+from betterlite.exceptions import (
+    AuthenticationError,
+    BadRequestError,
+    NotFoundError,
+    RateLimitError,
+)
 from betterlite.types.containers.main import (
     ContainerFileObject,
     ContainerObject,
@@ -365,7 +370,10 @@ def test_calls_batch_operations() -> None:
             "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
             timeout=httpx.Timeout(6, connect=2),
         ))
-        assert [call["path"] for call in create.calls] == [BATCH_PATH]
+        asyncio.run(router.aretrieve_batch(
+            "public", batch_id=BATCH_ID, timeout=httpx.Timeout(6, connect=2),
+        ))
+        assert [call["path"] for call in create.calls] == [BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}"]
         listing = router_for(pages.url, GOOD_MODEL)
         listed = asyncio.run(listing.alist_batches(
             "public", extra_headers={"x-trace": "batch"}, extra_body={"note": "batch"},
@@ -528,6 +536,32 @@ def test_calls_batch_error(*, create: bool) -> None:
     assert raised.value.type == "invalid_request_error"
     assert raised.value.code == "denied"
     assert raised.value.param == "input"
+
+
+@pytest.mark.parametrize("operation", ["create", "retrieve", "moderation"])
+@pytest.mark.parametrize("status", [404, 429])
+def test_calls_sdk_status(operation: str, status: int) -> None:
+    expected = NotFoundError if status == HTTPStatus.NOT_FOUND else RateLimitError
+    with rejecting_provider(status) as router:
+        if operation == "moderation":
+            pending = router.amoderation(model="public", input="hi")
+        else:
+            pending = batch_call(router, create=operation == "create")
+        with pytest.raises(expected) as raised:
+            asyncio.run(pending)
+    error = raised.value
+    assert error.status_code == status
+    assert error.type == "invalid_request_error"
+    assert error.param == "input"
+    assert error.code == "denied"
+    response = error.response
+    assert response is not None
+    assert response.headers["x-vendor"] == "vendor"
+    match error:
+        case RateLimitError():
+            assert not error.headers
+        case NotFoundError():
+            pass
 
 
 def test_calls_responses_error() -> None:

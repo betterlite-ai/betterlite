@@ -1,6 +1,6 @@
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
-    error::{provider, status, upstream},
+    error::{provider, sdk_status, status},
     fields::reject_remaining,
 };
 use crate::embeddings::error::CallFailure;
@@ -26,6 +26,7 @@ use betterlite_openai::image_generation::request::{
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
@@ -60,7 +61,13 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     let result = send.await.map_err(|error| {
         let model = &deployment.litellm_model;
         if let ModerationError::Provider { response } = error {
-            return upstream(&response, model, &state.redactor, false);
+            let details = StatusError::from_response(response.status, &response.body);
+            return sdk_status(
+                details,
+                model,
+                ResponseHeaders::from(&response.headers),
+                &state.redactor,
+            );
         }
         let failure = route_error(&error, &state.redactor);
         let details = StatusError {

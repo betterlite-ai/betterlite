@@ -935,6 +935,7 @@ fn endpoint_video_decode_error() {
     assert_eq!(payload.status_code, Some(500));
 }
 include!("tests/provider_cases.rs");
+include!("tests/batch_sdk.rs");
 include!("tests/failures.rs");
 include!("tests/fields_headers.rs");
 include!("tests/embedding_resources.rs");

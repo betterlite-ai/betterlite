@@ -3,7 +3,7 @@ mod transport;
 use super::fields::{opt_text, reject_remaining, take_text_map};
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, collect, convert,
-    error::{EndpointError, internal, openai, provider as provider_error, status},
+    error::{EndpointError, internal, openai, sdk_status, status},
 };
 use crate::batch_calls::{
     convert::{CallMode, create_payload, read_payload},
@@ -21,10 +21,9 @@ use betterlite_core::api::{
 };
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
-use betterlite_openai::files::error::StatusError;
 use betterlite_redact::secret::Redactor;
 use std::sync::{Mutex, PoisonError};
-use transport::Transport;
+use transport::{Rejection, Transport};
 pub(super) struct Batches {
     batch: BatchCore,
     listing: ListingCore,
@@ -99,10 +98,10 @@ impl Batches {
         &self,
         error: batch::BatchError,
         provider: &str,
-        rejected: Option<StatusError>,
+        rejected: Option<Rejection>,
     ) -> GenericError {
-        if let Some(details) = rejected {
-            return GenericError::from(provider_error(details, "", &self.redactor));
+        if let Some(Rejection { details, headers }) = rejected {
+            return sdk_status(details, "", headers, &self.redactor);
         }
         match batch::payload_for(&error, provider, None) {
             Some(details) => status(details.status_code, details.message),

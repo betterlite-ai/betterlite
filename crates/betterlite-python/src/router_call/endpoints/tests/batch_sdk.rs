@@ -1,0 +1,98 @@
+const BATCH_CREATE_ARGS: &str = r#"{"model":"openai/gpt-4o","input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
+const BATCH_READ_ARGS: &str = r#"{"batch_id":"batch-1"}"#;
+const BATCH_REPLY: &str = r#"{"id":"batch-1","object":"batch","status":"in_progress","created_at":1,"input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
+
+#[test]
+fn endpoint_batch_phase_timeout() {
+    let mut args = arguments(BATCH_READ_ARGS);
+    args.insert(
+        "timeout".to_owned(),
+        Json::Object(arguments(r#"{"read":6,"connect":2,"write":6,"pool":6}"#)),
+    );
+    let (result, line, _head, _body) = call_server("aretrieve_batch", args, BATCH_REPLY);
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected a batch");
+    };
+    assert!(line.starts_with("GET /v1/batches/batch-1 "));
+    assert_eq!(fields.get("id"), Some(&Json::Text("batch-1".to_owned())));
+}
+
+#[rstest]
+#[case::connect(r#"{"read":6,"connect":-2}"#)]
+#[case::write(r#"{"read":6,"write":-2}"#)]
+#[case::pool(r#"{"read":6,"pool":-2}"#)]
+#[case::read(r#"{"read":-2}"#)]
+fn endpoint_batch_bad_phase(#[case] timeout: &str) {
+    let mut args = arguments(BATCH_READ_ARGS);
+    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text("http://127.0.0.1:1".to_owned()),
+    );
+    args.insert("timeout".to_owned(), Json::Object(arguments(timeout)));
+    let error = failure("aretrieve_batch", args);
+    assert!(error.to_string().contains("timeout"), "{error}");
+}
+
+#[rstest]
+#[case::bad_request("400 Bad Request", "BadRequestError", 400)]
+#[case::unauthorized("401 Unauthorized", "AuthenticationError", 401)]
+#[case::not_found("404 Not Found", "NotFoundError", 404)]
+#[case::timeout("408 Request Timeout", "Timeout", 408)]
+#[case::conflict("409 Conflict", "APIError", 409)]
+#[case::limited("429 Too Many Requests", "RateLimitError", 429)]
+#[case::forbidden("403 Forbidden", "PermissionDeniedError", 403)]
+#[case::unprocessable("422 Unprocessable Entity", "UnprocessableEntityError", 422)]
+#[case::internal("500 Internal Server Error", "InternalServerError", 500)]
+#[case::gateway("502 Bad Gateway", "BadGatewayError", 502)]
+#[case::unavailable("503 Service Unavailable", "ServiceUnavailableError", 503)]
+fn endpoint_batch_sdk_status(
+    #[case] status: &str,
+    #[case] class: &str,
+    #[case] code: u16,
+    #[values("acreate_batch", "aretrieve_batch")] name: &str,
+) {
+    let body =
+        r#"{"error":{"message":"denied","type":"bad_input","param":"input","code":"denied"}}"#;
+    let server = serve(
+        reply(
+            status,
+            &[("content-type", "application/json"), ("x-vendor", "vendor")],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let create = name == "acreate_batch";
+    let mut args = arguments(if create {
+        BATCH_CREATE_ARGS
+    } else {
+        BATCH_READ_ARGS
+    });
+    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let error = failure(name, args);
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, class);
+    assert_eq!(payload.status_code, Some(code));
+    let sdk = payload.sdk_body.unwrap();
+    assert_eq!(sdk.kind.as_deref(), Some("bad_input"));
+    assert_eq!(sdk.param.as_deref(), Some("input"));
+    assert_eq!(sdk.code.as_deref(), Some("denied"));
+    assert!(payload.headers.is_empty());
+    let response_headers = payload.response_headers.unwrap();
+    assert_eq!(
+        response_headers.get("x-vendor").map(String::as_str),
+        Some("vendor")
+    );
+    let request = server.finish().unwrap();
+    let path = if create {
+        "POST /v1/batches "
+    } else {
+        "GET /v1/batches/batch-1 "
+    };
+    assert!(request.line.starts_with(path), "{}", request.line);
+}
