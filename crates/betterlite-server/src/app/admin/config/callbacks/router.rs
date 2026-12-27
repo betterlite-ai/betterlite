@@ -40,12 +40,13 @@ impl RouterSettingsReader for LiveSettings {
             return BTreeMap::new();
         };
         let mut settings = self.defaults.clone();
-        overlay(&mut settings, &current.router.applied_settings());
-        let published = self.deployments.router_settings();
-        settings.extend(published.values);
-        let routing_groups_input = published
-            .routing_groups_input
-            .or_else(|| settings.remove("routing_groups"));
+        let mut routing_groups_input = settings.remove("routing_groups");
+        if let Some(published) = self.deployments.router_settings() {
+            settings.extend(published.values);
+            routing_groups_input = published.routing_groups_input.or(routing_groups_input);
+        } else {
+            overlay(&mut settings, &current.router.applied_settings());
+        }
         let mut latency = self.latency.clone();
         if let Some(JsonValue::Object(arguments)) = settings.get("routing_strategy_args") {
             for (name, value) in &mut latency {

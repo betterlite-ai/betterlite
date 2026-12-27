@@ -117,7 +117,7 @@ async fn oneshot_lifespan_publishes_applied_router_and_explicit_search_reloads()
     save_settings(&started).await;
     let deployments = &started.model_sync.sync_port;
     deployments.add_deployment().await;
-    let applied = deployments.router_settings();
+    let applied = deployments.router_settings().unwrap();
     assert_eq!(
         applied.values.get("routing_strategy"),
         Some(&JsonValue::from("least-busy"))

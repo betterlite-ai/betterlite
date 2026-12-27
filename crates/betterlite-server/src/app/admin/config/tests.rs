@@ -420,8 +420,8 @@ impl DeploymentSyncPort for DeploymentRefresh {
         })
     }
 
-    fn router_settings(&self) -> RouterRuntimeSettings {
-        self.applied.lock().unwrap().clone()
+    fn router_settings(&self) -> Option<RouterRuntimeSettings> {
+        Some(self.applied.lock().unwrap().clone())
     }
 }
 
