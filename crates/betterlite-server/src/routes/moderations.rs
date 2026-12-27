@@ -15,12 +15,11 @@ use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::CallResult;
-use betterlite_core::operation::Operation;
 use betterlite_core::operation::moderation::{
     ModerationCall, ModerationCallInput, ModerationFailure, ModerationRequest as DispatchRequest,
     ModerationResult, route_error,
 };
+use betterlite_core::operation::{CallResult, Operation};
 use betterlite_models::call_helpers::response_metadata::{
     RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
 };
@@ -30,7 +29,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::moderation_execution::send;
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use futures_util::future::BoxFuture;
+use futures_util::FutureExt as _;
 use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
@@ -155,9 +154,7 @@ async fn moderations(
         started,
         data,
     };
-    let serving: BoxFuture<'_, Result<Response, Failure>> =
-        Box::pin(serve(&state, &caller, &mut call, &body));
-    match serving.await {
+    match serve(&state, &caller, &mut call, &body).boxed().await {
         Ok(response) => response,
         Err(failure) => {
             state.hooks.report_failure(&key, &call.data, &failure).await;
@@ -181,9 +178,10 @@ async fn serve(
     let deployment = scope
         .pick(&state.calls.executor)
         .map_err(|_error| Failure::Call(refusal(Some(model))))?;
-    let dispatch: BoxFuture<'_, Result<ModerationResult, ModerationFailure>> =
-        Box::pin(execute(state, request, deployment, call.id));
-    let result = dispatch.await.map_err(Failure::Call)?;
+    let result = execute(state, request, deployment, call.id)
+        .boxed()
+        .await
+        .map_err(Failure::Call)?;
     state.hooks.record_success(call.id);
     answered(state, deployment, result, call)
 }
