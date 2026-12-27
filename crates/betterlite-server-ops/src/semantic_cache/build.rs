@@ -13,7 +13,6 @@ use betterlite_prompts::redis_semantic_cache::options::{
     DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
 };
 use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemanticOptions};
-use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
@@ -28,6 +27,12 @@ use super::{
 pub(super) struct Options<'input> {
     pub(super) params: &'input CacheParams,
     pub(super) deps: &'input SemanticDeps,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RedisKind {
+    Redis,
+    Valkey,
 }
 
 impl Options<'_> {
@@ -99,21 +104,37 @@ impl Options<'_> {
         })
     }
 
-    pub(super) fn redis(&self) -> Result<SemanticBackend, SemanticBuildError> {
-        let embedder = self.embedding("redis_semantic_cache_embedding_model")?;
-        let options = self.redis_options(&embedder, "redis_semantic_cache_index_name")?;
+    pub(super) fn redis(&self, kind: RedisKind) -> Result<SemanticBackend, SemanticBuildError> {
+        let (model, index) = match kind {
+            RedisKind::Redis => (
+                "redis_semantic_cache_embedding_model",
+                "redis_semantic_cache_index_name",
+            ),
+            RedisKind::Valkey => (
+                "valkey_semantic_cache_embedding_model",
+                "valkey_semantic_cache_index_name",
+            ),
+        };
+        let embedder = Arc::new(self.embedding(model)?);
+        let options = self.redis_options(&embedder, index)?;
         let env = RedisEnv {
             redis_host: self.env("REDIS_HOST"),
             redis_port: self.env("REDIS_PORT"),
             redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
         };
-        let cache = RedisSemanticCache::new(
-            options,
-            env,
-            Arc::new(embedder),
-            Arc::<LiveClientFactory>::clone(&self.deps.factory),
-        )?;
-        Ok(SemanticBackend::Redis(Arc::new(cache), Prompt::default()))
+        let factory = Arc::clone(&self.deps.factory);
+        let prompt = Prompt::default();
+        Ok(match kind {
+            RedisKind::Redis => {
+                let cache = RedisSemanticCache::new(options, env, embedder, factory)?;
+                SemanticBackend::Redis(Arc::new(cache), prompt)
+            }
+            RedisKind::Valkey => {
+                let (settings, variables) = self.valkey_settings(options, env)?;
+                let cache = ValkeySemanticCache::new(settings, variables, embedder, factory)?;
+                SemanticBackend::Valkey(Arc::new(cache), prompt)
+            }
+        })
     }
 
     fn startup_nodes(&self) -> Result<Vec<String>, SemanticBuildError> {
@@ -131,9 +152,11 @@ impl Options<'_> {
             .collect())
     }
 
-    pub(super) fn valkey(&self) -> Result<SemanticBackend, SemanticBuildError> {
-        let embedder = self.embedding("valkey_semantic_cache_embedding_model")?;
-        let common = self.redis_options(&embedder, "valkey_semantic_cache_index_name")?;
+    fn valkey_settings(
+        &self,
+        common: RedisSemanticOptions,
+        fallback: RedisEnv,
+    ) -> Result<(ValkeySemanticOptions, ValkeyEnv), SemanticBuildError> {
         let options = ValkeySemanticOptions {
             host: common.host,
             port: common.port,
@@ -152,20 +175,14 @@ impl Options<'_> {
             valkey_host: self.env("VALKEY_HOST"),
             valkey_port: self.env("VALKEY_PORT"),
             valkey_password: self.env("VALKEY_PASSWORD").map(SecretString::from),
-            redis_host: self.env("REDIS_HOST"),
-            redis_port: self.env("REDIS_PORT"),
-            redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
+            redis_host: fallback.redis_host,
+            redis_port: fallback.redis_port,
+            redis_password: fallback.redis_password,
         };
-        let cache = ValkeySemanticCache::new(
-            options,
-            env,
-            Arc::new(embedder),
-            Arc::<LiveClientFactory>::clone(&self.deps.factory),
-        )?;
-        Ok(SemanticBackend::Valkey(Arc::new(cache), Prompt::default()))
+        Ok((options, env))
     }
 
-    pub(super) fn qdrant(&self) -> Result<SemanticBackend, SemanticBuildError> {
+    pub(super) fn qdrant(&self) -> Result<QdrantSemanticCache, SemanticBuildError> {
         let embedder = self.embedding("qdrant_semantic_cache_embedding_model")?;
         let options = QdrantSemanticOptions {
             qdrant_api_base: self.option("qdrant_api_base")?,
@@ -202,6 +219,6 @@ impl Options<'_> {
             cache.api_base.clone(),
             cache.api_key.clone(),
         )?);
-        Ok(SemanticBackend::Qdrant(Arc::new(cache), Prompt::default()))
+        Ok(cache)
     }
 }

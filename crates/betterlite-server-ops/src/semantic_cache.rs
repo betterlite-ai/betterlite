@@ -22,6 +22,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use thiserror::Error;
 
 use self::backend::Prompt;
+use self::build::RedisKind;
 use crate::cache_settings_update::manager::CacheParams;
 
 pub trait EmbeddingRouter: Send + Sync {
@@ -66,12 +67,15 @@ pub fn build_semantic_backend(
         return Ok(None);
     };
     let options = build::Options { params, deps };
-    match kind.as_str() {
-        "redis-semantic" => options.redis().map(Some),
-        "valkey-semantic" => options.valkey().map(Some),
-        "qdrant-semantic" => options.qdrant().map(Some),
-        _ => Ok(None),
-    }
+    let backend = match kind.as_str() {
+        "redis-semantic" => options.redis(RedisKind::Redis)?,
+        "valkey-semantic" => options.redis(RedisKind::Valkey)?,
+        "qdrant-semantic" => {
+            SemanticBackend::Qdrant(Arc::new(options.qdrant()?), Prompt::default())
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(backend))
 }
 
 // Cache::open erases the backend type. The weak handle keeps readiness and request binding on that same instance.
