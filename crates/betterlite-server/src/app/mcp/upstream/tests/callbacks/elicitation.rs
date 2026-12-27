@@ -1,28 +1,58 @@
 #![cfg(test)]
 
 use std::future::{Future, ready};
+use std::sync::Arc;
 
-use betterlite_mcp::client::sdk_runtime::handler::ElicitationRequest;
+use async_trait::async_trait;
+use betterlite_mcp::client::sdk_runtime::handler::{ElicitationRequest, ServerRequestHandlers};
+use betterlite_mcp::request_context::McpContext;
+use betterlite_server_mcp::mcp::auth_user::McpAuthFields;
+use betterlite_server_mcp::mcp::gateway_server::init_options::InitOverrides;
+use betterlite_server_mcp::mcp::gateway_server::{GatewayServer, OperationsPort};
+use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
+use betterlite_server_mcp::mcp::ops_gateway::operation::{GatewayOperation, ProgressSink};
+use betterlite_server_mcp::mcp::ops_gateway::results::{GatewayResult, ListToolsResult};
+use betterlite_server_mcp::mcp::session_auth::SessionAuth;
 use futures_util::future::join;
 use futures_util::stream::poll_fn;
-use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
 use rmcp::model::{
     ClientConfig, ClientJsonRpcMessage, ElicitRequestParams, ElicitResult, ElicitationAction,
     ErrorData, Implementation, ProtocolVersion, RequestId, ServerJsonRpcMessage,
 };
-use rmcp::service::{OriginatingRequestId, RequestContext};
-use rmcp::{ClientHandler, RoleClient, ServerHandler, ServiceExt as _};
+use rmcp::service::{OriginatingRequestId, RequestContext, RunningService};
+use rmcp::{ClientHandler, RoleClient, RoleServer, ServerHandler as _, ServiceExt as _};
 use rstest::rstest;
-use tokio::sync::mpsc::channel;
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio_util::sync::PollSender;
 
 use super::handlers;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
 
-struct Gateway;
+struct Listing {
+    state: Arc<ServerState>,
+    prepared: Sender<ServerRequestHandlers>,
+}
 
-impl ServerHandler for Gateway {}
+#[async_trait]
+impl OperationsPort for Listing {
+    async fn execute(
+        &self,
+        operation: GatewayOperation,
+        _context: &OperationContext,
+        _host_progress: Option<Arc<dyn ProgressSink>>,
+    ) -> Result<GatewayResult, GatewayError> {
+        assert!(matches!(operation, GatewayOperation::ListTools));
+        let callbacks = Box::pin(handlers(&self.state, None)).await;
+        self.prepared.try_send(callbacks).unwrap();
+        Ok(GatewayResult::ListTools(ListToolsResult {
+            tools: Vec::new(),
+            next_cursor: None,
+            meta: None,
+        }))
+    }
+}
 
 struct Host(&'static str);
 
@@ -67,6 +97,46 @@ impl ClientHandler for Host {
     }
 }
 
+struct Connection {
+    server: RunningService<RoleServer, GatewayServer<Listing>>,
+    client: RunningService<RoleClient, Host>,
+    prepared: Receiver<ServerRequestHandlers>,
+}
+
+async fn connect(capabilities: &'static str) -> Connection {
+    let (prepared, receiver) = channel(1);
+    let gateway = GatewayServer::new(
+        Listing {
+            state: state_for(&empty_config()),
+            prepared,
+        },
+        SessionAuth::new(McpAuthFields::default()),
+        InitOverrides::default(),
+        McpContext::default(),
+    );
+    // Keep the extension that selects the initiating HTTP stream. It never appears in JSON.
+    let (to_client, mut from_server) = channel::<ServerJsonRpcMessage>(8);
+    let (to_server, mut from_client) = channel::<ClientJsonRpcMessage>(8);
+    let server_io = (
+        PollSender::new(to_client),
+        poll_fn(move |cx| from_client.poll_recv(cx)),
+    );
+    let client_io = (
+        PollSender::new(to_server),
+        poll_fn(move |cx| from_server.poll_recv(cx)),
+    );
+    let (serving, connected) = join(
+        gateway.serve(server_io),
+        Host(capabilities).serve(client_io),
+    )
+    .await;
+    Connection {
+        server: serving.unwrap(),
+        client: connected.unwrap(),
+        prepared: receiver,
+    }
+}
+
 const FORM: &str = r#"{"mode":"form","message":"who","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}"#;
 const URL: &str =
     r#"{"mode":"url","message":"login","url":"https://idp.example.org","elicitationId":"signin"}"#;
@@ -83,29 +153,14 @@ async fn captures_negotiated_peer(
     #[case] message: &str,
     #[case] expected: ElicitationAction,
 ) {
-    let state = state_for(&empty_config());
-    // Keep the extension that selects the initiating HTTP stream. It never appears in JSON.
-    let (to_client, mut from_server) = channel::<ServerJsonRpcMessage>(8);
-    let (to_server, mut from_client) = channel::<ClientJsonRpcMessage>(8);
-    let server_io = (
-        PollSender::new(to_client),
-        poll_fn(move |cx| from_client.poll_recv(cx)),
-    );
-    let client_io = (
-        PollSender::new(to_server),
-        poll_fn(move |cx| from_server.poll_recv(cx)),
-    );
-    let (serving, connected) = join(
-        Gateway.serve(server_io),
-        Host(capabilities).serve(client_io),
-    )
-    .await;
-    let server = serving.unwrap();
-    let client = connected.unwrap();
+    let Connection {
+        server,
+        client,
+        mut prepared,
+    } = Box::pin(connect(capabilities)).await;
     let operation = RequestContext::new(RequestId::Number(39), server.peer().clone());
-    let callbacks = handlers(&state, None)
-        .with_context(Context::current_with_value(operation))
-        .await;
+    server.service().list_tools(None, operation).await.unwrap();
+    let callbacks = prepared.try_recv().unwrap();
     // The SDK runs the reply after the operation that built the upstream client left its scope.
     let request: ElicitationRequest = serde_json::from_str(message).unwrap();
     let answer = callbacks

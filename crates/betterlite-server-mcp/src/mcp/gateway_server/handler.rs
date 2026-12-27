@@ -18,8 +18,7 @@ use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::{RoleServer, ServerHandler};
 
 use self::context::{operation_context, session_version};
-use self::dispatch::{Listing, Request, list_with, request_with};
-use self::progress::host_progress;
+use self::dispatch::{Listing, Request, execute, list_with, request_with};
 use self::results::{
     discover_result, gateway_error, get_prompt, list_prompts, list_resource_templates,
     list_resources, list_tools, read_resource, tool_call,
@@ -62,11 +61,14 @@ where
     ) -> Result<DiscoverResult, ErrorData> {
         let version = session_version(&self.policy, &context)?;
         let operation_context = operation_context(&self.auth, &self.context, &version);
-        let result = self
-            .operations
-            .execute(GatewayOperation::Discover, &operation_context, None)
-            .await
-            .map_err(|error| gateway_error(&error))?;
+        let result = execute(
+            self,
+            &context,
+            GatewayOperation::Discover,
+            &operation_context,
+        )
+        .await
+        .map_err(|error| gateway_error(&error))?;
         discover_result(result)
     }
 
@@ -84,11 +86,13 @@ where
             context.extensions.get::<MessageTrace>(),
         );
         let operation_context = operation_context(&self.auth, &self.context, &version);
-        let progress = host_progress(&context);
-        match self
-            .operations
-            .execute(GatewayOperation::ListTools, &operation_context, progress)
-            .await
+        match execute(
+            self,
+            &context,
+            GatewayOperation::ListTools,
+            &operation_context,
+        )
+        .await
         {
             Ok(result) => list_tools(result),
             Err(error @ GatewayError::Mcp { .. }) => Err(gateway_error(&error)),
@@ -125,10 +129,7 @@ where
             name: request.name.to_string(),
             arguments: convert(&request.arguments).map_err(|_error| invalid_request_params())?,
         });
-        let progress = host_progress(&context);
-        let result = self
-            .operations
-            .execute(operation, &operation_context, progress)
+        let result = execute(self, &context, operation, &operation_context)
             .await
             .map_err(|error| gateway_error(&error))?;
         tool_call(result)
