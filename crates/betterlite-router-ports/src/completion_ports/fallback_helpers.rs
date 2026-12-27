@@ -2,7 +2,6 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -19,15 +18,15 @@ use betterlite_router::routing_retries::attempt::{
     AttemptDispatch, AttemptFailure, AttemptRequest, ProviderFailure,
 };
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, NoDeploymentFacts, RouterError, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::Rng;
 
 use super::chains::ParsedChains;
 use super::errors::RETRY_SKIPPED;
 use super::fallback_support::{fallback_error, provider_failure};
+use crate::call_ports::fallbacks::{AttemptFacts, WalkErrors};
 use crate::proxy_router::router::ProxyRouter;
 
 // common_utils' arguments for a hop that already failed, read from the request before the walk takes it
@@ -77,20 +76,13 @@ pub(super) fn retain_failure(error: &mut FallbackError) -> FallbackError {
     mem::replace(error, event)
 }
 
-// What the walk drops from an attempt's error: the no-deployment facts, the provider's headers and the polyfill error.
-pub(super) struct HeldFacts {
-    no_deployment: Option<Box<NoDeploymentFacts>>,
-    response_headers: Option<Box<ResponseHeaders>>,
-    context: Option<Box<ContextManagementError>>,
-}
-
 // A walk and its successors share the snapshot taken before the first attempt.
 pub(super) struct Source {
     pub(super) kind: AttemptKind,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
-    // the walk keeps only an attempt's class and stamps its retry counts, so the facts it drops wait here by message for the error the walk returns
-    pub(super) held: Mutex<Vec<(String, HeldFacts)>>,
+    // Only the last retry can supply facts when the successor selects this hop.
+    pub(super) held: Mutex<Vec<AttemptFacts>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
@@ -104,44 +96,19 @@ pub(super) struct Dispatch<'hop> {
 }
 
 impl Source {
-    fn remember(&self, error: &RouterError) {
-        if error.no_deployment.is_none()
-            && error.response_headers.is_none()
-            && error.context.is_none()
-        {
-            return;
-        }
-        let facts = HeldFacts {
-            no_deployment: error.no_deployment.clone(),
-            response_headers: error.response_headers.clone(),
-            context: error.context.clone(),
-        };
-        self.held
+    pub(super) fn select(
+        &self,
+        errors: &Mutex<WalkErrors>,
+        error: &FallbackError,
+        retain: bool,
+    ) -> bool {
+        let latest = self
+            .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((error.to_string(), facts));
-    }
-
-    // the latest attempt that failed with the returned error's message gives back what the walk dropped
-    pub(super) fn with_held_facts(&self, mut error: RouterError) -> RouterError {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let message = error.to_string();
-        let Some((_, facts)) = held
-            .iter()
-            .rfind(|(held_message, _)| *held_message == message)
-        else {
-            return error;
-        };
-        if let Some(no_deployment) = &facts.no_deployment {
-            error.no_deployment = Some(no_deployment.clone());
-        }
-        if let Some(headers) = &facts.response_headers {
-            error.response_headers = Some(headers.clone());
-        }
-        if let Some(context) = &facts.context {
-            error.context = Some(context.clone());
-        }
-        error
+            .pop();
+        let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
+        held.select(error, retain, latest)
     }
 }
 
@@ -249,7 +216,13 @@ impl AttemptDispatch for Dispatch<'_> {
         }
         .map_err(|error| {
             if self.retain_facts {
-                self.source.remember(&error);
+                let mut held = self
+                    .source
+                    .held
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                held.clear();
+                held.push(AttemptFacts::from(&error));
             }
             AttemptFailure::Provider(Box::new(provider_failure(error)))
         })?;

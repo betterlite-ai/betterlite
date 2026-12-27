@@ -30,8 +30,6 @@ use crate::routing_retries::run::{Retried, RetryRun, run as retried};
 use crate::routing_retries::trail::RetryTrail;
 use crate::routing_timeouts::plan::TimeoutPlan;
 
-use self::attempts::dispatch_request;
-
 pub mod attempts;
 
 // the router's retry settings, which a fallback hop attempts with
@@ -62,9 +60,8 @@ pub struct FallbackRun<'run> {
 pub struct AttemptState {
     pub attempted: AttemptedTargets,
     pub tracked: bool,
-    pub deferred: JsonMap,
     pub attempted_field: Option<&'static str>,
-    pub current_target: Option<String>,
+    pub in_fallback: bool,
 }
 
 pub struct Walk<'walk, 'run> {
@@ -187,24 +184,17 @@ fn mock_fallback(
         return Ok(());
     }
     let settings = walk.run.settings;
-    let [fallbacks, window, policy] = [
-        ("fallbacks", &settings.fallbacks),
-        (
-            "context_window_fallbacks",
-            &settings.context_window_fallbacks,
-        ),
-        (
-            "content_policy_fallbacks",
-            &settings.content_policy_fallbacks,
-        ),
-    ]
-    .map(|(key, configured)| {
+    let chain = |key: &str, configured: &[FallbackChainEntry]| {
         request
             .get(key)
-            .or_else(|| walk.state.deferred.get(key))
             .cloned()
             .unwrap_or_else(|| chain_json(configured))
-    });
+    };
+    let fallbacks = chain("fallbacks", &settings.fallbacks);
+    let context = &settings.context_window_fallbacks;
+    let content = &settings.content_policy_fallbacks;
+    let window = chain("context_window_fallbacks", context);
+    let policy = chain("content_policy_fallbacks", content);
     raise_mock_fallback_error(
         request,
         group,
@@ -225,7 +215,8 @@ fn chain_json(chain: &[FallbackChainEntry]) -> Json {
 fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopControls, FallbackError> {
     let model_group = metadata::model_group(request)?;
     let metadata_key = metadata::router_metadata_key(handler_name(request, "original_function"));
-    clear_selection(request);
+    let mut state = metadata::request_metadata(request);
+    clear_pre_routing_selection(&mut state);
     if !walk.state.tracked {
         metadata::initial_fallback_stamps(request, model_group.as_deref(), metadata_key);
         walk.state.tracked = true;
@@ -234,7 +225,8 @@ fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopContro
         request.shift_remove("disable_fallbacks"),
         Some(Json::Bool(true))
     );
-    record_disable(request, raw_disable);
+    record_disable_fallbacks(&mut state, raw_disable);
+    metadata::write_metadata_state(request, &state);
     Ok(HopControls {
         model_group,
         depth: request_integer(request, "fallback_depth")?.unwrap_or(0_i64),
@@ -244,16 +236,24 @@ fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopContro
     })
 }
 
-fn clear_selection(request: &mut JsonMap) {
-    let mut state = metadata::request_metadata(request);
-    clear_pre_routing_selection(&mut state);
-    metadata::write_metadata_state(request, &state);
-}
-
-fn record_disable(request: &mut JsonMap, disabled: bool) {
-    let mut state = metadata::request_metadata(request);
-    record_disable_fallbacks(&mut state, disabled);
-    metadata::write_metadata_state(request, &state);
+fn dispatch_request(request: &JsonMap, state: &AttemptState) -> JsonMap {
+    let mut materialized = request.clone();
+    if let Some(field) = state.attempted_field
+        && state.in_fallback
+    {
+        // The policy gate adds the current model name, but cannot reconstruct a parameterized key.
+        let current = request.get("model");
+        let keys = state
+            .attempted
+            .keys
+            .iter()
+            .cloned()
+            .map(Json::Text)
+            .filter(|key| Some(key) != current)
+            .collect();
+        materialized.insert(String::from(field), Json::List(keys));
+    }
+    materialized
 }
 
 // async_function_with_retries for this hop: B017 runs the retries and its trail becomes the retry headers.
@@ -270,12 +270,12 @@ where
     let retry = walk.run.retry;
     let model_group = metadata::model_group(request)?.unwrap_or_default();
     let hop = HopRequest {
-        model_group: model_group.clone(),
+        model_group,
         request: dispatch_request(request, walk.state),
     };
     let settings = RetryRun {
         model_group: &hop.model_group,
-        model_group_size: source.model_group_size(&model_group),
+        model_group_size: source.model_group_size(&hop.model_group),
         request_num_retries: request_integer(request, "num_retries")?,
         router_num_retries: retry.router_num_retries,
         policies: retry.policies,

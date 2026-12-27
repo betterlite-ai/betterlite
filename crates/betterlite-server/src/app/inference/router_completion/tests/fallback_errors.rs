@@ -21,7 +21,10 @@ use betterlite_sdk::router_completion::types::{
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as _};
 use rstest::rstest;
 
-use super::response_headers;
+use super::{
+    CONTENT_FILTER_RESPONSE, assembled, hidden_model_id, object_fields, response_body,
+    response_headers, stand_in,
+};
 use super::{Inputs, chat_request, fallback_state, install_router, json, model_of, proxy_seam};
 use crate::state::ServerState;
 
@@ -32,6 +35,20 @@ struct Script {
 }
 
 impl Script {
+    fn direct(&self, request: &RequestMap) -> Result<Box<Json>, RouterError> {
+        self.answer(request).map(Box::new).map_err(|class| {
+            let delay = if class.metadata().status_code == 429 {
+                "7"
+            } else {
+                "19"
+            };
+            let mut error = RouterError::from(class);
+            let headers = [(String::from("Retry-After"), delay.to_owned())];
+            error.response_headers = Some(Box::new(headers.into_iter().collect()));
+            error
+        })
+    }
+
     fn answer(&self, request: &RequestMap) -> Result<Json, ErrorClass> {
         let model = model_of(request);
         self.seen.lock().unwrap().push(model.clone());
@@ -43,7 +60,7 @@ impl Script {
             other => panic!("unexpected fallback model {other}"),
         };
         let context = ErrorContext {
-            message: format!("{model} failed"),
+            message: String::from("upstream failed"),
             model: Some(model),
             provider: Some(String::from("openai")),
             max_retries: None,
@@ -59,16 +76,14 @@ impl Script {
 #[async_trait]
 impl AsyncAttempt for Script {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let body = self.answer(&request).map_err(RouterError::from)?;
-        Ok(AsyncAnswer::Response(Box::new(body)))
+        self.direct(&request).map(AsyncAnswer::Response)
     }
 }
 
 #[async_trait]
 impl SyncAttempt for Script {
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
-        let body = self.answer(&request).map_err(RouterError::from)?;
-        Ok(SyncAnswer::Response(Box::new(body)))
+        self.direct(&request).map(SyncAnswer::Response)
     }
 }
 
@@ -136,6 +151,10 @@ async fn direct_fallbacks_keep_the_primary_status(#[case] blocking: bool) {
             .unwrap()
     };
     assert_eq!(error.class.metadata().status_code, 429_u16);
+    assert_eq!(
+        error.response_headers.unwrap().get("retry-after"),
+        Some("7")
+    );
     assert_eq!(*script.seen.lock().unwrap(), ["chat", "backup"]);
 }
 
@@ -172,4 +191,57 @@ async fn successful_sibling_reports_the_failed_backup_status() {
         *script.seen.lock().unwrap(),
         ["chat", "backup", "late", "good"]
     );
+}
+
+#[tokio::test]
+async fn filtered_backup_is_delivered() {
+    let state = fallback_state();
+    assert!(install_router(&state, false));
+    let mut target = stand_in(None);
+    let filtered = json(CONTENT_FILTER_RESPONSE);
+    Arc::get_mut(&mut target).unwrap().answer = filtered.clone();
+    let completion = assembled(&state, &target);
+    let mut request = chat_request();
+    request.insert(
+        String::from("content_policy_fallbacks"),
+        json(r#"[{"*":[{"model":"backup","temperature":0}]}]"#),
+    );
+    let answer = completion.acompletion(request, None, None).await.unwrap();
+    let body = response_body(answer);
+    assert_eq!(hidden_model_id(&body), Some("dep-backup"));
+    assert_eq!(
+        object_fields(&body).get("choices"),
+        object_fields(&filtered).get("choices")
+    );
+    assert_eq!(
+        target.seen_models(),
+        ["openai/gpt-4o", "openai/gpt-4o-mini"]
+    );
+}
+
+#[tokio::test]
+async fn repeated_group_skips_both_checks() {
+    let state = fallback_state();
+    let direct = adapter(&state);
+    assert!(direct.config.access.is_some() && direct.config.budget.is_some());
+    let script = Arc::new(Script {
+        primary: 429_u16,
+        backup: 503_u16,
+        seen: Mutex::default(),
+    });
+    let mut request = run("null", false);
+    request.fallbacks = Json::List(vec![json(r#"{"model":"chat"}"#); 512]);
+    request
+        .request
+        .insert(String::from("fallbacks"), request.fallbacks.clone());
+    request
+        .request
+        .insert(String::from("max_fallbacks"), json("1"));
+    let error = direct
+        .run(request, Arc::<Script>::clone(&script))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.class.metadata().status_code, 429_u16);
+    assert_eq!(*script.seen.lock().unwrap(), ["chat"]);
 }

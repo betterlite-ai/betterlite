@@ -1,3 +1,4 @@
+use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -5,7 +6,6 @@ use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
 use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
@@ -26,27 +26,31 @@ use betterlite_router::weighted_failover::FailoverInputs;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
-use super::chains::{ChainState, ParsedChains, resolve};
-use super::errors::{integer, object, text};
-use super::fallback_helpers::retain_failure;
+use super::chains::{ChainState, resolve};
+use super::errors::{integer, text};
+use super::fallback_helpers::{Source, retain_failure};
 use super::fallback_support::provider_failure;
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::proxy_router::router::ProxyRouter;
 
-pub(super) struct Successors<'walk> {
-    pub(super) chains: Arc<ParsedChains>,
-    pub(super) router: Arc<ProxyRouter>,
-    pub(super) snapshot: Arc<DeploymentCatalog>,
-    pub(super) errors: Option<&'walk Mutex<WalkErrors>>,
-    pub(super) client_targets: &'walk [&'walk FallbackTarget],
+type Targets<'walk> = Arc<[&'walk FallbackTarget]>;
+
+pub(super) struct WalkInputs<'plan> {
+    pub(super) request: Arc<JsonMap>,
+    pub(super) client_targets: Targets<'plan>,
+    pub(super) groups: Vec<Targets<'plan>>,
 }
 
-// the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
-enum Next {
+pub(super) struct Successors<'walk, 'plan> {
+    pub(super) source: &'plan Source,
+    pub(super) errors: &'walk Mutex<WalkErrors>,
+    pub(super) client_targets: &'walk Targets<'plan>,
+    pub(super) groups: &'walk mut Vec<Targets<'plan>>,
+}
+
+enum Next<'walk> {
     Stop,
-    Run(Vec<FallbackTarget>),
-    Client,
-    Ordered(Vec<FallbackTarget>, bool),
+    Run(Targets<'walk>),
+    Ordered(Vec<FallbackTarget>, Targets<'walk>),
     WeightedFailover,
 }
 
@@ -57,7 +61,7 @@ struct Resolved<'chain> {
     client: bool,
 }
 
-impl Resolved<'_> {
+impl<'chain> Resolved<'chain> {
     fn ordinary(&self) -> OrdinaryFallbacks<'_> {
         if self.client {
             return OrdinaryFallbacks::NonStandard(self.ordinary.chain());
@@ -81,7 +85,7 @@ impl Resolved<'_> {
         }
     }
 
-    const fn source(&self, source: TargetSource) -> &ChainState<'_> {
+    const fn source(&self, source: TargetSource) -> &ChainState<'chain> {
         match source {
             TargetSource::ContextWindow => &self.window,
             TargetSource::ContentPolicy => &self.policy,
@@ -90,30 +94,21 @@ impl Resolved<'_> {
     }
 }
 
-impl Successors<'_> {
-    fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'_> {
+impl<'walk> Successors<'_, 'walk> {
+    fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'walk> {
+        let chains = &self.source.chains;
         let names = walk.run.names;
         let attempted = &walk.state.attempted;
-        let ordinary = if self.chains.client_format {
+        let ordinary = if chains.client_format {
             ChainState::Absent
         } else {
-            resolve(self.chains.fallbacks.as_deref(), lookup, names, attempted)
+            resolve(chains.fallbacks.as_deref(), lookup, names, attempted)
         };
         Resolved {
-            window: resolve(
-                self.chains.context_window.as_deref(),
-                lookup,
-                names,
-                attempted,
-            ),
-            policy: resolve(
-                self.chains.content_policy.as_deref(),
-                lookup,
-                names,
-                attempted,
-            ),
+            window: resolve(chains.context_window.as_deref(), lookup, names, attempted),
+            policy: resolve(chains.content_policy.as_deref(), lookup, names, attempted),
             ordinary,
-            client: self.chains.client_format,
+            client: chains.client_format,
         }
     }
 
@@ -123,9 +118,12 @@ impl Successors<'_> {
         group: &str,
         request: &JsonMap,
     ) -> Result<Vec<Option<i64>>, FallbackError> {
-        let metadata = object(request, "metadata");
-        let team_id = text(&metadata, "user_api_key_team_id");
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let team_id = if let Some(Json::Object(metadata)) = request.get("metadata") {
+            text(metadata, "user_api_key_team_id")
+        } else {
+            None
+        };
+        let queries = self.source.router.catalog_queries(&self.source.snapshot);
         let deployments = queries
             .lookup
             .get_model_list(Some(group), team_id)
@@ -137,7 +135,11 @@ impl Successors<'_> {
         Ok(deployments.iter().map(OrderedDeployment::order).collect())
     }
 
-    fn next(&self, failed: &FailedHop<'_>, walk: &Walk<'_, '_>) -> Result<Next, FallbackError> {
+    fn next(
+        &mut self,
+        failed: &FailedHop<'_>,
+        walk: &Walk<'_, '_>,
+    ) -> Result<Next<'walk>, FallbackError> {
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let lookup = fallback_lookup_groups(&state, group);
@@ -150,7 +152,7 @@ impl Successors<'_> {
         let request = SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,
-            disable_fallbacks: fallbacks_disabled_for_request(&state, self.chains.disabled),
+            disable_fallbacks: fallbacks_disabled_for_request(&state, self.source.chains.disabled),
             guardrail_intervention: matches!(class, ErrorClass::GuardrailRaised(_)),
             order: OrderFallbacks {
                 model_group: order_group,
@@ -167,30 +169,49 @@ impl Successors<'_> {
     }
 
     fn targets_for(
-        &self,
+        &mut self,
         decision: FallbackSuccessor,
-        resolved: &Resolved<'_>,
-    ) -> Result<Next, FallbackError> {
-        let targets = match decision {
-            FallbackSuccessor::Stop(_) => return Ok(Next::Stop),
-            FallbackSuccessor::RunWeightedFailover { .. } => return Ok(Next::WeightedFailover),
-            FallbackSuccessor::RunClientFallbacks => return Ok(Next::Client),
+        resolved: &Resolved<'walk>,
+    ) -> Result<Next<'walk>, FallbackError> {
+        match decision {
+            FallbackSuccessor::Stop(_) => Ok(Next::Stop),
+            FallbackSuccessor::RunWeightedFailover { .. } => Ok(Next::WeightedFailover),
+            FallbackSuccessor::RunClientFallbacks => Ok(Next::Run(Arc::clone(self.client_targets))),
             FallbackSuccessor::RunTargets { source, .. } => {
-                let chain = resolved.source(source).targets();
-                chain.iter().copied().cloned().collect()
+                Ok(Next::Run(self.shared(resolved.source(source))))
             }
             FallbackSuccessor::RunOrder {
                 targets,
                 client_fallbacks_after,
             } => {
-                let mut run = order_targets(&targets)?;
-                if !client_fallbacks_after {
-                    run.extend(resolved.ordinary.targets().iter().copied().cloned());
-                }
-                return Ok(Next::Ordered(run, client_fallbacks_after));
+                let tail = if client_fallbacks_after {
+                    Arc::clone(self.client_targets)
+                } else {
+                    self.shared(&resolved.ordinary)
+                };
+                Ok(Next::Ordered(order_targets(&targets)?, tail))
             }
+        }
+    }
+
+    fn shared(&mut self, state: &ChainState<'walk>) -> Targets<'walk> {
+        let ChainState::Resolved(found) = state else {
+            return Arc::default();
         };
-        Ok(Next::Run(targets))
+        let Some(first) = state.targets().first() else {
+            return Arc::default();
+        };
+        // A group resolves to the entire list in the immutable request plan.
+        if let Some(group) = self
+            .groups
+            .iter()
+            .find(|list| list.first().is_some_and(|target| ptr::eq(*target, *first)))
+        {
+            return Arc::clone(group);
+        }
+        let targets = Targets::from(found.targets.as_slice());
+        self.groups.push(Arc::clone(&targets));
+        targets
     }
 }
 
@@ -242,7 +263,7 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
 }
 
 #[async_trait]
-impl FallbackSuccessors for Successors<'_> {
+impl FallbackSuccessors for Successors<'_, '_> {
     async fn fallback_after_failure<S, R>(
         &mut self,
         source: &mut S,
@@ -255,24 +276,19 @@ impl FallbackSuccessors for Successors<'_> {
         R: Rng + Send,
     {
         let decision = self.next(&failed, walk);
-        let retain = matches!(&decision, Ok(Next::Run(_) | Next::Client));
-        let was_retaining = self.errors.is_some_and(|errors| {
-            let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
-            held.select(&failed.error, retain)
-        });
-        let (targets, client) = match decision? {
+        let retain = matches!(&decision, Ok(Next::Run(_)));
+        let was_retaining = self.source.select(self.errors, &failed.error, retain);
+        let (targets, shared) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::WeightedFailover => {
                 return Err(FallbackError::Unsupported {
                     feature: "weighted failover",
                 });
             }
-            Next::Run(targets) => (targets, false),
-            Next::Client => (Vec::new(), true),
-            Next::Ordered(targets, append_client) => (targets, append_client),
+            Next::Run(shared) => (Vec::new(), shared),
+            Next::Ordered(targets, shared) => (targets, shared),
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let shared = if client { self.client_targets } else { &[] };
         let chain = targets.iter().chain(shared.iter().copied());
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;

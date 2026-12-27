@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -37,7 +37,7 @@ use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync,
 };
 use super::routing_helpers::stamped_attempts;
-use super::successors::Successors;
+use super::successors::{Successors, WalkInputs};
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::router_source::RouterSource;
@@ -142,7 +142,7 @@ impl FallbacksAdapter {
 
     async fn execute(
         &self,
-        mut run: FallbackRun,
+        run: FallbackRun,
         kind: AttemptKind,
         resumed: Option<Resumed>,
         errors: Option<&Mutex<WalkErrors>>,
@@ -161,72 +161,73 @@ impl FallbacksAdapter {
         engine.caller = run.caller.as_deref();
         let source = Source {
             kind,
-            snapshot: Arc::clone(&snapshot),
+            snapshot,
             stash: Mutex::new(None),
             held: Mutex::default(),
-            router: Arc::clone(&router),
-            services: Arc::clone(&self.config.services),
-            chains: Arc::clone(&chains),
-        };
-        let client_targets = chains
-            .client_format
-            .then(|| chains.client_targets())
-            .unwrap_or_default();
-        let client_chain: Vec<_> = client_targets.iter().collect();
-        let mut next = Successors {
-            chains,
             router,
-            snapshot,
-            errors,
-            client_targets: &client_chain,
+            services: Arc::clone(&self.config.services),
+            chains,
         };
-        let walked = walk_hops(&source, &mut next, &mut run.request, &engine, resumed);
-        let response = walked
-            .await
-            .map_err(|error| source.with_held_facts(error))?;
+        let response = execute_walk(&source, run.request, &engine, resumed, errors).await?;
         answer_from_response(response, &source.kind, &source.stash)
     }
 }
 
-fn attempt_state(request: &mut RequestMap, resumed: bool) -> AttemptState {
-    let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
-    // Keep inherited inputs and fallback lists in one place until a hop actually dispatches.
-    let deferred = [
-        "fallbacks",
-        "context_window_fallbacks",
-        "content_policy_fallbacks",
-        "messages",
-        "input",
-        ATTEMPTED_TARGETS,
-    ]
-    .into_iter()
-    .filter_map(|key| {
-        request
-            .shift_remove(key)
-            .map(|value| (key.to_owned(), value))
+async fn execute_walk(
+    source: &Source,
+    request: RequestMap,
+    engine: &EngineRun<'_>,
+    resumed: Option<Resumed>,
+    errors: Option<&Mutex<WalkErrors>>,
+) -> Result<Response, RouterError> {
+    let client_targets = source
+        .chains
+        .client_format
+        .then(|| source.chains.client_targets())
+        .unwrap_or_default();
+    let direct = Mutex::default();
+    let mut inputs = WalkInputs {
+        request: Arc::new(request),
+        client_targets: client_targets.iter().collect(),
+        groups: Vec::new(),
+    };
+    let mut next = Successors {
+        source,
+        errors: errors.unwrap_or(&direct),
+        client_targets: &inputs.client_targets,
+        groups: &mut inputs.groups,
+    };
+    let active = Arc::make_mut(&mut inputs.request);
+    let mut dispatch = WalkSource {
+        source,
+        retain_facts: errors.is_none(),
+    };
+    let walked = walk_hops(&mut dispatch, &mut next, active, engine, resumed);
+    walked.await.map_err(|mut error| {
+        let mut selected = direct.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(selected.restore_facts(&mut error));
+        error
     })
-    .collect();
+}
+
+fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
+    let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
     AttemptState {
         tracked: carried.is_some() || resumed,
         attempted: carried.unwrap_or_default(),
-        deferred,
         attempted_field: Some(ATTEMPTED_TARGETS),
-        current_target: None,
+        in_fallback: false,
     }
 }
 
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
-    source: &Source,
-    successors: &mut Successors<'_>,
+    dispatch: &mut WalkSource<'_>,
+    successors: &mut Successors<'_, '_>,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
     resumed: Option<Resumed>,
 ) -> Result<Response, RouterError> {
-    let mut dispatch = WalkSource {
-        source,
-        retain_facts: successors.errors.is_none(),
-    };
     let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
@@ -238,15 +239,9 @@ async fn walk_hops(
         ))
     })?;
     let Some(known) = resumed else {
-        return async_function_with_fallbacks(
-            &mut dispatch,
-            successors,
-            request,
-            &mut walk,
-            &mut random,
-        )
-        .await
-        .map_err(fallback_error);
+        let outcome =
+            async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
+        return outcome.await.map_err(fallback_error);
     };
     let failed = FailedHop {
         request,
@@ -257,7 +252,7 @@ async fn walk_hops(
         include_fallback_errors: known.include_fallback_errors,
     };
     successors
-        .fallback_after_failure(&mut dispatch, &mut walk, failed, &mut random)
+        .fallback_after_failure(dispatch, &mut walk, failed, &mut random)
         .await
         .map_err(fallback_error)
 }

@@ -30,7 +30,7 @@ use crate::completion_ports::tests::{
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::{self, chains::FallbackChainEntry};
+use betterlite_config::sections::fallback_plans;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::passthrough_call::PassthroughReply;
@@ -42,6 +42,9 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
 use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck,
+};
 use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
@@ -53,7 +56,7 @@ use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{
-    AttemptScope, PromptCalls, Selection, SyncAnswer, SyncAttempt,
+    AttemptScope, FallbackRun, PromptCalls, Selection, SyncAnswer, SyncAttempt,
 };
 use betterlite_sdk::router_completion::{ATTEMPTED_TARGETS, RouterCompletion};
 use betterlite_sdk::router_generic::ports::{
@@ -125,20 +128,11 @@ fn call_adapter(dispatcher: Arc<dyn MessagesDispatcher>) -> MessagesCallAdapter 
         dispatcher,
     }
 }
-fn chain(source: &str) -> Vec<FallbackChainEntry> {
-    match serde_json::from_str(source) {
-        Ok(entries) => entries,
-        Err(error) => panic!("invalid fallback chain: {error}"),
-    }
-}
-fn fallback_settings(
-    fallbacks: &str,
-    content_policy: &[FallbackChainEntry],
-) -> fallback_plans::Settings {
+fn fallback_settings(fallbacks: &str, policy: &str) -> fallback_plans::Settings {
     fallback_plans::Settings {
-        fallbacks: chain(fallbacks),
+        fallbacks: serde_json::from_str(fallbacks).unwrap(),
         context_window_fallbacks: Vec::new(),
-        content_policy_fallbacks: content_policy.to_vec(),
+        content_policy_fallbacks: serde_json::from_str(policy).unwrap(),
         max_fallbacks: 5,
         expose_router_debug_in_errors: false,
     }
@@ -167,7 +161,7 @@ fn pre_call_adapter(
 const REFUSAL: &str = r#"{"stop_reason":"refusal","stop_details":{"category":"hate"}}"#;
 #[test]
 fn refusal_needs_policy_fallback() {
-    let configured = backed_refusal(fallback_settings("[]", &chain(r#"[{"chat":["backup"]}]"#)));
+    let configured = backed_refusal(fallback_settings("[]", r#"[{"chat":["backup"]}]"#));
     let answer = json(REFUSAL);
     assert!(configured.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
     let empty = default_refusal(Arc::new(with_backup()));
@@ -199,14 +193,14 @@ fn refusal_reads_request_chains() {
         Json::List(vec![text("chat"), text("backup")]),
     )]);
     assert!(!adapter.raises("anthropic_messages", "chat", &answer, &attempted));
-    let ordinary = backed_refusal(fallback_settings(r#"[{"chat":["backup"]}]"#, &[]));
+    let ordinary = backed_refusal(fallback_settings(r#"[{"chat":["backup"]}]"#, "[]"));
     assert!(ordinary.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
-    let wildcard = backed_refusal(fallback_settings(r#"[{"*":["backup"]}]"#, &[]));
+    let wildcard = backed_refusal(fallback_settings(r#"[{"*":["backup"]}]"#, "[]"));
     assert!(wildcard.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
 #[test]
 fn refusal_wildcard_default() {
-    let adapter = backed_refusal(fallback_settings(r#"[{"*":[]}]"#, &[]));
+    let adapter = backed_refusal(fallback_settings(r#"[{"*":[]}]"#, "[]"));
     let answer = json(REFUSAL);
     assert!(adapter.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
@@ -252,13 +246,11 @@ async fn blocking_fallback_next_deploy() {
     };
     assert_eq!(BlockingFallbacks::num_retries(&adapter), 1);
     let attempt = Arc::new(ScriptedSync {
-        seen: Mutex::new(Vec::new()),
+        seen: Mutex::default(),
     });
     let handed: Arc<dyn SyncAttempt> = Arc::<ScriptedSync>::clone(&attempt);
     let run = fallback_run(chat_request("chat"), r#"[{"chat":["openai/gpt-4o-mini"]}]"#);
-    let answer = BlockingFallbacks::run(&adapter, Box::new(run), handed)
-        .await
-        .unwrap();
+    let answer = adapter.run(Box::new(run), handed).await.unwrap();
     let seen = lock(&attempt.seen).clone();
     assert!(seen.len() >= 2);
     assert!(seen.first().and_then(|item| item.get("model")) == Some(&text("chat")));
@@ -272,35 +264,27 @@ async fn blocking_fallback_next_deploy() {
     };
     assert_eq!(fields.get("model"), Some(&target));
 }
-async fn run_attempt(
-    adapter: &GenericFallbacksAdapter,
-    attempt: Arc<dyn GenericAttempt>,
-) -> Result<GenericOutcome, GenericError> {
+async fn preserved(outcome: GenericOutcome) -> GenericOutcome {
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let attempt = PlannedAttempt::new();
+    lock(&attempt.outcomes).push_back(Ok(outcome));
     let run = fallback_run(chat_request("chat"), "null");
-    GenericFallbacks::run(adapter, Box::new(run), attempt).await
+    adapter.run(Box::new(run), attempt).await.unwrap()
 }
 #[tokio::test]
 async fn generic_fallback_preserves_bytes() {
-    let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let (attempt, payload) = (PlannedAttempt::new(), vec![0_u8, 1_u8, 255_u8]);
-    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Bytes(payload.clone())));
-    let answer = run_attempt(&adapter, attempt).await.unwrap();
-    let GenericOutcome::Bytes(bytes) = answer else {
-        panic!("expected a byte answer");
-    };
-    assert_eq!(bytes, payload);
+    let payload = vec![0_u8, 1_u8, 255_u8];
+    let answer = preserved(GenericOutcome::Bytes(payload.clone())).await;
+    assert!(matches!(answer, GenericOutcome::Bytes(bytes) if bytes == payload));
 }
 #[tokio::test]
 async fn generic_fallback_preserves_http() {
-    let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let attempt = PlannedAttempt::new();
     let reply = PassthroughReply {
         status: 201,
         headers: vec![(String::from("x-test"), String::from("kept"))],
         body: PassthroughBody::Full(Box::new(bytes::Bytes::from_static(b"raw"))),
     };
-    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Http(reply)));
-    let answer = run_attempt(&adapter, attempt).await.unwrap();
+    let answer = preserved(GenericOutcome::Http(reply)).await;
     let GenericOutcome::Http(received) = answer else {
         panic!("expected an HTTP answer");
     };
@@ -313,27 +297,16 @@ async fn generic_fallback_preserves_http() {
 }
 #[tokio::test]
 async fn generic_fallback_preserves_json_list() {
-    let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let attempt = PlannedAttempt::new();
     let payload = Json::List(vec![text("kept"), Json::Bool(true)]);
-    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(payload.clone())));
-    let answer = run_attempt(&adapter, attempt).await.unwrap();
-    let GenericOutcome::Json(answer_body) = answer else {
-        panic!("expected a JSON answer");
-    };
-    assert_eq!(answer_body, payload);
+    let answer = preserved(GenericOutcome::Json(payload.clone())).await;
+    assert!(matches!(answer, GenericOutcome::Json(body) if body == payload));
 }
 #[tokio::test]
 async fn generic_fallback_rejects_malformed_chain() {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let error = GenericFallbacks::run(
-        &adapter,
-        Box::new(fallback_run(chat_request("chat"), r#"{"chat":"backup"}"#)),
-        PlannedAttempt::new(),
-    )
-    .await
-    .err()
-    .unwrap();
+    let run = fallback_run(chat_request("chat"), r#"{"chat":"backup"}"#);
+    let outcome = adapter.run(Box::new(run), PlannedAttempt::new()).await;
+    let error = outcome.err().unwrap();
     let failure = router_from_generic(error);
     assert_eq!(class_name(&failure.class), "BadRequestError");
     assert!(class_message(&failure.class).starts_with("fallbacks is not a valid fallback list"));
@@ -433,46 +406,31 @@ async fn no_router_messages_updates() {
         config: Arc::new(deployments_config(JsonObject::new())),
     };
     let deployment = first_deployment(&two_deployments());
-    let update_error = GenericDeployments::update(
-        &deployments,
-        &deployment,
-        &mut update_request,
-        "generic_api_call",
-    )
-    .err()
-    .unwrap();
+    let update_error = deployments
+        .update(&deployment, &mut update_request, "generic_api_call")
+        .unwrap_err();
     assert_eq!(update_error.to_string(), NO_ROUTER);
-    let fallback_update = GenericFallbacks::update(
-        &generic_fallbacks(Arc::new(Absent)),
-        "chat",
-        &mut update_request,
-        "metadata",
-    )
-    .err()
-    .unwrap();
+    let adapter = generic_fallbacks(Arc::new(Absent));
+    let fallback_update = adapter
+        .update("chat", &mut update_request, "metadata")
+        .unwrap_err();
     assert_eq!(fallback_update.to_string(), NO_ROUTER);
 }
 #[tokio::test]
 async fn no_router_fallback_runs() {
-    let plain_attempt: Arc<dyn GenericAttempt> = PlannedAttempt::new();
+    let run = Box::new(fallback_run(chat_request("chat"), "null"));
     let generic = generic_fallbacks(Arc::new(Absent));
-    let fallback_error = run_attempt(&generic, plain_attempt).await.err().unwrap();
+    let failure = generic.run(run.clone(), PlannedAttempt::new()).await;
+    let fallback_error = failure.err().unwrap();
     assert!(class_message(&router_from_generic(fallback_error).class) == NO_ROUTER);
-    let sync_attempt: Arc<dyn SyncAttempt> = Arc::new(ScriptedSync {
-        seen: Mutex::new(Vec::new()),
+    let sync_attempt = Arc::new(ScriptedSync {
+        seen: Mutex::default(),
     });
     let blocking = BlockingFallbacksAdapter {
         source: Arc::new(Absent),
         config: fallbacks_config(),
     };
-    let blocking_error = BlockingFallbacks::run(
-        &blocking,
-        Box::new(fallback_run(chat_request("chat"), "null")),
-        sync_attempt,
-    )
-    .await
-    .err()
-    .unwrap();
+    let blocking_error = blocking.run(run, sync_attempt).await.err().unwrap();
     assert_eq!(blocking_error.to_string(), NO_ROUTER);
 }
 #[tokio::test]
@@ -792,21 +750,19 @@ async fn blocking_selection_skips_an_exhausted_provider_budget() {
     let asynchronous = routing.select(&selection).await.unwrap_err();
     assert!(asynchronous.to_string() == "No deployments available - crossed budget");
 }
-struct Down(&'static str, Mutex<Vec<RequestMap>>);
-#[async_trait]
-impl GenericAttempt for Down {
-    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let backup = matches!(request.get("model"), Some(Json::Text(model)) if model == "backup");
-        lock(&self.1).push(request);
-        let message = if backup { "backup down" } else { self.0 };
-        Err(GenericError::from(server_error(message)))
-    }
+async fn failed_attempts(chain: &str) -> (GenericError, Arc<PlannedAttempt>) {
+    let adapter = generic_fallbacks(Arc::new(with_backup()));
+    let attempt = PlannedAttempt::new();
+    let errors = ["primary down", "primary down", "backup down", "backup down"];
+    lock(&attempt.outcomes)
+        .extend(errors.map(|message| Err(GenericError::from(server_error(message)))));
+    let run = Box::new(fallback_run(chat_request("chat"), chain));
+    let handed = Arc::clone(&attempt);
+    (adapter.run(run, handed).await.err().unwrap(), attempt)
 }
 #[tokio::test]
 async fn plain_error_keeps_retry_stamps() {
-    let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let attempt: Arc<dyn GenericAttempt> = Arc::new(Down("down", Mutex::default()));
-    let error = run_attempt(&adapter, attempt).await.err().unwrap();
+    let (error, _) = failed_attempts("null").await;
     let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
         panic!("the internal server error survives the walk");
     };
@@ -814,50 +770,34 @@ async fn plain_error_keeps_retry_stamps() {
 }
 #[tokio::test]
 async fn ordinary_class_failure_keeps_primary_error() {
-    let adapter = generic_fallbacks(Arc::new(with_backup()));
-    let recorder = Arc::new(Down("primary down", Mutex::default()));
-    let attempt: Arc<dyn GenericAttempt> = Arc::<Down>::clone(&recorder);
-    let run = fallback_run(chat_request("chat"), r#"[{"chat":["backup"]}]"#);
-    let outcome = GenericFallbacks::run(&adapter, Box::new(run), attempt).await;
-    let error = outcome.err().unwrap();
-    let seen = lock(&recorder.1);
-    let backup = text("backup");
-    assert!(seen.iter().any(|row| row.get("model") == Some(&backup)));
+    let (error, attempt) = failed_attempts(r#"[{"chat":["backup"]}]"#).await;
+    assert!(request_tags(&lock(&attempt.seen)).contains("backup:0"));
     let message = class_message(&router_from_generic(error).class);
     assert_eq!(message, "primary down");
 }
-struct Parameterized(Mutex<Vec<RequestMap>>);
-#[async_trait]
-impl GenericAttempt for Parameterized {
-    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let backup = request.get("api_key") == Some(&text("sk-other"));
-        lock(&self.0).push(request);
-        let mut error = support::bad_request("same failure");
-        if let ErrorClass::BadRequest(details) = &mut error {
-            let tag = if backup { "backup" } else { "primary" };
-            details.body_param = Some(format!("{tag}_param"));
-            details.body_code = Some(format!("{tag}_code"));
-        }
-        Err(GenericError::from(FailureCause::Class(error)))
+fn parameter_error(tag: &str) -> GenericError {
+    let mut error = support::bad_request("same failure");
+    if let ErrorClass::BadRequest(details) = &mut error {
+        details.body_param = Some(format!("{tag}_param"));
+        details.body_code = Some(format!("{tag}_code"));
     }
+    GenericError::from(error)
 }
 #[tokio::test]
 async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
     let policy: RetryPolicy = serde_json::from_str(r#"{"BadRequestErrorRetries":1}"#).unwrap();
     Arc::get_mut(&mut adapter.config).unwrap().policies.global = Some(policy);
-    let attempt = Arc::new(Parameterized(Mutex::default()));
-    let handed: Arc<dyn GenericAttempt> = Arc::<Parameterized>::clone(&attempt);
+    let attempt = PlannedAttempt::new();
+    let errors = ["primary", "primary", "backup"].map(parameter_error);
+    lock(&attempt.outcomes).extend(errors.map(Err));
+    let handed = Arc::clone(&attempt);
     let chain = r#"[{"model":"chat","api_key":"sk-other","num_retries":0}]"#;
     let run = fallback_run(chat_request("chat"), chain);
-    let error = GenericFallbacks::run(&adapter, Box::new(run), handed)
-        .await
-        .err()
-        .unwrap();
-    let seen = lock(&attempt.0);
+    let error = adapter.run(Box::new(run), handed).await.err().unwrap();
+    let seen = lock(&attempt.seen);
     assert_eq!(seen.len(), 3_usize);
-    let key = text("sk-other");
-    assert!(seen.iter().any(|row| row.get("api_key") == Some(&key)));
+    assert_eq!(seen[2].get("api_key"), Some(&text("sk-other")));
     let FailureCause::Class(ErrorClass::BadRequest(details)) = failure_cause(error) else {
         panic!("the bad request error survives the walk");
     };
@@ -892,13 +832,14 @@ fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
         body: bytes::Bytes::from_owner(body),
     })
 }
-fn distinct_targets(count: usize, switch: Option<&str>) -> Json {
+fn distinct_targets(count: usize, first: &str, extra: &str) -> String {
     let padding = "m".repeat(1024_usize);
-    let extra = switch.map_or_else(String::new, |key| format!(r#","{key}":true"#));
     let entries: Vec<String> = (0_usize..count)
-        .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index},"padding":"{padding}"}}{extra}}}"#))
-        .collect();
-    json(&format!("[{}]", entries.join(",")))
+        .map(|index| {
+            let fields = if index == 0 { first } else { extra };
+            format!(r#"{{"model":"backup-{index}","metadata":{{"index":{index},"padding":"{padding}"}}{fields}}}"#)
+        }).collect();
+    format!("[{}]", entries.join(","))
 }
 #[derive(Default)]
 struct TrackedWalk {
@@ -910,36 +851,55 @@ struct TrackedWalk {
 #[async_trait]
 impl GenericAttempt for TrackedWalk {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        assert!(request.contains_key("messages"));
+        let backup = request.get("model") != Some(&text("chat"));
+        let messages = request.get("messages").unwrap();
+        assert!(request.contains_key("tools"));
+        if backup {
+            assert!(serde_json::to_string(messages).unwrap().len() >= 0x0002_0000_usize);
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let stats = FALLBACK_ALLOCATOR.stats();
-        let live = stats
-            .bytes_allocated
-            .saturating_sub(stats.bytes_deallocated);
+        let now = FALLBACK_ALLOCATOR.stats();
+        let live = now.bytes_allocated.saturating_sub(now.bytes_deallocated);
         let baseline = *lock(&self.baseline).get_or_insert(live);
         self.peak_growth
             .fetch_max(live.saturating_sub(baseline), Ordering::SeqCst);
-        let byte = u8::from(request.get("model") != Some(&text("chat")));
-        Err(tracked_upstream(byte, &self.bodies))
+        Err(tracked_upstream(u8::from(backup), &self.bodies))
     }
 }
-#[tokio::test]
-async fn wide_chain_drops_completed_siblings() {
-    let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
-    Arc::get_mut(&mut adapter.config).unwrap().num_retries = 0_i64;
-    Arc::get_mut(&mut adapter.config).unwrap().max_fallbacks = 10_000_i64;
-    let handler = Arc::new(TrackedWalk::default());
-    let attempt: Arc<dyn GenericAttempt> = Arc::<TrackedWalk>::clone(&handler);
+fn wide_run(wildcard: bool) -> Box<FallbackRun> {
     let mut run = fallback_run(chat_request("chat"), "null");
-    run.fallbacks = distinct_targets(64_usize, None);
+    let padding = "x".repeat(0x0002_0000);
+    let first = format!(r#","messages":[{{"role":"user","content":"{padding}"}}]"#);
+    let targets = distinct_targets(64, &first, "");
+    run.fallbacks = if wildcard {
+        json(&format!(r#"[{{"*":{targets}}}]"#))
+    } else {
+        json(&targets)
+    };
+    let tools = Json::List(vec![Json::Text(padding)]);
+    run.request.insert(String::from("tools"), tools);
     run.request
         .insert(String::from("fallbacks"), run.fallbacks.clone());
     let history = (0_u8..128)
-        .map(|key| text(&format!("{key:01024}")))
-        .collect();
-    run.request
-        .insert(String::from(ATTEMPTED_TARGETS), Json::List(history));
-    let error = adapter.run(Box::new(run), attempt).await.err().unwrap();
+        .map(|key| format!("{key:01024}"))
+        .map(Json::Text);
+    let stamp = Json::List(history.collect());
+    run.request.insert(String::from(ATTEMPTED_TARGETS), stamp);
+    Box::new(run)
+}
+#[rstest]
+#[case::client(false)]
+#[case::wildcard(true)]
+#[tokio::test]
+async fn wide_chain_drops_completed_siblings(#[case] wildcard: bool) {
+    let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let config = Arc::get_mut(&mut adapter.config).unwrap();
+    config.num_retries = 0;
+    config.max_fallbacks = 10_000;
+    let handler = Arc::new(TrackedWalk::default());
+    let attempt = Arc::clone(&handler);
+    let outcome = adapter.run(wide_run(wildcard), attempt).await;
+    let error = outcome.err().unwrap();
     assert_eq!(handler.calls.load(Ordering::SeqCst), 65_usize);
     // Compare dispatches to exclude the fixed catalog and chain setup from the walk's growth.
     assert!(handler.peak_growth.load(Ordering::SeqCst) < 0x0020_0000_usize);
@@ -957,25 +917,60 @@ async fn wide_chain_drops_completed_siblings() {
     assert!(status == 429_u16 && body.iter().all(|byte| *byte == 0_u8));
     assert!(detail.1.len() == 8192_usize && detail.1.ends_with('0'));
 }
-async fn primary_allocations(count: usize) -> usize {
-    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+struct SkipChecks;
+#[async_trait]
+impl FallbackAccessCheck for SkipChecks {
+    async fn authorized(&self, _: &str, _: &HopCheck<'_>) -> bool {
+        panic!("same group needs no access check")
+    }
+}
+#[async_trait]
+impl FallbackBudgetCheck for SkipChecks {
+    async fn within_budget(&self, _: &str, _: &HopCheck<'_>) -> bool {
+        panic!("same group needs no budget check")
+    }
+}
+async fn measured_walk(count: usize, skip: bool) -> usize {
+    let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
     let attempt = PlannedAttempt::new();
-    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
-    let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
     let mut run = fallback_run(chat_request("chat"), "null");
-    run.fallbacks = distinct_targets(count, Some("mock_testing_fallbacks"));
+    if skip {
+        let config = Arc::get_mut(&mut adapter.config).unwrap();
+        config.num_retries = 0;
+        config.max_fallbacks = 1;
+        config.access = Some(Arc::new(SkipChecks));
+        config.budget = Some(Arc::new(SkipChecks));
+        run.fallbacks = Json::List(vec![json(r#"{"model":"chat"}"#); count]);
+        run.request
+            .insert(String::from("fallbacks"), run.fallbacks.clone());
+    } else {
+        lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
+        let mock = r#","mock_testing_fallbacks":true"#;
+        run.fallbacks = json(&distinct_targets(count, mock, mock));
+    }
+    let handed = Arc::clone(&attempt);
     let allocations = Region::new(FALLBACK_ALLOCATOR);
-    let answer = adapter.run(Box::new(run), handed).await.unwrap();
+    let result = adapter.run(Box::new(run), handed).await;
     let bytes = allocations.change().bytes_allocated;
-    assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
+    if skip {
+        assert!(result.is_err());
+    } else {
+        assert!(matches!(result.unwrap(), GenericOutcome::Json(body) if body == text("primary")));
+    }
     let seen = lock(&attempt.seen);
     assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
     bytes
 }
 #[tokio::test]
+async fn same_group_allocations() {
+    let baseline = measured_walk(1, true).await;
+    let large = measured_walk(512, true).await;
+    assert!(large.saturating_sub(baseline) < 0x0080_0000_usize);
+}
+#[tokio::test]
 async fn successful_primary_skips_large_mock_fallback_list() {
-    let baseline = primary_allocations(0_usize).await;
-    let large = primary_allocations(512_usize).await;
+    let baseline = measured_walk(0, false).await;
+    let large = measured_walk(512, false).await;
     assert!(large.saturating_sub(baseline) < 0x0200_0000_usize);
 }
 fn ordered_backup_adapter(reads: &Arc<AtomicUsize>) -> GenericFallbacksAdapter {

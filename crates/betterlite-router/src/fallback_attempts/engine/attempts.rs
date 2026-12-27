@@ -6,12 +6,10 @@ use betterlite_models::decisions::Json;
 use rand::Rng;
 
 use crate::fallback_attempts::engine::{
-    AttemptState, ChainHop, FailedHop, FallbackSuccessors, Walk, async_function_with_fallbacks,
+    ChainHop, FailedHop, FallbackSuccessors, Walk, async_function_with_fallbacks,
 };
 use crate::fallback_attempts::error::FallbackError;
-use crate::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopSource, handler_name,
-};
+use crate::fallback_attempts::hops::{HopCheck, HopSource, handler_name};
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
     PROVIDER_SCOPED_CREATIONS, apply_target, references_provider_resource, stamp_hop_metadata,
@@ -20,7 +18,7 @@ use crate::fallback_attempts::targets::{
 use crate::fallback_observations::error_info::{FallbackErrorInfo, fallback_error_info};
 use crate::fallback_observations::headers::attach_fallback_headers;
 use crate::fallback_observations::observer::{FallbackEvent, FallbackOutcome, log_fallback_event};
-use crate::fallback_plans::attempts::attempt_key;
+use crate::fallback_plans::attempts::{AttemptedTargets, attempt_key};
 use crate::fallback_plans::groups::get_pre_routing_selection;
 use crate::router_core::headers::Response;
 use crate::router_predicates::JsonMap;
@@ -39,28 +37,29 @@ struct Level {
 }
 
 impl Level {
-    fn new(failed: &FailedHop<'_>) -> Self {
+    fn new(failed: &FailedHop<'_>, attempted: &mut AttemptedTargets) -> Self {
         let state = metadata::request_metadata(failed.request);
         let selection = get_pre_routing_selection(&state).map(str::to_owned);
+        let failed_model_group = selection.clone().or_else(|| failed.group.clone());
+        attempted.keys.extend(failed_model_group.iter().cloned());
         let handler = handler_name(failed.request, "original_function");
         let generic = handler_name(failed.request, "original_generic_function");
         let same_model_group_only = references_provider_resource(handler, generic, failed.request)
             || handler.is_some_and(|name| PROVIDER_SCOPED_CREATIONS.contains(&name));
-        let errors = if failed.include_fallback_errors {
-            vec![fallback_error_info(&failed.error.class())]
-        } else {
-            Vec::new()
-        };
+        let exception = failed.error.class();
+        let errors = failed
+            .include_fallback_errors
+            .then(|| fallback_error_info(&exception));
         Self {
             metadata_key: metadata::router_metadata_key(handler),
             same_model_group_only,
-            failed_model_group: selection.clone().or_else(|| failed.group.clone()),
+            failed_model_group,
             selection,
             original_model_group: failed.group.clone(),
             include: failed.include_fallback_errors,
             max_fallbacks: failed.max_fallbacks,
-            exception: failed.error.class(),
-            errors,
+            exception,
+            errors: errors.into_iter().collect(),
         }
     }
 
@@ -73,7 +72,6 @@ impl Level {
     }
 }
 
-// run_async_fallback: every authorized target in the chain, in order, until one answers.
 pub async fn run_async_fallback<'plan, S, D, R, Targets>(
     source: &mut S,
     successors: &mut D,
@@ -91,32 +89,23 @@ where
     if failed.depth >= failed.max_fallbacks {
         return Err(failed.error);
     }
-    let mut level = Level::new(&failed);
-    if let Some(failed_group) = &level.failed_model_group {
-        walk.state.attempted.keys.insert(failed_group.clone());
-    }
+    let mut level = Level::new(&failed, &mut walk.state.attempted);
     let mut runner = Runner {
         source,
         successors,
         random,
     };
-    let FailedHop {
-        request,
-        error,
-        depth: start_depth,
-        ..
-    } = failed;
-    let mut latest = error;
-    let mut depth = start_depth;
+    let (mut latest, mut depth) = (failed.error, failed.depth);
     for entry in chain {
         let target: &&FallbackTarget = entry.borrow();
-        let Some(next) =
-            prepare_target(target, request, depth.saturating_add(1), &level, walk).await?
-        else {
+        if !eligible(target, failed.request, &level, walk).await {
             continue;
-        };
+        }
         depth = depth.saturating_add(1);
-        match try_target(&mut runner, next, depth, &mut level, walk).await {
+        let changes = prepare_target(target, failed.request, depth, &level)?;
+        let result = try_target(&mut runner, failed.request, depth, &mut level, walk).await;
+        changes.restore(failed.request);
+        match result {
             Ok(response) => return Ok(response),
             Err(failure) => latest = failure,
         }
@@ -130,10 +119,9 @@ struct Runner<'run, S, D, R> {
     random: &'run mut R,
 }
 
-// One target's recursive call, with the fallback headers and the event every attempt reports.
 async fn try_target<S, D, R>(
     runner: &mut Runner<'_, S, D, R>,
-    target: (JsonMap, String),
+    next: &mut JsonMap,
     depth: i64,
     level: &mut Level,
     walk: &mut Walk<'_, '_>,
@@ -143,158 +131,166 @@ where
     D: FallbackSuccessors,
     R: Rng + Send,
 {
-    let (mut next, key) = target;
-    let parent = walk.state.current_target.replace(key);
+    walk.state.in_fallback = true;
     let answer = async_function_with_fallbacks(
         &mut *runner.source,
         &mut *runner.successors,
-        &mut next,
+        next,
         walk,
         &mut *runner.random,
     )
     .await;
-    walk.state.current_target = parent;
+    let event = level.event(next);
     match answer {
         Ok(response) => {
             let errors = level.include.then_some(level.errors.as_slice());
             let headers =
                 attach_fallback_headers(response, u32::try_from(depth).unwrap_or(u32::MAX), errors);
-            let event = level.event(&next);
             log_fallback_event(walk.run.observers, FallbackOutcome::Success, event).await;
             Ok(headers)
         }
         Err(error) => {
-            level.errors.push(fallback_error_info(&error.class()));
-            let event = level.event(&next);
             log_fallback_event(walk.run.observers, FallbackOutcome::Failure, event).await;
+            level.errors.push(fallback_error_info(&error.class()));
             if let Some(cooldown) = walk.run.cooldown {
-                cooldown.failed_target(&next, &error).await;
+                cooldown.failed_target(next, &error).await;
             }
             Err(error)
         }
     }
 }
 
-// every check a target passes before it earns a provider call, in LiteLLM's order
 async fn eligible(
     target: &FallbackTarget,
     request: &JsonMap,
     level: &Level,
     walk: &mut Walk<'_, '_>,
-) -> Option<String> {
+) -> bool {
     let group = target_model_group(target);
     // `mg == failed_model_group`: a configured dict entry re-targets the failed group with its own parameters
     if matches!(target, FallbackTarget::Model(name) if level.failed_model_group.as_deref() == Some(name.as_str()))
     {
-        return None;
+        return false;
     }
-    if level.same_model_group_only && level.original_model_group.as_deref() != Some(group) {
-        return None;
+    if level.original_model_group.as_deref() != Some(group) {
+        if level.same_model_group_only {
+            return false;
+        }
+        let hop = HopCheck {
+            request,
+            caller: walk.run.caller,
+        };
+        if let Some(access) = walk.run.access
+            && level.selection.as_deref() != Some(group)
+            && !access.authorized(group, &hop).await
+        {
+            return false;
+        }
+        if let Some(budget) = walk.run.budget
+            && !budget.within_budget(group, &hop).await
+        {
+            return false;
+        }
     }
-    let restored = match (walk.run.access, walk.run.budget, walk.state.attempted_field) {
-        (None, None, _) | (_, _, None) => None,
-        (_, _, Some(_)) => Some(dispatch_request(request, walk.state)),
-    };
-    let hop = HopCheck {
-        request: restored.as_ref().unwrap_or(request),
-        caller: walk.run.caller,
-    };
-    if !authorized(walk.run.access, target, level, &hop).await {
-        return None;
-    }
-    if !within_budget(walk.run.budget, target, level, &hop).await {
-        return None;
-    }
-    let key = attempt_key(target);
-    walk.state.attempted.keys.insert(key.clone()).then_some(key)
+    walk.state.attempted.keys.insert(attempt_key(target))
 }
 
-async fn prepare_target(
+const STAMPS: [&str; 5] = [
+    metadata::MODEL_GROUP_KEY,
+    metadata::ORIGINAL_MODEL_GROUP_KEY,
+    metadata::ATTEMPTED_FALLBACKS_KEY,
+    metadata::PRE_ROUTING_SELECTED_MODEL_KEY,
+    metadata::DISABLE_FALLBACKS_METADATA_KEY,
+];
+
+// Only overwritten fields need to survive a recursive call. Checks borrow the active request.
+#[derive(Default)]
+struct Changes {
+    fields: Vec<(String, Option<Json>)>,
+    buckets: Vec<(&'static str, JsonMap)>,
+}
+
+fn prepare_target(
     target: &FallbackTarget,
-    request: &JsonMap,
+    request: &mut JsonMap,
     depth: i64,
     level: &Level,
-    walk: &mut Walk<'_, '_>,
-) -> Result<Option<(JsonMap, String)>, FallbackError> {
-    let Some(key) = eligible(target, request, level, walk).await else {
-        return Ok(None);
-    };
-    let mut next = request.clone();
+) -> Result<Changes, FallbackError> {
+    let mut next = JsonMap::new();
     apply_target(&mut next, target)?;
-    if let Some(field) = walk.state.attempted_field {
-        next.shift_remove(field);
-    }
+    let mut changes = Changes::default();
+    changes.save_metadata(request, &mut next);
     stamp_hop_metadata(
         &mut next,
         level.metadata_key,
         level.original_model_group.as_deref().unwrap_or_default(),
         depth,
     )?;
-    next.insert(
-        String::from("fallback_depth"),
-        Json::Number(serde_json::Number::from(depth)),
-    );
-    next.insert(
-        String::from("max_fallbacks"),
-        Json::Number(serde_json::Number::from(level.max_fallbacks)),
-    );
+    let number = |count: i64| Json::Number(serde_json::Number::from(count));
+    next.insert(String::from("fallback_depth"), number(depth));
+    next.insert(String::from("max_fallbacks"), number(level.max_fallbacks));
     if level.include {
         next.insert(String::from("include_fallback_errors"), Json::Bool(true));
     }
-    Ok(Some((next, key)))
+    changes.apply(request, next);
+    Ok(changes)
 }
 
-// _is_fallback_target_authorized: the failed group and a pre-routing repeat need no authorization
-async fn authorized(
-    check: Option<&dyn FallbackAccessCheck>,
-    target: &FallbackTarget,
-    level: &Level,
-    hop: &HopCheck<'_>,
-) -> bool {
-    let Some(access) = check else {
-        return true;
-    };
-    let group = target_model_group(target);
-    if level.original_model_group.as_deref() == Some(group)
-        || level.selection.as_deref() == Some(group)
-    {
-        return true;
+impl Changes {
+    fn save_metadata(&mut self, request: &JsonMap, next: &mut JsonMap) {
+        for key in metadata::ROUTER_METADATA_BUCKETS {
+            if next.contains_key(key) {
+                continue;
+            }
+            if let Some(Json::Object(fields)) = request.get(key) {
+                let saved: JsonMap = fields
+                    .iter()
+                    .filter(|(name, _)| STAMPS.contains(&name.as_str()))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                next.insert(key.to_owned(), Json::Object(saved.clone()));
+                self.buckets.push((key, saved));
+            } else if let Some(value) = request.get(key) {
+                next.insert(key.to_owned(), value.clone());
+            }
+        }
     }
-    access.authorized(group, hop).await
-}
 
-// _is_fallback_target_within_budget: only a repeat of the failed group skips the recheck
-async fn within_budget(
-    check: Option<&dyn FallbackBudgetCheck>,
-    target: &FallbackTarget,
-    level: &Level,
-    hop: &HopCheck<'_>,
-) -> bool {
-    let group = target_model_group(target);
-    let repeat = level.original_model_group.as_deref() == Some(group);
-    match check {
-        Some(budget) => repeat || budget.within_budget(group, hop).await,
-        None => true,
+    fn apply(&mut self, request: &mut JsonMap, mut next: JsonMap) {
+        for (key, _) in &self.buckets {
+            if let Some(Json::Object(fields)) = request.get_mut(*key)
+                && let Some(Json::Object(stamps)) = next.shift_remove(*key)
+            {
+                fields.extend(stamps);
+            }
+        }
+        if !next.contains_key("_target_order")
+            && let Some(order) = request.shift_remove("_target_order")
+        {
+            self.fields
+                .push((String::from("_target_order"), Some(order)));
+        }
+        for (key, value) in next {
+            let previous = request.insert(key.clone(), value);
+            self.fields.push((key, previous));
+        }
     }
-}
 
-pub(super) fn dispatch_request(request: &JsonMap, state: &AttemptState) -> JsonMap {
-    let mut materialized = request.clone();
-    if let (Some(field), Some(current)) = (state.attempted_field, &state.current_target) {
-        let keys = state
-            .attempted
-            .keys
-            .iter()
-            .filter(|key| *key != current)
-            .cloned()
-            .map(Json::Text)
-            .collect();
-        materialized.insert(String::from(field), Json::List(keys));
+    fn restore(self, request: &mut JsonMap) {
+        for (key, saved) in self.buckets {
+            if let Some(Json::Object(fields)) = request.get_mut(key) {
+                for name in STAMPS {
+                    fields.shift_remove(name);
+                }
+                fields.extend(saved);
+            }
+        }
+        for (key, previous) in self.fields {
+            if let Some(value) = previous {
+                request.insert(key, value);
+            } else {
+                request.shift_remove(&key);
+            }
+        }
     }
-    for (key, value) in &state.deferred {
-        materialized
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
-    materialized
 }
