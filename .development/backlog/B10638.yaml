@@ -1,13 +1,13 @@
 id: B10638
 milestone: R2 bug fixes
 title: Live secret reads answer booleans and failed reads differently since 12-25, in ten crates
-status: todo
+status: done
 depends_on: []
 file: tasks/B10638-live-secret-reads.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4737

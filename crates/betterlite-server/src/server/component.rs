@@ -1,6 +1,6 @@
 use super::filter::ComponentRoutes;
 use super::inputs::ServerInputs;
-use super::{ServerError, bind, launch, prepare};
+use super::{ServerError, launch, prepare};
 
 // a component binary owns only its CLI defaults, its path lists and main; it serves inside the lifespan's runtime
 pub async fn serve_component(
@@ -8,6 +8,6 @@ pub async fn serve_component(
     routes: ComponentRoutes,
 ) -> Result<(), ServerError> {
     let prepared = prepare(inputs).await?;
-    let listener = bind(&prepared.host, prepared.port).await?;
+    let listener = prepared.bind_plain().await?;
     Box::pin(launch(prepared, listener, Some(routes))).await
 }
