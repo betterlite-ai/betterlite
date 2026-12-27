@@ -12,7 +12,9 @@ use redis::aio::MultiplexedConnection;
 use rust_decimal::Decimal;
 
 use super::ReservationBackend;
-use crate::budget_services::tests::support::{cache, counter, redis_cache, seed_spend, services};
+use crate::budget_services::tests::support::{
+    cache, counter, redis_cache, redis_number, seed_spend, services,
+};
 
 const KEY_COUNTER: &str = "spend:key:reservation-ports";
 const USER_COUNTER: &str = "spend:user:reservation-ports";
@@ -65,19 +67,23 @@ async fn connection(fixture: &RedisFixture) -> MultiplexedConnection {
         .expect("the fixture connects")
 }
 
-// the MGET count Redis reports, so a test sees whether the batch served the reads
-async fn mget_calls(connection: &mut MultiplexedConnection) -> u64 {
+// A batch should replace every individual GET, including the reads that initialize cold counters.
+async fn redis_reads(connection: &mut MultiplexedConnection) -> (u64, u64) {
     let stats: String = redis::cmd("INFO")
         .arg("commandstats")
         .query_async(connection)
         .await
         .expect("the command stats read");
-    stats
-        .lines()
-        .find_map(|line| line.strip_prefix("cmdstat_mget:calls="))
-        .and_then(|rest| rest.split(',').next())
-        .and_then(|calls| calls.parse().ok())
-        .unwrap_or_default()
+    let calls = |prefix: &str| {
+        stats
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .and_then(|rest| rest.split(',').next())
+            .map_or(0_u64, |value| {
+                value.parse().expect("Redis reports a call count")
+            })
+    };
+    (calls("cmdstat_mget:calls="), calls("cmdstat_get:calls="))
 }
 
 #[tokio::test]
@@ -157,18 +163,50 @@ async fn admit_reads_through_the_batch_enter_scope_opened() {
     let spend_cache = cache();
     spend_cache.attach_redis_cache(Some(redis_cache(&fixture).await), None);
     let mut connection = connection(&fixture).await;
-    let before = mget_calls(&mut connection).await;
+    let before = redis_reads(&mut connection).await;
     let request = reservations(&spend_cache).open();
-    let charged = counters();
+    let [mut key, mut user] = counters();
+    key.source_cache_key = Some("reservation-ports".to_owned());
+    user.source_cache_key = Some("owner".to_owned());
     let keys = BTreeSet::from([KEY_COUNTER.to_owned(), USER_COUNTER.to_owned()]);
     let scope = request.enter_scope(&keys);
     let mut applied = Vec::new();
     request
-        .admit(&admission(&charged), &mut applied)
+        .admit(&admission(&[key, user]), &mut applied)
         .await
         .expect("the admission");
     drop(scope);
-    let after = mget_calls(&mut connection).await;
-    assert_eq!((before, after), (0_u64, 1_u64));
+    let after = redis_reads(&mut connection).await;
+    assert_eq!(before, (0, 0));
+    assert_eq!(after, (1, 0));
     assert_eq!(request.redis_default_ttl(), Some(60_i64));
+}
+
+#[tokio::test]
+async fn redis_resize_sees_both_charges_in_the_open_batch() {
+    let fixture = RedisFixture::start().await.expect("the redis fixture");
+    let spend_cache = cache();
+    let redis = redis_cache(&fixture).await;
+    spend_cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
+    let request = reservations(&spend_cache).open();
+    let [key, mut user] = counters();
+    let limit = Decimal::new(125, 2);
+    user.max_budget = limit;
+    let keys = BTreeSet::from([KEY_COUNTER.to_owned(), USER_COUNTER.to_owned()]);
+    let scope = request.enter_scope(&keys);
+    let mut applied = Vec::new();
+    let admitted = request
+        .admit(&admission(&[key, user]), &mut applied)
+        .await
+        .expect("the second budget resizes both entries despite the initial Redis misses");
+    drop(scope);
+    assert_eq!(admitted.reserved_cost, limit);
+    assert_eq!(applied.len(), 2);
+    assert!(
+        applied
+            .iter()
+            .all(|entry| entry.reserved_cost == Some(limit))
+    );
+    assert_eq!(redis_number(&redis, KEY_COUNTER).await, Some(limit));
+    assert_eq!(redis_number(&redis, USER_COUNTER).await, Some(limit));
 }
