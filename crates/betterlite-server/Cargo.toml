@@ -125,7 +125,6 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
-betterlite = { path = "../betterlite" }
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
@@ -154,10 +153,6 @@ tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
-
-[[test]]
-name = "config_admin_lifespan"
-path = "src/app/admin/config/tests/lifespan.rs"
 
 [[test]]
 name = "logging_integration"

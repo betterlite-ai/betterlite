@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Router;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
@@ -17,7 +18,17 @@ use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverla
 use betterlite_server_ops::server_registries::offline::pass_through_state;
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::ServerInputs;
+use crate::server::{ServerError, application, prepare};
 use crate::state::shared::SharedConfigSync;
+
+// Use the serving router and its full middleware stack without binding a socket in lifespan tests.
+pub async fn application_from_startup(inputs: ServerInputs) -> Result<Router, ServerError> {
+    let ready = prepare(inputs).await?;
+    let (router, _state) =
+        application(&ready.config, ready.chat, ready.shared, &ready.tasks).await?;
+    Ok(router)
+}
 
 // a proxy with no stored config rows reloads to the empty config and has no stored pass-through endpoints to serve
 struct NoStoredConfig;

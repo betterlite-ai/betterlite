@@ -1,0 +1,322 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::str::from_utf8;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server::proxy_logging::state::callbacks::callbacks;
+use betterlite_server::server::inputs::offline::application_from_startup;
+use betterlite_server_management::allowed_ip_routes::{
+    ADD_ALLOWED_IP_PATH, DELETE_ALLOWED_IP_PATH, GET_ALLOWED_IPS_PATH,
+};
+use betterlite_server_mcp::proxy_config_state::{
+    database::ConfigStateDatabase as _, state::ProxyConfigState,
+};
+use betterlite_server_ops::config_fields::rows::{OwnedConfigDatabase, RedisParamChangePublisher};
+use betterlite_server_ops::search_settings_routes::decode::SearchKind;
+use futures_util::future::{Either, select};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::task::yield_now;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+
+use super::lifespan_cases::{lifespan_inputs, run_shutdown, startup_database_environment};
+use super::support::{detached_startup, load_config, provision, set_general_settings};
+use crate::lifespan::LifespanInputs;
+use crate::lifespan::ports::{ServeAddress, ServeApp};
+use crate::lifespan::started::Started;
+use crate::lifespan::startup;
+
+const CONFIG: &str = "
+general_settings:
+  master_key: sk-config-master
+  disable_model_info_refresh: true
+  use_x_forwarded_for: true
+  store_model_in_db: true
+model_list:
+  - model_name: fast
+    litellm_params:
+      model: openai/gpt-4o
+";
+
+const UPDATE: &str = "/config/field/update";
+const FLAGS: &str = "/update/ui_settings";
+const FLAG: &str = r#"{"forward_client_headers_to_llm_api":true}"#;
+
+const FIRST: &str = "10.0.0.1";
+const SECOND: &str = "10.0.0.2";
+const PLUGINS: &str = "/api/plugins";
+const ENABLE: &str =
+    r#"{"field_name":"store_model_in_db","field_value":true,"config_type":"general_settings"}"#;
+const DISABLE: &str =
+    r#"{"field_name":"store_model_in_db","field_value":false,"config_type":"general_settings"}"#;
+
+struct Gateway {
+    router: Router,
+    started: Started,
+    launch: LifespanInputs,
+    fixture: PostgresFixture,
+    directory: TempDir,
+}
+
+impl Gateway {
+    async fn start(yaml: &str) -> Self {
+        let fixture = provision().await;
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("config.yaml");
+        fs::write(&file, yaml).unwrap();
+        let mut env = startup_database_environment(&fixture);
+        env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
+        env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
+        let mut launch = lifespan_inputs(load_config(yaml, &[]), env, Arc::new(detached_startup()));
+        let startup::Startup { chat, started } =
+            Box::pin(startup::start(&mut launch)).await.unwrap();
+        let app = ServeApp {
+            config: launch.config.clone(),
+            chat,
+            startup: started.outputs(),
+        };
+        let inputs = app.inputs(ServeAddress {
+            host: &launch.host,
+            port: launch.port,
+        });
+        let router = Box::pin(application_from_startup(inputs)).await.unwrap();
+        Self {
+            router,
+            started,
+            launch,
+            fixture,
+            directory,
+        }
+    }
+
+    async fn stop(self) {
+        drop(self.router);
+        let events = &self.started.model_sync.spend_leases.events;
+        events.get().unwrap().stop().await;
+        run_shutdown(&self.launch, self.started).await;
+        self.fixture.close_async().await.unwrap();
+        drop(self.directory);
+    }
+
+    async fn request(&self, from: &str, path: &str, payload: &str, status: StatusCode) -> Bytes {
+        let method = match path {
+            FLAGS => Method::PATCH,
+            GET_ALLOWED_IPS_PATH | PLUGINS => Method::GET,
+            _ => Method::POST,
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, "Bearer sk-config-master")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", from)
+            .body(Body::from(payload.to_owned()))
+            .unwrap();
+        let call = self.router.clone().oneshot(request);
+        let response = timeout(Duration::from_secs(5), call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), status, "{from} {path}");
+        to_bytes(response.into_body(), 4096).await.unwrap()
+    }
+
+    async fn disabled(&self) {
+        let body = self
+            .request(FIRST, FLAGS, FLAG, StatusCode::INTERNAL_SERVER_ERROR)
+            .await;
+        assert!(from_utf8(&body).unwrap().contains("STORE_MODEL_IN_DB"));
+    }
+}
+
+async fn save_settings(started: &Started) {
+    let sync = &started.config_sync.shared;
+    let database = OwnedConfigDatabase {
+        store: Arc::clone(&started.database.as_ref().unwrap().store),
+        cipher: Arc::clone(&sync.cipher),
+        config_cache: Arc::clone(&sync.config_cache),
+        config_ttl_seconds: sync.config_ttl_seconds,
+        publisher: RedisParamChangePublisher { cache: None },
+    };
+    let general = serde_json::from_str(r#"{"supported_db_objects":["models"]}"#).unwrap();
+    let router = serde_json::from_str(r#"{"routing_strategy":"least-busy"}"#).unwrap();
+    let settings =
+        serde_json::from_str(r#"{"websearch_interception_params":{"enabled":true}}"#).unwrap();
+    database
+        .insert_config(&[
+            ("general_settings".to_owned(), general),
+            ("router_settings".to_owned(), router),
+            ("litellm_settings".to_owned(), settings),
+        ])
+        .await
+        .unwrap();
+}
+
+async fn has_websearch(started: &Started) -> bool {
+    callbacks(&started.proxy_logging)
+        .await
+        .iter()
+        .any(|callback| callback.class_name() == "WebSearchInterceptionLogger")
+}
+
+#[tokio::test]
+async fn oneshot_lifespan_publishes_applied_router_and_explicit_search_reloads() {
+    let app = Gateway::start(CONFIG).await;
+    let started = &app.started;
+    save_settings(started).await;
+    let deployments = &started.model_sync.sync_port;
+    deployments.add_deployment().await;
+    let applied = deployments.router_settings().unwrap();
+    assert_eq!(
+        applied.values.get("routing_strategy"),
+        Some(&JsonValue::from("least-busy"))
+    );
+    assert!(!has_websearch(started).await);
+    let reload = started.config_sync.shared.search_reload.as_ref().unwrap();
+    reload.reload(SearchKind::WebSearch).await.unwrap();
+    assert!(has_websearch(started).await);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay() {
+    let app = Gateway::start(CONFIG).await;
+    assert!(
+        !app.launch
+            .config
+            .sections
+            .model_public_settings
+            .store_model_in_db
+    );
+    let add = ADD_ALLOWED_IP_PATH;
+    let get = GET_ALLOWED_IPS_PATH;
+    let first = r#"{"ip":"10.0.0.1"}"#;
+    let second = r#"{"ip":"10.0.0.2"}"#;
+    app.request(FIRST, add, first, StatusCode::OK).await;
+    app.request(FIRST, add, second, StatusCode::OK).await;
+    let both = app.request(FIRST, get, "", StatusCode::OK).await;
+    let saved: BTreeMap<String, Vec<String>> = serde_json::from_slice(&both).unwrap();
+    assert_eq!(saved.get("data").unwrap(), &[FIRST, SECOND]);
+    app.request(SECOND, DELETE_ALLOWED_IP_PATH, first, StatusCode::OK)
+        .await;
+    app.request(FIRST, get, "", StatusCode::FORBIDDEN).await;
+    let remaining = app.request(SECOND, get, "", StatusCode::OK).await;
+    let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&remaining).unwrap();
+    assert_eq!(list.get("data").unwrap(), &[SECOND]);
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    let reloaded = overlay.reload_config().await.unwrap();
+    let general = reloaded.values.get("general_settings").unwrap();
+    let ips = general.get("allowed_ips").unwrap().as_array().unwrap();
+    assert_eq!(ips, &[JsonValue::from(SECOND)]);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
+    let app = Gateway::start(CONFIG).await;
+    let db = &app.started.database.as_ref().unwrap().store;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    set_general_settings(db, r#"{"allowed_ips":["10.0.0.1","10.0.0.2"]}"#).await;
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    app.request("10.0.0.3", PLUGINS, "", StatusCode::FORBIDDEN)
+        .await;
+    set_general_settings(db, r#"{"allowed_ips":["10.0.0.2"]}"#).await;
+    let update = r#"{"field_name":"max_parallel_requests","field_value":5,"config_type":"general_settings"}"#;
+    app.request(FIRST, UPDATE, update, StatusCode::OK).await;
+    app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
+    app.request(SECOND, PLUGINS, "", StatusCode::OK).await;
+    set_general_settings(
+        db,
+        r#"{"allowed_ips":["10.0.0.1"],"max_parallel_requests":5}"#,
+    )
+    .await;
+    let delete = r#"{"field_name":"max_parallel_requests","config_type":"general_settings"}"#;
+    app.request(SECOND, "/config/field/delete", delete, StatusCode::OK)
+        .await;
+    app.request(SECOND, PLUGINS, "", StatusCode::FORBIDDEN)
+        .await;
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    set_general_settings(db, r#"{"allowed_ips":["10.0.0.2"]}"#).await;
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
+    app.request(SECOND, PLUGINS, "", StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_yaml_environment_enables_ui_writes_with_a_database() {
+    let base = CONFIG.replace("  store_model_in_db: true\n", "");
+    let yaml = format!("{base}environment_variables:\n  STORE_MODEL_IN_DB: \"True\"\n");
+    let app = Gateway::start(&yaml).await;
+    assert!(app.started.database.is_some());
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_storage_changes_only_when_deployment_sync_applies_the_row() {
+    let base = CONFIG.replace("  store_model_in_db: true\n", "");
+    let yaml = format!(
+        "{base}  - model_name: fast\n    litellm_params:\n      model: openai/gpt-4o-mini\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 7\n"
+    );
+    let app = Gateway::start(&yaml).await;
+    let live = &app.started.config_sync.shared.live_config;
+    let sync = &app.started.model_sync.sync_port;
+    app.request(FIRST, UPDATE, ENABLE, StatusCode::OK).await;
+    assert!(live.lock().await.store_model_in_db_enabled());
+    app.disabled().await;
+    sync.add_deployment().await;
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.request(FIRST, UPDATE, DISABLE, StatusCode::OK).await;
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    sync.add_deployment().await;
+    let held = live.lock().await;
+    app.disabled().await;
+    drop(held);
+    app.stop().await;
+}
+
+// Yield with the lock held so sync queues first, then immediately queue the next reader behind it.
+async fn queued_reader(live: &Mutex<ProxyConfigState>) -> MutexGuard<'_, ProxyConfigState> {
+    loop {
+        let guard = live.lock().await;
+        if !guard.store_model_in_db {
+            return guard;
+        }
+        yield_now().await;
+        drop(guard);
+    }
+}
+
+#[tokio::test]
+async fn oneshot_storage_guard_changes_before_the_next_config_operation() {
+    let base = CONFIG.replace("  store_model_in_db: true\n", "");
+    let app = Gateway::start(&base).await;
+    let live = &app.started.config_sync.shared.live_config;
+    let sync = &app.started.model_sync.sync_port;
+    app.request(FIRST, UPDATE, ENABLE, StatusCode::OK).await;
+    sync.add_deployment().await;
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.request(FIRST, UPDATE, DISABLE, StatusCode::OK).await;
+    assert!(live.lock().await.store_model_in_db);
+    let race = select(Box::pin(queued_reader(live)), sync.add_deployment());
+    let Either::Left((held, pending_sync)) = timeout(Duration::from_secs(10), race).await.unwrap()
+    else {
+        panic!("sync finished before the queued reader acquired the live config");
+    };
+    app.disabled().await;
+    drop(held);
+    pending_sync.await;
+    app.stop().await;
+}

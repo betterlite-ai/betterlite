@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-mod launch;
 mod live;
 mod manager;
 mod policy;

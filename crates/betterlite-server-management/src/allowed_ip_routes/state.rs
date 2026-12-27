@@ -35,7 +35,7 @@ pub trait AllowedIpSettings: Send + Sync {
 #[async_trait]
 impl AllowedIpSettings for Mutex<SettingsStore> {
     fn lock(&self) -> SettingsLock<'_> {
-        Mutex::lock(self)
+        Self::lock(self)
     }
 
     async fn edit_ips(
