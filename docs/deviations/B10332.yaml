@@ -1,0 +1,29 @@
+task: B10332
+deviations:
+  - what: >-
+      On the sync success path a held guardrail passes the logging_only gate and clears the shadow snapshot, but its
+      sync logging_hook does nothing. LiteLLM's Presidio, XecGuard and Microsoft Purview classes define a sync
+      logging_hook that masks or scans the logged call there too.
+    why: >-
+      The sync loop runs inside the async runtime, and the held classes only expose their async hooks to the logging
+      pipeline; the proxy's calls take the async path, where all four run.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L1101
+  - what: >-
+      When message logging is turned off for the whole call, the redaction before the logging-hook loop rewrites the
+      logged request fields and the result, but leaves complete_streaming_response and
+      async_complete_streaming_response in the call details as they are. LiteLLM also redacts those two entries in
+      place when the call streams.
+    why: >-
+      The success pipeline already redacts the stored standard logging payload for this case, and each logger reads
+      the assembled stream response with the redaction flag next to it, so rewriting the shared entry here would redact
+      it a second time for loggers that redact it themselves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L277-L280
+  - what: >-
+      A held Rubrik guardrail logs a failure event from the standard logging object alone, so the call's system prompt
+      is not prepended to the logged messages on a failure. LiteLLM hands its failure event the whole kwargs and
+      prepends kwargs["system"] the same way it does on success.
+    why: >-
+      betterlite's failure callbacks receive the standard logging payload, not the call details; the success event
+      still gets the full call details and prepends the system prompt.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/rubrik.py#L769-L781
+kept_bugs: []

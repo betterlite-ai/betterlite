@@ -38,4 +38,4 @@ pub fn routes(state: RoiRouteState) -> Router {
         .with_state(state)
 }
 
-mod tests;
+pub(crate) mod tests;

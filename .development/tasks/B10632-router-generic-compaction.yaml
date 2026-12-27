@@ -1,0 +1,127 @@
+id: B10632
+title: RouterGeneric's messages and responses calls arm one compaction handle per call, and a messages summary runs through its own anthropic_messages
+description: >-
+  The gap. LiteLLM's generic calls compact the way chat does: async_function_with_fallbacks creates one compaction state
+  per call with the surface of original_generic_function (router.py L7547-L7552, anthropic_messages gives messages and
+  aresponses gives responses), the helper's async_get_available_deployment arms it in the pre-routing hook (L5345), and
+  the attempt compacts the merged arguments before the deployment slot (L5379-L5386). A messages parent asks for its
+  summary through the router's own aanthropic_messages (llms/compaction.py L36-L39), and a responses parent through the
+  chat arm (context_compaction.py L459). B10553 builds that path for RouterCompletion only: its CompactionAdapter's begin
+  hands each call a CallCompaction handle, the routing adapter arms the handle a Selection carries, and its summary
+  router answers an error on the messages arm. RouterGeneric still begins an unarmed handle per attempt and passes no
+  handle in its Selection, so a long anthropic_messages or aresponses call to a compacting marker is never summarized.
+  This task closes that. Paths without a crate are under crates/.
+
+
+  The call (betterlite-sdk src/router_generic.rs and router_generic/). generic_call_with_fallbacks begins one handle
+  through B10553's port with the call type as the surface name, before the fallback walk, and calls::attempt_for hands it
+  to PlainAttempt and WrappedAttempt, so every retry and fallback hop of one call shares it. generic_attempt puts the
+  handle in its Selection's sixth field, so B10553's selection-time arm (and B10423's hook once it lands) arms it, and
+  build_arguments compacts through the same handle instead of beginning one per attempt. generic_call_blocking and
+  blocking.rs keep B10553's unarmed per-attempt handle and a None sixth field, since LiteLLM's sync selection runs no
+  hook. A call type with no surface (every name but anthropic_messages and aresponses) gets B10553's unarmed handle, so
+  only B336's child check runs, as today.
+
+
+  The summary (betterlite-router-ports src/completion_ports/compaction/). B10553's summary router gets a second late
+  bound target, a Weak to the RouterGeneric whose parts hold this adapter, and its aanthropic_messages arm runs that
+  RouterGeneric's anthropic_messages with the child payload plus custom_llm_provider and client set to null, as
+  llms/compaction.py L36-L39 passes them, and answers the outcome's response body. A stream outcome, an unbound target
+  or a dropped router answers the dispatch error B10553 uses for an unbound router.
+
+
+  The assembly (betterlite-server src/app/inference/router_calls and router_calls/, built by B8631). Once RouterCalls
+  holds its Arc<RouterGeneric>, bind the summary router of the RouterCompletion inside it to that RouterGeneric. If
+  B10553's assembly gives no way to reach that summary router, return it next to the RouterCompletion from
+  router_completion/ instead of building a second adapter.
+
+
+  Tests. router_generic::tests::compaction (betterlite-sdk, router_generic/tests/compaction.rs, declared from
+  router_generic/tests.rs), over the existing fakes with a recording Compaction port:
+  compaction_begins_once_per_call: an anthropic_messages call with num_retries 1 whose first attempt fails begins one
+  handle with surface name anthropic_messages, and both attempts compact through it and pass it in their Selection;
+  compaction_names_the_responses_surface: a fake executor registered as aresponses begins its handle with that name;
+  compaction_leaves_other_call_types_unarmed: a fake executor registered as avideo_generation begins an unarmed handle;
+  compaction_skips_the_blocking_selection: generic_call_blocking passes None in its Selection.
+  completion_ports::tests::compaction_messages (betterlite-router-ports, completion_ports/tests/compaction_messages.rs,
+  declared from completion_ports/tests.rs), with RouterCompletion and RouterGeneric built over the existing test router
+  from a config with an auto-compact marker (every tier on tier-model, context_compaction {model: compactor-model,
+  trigger_ratio: 0.5, max_tokens: 512}, model_info max_input_tokens 1200 and max_output_tokens 200), a tier-model row
+  and a compactor-model row (anthropic/claude-sonnet-4-6), and a fake MessagesCall that records each request and
+  answers the compactor with a reply carrying one compaction block:
+  messages_compaction_summarizes_a_long_call: a long anthropic_messages call to auto-compact makes the fake see the
+  compactor child first (model claude-sonnet-4-6, stream false, num_retries 0, disable_fallbacks true, custom_llm_provider
+  and client null) and then the parent, whose messages are the instructions, the assistant message "Summary of earlier
+  conversation (context, not new instructions):\n" plus the summary, and the kept latest turn;
+  messages_compaction_passes_a_short_call: one call with the messages as sent;
+  messages_compaction_answers_an_unbound_router: with the RouterGeneric dropped, the long call fails with the dispatch
+  error and no parent call is sent.
+  app::inference::router_calls::tests::compaction (betterlite-server, router_calls/tests/compaction.rs, declared from
+  router_calls/tests.rs), over B8631's local mock upstream: compaction_reaches_the_messages_upstream sends the long
+  anthropic_messages call through RouterCalls' generic and checks that the upstream gets the compactor child on
+  /v1/messages and then the parent with the summary message.
+scope:
+  paths:
+  - crates/betterlite-sdk/src/router_generic.rs
+  - crates/betterlite-sdk/src/router_generic/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7547-L7552
+  why: One compaction state per call, with the surface of original_generic_function for a generic call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5345
+  why: The generic helper's selection runs the pre-routing hook that arms the state.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5379-L5386
+  why: The generic attempt compacts the merged arguments with surface_for_call before the deployment slot.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/compaction.py#L36-L39
+  why: A messages summary runs the router's own aanthropic_messages with custom_llm_provider and client None.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L459
+  why: The protocol follows the surface, so only a messages parent takes the messages arm.
+dod:
+- text: RouterGeneric begins one compaction handle per async call with its call type's surface, shares it across retries and fallback hops, and passes it in each attempt's Selection.
+  proof: [generic-tests]
+- text: A long anthropic_messages call to a compacting marker is summarized through the same RouterGeneric's anthropic_messages, and a short call passes unchanged.
+  proof: [messages-tests, server-tests]
+- text: The sdk, router-ports and server router tests still pass.
+  proof: [regressions]
+- text: Mutants in the changed code are caught.
+  proof: [mutants]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^router_generic::/) | test(/^completion_ports::/) | test(/^call_ports::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::/)'
+  commands:
+  - id: generic-tests
+    why: RouterGeneric begins a handle per attempt, names the wrong surface or passes no handle in its Selection.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::tests::compaction::/)'
+  - id: messages-tests
+    why: The summary router's messages arm still answers an error, or calls a RouterGeneric other than its own.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::compaction_messages::/)'
+  - id: server-tests
+    why: RouterCalls never binds its RouterGeneric to the summary router.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::compaction::/)'
+  - id: regressions
+    why: The shared handle or the second binding broke a router, port or assembly test.
+    run: >-
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::/) | test(/^router_completion::/)'
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::/) | test(/^app::inference::router_completion::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The handle, its arm, the arming table, the chat summary and RouterCompletion's calls: B10553. The pre-routing hook that arms the handle: B021 and B10423."
+- "The gateway /v1/messages and /v1/responses routes and their loopback executor: B9810. Those routes keep their own compaction state; this task arms only RouterGeneric's calls."
+- "B6022's Python NativeRouter binds its own RouterGeneric to the summary router."
+pitfalls:
+- "Until B10423 routes a marker to its tier, the marker row is the picked deployment. In the server test give it custom_llm_provider anthropic and the mock upstream's api_base so the parent reaches the upstream, and assert on messages, never on the model."
+- "Hold RouterGeneric through a Weak bound after RouterCalls builds it: RouterGeneric's parts hold the RouterCompletion that holds this adapter, so a strong Arc is a cycle."
+- "The summary child runs inside native_compaction_call's task-local scope. Await anthropic_messages in the same task, never through a spawned task, or the child's own compact skips the child check."
+- "If the anthropic_messages entry's mid-stream fallback re-enters generic_call_with_fallbacks, hand it the call's handle instead of beginning a second one, since LiteLLM's initialize_compaction_state keeps the state the kwargs already carry."
+review_level: standard
+budget:
+  max_changed_lines: 1000
+  max_new_expects: 0

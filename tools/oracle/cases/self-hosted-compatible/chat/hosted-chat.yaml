@@ -1,0 +1,70 @@
+name: hosted-chat
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: hosted-chat
+      litellm_params: {model: hosted_vllm/test-chat, api_base: "{{upstream}}/v1", api_key: hosted-chat-key}
+      model_info: {id: hosted-chat-id}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-chat-call}
+  body:
+    model: hosted-chat
+    messages:
+      - role: user
+        content:
+          - {type: text, text: Describe the clip.}
+          # format video/mp4 turns this file item into a video_url item carrying the data URI
+          - type: file
+            file: {format: video/mp4, file_data: "data:video/mp4;base64,AAAAGGZ0eXBtcDQy"}
+      - role: assistant
+        # the tool_use block with the existing id is dropped and the new one is appended to tool_calls
+        content:
+          - {type: text, text: Looking the clip up.}
+          - {type: tool_use, id: call_existing, name: lookup_clip, input: {clip: intro}}
+          - {type: tool_use, id: call_added, name: clip_notes, input: intro notes}
+        tool_calls:
+          - {id: call_existing, type: function, function: {name: lookup_clip, arguments: "{\"clip\": \"intro\"}"}}
+      - {role: tool, tool_call_id: call_existing, content: found the intro}
+      - {role: tool, tool_call_id: call_added, content: notes saved}
+      - {role: user, content: Summarize what you found.}
+    tools:
+      - type: function
+        function:
+          name: lookup_clip
+          description: Find a clip by name.
+          strict: true
+          parameters:
+            type: object
+            properties: {clip: {type: string}}
+            required: [clip]
+            additionalProperties: false
+      - type: custom
+        custom: {name: clip_notes, description: Write free-form notes about a clip.}
+    # the explicit effort wins over the one the thinking budget would give
+    thinking: {type: enabled, budget_tokens: 16384}
+    reasoning_effort: low
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-hosted-chat-1}
+    body:
+      id: chatcmpl-hosted-chat
+      object: chat.completion
+      created: 1700000100
+      model: test-chat
+      choices:
+        - index: 0
+          message: {role: assistant, content: The intro clip shows the title card.}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 42, completion_tokens: 8, total_tokens: 50}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /choices/0/message/provider_specific_fields
+      why: betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal.

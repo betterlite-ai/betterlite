@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-anthropic-seed
+call: {b10542: {calls: [{model: claude-sonnet-4-5, custom_llm_provider: anthropic, base_model: null}]}}
+env: {}
+compare: {ignore: []}

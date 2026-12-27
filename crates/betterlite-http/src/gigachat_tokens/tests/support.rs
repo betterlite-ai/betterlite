@@ -3,12 +3,13 @@ use std::io;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::gigachat_auth::Settings;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use reqwest::redirect::Policy;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::fmt::MakeWriter;
@@ -18,16 +19,20 @@ use uuid::Uuid;
 use crate::gigachat_tokens::cache::TokenCache;
 use crate::gigachat_tokens::runtime::GigachatRuntime;
 
-pub(super) fn settings(environment: &[(&str, &str)]) -> Settings {
-    let lookup: BTreeMap<String, String> = environment
+pub(super) fn environment(pairs: &[(&str, &str)]) -> Arc<AsyncMutex<BTreeMap<String, String>>> {
+    let entries: BTreeMap<String, String> = pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    ConfigLoader { lookup }
-        .load("")
-        .expect("an environment-only section loads from an empty document")
-        .sections
-        .gigachat_auth
+    Arc::new(AsyncMutex::new(entries))
+}
+
+// the live reader over the plain environment, as a proxy with no secret manager reads it
+pub(super) fn secrets(pairs: &[(&str, &str)]) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: environment(pairs),
+    }
 }
 
 pub(super) fn client() -> reqwest::Client {

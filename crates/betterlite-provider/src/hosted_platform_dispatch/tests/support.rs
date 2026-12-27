@@ -20,7 +20,6 @@ use chrono::DateTime;
 use secrecy::SecretString;
 
 use crate::hosted_platform_dispatch::call::CompletionCall;
-use crate::hosted_platform_dispatch::context::DispatchSettings;
 use crate::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
 
 const INIT: &str = r#"{"model":"gpt-4o","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
@@ -111,10 +110,6 @@ impl Fixture {
             input: EmbeddingInput::Text(String::from("hello")),
             aembedding: false,
         }
-    }
-
-    pub(super) fn settings_view(&self) -> DispatchSettings<'_> {
-        DispatchSettings::from(&self.settings)
     }
 }
 

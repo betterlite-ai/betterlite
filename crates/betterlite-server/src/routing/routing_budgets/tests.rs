@@ -1,10 +1,18 @@
 #![cfg(test)]
 
+mod logger;
+mod model_cost;
+pub(crate) mod observer;
+mod runtime_install;
+mod view;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -13,21 +21,24 @@ use betterlite_router::routing_budget_state::event::{CallType, SuccessEvent};
 use betterlite_router::routing_budget_state::spend_redis::{
     SpendRead, SpendRedis as _, set_local_spend,
 };
-use betterlite_router::routing_budgets::{BudgetError, ProviderLookup as _};
+use betterlite_router::routing_budgets::{BudgetExceeded, ProviderLookup as _};
+use chrono::DateTime;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::{Providers, filter};
+use super::{Providers, install};
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::routes::tests::{empty_config, state_for};
+use crate::routing::budget_windows::PeriodParser;
+use crate::server::steps::start_limits;
 use crate::state::ServerState;
-use crate::state::audit_sink::Slot;
 
-async fn shutdown(tasks: &TaskTracker) {
+pub(crate) async fn shutdown(tasks: &TaskTracker) {
     tasks.close();
     timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
 }
@@ -37,12 +48,12 @@ async fn routing_budgets_shutdown() {
     let mut config = empty_config();
     let off = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&off, &tasks).await;
-    assert!(off.routing_budgets.get().unwrap().is_none());
+    start_limits(&off, &tasks).await;
+    assert!(off.routing_budgets.get().is_none());
     config.sections.routing_budgets.enabled = true;
     let state = state_for(&config);
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap();
     let runtime = &installed.runtime;
     yield_now().await;
     assert!(!runtime.flushes.is_closed());
@@ -59,8 +70,8 @@ async fn redis_state(fixture: &RedisFixture, source: &str) -> (Arc<ServerState>,
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap();
     installed.runtime.cancel_sync_task();
     (state, tasks)
 }
@@ -72,12 +83,12 @@ async fn routing_budgets_spend() {
         &fixture,
         "router_settings:\n  redis_url: os.environ/REDIS_URL\n  provider_budget_config:\n    openai: {budget_limit: 1, time_period: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
     let runtime = &installed.runtime;
     let redis = runtime.increments.cache.redis.as_ref().unwrap();
     let key = "provider_spend:openai:1d".to_owned();
     let keys = [key.clone()];
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let expected = |amount| SpendRead::Values(BTreeMap::from([(key.clone(), Some(amount))]));
     assert_eq!(
         policy.cache.read_spends(&keys).await,
@@ -126,20 +137,20 @@ async fn routing_budgets_failed_batch() {
         &fixture,
         "router_settings: {redis_url: os.environ/REDIS_URL}\nlitellm_settings:\n  tag_budget_config:\n    stale: {max_budget: 1, budget_duration: 1d}\n    missing: {max_budget: 1, budget_duration: 1d}",
     ).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
     let runtime = &installed.runtime;
     let cache = runtime.increments.cache.as_ref();
     set_local_spend(cache, "tag_spend:stale:1d", Decimal::TWO).unwrap();
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let mut tags = vec!["stale".to_owned()];
     assert!(matches!(
         policy.filter(candidate(), &tags).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     tags.push("missing".to_owned());
     assert!(matches!(
         policy.filter(candidate(), &tags).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     drop(fixture);
     assert_eq!(
@@ -168,8 +179,8 @@ async fn routing_budgets_provider(
     let server = Arc::get_mut(&mut state).unwrap();
     Arc::get_mut(&mut server.executor).unwrap().clock = || 1_706_745_600;
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap();
     let runtime = &installed.runtime;
     let providers = runtime.windows.provider.as_ref().unwrap();
     let budget = providers.get(provider).unwrap();
@@ -179,11 +190,11 @@ async fn routing_budgets_provider(
     );
     let key = format!("provider_spend:{provider}:1mo");
     set_local_spend(runtime.increments.cache.as_ref(), &key, Decimal::ONE).unwrap();
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     assert!(installed.providers.resolution.registry.exists("helicone"));
     assert!(matches!(
         policy.filter(candidate(), &[]).await,
-        Err(BudgetError::Exceeded)
+        Err(BudgetExceeded)
     ));
     shutdown(&tasks).await;
 }
@@ -205,8 +216,8 @@ router_settings:
     .unwrap();
     let state = state_for(&config);
     let tasks = TaskTracker::new();
-    Slot::install(&state, &tasks).await;
-    let installed = state.routing_budgets.get().unwrap().as_ref().unwrap();
+    start_limits(&state, &tasks).await;
+    let installed = state.routing_budgets.get().unwrap();
     let cache = installed.runtime.increments.cache.as_ref();
     set_local_spend(cache, "provider_spend:acme:1d", Decimal::ONE).unwrap();
     let mut deployments = DeploymentSet::from_config(&config).unwrap().catalog.models;
@@ -221,7 +232,7 @@ router_settings:
     )
     .unwrap();
     deployments.push(prefixed.clone());
-    let policy = filter(&state, None).unwrap();
+    let policy = installed.filter(None);
     let pool = CandidateSet { deployments };
     let kept = policy.filter(pool, &[]).await.unwrap();
     assert_eq!(kept.deployments, [prefixed]);
@@ -288,4 +299,85 @@ fn routing_budgets_duplicate_ids() {
             Some("litellm_proxy".to_owned()),
         ]
     );
+}
+
+// one budget per tier, so a single success can reach all three windows
+const BUDGETS: &str = "model_list:
+  - model_name: gpt
+    model_info: {id: dep-1}
+    litellm_params: {model: openai/gpt-4o, api_key: k, max_budget: 10, budget_duration: 1d}
+router_settings:
+  provider_budget_config:
+    openai: {budget_limit: 10, time_period: 1d}
+litellm_settings:
+  tag_budget_config:
+    team: {max_budget: 10, budget_duration: 1d}";
+
+const PAYLOAD: &str = r#"{
+    "id": "chatcmpl-1",
+    "trace_id": "trace-1",
+    "session_id": "session-1",
+    "call_type": "acompletion",
+    "response_cost": 2,
+    "status": "success",
+    "status_fields": {"llm_api_status": "success", "guardrail_status": "not_run"},
+    "custom_llm_provider": "openai",
+    "total_tokens": 5,
+    "prompt_tokens": 2,
+    "completion_tokens": 3,
+    "startTime": 1704067200.0,
+    "endTime": 1704067201.0,
+    "completionStartTime": 1704067201.0,
+    "response_time": 1.0,
+    "model_map_information": {},
+    "model": "gpt-4o",
+    "model_id": "dep-1",
+    "api_base": "https://api.openai.com",
+    "metadata": {},
+    "saved_cache_cost": 0.0,
+    "request_tags": ["team", true, "unbudgeted"],
+    "model_parameters": {},
+    "hidden_params": {}
+}"#;
+
+// the clock the memory windows and their expiries read, fixed so a window's TTL is exact
+const CLOCK_SECONDS: f64 = 1_000.0_f64;
+
+// the runtime install hands the server, over a config with no Redis
+pub(crate) async fn installed_at(source: &str) -> (Arc<ServerState>, TaskTracker) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let state = state_for(&config);
+    let tasks = install_local(&state).await;
+    (state, tasks)
+}
+
+// the install startup runs once the config loads, over the fixed clock and no time zone database
+pub(crate) async fn install_local(state: &Arc<ServerState>) -> TaskTracker {
+    let tasks = TaskTracker::new();
+    let database = TimeZoneDatabase::none();
+    let parser = PeriodParser {
+        now: DateTime::UNIX_EPOCH,
+        timezone: None,
+        database: &database,
+    };
+    install(state, &tasks, parser, Arc::new(|| CLOCK_SECONDS)).await;
+    tasks
+}
+
+fn payload() -> StandardLoggingPayload {
+    serde_json::from_str(PAYLOAD).unwrap()
+}
+
+fn event(payload: StandardLoggingPayload) -> Arc<LoggerEvent> {
+    Arc::new(LoggerEvent {
+        payload: Arc::new(payload),
+        dynamic_params: Arc::new(Json::Null),
+        litellm_metadata: Arc::new(IndexMap::new()),
+        stream: false,
+        guardrail_snapshot: None,
+    })
 }

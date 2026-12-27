@@ -6,6 +6,7 @@ use betterlite_core::api::messages_options::refusal::{
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 
+use super::calls::PlainAttempt;
 use super::session::resolved_session_model;
 use super::support::{
     argument_error, specific_deployment_name, stamp_failure, take_argument, text_argument,
@@ -19,7 +20,8 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::types::{Deployment, DeploymentSlot, Selection};
+use crate::router_completion::ports::CallCompaction;
+use crate::router_completion::types::{AttemptScope, Deployment, DeploymentSlot, Selection};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
 struct DeploymentCall<'call> {
@@ -28,68 +30,72 @@ struct DeploymentCall<'call> {
     executor: &'call Arc<dyn GenericCallExecutor>,
     group: String,
     deployment: Deployment,
+    compaction: &'call dyn CallCompaction,
+    scope: &'call AttemptScope,
 }
 
 // _ageneric_api_call_with_fallbacks_helper: the passthrough rule, the deployment pick and one provider call.
 pub(super) async fn generic_attempt(
-    parts: &RouterGenericParts,
-    call_type: &str,
-    executor: &Arc<dyn GenericCallExecutor>,
+    plain: &PlainAttempt,
     mut request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
+    let parts = &plain.parts;
     let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
     let group = text_argument(&request, MODEL)?;
     // the helper's signature binds original_generic_function, so it never joins the provider's arguments
     request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
-    let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
+    let mut messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
     let specific = take_argument::<Option<bool>>(&mut request, SPECIFIC_DEPLOYMENT)?;
     let selection = Selection(
         &group,
         &messages,
         specific_deployment_name(specific, &group),
         &request,
-        None,
+        plain.scope.caller.as_deref(),
+        Some(plain.compaction.as_ref()),
     );
-    let deployment = match parts.completion.parts.routing.select(&selection).await {
-        Ok(deployment) => deployment,
+    let routing = &parts.completion.parts.routing;
+    let deployment = match routing.select_editing(&selection).await {
+        Ok(picked) => picked.apply(&mut request, &mut messages),
+        Err(_) if passthrough => return passthrough_call(plain, &group, request).await,
         Err(error) => {
-            if !passthrough {
-                return Err(fail_selection(
-                    parts,
-                    &group,
-                    GenericError::from(error.class),
-                ));
-            }
-            return passthrough_call(parts, call_type, executor, &group, request).await;
+            return Err(fail_selection(
+                parts,
+                &group,
+                GenericError::from(error.class),
+            ));
         }
     };
     let call = DeploymentCall {
         parts,
-        call_type,
-        executor,
+        call_type: &plain.call_type,
+        executor: &plain.executor,
         group,
         deployment,
+        compaction: plain.compaction.as_ref(),
+        scope: &plain.scope,
     };
     attempt_selected(&call, request).await
 }
 
 // passthrough_on_no_deployment: the call goes out once with the request as it came, so nothing counts unless the executor fails.
 async fn passthrough_call(
-    parts: &RouterGenericParts,
-    call_type: &str,
-    executor: &Arc<dyn GenericCallExecutor>,
+    plain: &PlainAttempt,
     group: &str,
     request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
-    let answer = executor
+    let answer = plain
+        .executor
         .call(GenericRequest {
-            call_type: call_type.to_owned(),
+            call_type: plain.call_type.clone(),
             args: request,
+            logging: plain.scope.logging.clone(),
+            caller: plain.scope.caller.clone(),
         })
         .await;
     match answer {
         Ok(outcome) => Ok(outcome),
-        Err(error) => Err(fail_selection(parts, group, error)),
+        Err(error) => Err(fail_selection(&plain.parts, group, error)),
     }
 }
 
@@ -138,6 +144,8 @@ async fn run_with_deployment(
     let answer = call.executor.call(GenericRequest {
         call_type: call.call_type.to_owned(),
         args,
+        logging: call.scope.logging.clone(),
+        caller: call.scope.caller.clone(),
     });
     let outcome = answer.await;
     release_slot(slot);
@@ -172,11 +180,8 @@ async fn build_arguments(
         args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider_name));
     }
     let compacted = call
-        .parts
-        .completion
-        .parts
         .compaction
-        .compact(&call.deployment, args, call.call_type)
+        .compact(&call.deployment, args)
         .await
         .map_err(|error| GenericError::from(error.class))?;
     Ok((model_name, compacted))

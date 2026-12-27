@@ -1,6 +1,9 @@
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::call::{RerankCall, ReturnDocuments};
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_models::call_helpers::response_metadata::{
+    OVERHEAD_MS, RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
+};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::openai_base_config::Headers;
@@ -8,7 +11,6 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use serde_json::Number;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -157,41 +159,31 @@ pub(crate) struct HiddenFacts<'facts> {
 
 #[must_use]
 pub(crate) fn hidden_params(facts: &HiddenFacts<'_>) -> HiddenParams {
+    let mut timing = TimingMetrics::new();
+    timing.insert(RESPONSE_MS.to_owned(), facts.response_ms);
+    if let Some(overhead) = facts.overhead_ms {
+        timing.insert(OVERHEAD_MS.to_owned(), overhead);
+    }
+    let api_base = facts
+        .api_base
+        .map_or_else(|| Json::Null, |shown| Json::Text(shown.to_owned()));
     let mut hidden = HiddenParams::new();
-    hidden.insert(
-        String::from("_response_ms"),
-        Number::from_f64(facts.response_ms).map_or_else(|| Json::Null, Json::Number),
-    );
-    hidden.insert(
-        String::from("callback_duration_ms"),
-        Number::from_f64(0.0_f64).map_or_else(|| Json::Null, Json::Number),
-    );
-    hidden.insert(
-        String::from("litellm_call_id"),
-        Json::Text(facts.call_id.to_owned()),
-    );
-    hidden.insert(
-        String::from("api_base"),
-        facts
-            .api_base
-            .map_or_else(|| Json::Null, |shown| Json::Text(shown.to_owned())),
-    );
-    let model_id = facts.model_id.cloned().unwrap_or(Json::Null);
-    hidden.insert(String::from("model_id"), model_id);
-    // main.py overwrites the cost with the priced answer, as LiteLLM's logging does after the call
-    hidden.insert(String::from("response_cost"), Json::Null);
-    let additional = Json::Object(IndexMap::new());
-    hidden.insert(String::from("additional_headers"), additional);
-    let model_name = Json::Text(facts.litellm_model.to_owned());
-    hidden.insert(String::from("litellm_model_name"), model_name);
+    let stamp = ResponseStamp {
+        timing,
+        // the logging object's callback_duration_ms, 0.0 because betterlite runs no callbacks
+        callback_duration_ms: 0.0_f64,
+        phases: None,
+        call_id: Some(facts.call_id),
+        api_base: Some(api_base),
+        model_id: Some(facts.model_id.cloned().unwrap_or(Json::Null)),
+        // main.py overwrites the cost with the priced answer, as LiteLLM's logging does after the call
+        response_cost: Json::Null,
+        additional_headers: Some(IndexMap::new()),
+        model_name: Some(facts.litellm_model),
+    };
+    stamp_response_metadata(&mut hidden, stamp);
     let provider = Json::Text(facts.provider.to_owned());
     hidden.insert(String::from("custom_llm_provider"), provider);
-    if let Some(overhead) = facts.overhead_ms {
-        hidden.insert(
-            String::from("litellm_overhead_time_ms"),
-            Number::from_f64(overhead).map_or_else(|| Json::Null, Json::Number),
-        );
-    }
     hidden
 }
 

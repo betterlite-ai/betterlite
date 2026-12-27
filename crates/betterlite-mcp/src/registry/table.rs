@@ -13,7 +13,7 @@ mod auth;
 mod rows;
 
 // Every field of the row at its empty value; the fills below copy the record over the ones it sets
-const EMPTY_ROW: McpServerTable = McpServerTable {
+pub const EMPTY_ROW: McpServerTable = McpServerTable {
     server_id: String::new(),
     is_config: RowFlag(false),
     server_name: None,

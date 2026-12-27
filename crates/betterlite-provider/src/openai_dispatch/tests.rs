@@ -13,6 +13,7 @@ mod preview_metadata;
 mod request_headers;
 mod secret_safe_failure;
 mod support;
+mod system_messages_first;
 mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;

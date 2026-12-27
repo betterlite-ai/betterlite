@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_policy::pipeline::json_value::JsonValue;
@@ -27,6 +28,8 @@ pub struct ExecuteSteps<'request, T> {
     pub mode: PipelineMode,
     pub data: &'request mut RequestData,
     pub user_api_key_dict: &'request Principal,
+    // the caller's view of the tool-call store, resolved from the same authenticated key
+    pub tool_calls: &'request Arc<DualLocalCache>,
     pub call_type: &'request str,
     pub policy_name: &'request str,
     pub raw_request_snapshot: Option<&'request RequestData>,
@@ -76,6 +79,7 @@ impl PipelineExecutor {
         let setup = StepSetup {
             mode: mode_name(request.mode),
             principal: request.user_api_key_dict,
+            tool_calls: request.tool_calls,
             user_api_key_dict: &api_key,
             call_type: request.call_type,
             raw_request_snapshot: request.raw_request_snapshot,

@@ -2,6 +2,7 @@ use std::time::TryFromFloatSecsError;
 
 use betterlite_bedrock_guardrails::bedrock_transport::BedrockGuardrailError;
 
+use crate::lakera::error::LakeraBaseError;
 use crate::lakera_v2::error::LakeraV2Error;
 
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +15,8 @@ pub enum BuiltinBuildError {
         #[source]
         source: TryFromFloatSecsError,
     },
+    #[error(transparent)]
+    LakeraBase(#[from] LakeraBaseError),
     #[error(transparent)]
     LakeraV2(#[from] LakeraV2Error),
 }

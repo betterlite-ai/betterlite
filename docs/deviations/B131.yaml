@@ -1,0 +1,37 @@
+task: B131
+deviations:
+  - what: >-
+      With --timeout-keep-alive set, a config reference to os.environ/KEEPALIVE_TIMEOUT sees the flag value if the
+      variable contains nonblank text that cannot be parsed as an i64. LiteLLM leaves the original text visible.
+    why: >-
+      The shared config loader validates worker settings before applying CLI overrides. Replacing only a value
+      that would fail validation lets the flag take precedence while preserving valid and blank environment values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/gateway/launch.py#L34-L39
+  - what: >-
+      With LITELLM_PGBOUNCER_ENABLED on and a writer URL present, the gateway starts no PgBouncer, keeps DATABASE_URL
+      as it is instead of switching it to the 127.0.0.1 pooler URL, and never sets
+      LITELLM_PGBOUNCER_POOLED_DATABASE_URL; a missing or broken LITELLM_PGBOUNCER_BINARY therefore does not stop
+      startup.
+    why: >-
+      B711's recorded native-pool deviation; betterlite-gateway is one process, so there are no forked workers that
+      would need one shared pooler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/gateway/launch.py#L42-L58
+  - what: >-
+      --workers and WEB_CONCURRENCY are read and validated, and a value above 1 prints a warning; the gateway still
+      serves from one process.
+    why: The binary runs one Tokio runtime (B4471); uvicorn's worker processes have no counterpart.
+    link: https://github.com/encode/uvicorn/blob/0.51.0/uvicorn/main.py#L111-L117
+  - what: >-
+      The gateway accepts only --config, --host, --port, --workers and --timeout-keep-alive; any other uvicorn flag
+      stops it with a usage error and status 2, and a bad --workers or --timeout-keep-alive flag fails at parse time,
+      before the pooler check.
+    why: >-
+      launch.py forwards all argv to uvicorn, but the image, Helm chart and Terraform modules at the pin pass only
+      these flags.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/gateway/Dockerfile#L125-L126
+  - what: >-
+      The pooler refusal is a JSON log line whose message starts with "betterlite gateway: ", not the plain stderr
+      text starting "LiteLLM gateway: " that sys.exit prints.
+    why: B4471 makes every gateway stderr line JSON, and product names in user-facing text are rebranded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/gateway/launch.py#L69-L70
+kept_bugs: []

@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
+use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_openai::chat::execution::ChatExecutor;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -17,6 +16,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::chat_executor;
@@ -53,27 +53,32 @@ struct Message {
     content: Option<String>,
 }
 
-// the booted chat router over one config; the loaded Config drops here, not across the exchange's awaits
-fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
+fn booted(config: &Config, environment: BTreeMap<String, String>) -> (Router, Arc<ServerState>) {
+    let executor = chat_executor(config, &environment, StdRng::seed_from_u64(3)).expect("executor");
     let shared_state = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
-        BTreeMap::new(),
+        environment,
     )
     .expect("shared");
-    let state = ServerState::new(config, Arc::new(executor), Arc::new(shared_state));
-    ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls")
-}
-
-fn booted(config: &Config, environment: &BTreeMap<String, String>) -> Router {
-    let executor = chat_executor(config, environment, StdRng::seed_from_u64(3)).expect("executor");
-    chat_routes_with_call_id(Arc::new(calls(config, executor)), false).expect("routes")
+    let state = Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared_state),
+    ));
+    let calls = ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls");
+    // The proxy adds stream usage during pre-call, which the route skips without the server extension.
+    let router = chat_routes_with_call_id(Arc::new(calls), false)
+        .expect("routes")
+        .layer(Extension(Arc::clone(&state)));
+    (router, state)
 }
 
 #[derive(Clone, Copy)]
 enum Scenario {
     HostedVllmBuffered,
     HostedVllmStream,
+    HostedVllmUsageDisabled,
     OpenaiKeyUnused,
     XinferenceOpenaiKeyUnused,
     DockerModelRunnerDummyKey,
@@ -81,10 +86,12 @@ enum Scenario {
     OllamaChatStream,
 }
 
-// The model_list entry a case boots and the environment it boots with; the deployment's own base comes from the loopback where the case names one.
-fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, String>) {
-    let source = match scenario {
-        Scenario::HostedVllmBuffered | Scenario::HostedVllmStream | Scenario::OpenaiKeyUnused => {
+fn config_source(scenario: Scenario, base: &str) -> String {
+    let mut source = match scenario {
+        Scenario::HostedVllmBuffered
+        | Scenario::HostedVllmStream
+        | Scenario::HostedVllmUsageDisabled
+        | Scenario::OpenaiKeyUnused => {
             format!(
                 "model_list:\n  - {{model_name: g, litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}/v1', timeout: 30}}}}\n"
             )
@@ -99,8 +106,14 @@ fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, Stri
             "model_list:\n  - {{model_name: g, litellm_params: {{model: ollama_chat/local-model, api_base: '{base}', timeout: 30}}}}\n"
         ),
     };
-    // The OpenAI variables a self-hosted deployment must never read, and the one base docker_model_runner resolves from.
-    let environment = match scenario {
+    if matches!(scenario, Scenario::HostedVllmUsageDisabled) {
+        source.push_str("general_settings:\n  always_include_stream_usage: false\n");
+    }
+    source
+}
+
+fn boot_environment(scenario: Scenario, base: &str) -> BTreeMap<String, String> {
+    match scenario {
         Scenario::OpenaiKeyUnused | Scenario::XinferenceOpenaiKeyUnused => BTreeMap::from([
             (
                 String::from("OPENAI_API_KEY"),
@@ -118,10 +131,10 @@ fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, Stri
         )]),
         Scenario::HostedVllmBuffered
         | Scenario::HostedVllmStream
+        | Scenario::HostedVllmUsageDisabled
         | Scenario::OllamaChatBuffered
         | Scenario::OllamaChatStream => BTreeMap::new(),
-    };
-    (source, environment)
+    }
 }
 
 struct Inputs {
@@ -199,6 +212,10 @@ const fn inputs(scenario: Scenario) -> Inputs {
     match scenario {
         Scenario::HostedVllmBuffered | Scenario::OpenaiKeyUnused => BUFFERED,
         Scenario::HostedVllmStream => STREAMED,
+        Scenario::HostedVllmUsageDisabled => Inputs {
+            stream_options: false,
+            ..STREAMED
+        },
         Scenario::XinferenceOpenaiKeyUnused => XINFERENCE,
         Scenario::DockerModelRunnerDummyKey => DOCKER_MODEL_RUNNER,
         Scenario::OllamaChatBuffered => OLLAMA_BUFFERED,
@@ -232,13 +249,14 @@ async fn upstream(listener: TcpListener, headers: &str, body: &str) -> String {
 async fn run(scenario: Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let (source, environment) = boot_inputs(scenario, &base);
+    let source = config_source(scenario, &base);
+    let environment = boot_environment(scenario, &base);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
     .load(&source)
     .expect("config");
-    let router = booted(&config, &environment);
+    let (router, state) = booted(&config, environment);
     let given = inputs(scenario);
     let built = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
@@ -253,6 +271,7 @@ async fn run(scenario: Scenario) {
         .await
         .expect("body")
         .to_vec();
+    drain_tasks(&state).await;
     assert_reply(&given, status, &headers, &sent, body);
 }
 
@@ -292,7 +311,6 @@ fn assert_stream_reply(given: &Inputs, headers: &HeaderMap, sent: &str, body: Ve
     let text = String::from_utf8(body).expect("stream text");
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
     assert!(text.contains("hello"), "{text}");
-    // the chat route asks the member for usage; the text route is the one that leaves it out
     if given.stream_options {
         assert!(
             sent.contains(r#""stream_options":{"include_usage":true}"#),
@@ -312,6 +330,7 @@ fn assert_stream_reply(given: &Inputs, headers: &HeaderMap, sent: &str, body: Ve
 #[case::docker_model_runner_dummy_key(Scenario::DockerModelRunnerDummyKey)]
 #[case::ollama_chat_buffered(Scenario::OllamaChatBuffered)]
 #[case::ollama_chat_stream(Scenario::OllamaChatStream)]
+#[case::hosted_vllm_usage_disabled(Scenario::HostedVllmUsageDisabled)]
 #[tokio::test]
 async fn self_hosted_route_cases(#[case] scenario: Scenario) {
     run(scenario).await;

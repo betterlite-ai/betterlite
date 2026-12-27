@@ -14,7 +14,7 @@ use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::collector_factory::collector::MetricLike;
 use uuid::Uuid;
 
-use super::{BudgetRefresh, BudgetRefreshLock, LOCK_JOB_NAME, initialize_remaining_budget_metrics};
+use super::{BudgetRefresh, BudgetRefreshLock, LOCK_JOB_NAME, refresh_remaining_budgets};
 use crate::prometheus_budget_refresh::counts::CountGauges;
 use crate::prometheus_budget_refresh::source::BudgetPageError;
 use crate::prometheus_budget_refresh::tests::support::{
@@ -71,7 +71,7 @@ impl Harness {
             clock: clock(),
             lock,
         };
-        initialize_remaining_budget_metrics(&refresh).await;
+        refresh_remaining_budgets(&refresh).await;
     }
 }
 

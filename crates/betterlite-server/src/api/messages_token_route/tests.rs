@@ -28,7 +28,7 @@ use super::flow::{client_call_id, typed_body};
 use super::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, MessagesTokenRouteState,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 const AUTHORIZATION: &str = "Bearer oracle-master";

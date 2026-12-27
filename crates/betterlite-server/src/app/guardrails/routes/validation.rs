@@ -4,6 +4,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use serde::{Deserialize, Serialize};
 
+use crate::error_handlers::request::{LocationPart, ValidationIssue};
+
 // Leave room for the default two MiB extractor body plus the validation envelope.
 const MAX_VALIDATION_BYTES: usize = 0x0040_0000;
 
@@ -16,19 +18,11 @@ struct Validation {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Detail {
-    Issues(Vec<Issue>),
+    Issues(Vec<ValidationIssue>),
     Rejected(String),
 }
 
-#[derive(Deserialize, Serialize)]
-struct Issue {
-    #[serde(rename = "type")]
-    kind: String,
-    loc: Vec<String>,
-    msg: String,
-}
-
-pub(super) async fn public_errors(response: Response) -> Response {
+pub(crate) async fn public_errors(response: Response) -> Response {
     let status = response.status();
     if status != StatusCode::UNPROCESSABLE_ENTITY {
         return response;
@@ -41,13 +35,10 @@ pub(super) async fn public_errors(response: Response) -> Response {
     };
     if let Detail::Issues(issues) = &mut body.detail {
         for issue in issues {
-            if issue.kind == "value_error"
-                && issue
-                    .loc
-                    .last()
-                    .is_some_and(|field| field == "guardrail_name")
+            if issue.error_type == "value_error"
+                && matches!(issue.loc.last(), Some(LocationPart::Field(field)) if field == "guardrail_name")
             {
-                "string_type".clone_into(&mut issue.kind);
+                "string_type".clone_into(&mut issue.error_type);
                 "Input should be a valid string".clone_into(&mut issue.msg);
             }
         }

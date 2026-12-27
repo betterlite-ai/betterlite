@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
 
+use crate::call_wrapper::error::plain_error;
+use crate::call_wrapper::response_headers::ResponseHeaders;
 use crate::router_passthrough::logging::HopError;
 
 #[derive(Debug, Error)]
@@ -23,6 +26,8 @@ pub struct GenericFailure {
     pub cause: FailureCause,
     pub failed_deployment_id: Option<String>,
     pub retry_skip_deployment_id: Option<String>,
+    // the provider's headers when a provider answered the failure
+    pub response_headers: Option<Box<ResponseHeaders>>,
 }
 
 #[derive(Debug, Error)]
@@ -45,25 +50,24 @@ pub enum FailureCause {
         #[source]
         error: Arc<HopError>,
     },
+    // AnthropicContextManagementError is no LiteLLM exception, so the router raises it unchanged and the route answers it on its own branch
+    #[error("{}", class_message(.class))]
+    Context {
+        class: ErrorClass,
+        #[source]
+        error: ContextManagementError,
+    },
 }
 
 impl From<ErrorClass> for GenericError {
     fn from(class: ErrorClass) -> Self {
-        Self::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Class(class),
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-        }))
+        Self::from(FailureCause::Class(class))
     }
 }
 
 impl From<PassthroughCallError> for GenericError {
     fn from(error: PassthroughCallError) -> Self {
-        Self::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Passthrough(error),
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-        }))
+        Self::from(FailureCause::Passthrough(error))
     }
 }
 
@@ -73,6 +77,32 @@ impl From<FailureCause> for GenericError {
             cause,
             failed_deployment_id: None,
             retry_skip_deployment_id: None,
+            response_headers: None,
         }))
+    }
+}
+
+impl GenericError {
+    // the class the failure is raised as, which the deployment hooks and the route's answer read
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Failed(failure) => failure.cause.class(),
+            Self::UnknownCallType(_) => plain_error(&self.to_string()),
+        }
+    }
+}
+
+impl FailureCause {
+    // a cause with no class of its own is a plain Exception carrying its message
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        match self {
+            Self::Class(class)
+            | Self::Messages { class, .. }
+            | Self::Hop { class, .. }
+            | Self::Context { class, .. } => class.clone(),
+            Self::Passthrough(_) | Self::Argument { .. } => plain_error(&self.to_string()),
+        }
     }
 }

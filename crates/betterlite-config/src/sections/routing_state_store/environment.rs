@@ -20,7 +20,8 @@ const NAMES: &str = "\
     REDIS_AWS_IAM_AUTH REDIS_AWS_IAM_USER_NAME REDIS_AWS_IAM_CACHE_NAME \
     REDIS_AWS_IAM_REGION REDIS_AWS_IAM_SERVERLESS AWS_REGION AWS_DEFAULT_REGION";
 
-pub(super) fn collect<L>(lookup: &L) -> BTreeMap<String, SecretString>
+// the startup filters its manager-read copy through the same list, so no other variable reaches the section
+pub fn collect_environment<L>(lookup: &L) -> BTreeMap<String, SecretString>
 where
     L: EnvironmentLookup,
 {

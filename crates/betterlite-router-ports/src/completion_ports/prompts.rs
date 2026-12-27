@@ -77,7 +77,7 @@ impl PromptPorts for AdapterPorts<'_> {
                 ))));
             }
         };
-        let selection = Selection(model, &messages_value, specific, request, None);
+        let selection = Selection(model, &messages_value, specific, request, None, None);
         deployment_spec(&self.adapter.routing.select(&selection).await?)
     }
 

@@ -68,7 +68,7 @@ impl IntoResponse for CallbackError {
     }
 }
 
-fn session_error(error: SessionError) -> Response {
+pub(crate) fn session_error(error: SessionError) -> Response {
     match error {
         SessionError::Denied(denial) => proxy_exception(&denial),
         SessionError::Credential(login) => RouteError::Login(*login).into_response(),

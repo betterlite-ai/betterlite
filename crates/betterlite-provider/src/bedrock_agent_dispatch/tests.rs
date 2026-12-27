@@ -16,7 +16,7 @@ use fixture::{authorization, inputs, send};
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
-use std::{error::Error, sync::Arc};
+use std::error::Error;
 const ARN: &str = "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test";
 const CORE: &str = r#"{"messages":[{"role":"user","content":"hello"}],"runtimeSessionId":"session-12345678901234567890123456789","qualifier":"live"}"#;
 const JSON: &str = r#"{"response":"answer"}"#;
@@ -279,18 +279,17 @@ async fn platform(surface: Surface) {
     }
     limits::throttled(&settings, CLAUDE, surface).await;
     limits::null_override(surface).await;
-    missing_workspace(settings, surface).await;
+    missing_workspace(&settings, surface).await;
 }
-async fn missing_workspace(mut settings: Deployment, surface: Surface) {
-    let shared = Arc::get_mut(settings.anthropic.as_mut().unwrap()).unwrap();
+async fn missing_workspace(settings: &Deployment, surface: Surface) {
+    let shared = settings.anthropic.as_ref().unwrap();
     shared
-        .bedrock
-        .as_mut()
-        .unwrap()
-        .platform
+        .secrets
         .environment
-        .anthropic_aws_workspace_id = None;
-    let (absent, error) = send(&settings, CLAUDE, surface, "application/json", Vec::new()).await;
+        .lock()
+        .await
+        .remove("ANTHROPIC_AWS_WORKSPACE_ID");
+    let (absent, error) = send(settings, CLAUDE, surface, "application/json", Vec::new()).await;
     assert!(absent.is_none());
     let Err(DispatchError::Operation(cause)) = error else {
         panic!("expected missing workspace")

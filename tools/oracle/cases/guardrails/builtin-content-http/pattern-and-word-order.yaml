@@ -1,0 +1,49 @@
+# the prebuilt us_ssn MASK runs before the blocked word, so the word rule sees and masks the US_SSN_REDACTED tag the pattern wrote
+name: guardrails-builtin-content-http-pattern-and-word-order
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ordered-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        patterns:
+          - {pattern_type: prebuilt, pattern_name: us_ssn, action: MASK}
+        blocked_words:
+          - {keyword: us_ssn_redacted, action: MASK}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-builtin-pattern-and-word-order
+  body:
+    model: chat
+    guardrails: [ordered-filter]
+    messages:
+      - {role: user, content: "My number is 123-45-6789, keep it safe."}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-builtin-pattern-and-word-order}
+    body:
+      id: chatcmpl-builtin-pattern-and-word-order
+      object: chat.completion
+      created: 1700000000
+      model: chat-upstream-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Noted., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}
+compare: {headers: [content-type, x-litellm-applied-guardrails], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

@@ -4,9 +4,12 @@ use std::sync::Arc;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server::proxy_logging::state::install_semantic_filter;
+use betterlite_server::state::shared::SharedCli;
 use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -15,14 +18,16 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
+use super::scheduler::{Handover, SharedScheduler, hand_over};
 use super::shared::{self, Shared};
+use super::spend::{SpendInstall, install_spend_runtime};
 use super::{
     Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
 };
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::guardrail_classes::mcp_ports::{McpFill, fill};
 use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
@@ -40,8 +45,10 @@ pub(super) struct Assembled {
     pub(super) shared: Shared,
     pub(super) loaded: Loaded,
     pub(super) agents: Arc<AgentRegistry>,
+    pub(super) mcp: Arc<McpRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
+    pub(super) cli: SharedCli,
 }
 
 impl Booting<'_, '_> {
@@ -49,11 +56,45 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let (config_path, worker_prompt) = self.runner.configuration().await?;
+        let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
+        self.semantic_filter(&shared)?;
+        boot::run(self.runner, config_path.as_deref()).await?;
+        let startup = StartupConfig {
+            path: config_path.as_deref(),
+            resolved: &resolved,
+            worker_prompt,
+        };
+        let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
+        let config = &self.runner.inputs.config;
+        let pending = non_llm::load(
+            config,
+            config_path.as_deref(),
+            &resolved,
+            &shared.python_hooks,
+            &first.tasks,
+        );
+        let non_llm = pending.await?;
+        database::open(self.runner, first, &shared, &non_llm, &mut self.opened).await?;
+        let built = self.build_model_sync(&resolved, &loaded)?;
+        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
+        let assembled = Assembled {
+            prometheus_directory,
+            shared,
+            loaded,
+            agents: non_llm.agents,
+            mcp: non_llm.mcp,
+            config_sync,
+            chat: resolved.chat,
+            cli,
+        };
+        Box::pin(self.finish(first, assembled, built)).await
+    }
+
+    fn semantic_filter(&self, shared: &Shared) -> Result<(), LifespanError> {
         let port = self.runner.inputs.semantic_filter.as_ref();
         let sources = BlockSources {
             secrets: Arc::clone(&shared.secrets),
@@ -63,28 +104,7 @@ impl Booting<'_, '_> {
             install_semantic_filter(&shared.proxy_logging, slot)
                 .map_err(|error| StepError::new("semantic_filter", error))?;
         }
-        boot::run(self.runner, config_path.as_deref()).await?;
-        let startup = StartupConfig {
-            path: config_path.as_deref(),
-            resolved: &resolved,
-            worker_prompt,
-        };
-        let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
-        let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
-        let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
-        let built = self.build_model_sync(&resolved, &loaded)?;
-        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
-        let assembled = Assembled {
-            prometheus_directory,
-            shared,
-            loaded,
-            agents: non_llm.agents,
-            config_sync,
-            chat: resolved.chat,
-        };
-        Box::pin(self.finish(first, assembled, built)).await
+        Ok(())
     }
 
     async fn finish(
@@ -93,27 +113,39 @@ impl Booting<'_, '_> {
         assembled: Assembled,
         built: ModelSyncParts,
     ) -> Result<Startup, LifespanError> {
-        let (redis, ending, model_sync) = self.serving(&assembled, built).await?;
+        let (redis, ending, model_sync) = self.serving(first, &assembled, built).await?;
         let Assembled {
             prometheus_directory,
             shared,
             loaded,
             agents,
+            mcp,
             config_sync,
             chat,
+            cli,
         } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
+        let mcp_reads = McpFill {
+            registry: &mcp,
+            database: database.as_ref(),
+            auth_cache: &shared.auth_cache,
+            config: &self.runner.inputs.config,
+            tasks: &first.tasks,
+        };
+        fill(&first.mcp_reads, mcp_reads);
         let booted = Booted {
             loaded,
             redis,
             database,
             stop,
             agents,
+            mcp,
             config_sync,
             model_sync,
+            cli,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -128,8 +160,7 @@ impl Booting<'_, '_> {
     ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
-            &self.runner.inputs.environment,
-            &resolved.chat.client,
+            resolved,
             &loaded.values,
             self.opened.as_ref().map(|open| &open.handle),
         )
@@ -138,6 +169,7 @@ impl Booting<'_, '_> {
     // proxy_startup_event's Redis selection, its transaction buffer check and then the mock testing warning
     async fn redis_selection(
         &self,
+        first: &First,
         assembled: &Assembled,
     ) -> Result<RedisSelection, LifespanError> {
         let config = &self.runner.inputs.config;
@@ -147,8 +179,21 @@ impl Booting<'_, '_> {
             database: self.opened.as_ref().map(|open| &open.handle),
             shared: &assembled.shared,
             cache: &assembled.loaded.cache,
+            first,
+            chat: &assembled.chat,
+            tracebacks: &assembled.loaded.values.tracebacks,
         };
-        let redis = select_redis(self.runner, selecting).await?;
+        let redis = select_redis(self.runner, &selecting).await?;
+        // DBSpendUpdateWriter takes the same Redis and lock manager, before runtime() registers the spend jobs
+        let install = SpendInstall {
+            runner: self.runner,
+            selecting: &selecting,
+            redis: &redis,
+            overrides: &assembled.config_sync.shared.runtime_overrides,
+        };
+        install_spend_runtime(&install)
+            .await
+            .map_err(|source| StepError::new("spend_runtime", source))?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
@@ -157,6 +202,7 @@ impl Booting<'_, '_> {
 
     async fn serving(
         &self,
+        first: &First,
         assembled: &Assembled,
         built: ModelSyncParts,
     ) -> Result<(RedisSelection, Ending, ModelSync), LifespanError> {
@@ -164,7 +210,7 @@ impl Booting<'_, '_> {
         let startup = self.runner.inputs.startup.as_ref();
         let config = &self.runner.inputs.config;
         let database = self.opened.as_ref().map(|open| &open.handle);
-        let redis = self.redis_selection(assembled).await?;
+        let redis = self.redis_selection(first, assembled).await?;
         self.runner.semantic_filter().await?;
         let jwt_handler = startup
             .jwt_auth(&shared.auth_cache, config, Arc::clone(&assembled.agents))
@@ -178,8 +224,13 @@ impl Booting<'_, '_> {
                 .await?;
         }
         startup_warnings(config, max_budget, database.is_some(), &redis);
-        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
-        let (model_info, scheduler) = runtime(self.runner, database).await?;
+        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await;
+        let handover = Handover {
+            overlay: &assembled.config_sync.overlay,
+            cleanup: &loaded.values.cleanup_scheduler,
+        };
+        let (model_info, scheduler) =
+            runtime(self.runner, database, &handover, &shared.roi).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
             model_info,
@@ -208,12 +259,15 @@ fn startup_warnings(
 async fn runtime(
     runner: &Runner<'_>,
     database: Option<&DatabaseHandle>,
-) -> Result<(Option<ModelInfoRefresh>, Option<ProxyScheduler>), LifespanError> {
+    handover: &Handover<'_>,
+    roi: &Arc<RoiSlot>,
+) -> Result<(Option<ModelInfoRefresh>, Option<SharedScheduler>), LifespanError> {
     let (startup, config) = (runner.inputs.startup.as_ref(), &runner.inputs.config);
     let mut scheduler = None;
     let general_settings = if let Some(handle) = database {
-        let jobs = startup.background_jobs().await?;
-        scheduler = jobs.map(|registered| registered.scheduler);
+        if let Some(registered) = startup.background_jobs().await? {
+            scheduler = Some(hand_over(registered, handover).await?);
+        }
         startup.default_team_budgets(handle, config).await?;
         startup.ui_settings(handle, config).await?
     } else {
@@ -228,7 +282,7 @@ async fn runtime(
             config,
             env,
             refresh: configured_refresh,
-            scheduler: scheduler.as_mut(),
+            scheduler: scheduler.as_deref(),
             general_settings,
         })
         .await?;
@@ -236,8 +290,9 @@ async fn runtime(
         ModelInfoRefresh::Disabled => None,
         other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
     };
-    if let Some(handle) = database {
-        startup.roi_scheduled_sync(handle, config).await?;
+    // register_jobs runs only with a database, so a scheduler here meets both of LiteLLM's conditions
+    if let Some(live) = scheduler.as_deref() {
+        startup.roi_scheduled_sync(live, Arc::clone(roi)).await?;
     }
     Ok((model_info, scheduler))
 }

@@ -5,10 +5,10 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelGroupAlias};
 use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_secrets::secret_codec::CipherSettings;
 use betterlite_server_base::audit_events::callbacks::AuditTaskSpawner;
@@ -20,21 +20,20 @@ use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
 use betterlite_server_spend::budget_api::store::BudgetStore;
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 
 // The collaborators one /team/update request reads, resolved once when the router is built.
 pub(crate) struct TeamUpdateRouteState {
     pub(super) server: Arc<ServerState>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) budget: Option<Arc<dyn BudgetStore>>,
     pub(super) access: Option<TeamAccess>,
     pub(super) global_model_aliases: BTreeMap<String, String>,
-    pub(super) catalog: Arc<ModelCatalog>,
+    // an organization move infers providers over the map this store holds when the request arrives
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) router_configured: bool,
-    pub(super) member_defaults: MemberDefaults,
     pub(super) invalidation: Option<Arc<AuthInvalidation>>,
     pub(super) inflight: MembershipInflight<()>,
     pub(super) audit: Option<Arc<AuditEventSink>>,
@@ -47,10 +46,12 @@ pub(crate) struct TeamUpdateRouteState {
 #[cfg_attr(test, mutants::skip)]
 impl TeamUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
-        let store = cli_writer_store(state);
-        let parts = audit_sink::Slot::parts(state);
-        let budget = store.as_ref().map(|writer| -> Arc<dyn BudgetStore> {
-            Arc::new(PostgresBudgetStore::new(Arc::clone(writer)))
+        let stores = routed_stores(state);
+        let parts = &state.audit_sink.parts;
+        let budget = stores.as_ref().map(|routed| -> Arc<dyn BudgetStore> {
+            Arc::new(PostgresBudgetStore {
+                stores: routed.clone(),
+            })
         });
         let access = state
             .auth_key_validation
@@ -68,14 +69,13 @@ impl TeamUpdateRouteState {
         }
         Self {
             server: Arc::clone(state),
-            audit: store.as_ref().map(|_writer| Arc::clone(&parts.sink)),
-            store,
+            audit: stores.as_ref().map(|_routed| Arc::clone(&parts.sink)),
+            stores,
             budget,
             access,
             global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             router_configured: !state.executor.deployments.is_empty(),
-            member_defaults: member_defaults(state),
             invalidation: Slot::composed(&state.auth_key_lookup)
                 .map(|composed| Arc::clone(&composed.invalidation)),
             inflight: MembershipInflight::default(),
@@ -155,16 +155,11 @@ fn info_text(info: &JsonObject, field: &str) -> Option<String> {
     }
 }
 
-// litellm.max_internal_user_budget and default_internal_user_params, as organization_member_add reads them
+// litellm.max_internal_user_budget and default_internal_user_params, read per request as organization_member_add reads them
 #[cfg_attr(test, mutants::skip)]
-fn member_defaults(state: &Arc<ServerState>) -> MemberDefaults {
+pub(super) fn member_defaults(state: &ServerState) -> MemberDefaults {
     MemberDefaults {
         settings: state.config.sections.member_row_write.clone(),
-        params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
+        params: state.creation_defaults.users().params,
     }
 }

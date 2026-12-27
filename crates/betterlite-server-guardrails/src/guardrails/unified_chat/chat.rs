@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -204,6 +205,7 @@ where
     fn get_structured_messages(
         &self,
         data: &BTreeMap<String, GuardrailValue>,
+        _tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
             return None;

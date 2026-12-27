@@ -1,0 +1,12 @@
+task: B10555
+deviations:
+  - what: >-
+      The router's fallback access and budget checks take the caller from authentication: the route's
+      UserAPIKeyAuth rides the fallback run and reaches both checks for every hop, and a run without one passes
+      both. LiteLLM reads the caller from the request kwargs' metadata or litellm_metadata, which its proxy
+      overwrites with the authenticated key first, so a client-set metadata.user_api_key_auth changes nothing here.
+    why: >-
+      Security fix: betterlite writes no user_api_key_auth into the router request, so reading it there would let a
+      client name a key with wider model access or more budget, or send none to skip both checks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_model_access.py#L46-L90
+kept_bugs: []

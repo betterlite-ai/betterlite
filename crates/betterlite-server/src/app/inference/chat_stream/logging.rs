@@ -1,21 +1,22 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::correlation::CorrelationContext;
-use betterlite_logging::logging_success::dispatch::dispatch_success_handlers;
-use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
+use super::ProxySlotRelease;
 use super::assembly::assembled_chunks;
+use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
+use crate::state::ServerState;
+use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
 
 // The request's logging object and what logs it; B10346 hands the chat route's state in
@@ -123,39 +124,43 @@ impl RequestLogging for ChatRequestLogging {
         _request_data: &'call JsonObject,
         response: JsonObject,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
+        let Some(logged) = self.logged.as_ref() else {
+            return Box::pin(async { Ok(()) });
+        };
+        let request = SuccessRequest {
+            result: SuccessResult::Chat(Json::Object(response)),
+            start_time: None,
+            end_time: None,
+            cache_hit: Some(false),
+            prefer_async_handlers: true,
+            standard_logging_object: None,
+            guardrail_snapshot: None,
+        };
+        let state = Arc::clone(&logged.state);
+        let entry = SuccessEntry::Dispatch;
+        let spawned = spawn_success_dispatch(&logged.success, &self.tracker, state, request, entry);
         Box::pin(async move {
-            let Some(logged) = self.logged.as_ref() else {
-                return Ok(());
-            };
-            let runtime =
-                Handle::try_current().map_err(|error| CleanupError::Port(error.to_string()))?;
-            let state = Arc::clone(&logged.state);
-            let handler = Arc::clone(&logged.success);
-            let request = SuccessRequest {
-                result: SuccessResult::Chat(Json::Object(response)),
-                start_time: None,
-                end_time: None,
-                cache_hit: Some(false),
-                prefer_async_handlers: true,
-                standard_logging_object: None,
-                guardrail_snapshot: None,
-            };
-            // a std MutexGuard cannot cross the dispatch's awaits, so a blocking thread holds it while the dispatch runs
-            self.tracker
-                .spawn_blocking(move || {
-                    let mut correlation = CorrelationContext::default();
-                    let mut locked = state.lock().unwrap_or_else(PoisonError::into_inner);
-                    let success = SuccessHandler::from(handler.as_ref());
-                    runtime.block_on(dispatch_success_handlers(
-                        &success,
-                        &mut locked,
-                        &mut correlation,
-                        &request,
-                    ));
-                })
-                .await
+            let task = spawned.map_err(|error| CleanupError::Port(error.to_string()))?;
+            task.await
                 .map_err(|error| CleanupError::Port(error.to_string()))
         })
+    }
+}
+
+// B8605's cleanup on the server's tracker, releasing the v3 limiter's slot of this call id when the client leaves
+pub(crate) fn disconnect_cleanup(
+    server: &ServerState,
+    logging: Arc<dyn RequestLogging>,
+    call_id: &str,
+) -> DisconnectCleanup<UserAPIKeyAuth> {
+    DisconnectCleanup {
+        logging,
+        slots: Arc::new(ProxySlotRelease {
+            logging: Arc::clone(&server.shared.proxy_logging),
+            call_id: call_id.to_owned(),
+        }),
+        tracker: server.shared.http.tracker.clone(),
+        disable_streaming_logging: server.config.sections.streaming_logging.disable,
     }
 }
 

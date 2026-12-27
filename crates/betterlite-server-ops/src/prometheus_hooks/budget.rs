@@ -32,7 +32,7 @@ mod user;
 
 // LiteLLM's PrometheusLogger owns the gauges; this port wraps B3883's cache and database reads and writes them through
 pub struct BudgetLookupPort {
-    lookups: Arc<dyn BudgetLookups>,
+    pub(crate) lookups: Arc<dyn BudgetLookups>,
     collectors: Arc<PrometheusCollectors>,
     pub(crate) gauges: BudgetGauges<Handle>,
     settings: PrometheusLabelSettings,

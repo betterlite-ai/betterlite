@@ -1,0 +1,105 @@
+# SearchConnectionTest and SearchToolTester against a local Tavily mock that TAVILY_API_BASE points at; the
+# Tavily adapter appends /search, and the form bodies never carry api_base. The connection test sends
+# litellm_params at the top level, and the gateway asks the provider for "test" with max_results 1. A key the
+# provider refuses still answers HTTP 200, now with status error. The tester posts the user's query with
+# max_results 5 to /v1/search/{name}, once after create and once after an edit that retypes the key, and the
+# page then deletes the tool.
+name: ui-skills-search-connection-result-and-named-query
+config: |
+  general_settings: {master_key: oracle-master}
+env:
+  ORACLE_CASE_GROUP: ui-skills-search-connection-result-and-named-query
+  TAVILY_API_BASE: "{{upstream}}"
+database:
+  seed:
+    dashboard: {logs: []}
+upstream:
+  # the connection test with the good key
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      query: test
+      results:
+        - {title: Test page, url: "https://example.com/test", content: A page about tests., score: 0.81}
+      response_time: 0.42
+  # the connection test with a revoked key
+  - status: 401
+    headers: {content-type: application/json}
+    body: {detail: {error: "Unauthorized: missing or invalid API key."}}
+  # the tester after create
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      query: rust async runtimes
+      results:
+        - {title: Tokio, url: "https://tokio.rs/", content: An asynchronous runtime for Rust., score: 0.93}
+        - {title: async-std, url: "https://async.rs/", content: Async version of the Rust standard library., score: 0.71}
+      response_time: 0.58
+  # the tester after the edit
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      query: tokio select macro
+      results:
+        - {title: "tokio::select", url: "https://docs.rs/tokio/latest/tokio/macro.select.html",
+          content: Waits on multiple concurrent branches., score: 0.88}
+      response_time: 0.37
+steps:
+  # Test Connection in the create modal: search_provider and api_key only, api_base stays undefined
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {litellm_params: {search_provider: tavily, api_key: tvly-tester-good-key}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  # the provider refuses the key; the page still reads status, message and error_type from a 200
+  - request:
+      method: POST
+      path: /search_tools/test_connection
+      headers: *admin
+      body: {litellm_params: {search_provider: tavily, api_key: tvly-tester-revoked-key}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: [
+      {pointer: /message, why: betterlite writes its own message}]}
+  # the create the modal submits after a passing test, with no description
+  - request:
+      method: POST
+      path: /search_tools
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: web-tester
+          litellm_params: {search_provider: tavily, api_key: tvly-tester-good-key}
+    captures: [{name: tester-id, source: {body: {pointer: /search_tool_id}}}]
+    compare: &written {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /search_tool_id, why: &id each peer generates its own search tool id},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /updated_at, why: *clock}]}
+  # SearchToolTester on the tool's page: the typed query and max_results 5, read as results[].title, url, snippet
+  - request:
+      method: POST
+      path: /v1/search/web-tester
+      headers: *admin
+      body: {query: rust async runtimes, max_results: 5}
+    compare: &searched {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  # the edit retypes the key and adds a description; the tester's next query reaches the provider with the new key
+  - request:
+      method: PUT
+      path: "/search_tools/{{capture:tester-id:query}}"
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: web-tester
+          litellm_params: {search_provider: tavily, api_key: tvly-tester-rotated-key}
+          search_tool_info: {description: Web search for the tester}
+    compare: *written
+  - request:
+      method: POST
+      path: /v1/search/web-tester
+      headers: *admin
+      body: {query: tokio select macro, max_results: 5}
+    compare: *searched
+  - request: {method: DELETE, path: "/search_tools/{{capture:tester-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /message, why: the message names the tool id each peer generated}]}
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

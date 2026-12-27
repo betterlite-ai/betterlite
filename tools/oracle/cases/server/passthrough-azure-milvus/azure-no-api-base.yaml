@@ -1,0 +1,23 @@
+name: b8608-azure-no-api-base
+config: |
+  general_settings:
+    master_key: oracle-b8608-azure
+env:
+  AZURE_API_KEY: oracle-b8608-azure-key
+request:
+  method: POST
+  path: /azure/openai/deployments/oracle-dep/chat/completions?api-version=2024-10-21
+  headers:
+    authorization: Bearer oracle-b8608-azure
+    content-type: application/json
+  body:
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: LiteLLM's unhandled-exception handler answers "Internal server error" for the bare Exception, betterlite keeps the AZURE_API_BASE message (docs/deviations/B3624.yaml)

@@ -56,7 +56,7 @@ impl ProxyServe for NoServe {
     }
 }
 
-fn base_config() -> Config {
+pub(super) fn base_config() -> Config {
     load_config(
         "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\nlitellm_settings:\n  default_redis_ttl: 120\n",
         &[("DEFAULT_REDIS_MAJOR_VERSION", "6")],
@@ -132,14 +132,14 @@ pub(super) async fn run_shutdown(inputs: &LifespanInputs, started: Started) {
     .unwrap();
 }
 
-fn startup_database_environment(fixture: &PostgresFixture) -> Env {
+pub(super) fn startup_database_environment(fixture: &PostgresFixture) -> Env {
     environment_map(&[
         ("DATABASE_URL", fixture.options.url.expose_secret()),
         ("DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP", "true"),
     ])
 }
 
-async fn open_seeded_database(env: &Env) -> OpenDatabase {
+pub(super) async fn open_seeded_database(env: &Env) -> OpenDatabase {
     let startup = detached_startup();
     let config = load_config("", &[]);
     let lookup = secret_lookup();
@@ -150,7 +150,7 @@ async fn open_seeded_database(env: &Env) -> OpenDatabase {
         .expect("the database opens")
 }
 
-async fn close_database(opened: OpenDatabase) {
+pub(super) async fn close_database(opened: OpenDatabase) {
     let OpenDatabase {
         running,
         handle,
@@ -458,8 +458,10 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
         .scheduler
         .as_ref()
         .expect("the runner retains the registered scheduler");
-    assert_eq!(scheduler.state(), SchedulerState::Running);
-    assert!(scheduler.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
+    let held = scheduler.lock().await;
+    assert_eq!(held.state(), SchedulerState::Running);
+    assert!(held.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
+    drop(held);
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();

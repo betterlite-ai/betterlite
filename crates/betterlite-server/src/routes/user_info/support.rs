@@ -10,10 +10,8 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
@@ -103,7 +101,7 @@ pub(super) fn route_inputs(
 
 pub(super) struct Outcome<'route> {
     pub(super) server: &'route ServerState,
-    pub(super) database: Option<&'route Arc<PostgresStore>>,
+    pub(super) database: Option<&'route RoutedStores>,
     pub(super) store: Option<&'route dyn UserInfoStore>,
     pub(super) lookup: Option<&'route UserLookup>,
     pub(super) counters: Option<Arc<dyn JobSpendReader>>,
@@ -112,7 +110,6 @@ pub(super) struct Outcome<'route> {
     pub(super) durations: &'route Arc<dyn DurationParser + Send + Sync>,
     pub(super) now: DateTime<Utc>,
     pub(super) request: &'route UserInfoRequest,
-    pub(super) availability: Availability,
 }
 
 impl Outcome<'_> {
@@ -122,11 +119,7 @@ impl Outcome<'_> {
         LegacyTeamList {
             lookup: self.lookup,
             caller: self.auth,
-            client: self.database.map(|database| PrismaClient {
-                writer: database.as_ref(),
-                reader: database.as_ref(),
-                availability: &self.availability,
-            }),
+            client: self.database.map(RoutedStores::client),
         }
     }
 }
@@ -142,7 +135,7 @@ pub(super) async fn projection_outcome(
         now: outcome.now,
     };
     let spend = usage::spend_cache(
-        outcome.database,
+        outcome.database.map(|stores| &stores.writer),
         outcome.counters.clone(),
         outcome.durations,
         outcome.tasks,

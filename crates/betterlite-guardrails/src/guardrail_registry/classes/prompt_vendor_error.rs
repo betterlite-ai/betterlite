@@ -47,6 +47,7 @@ impl PromptVendorError {
             | Self::Cato(CatoError::MissingApiKey)
             | Self::Javelin(JavelinInitializationError::MissingGuardName) => false,
             Self::Aim(_)
+            | Self::Javelin(JavelinInitializationError::Guardrail(_))
             | Self::Aporia(_)
             | Self::Cato(_)
             | Self::DynamoAi(_)

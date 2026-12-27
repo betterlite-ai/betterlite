@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
@@ -32,8 +33,9 @@ use crate::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
@@ -78,6 +80,16 @@ pub(super) fn request(pairs: &[(&str, Json)]) -> RequestMap {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect()
+}
+
+// the video call over these kwargs, from a caller that hands no logging state and no key
+pub(super) fn video_call(args: RequestMap) -> GenericRequest {
+    GenericRequest {
+        call_type: String::from(VIDEO),
+        args,
+        logging: None,
+        caller: None,
+    }
 }
 
 pub(super) fn counts(router: &RouterCompletion, model: &str) -> CallCounts {
@@ -287,6 +299,10 @@ pub(super) struct FakeRouting {
     pub(super) sync_selections: Mutex<Vec<String>>,
     pub(super) checks: Mutex<Vec<String>>,
     pub(super) sync_checks: Mutex<VecDeque<(String, usize)>>,
+    // whether each selection, async or blocking, carried a compaction handle
+    pub(super) handles: Mutex<Vec<bool>>,
+    // the key each async pick was handed, in pick order
+    pub(super) callers: Mutex<Vec<Option<UserAPIKeyAuth>>>,
 }
 
 impl FakeRouting {
@@ -314,12 +330,21 @@ impl Routing for FakeRouting {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.selections).push(selection.0.to_owned());
         lock(&self.specifics).push(selection.2.map(str::to_owned));
+        lock(&self.callers).push(selection.4.cloned());
+        lock(&self.handles).push(selection.5.is_some());
+        // the routing adapter arms the handle a selection carries before it picks
+        if let Some(handle) = selection.5 {
+            handle
+                .arm(selection.0, selection.3, selection.1, selection.4)
+                .await?;
+        }
         self.pick()
     }
 
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.sync_selections).push(selection.0.to_owned());
         lock(&self.specifics).push(selection.2.map(str::to_owned));
+        lock(&self.handles).push(selection.5.is_some());
         self.pick()
     }
 
@@ -421,19 +446,65 @@ impl DeploymentSlot for FakeSlot {
 }
 
 pub(super) struct FakeCompaction {
-    pub(super) calls: Mutex<Vec<(String, RequestMap)>>,
-    pub(super) fail_with: Mutex<Option<RouterError>>,
+    pub(super) calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
+    pub(super) fail_with: Arc<Mutex<Option<RouterError>>>,
+    pub(super) log: Arc<CompactionLog>,
+}
+
+// A handle's id is its place in begins; armed and compacted name the handle each arm and compaction ran through.
+#[derive(Default)]
+pub(super) struct CompactionLog {
+    pub(super) begins: Mutex<Vec<String>>,
+    pub(super) armed: Mutex<Vec<usize>>,
+    pub(super) compacted: Mutex<Vec<usize>>,
+}
+
+struct FakeCall {
+    calls: Arc<Mutex<Vec<(String, RequestMap)>>>,
+    fail_with: Arc<Mutex<Option<RouterError>>>,
+    surface: String,
+    id: usize,
+    log: Arc<CompactionLog>,
+}
+
+impl Compaction for FakeCompaction {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction> {
+        let id = lock(&self.log.begins).len();
+        lock(&self.log.begins).push(surface.to_owned());
+        Arc::new(FakeCall {
+            calls: Arc::clone(&self.calls),
+            fail_with: Arc::clone(&self.fail_with),
+            surface: surface.to_owned(),
+            id,
+            log: Arc::clone(&self.log),
+        })
+    }
 }
 
 #[async_trait]
-impl Compaction for FakeCompaction {
+impl CallCompaction for FakeCall {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        lock(&self.log.armed).push(self.id);
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         mut request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError> {
-        lock(&self.calls).push((surface.to_owned(), request.clone()));
+        lock(&self.log.compacted).push(self.id);
+        lock(&self.calls).push((self.surface.clone(), request.clone()));
         let failure = lock(&self.fail_with).clone();
         if let Some(error) = failure {
             return Err(error);
@@ -448,9 +519,15 @@ pub(super) struct GenericFallbackUpdate {
     pub(super) metadata_key: String,
 }
 
+// a walk the fake was handed: its run, and its attempt, which a test calls again as the retry or a fallback hop
+pub(super) struct RecordedRun {
+    pub(super) run: FallbackRun,
+    pub(super) attempt: Arc<dyn GenericAttempt>,
+}
+
 pub(super) struct FakeGenericFallbacks {
     pub(super) updates: Mutex<VecDeque<GenericFallbackUpdate>>,
-    pub(super) runs: Mutex<Vec<FallbackRun>>,
+    pub(super) runs: Mutex<Vec<RecordedRun>>,
     pub(super) run_error: Mutex<Option<GenericError>>,
 }
 
@@ -475,7 +552,10 @@ impl GenericFallbacks for FakeGenericFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
     ) -> Result<GenericOutcome, GenericError> {
-        lock(&self.runs).push((*run).clone());
+        lock(&self.runs).push(RecordedRun {
+            run: (*run).clone(),
+            attempt: Arc::clone(&attempt),
+        });
         let failure = lock(&self.run_error).take();
         if let Some(error) = failure {
             return Err(error);
@@ -641,7 +721,10 @@ impl Default for FakeMessages {
 
 #[async_trait]
 impl MessagesCall for FakeMessages {
-    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
+    async fn call(
+        &self,
+        input: MessagesNativeCallInput,
+    ) -> Result<MessagesCallAnswer, GenericError> {
         lock(&self.inputs).push(input);
         let answer = lock(&self.answer).clone();
         let result = self.answer_result(answer)?;
@@ -780,11 +863,11 @@ impl MessagesEntry for FakeEntry {
         &self,
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
-        lock(&self.calls).push((call.call_type.to_owned(), call.request.clone()));
+        lock(&self.calls).push((call.request.call_type.clone(), call.request.args.clone()));
         let attempt_source = Arc::clone(&self.attempt);
         let attempt: Arc<dyn MessagesAttempt> = attempt_source;
         call.router
-            .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
+            .generic_call_with_fallbacks(call.executor, Some(attempt), call.request)
             .await
     }
 }

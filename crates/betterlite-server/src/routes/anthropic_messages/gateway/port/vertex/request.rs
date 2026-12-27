@@ -10,7 +10,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::request::
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::vertex_messages::environment::{Environment, EnvironmentRequest};
 
-use super::super::{PortResult, prompt_request};
+use super::super::{PortError, prompt_request};
 use super::{GatewayHost, GatewayMessagesConfig, VERTEX_PROVIDER, authenticate, convert};
 
 pub(super) struct SelectedRequest {
@@ -24,7 +24,7 @@ pub(super) fn select(
     host: &GatewayHost,
     call: &NativeMessagesCall<GatewayMessagesConfig>,
     model: &str,
-) -> PortResult<SelectedRequest> {
+) -> Result<SelectedRequest, PortError> {
     let (messages, request_params) = prompt_request(call)?;
     let mut extra: Extra = call.kwargs.clone();
     extra.extend(convert::<_, Extra>(&request_params)?);
@@ -61,7 +61,7 @@ impl SelectedRequest {
         &self,
         host: &GatewayHost,
         kwargs: &Extra,
-    ) -> PortResult<Environment> {
+    ) -> Result<Environment, PortError> {
         let values = forwarded_headers(kwargs, VERTEX_PROVIDER)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         let headers = AnthropicHeaders { values };

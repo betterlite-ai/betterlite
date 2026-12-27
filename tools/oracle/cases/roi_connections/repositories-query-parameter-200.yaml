@@ -1,0 +1,54 @@
+# A search query walks GitHub's repository pages until one has no next link and keeps the names that contain the query in any case, with has_more from the last page.
+kind: http_scenario
+name: roi-connections-repositories-query-parameter-200
+config: |-
+  general_settings:
+    master_key: oracle-master
+env:
+  SSL_CERT_FILE: "{{upstream_ca}}"
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: point the settings at the mock GitHub
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        github_api_url: "{{upstream_https}}"
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: search two GitHub pages
+    request:
+      method: GET
+      path: /roi-calculator/repositories?query=API
+      headers:
+        authorization: Bearer sk-roi-viewer
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+          link: '<https://api.github.com/user/repos?page=2>; rel="next"'
+        body:
+          - {full_name: acme/api, private: false}
+          - {full_name: acme/docs, private: false}
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          - {full_name: acme/Payments-API, private: true, archived: true}
+          - {full_name: acme/site}
+    compare:
+      headers: [content-type]
+      upstream_headers: [accept]
+      ignore: []
+      body: whole

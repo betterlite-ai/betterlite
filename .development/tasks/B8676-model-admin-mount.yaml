@@ -1,83 +1,179 @@
 id: B8676
-title: Mount the model admin and public provider routes and pass the auto-router catalog
+title: Mount the root, adaptive router state, reload and model metrics routes
 description: >-
-  Model admin routes are built but answer 404 today, because no B1100 registry entry merges them: B8597's GET / and
-  GET /adaptive_router/state (root_routes.rs), B8586's cost map and beta header reload, schedule, cancel, status and
-  source routes (reload_routes.rs) and B8386's four model metrics routes (model_metrics_routes.rs). B3190 built
-  `public_endpoints::providers::providers_routes()` for GET /public/providers, GET /public/providers/fields and GET
-  /public/endpoints and left it unmerged. This task builds the state, mounts the routes and proves the paths over HTTP. Two pieces are
-  deferred: B8272 later merges its model insights routes in mount_models and writes their cases, and B379 passes
-  `state.shared.auto_router_catalog` to its availability route itself.
+  Four built route modules answer 404 today because nothing merges them: B8597's GET / and GET
+  /adaptive_router/state (crates/betterlite-server-ops/src/root_routes.rs), B8586's nine reload, schedule, cancel,
+  status and source handlers on seven paths (crates/betterlite-server-ops/src/reload_routes.rs) and B8386's four model
+  metrics routes (crates/betterlite-server-spend/src/model_metrics_routes.rs). This task builds their state from
+  ServerState, mounts them inside the key auth layers through admin.rs `mount`, admits their paths and lists them in
+  GET /routes, and proves every path over HTTP. B3190's three /public provider routes are not this task's: B8681
+  already merges providers_routes() in app/edge.rs mount_public (L63), and a second merge of the same GET routes
+  panics in axum.
 
 
-  Where. Code goes in crates/betterlite-server/src/app/admin/models.rs (the skeleton declares it in app/admin.rs, see
-  B8675) with tests in app/admin/models/tests.rs, plus one line in each of admin.rs `mount` and `mount_public`. Read each route module on the
-  branch first and use the names and constructor arguments it exports. No statics.
+  Who answers GET /. LiteLLM builds `FastAPI(docs_url=_get_docs_url(), redoc_url=..., openapi_url=...)` at
+  proxy_server.py L1731-L1742, and FastAPI's constructor registers the OpenAPI route, the Swagger page at docs_url,
+  /docs/oauth2-redirect and ReDoc right there (fastapi applications.py setup()). The root redirect follows at
+  L2563-L2569, and `home` (L19860-L19862) comes only with app.include_router(router) at L19949. Starlette answers with
+  the first route that matches, and docs_url defaults to "/" (utils.py L8165-L8179), so by default GET / is the
+  Swagger page whether or not the caller sends a key. betterlite already serves that page through B8681
+  (tools/oracle/cases/docs/swagger-at-root.yaml). home answers only when no docs route sits at "/": NO_DOCS=true,
+  NO_OPENAPI=true (FastAPI registers the pages only with an openapi_url) or DOCS_URL set elsewhere, and in each case
+  no ROOT_REDIRECT_URL redirect (registered when docs_url is not "/"), no REDOC_URL=/ and no OPENAPI_URL=/. "/" is
+  in LiteLLMRoutes.public_routes (_types.py L823-L844) and user_api_key_auth returns before it reads a token for it
+  (user_api_key_auth.py L1594-L1599; _route_requires_auth_despite_public at L166-L171 is false for "/"), so home
+  answers 200 "LiteLLM: RUNNING" with or without a key. Only a configured user_custom_auth runs before that shortcut.
+  betterlite's builder has the same shortcut over auxiliary_routes::public_routes() (virtual_key_auth/builder.rs
+  L156-L165), so mounting home inside `mount` gives the same answers.
 
 
-  1. Keyed routes. `pub(crate) fn mount_models(router: Router, state: &Arc<ServerState>) -> Router` merges, each once
-  and on its own line: root_routes::routes (it takes the router from `shared.router`, the RouterHandle, and reads it
-  per request, so a router installed later by the database sync answers too; no router or no adaptive routers is
-  LiteLLM's 404), reload_routes::routes (over the one B10055 `PeriodicReloads` that the lifespan timer checks also
-  use, handed over as `shared.periodic_reloads`; never build a second one, or the status routes show another pod's
-  times) and model_metrics_routes::routes (over `shared.db`; B8386 also takes
-  `shared.proxy_logging` for the slow response threshold). LiteLLM puts user_api_key_auth on every one of these
-  paths, so admin.rs `mount` calls mount_models.
-
-  2. Public routes. `pub(crate) fn mount_models_public(router: Router) -> Router` merges providers_routes() once.
-  LiteLLM serves the three /public paths with no key check, so admin.rs `mount_public` calls it. The router carries
-  no fallback (B8610 forbids one there).
+  1. One answer for "is / taken". In crates/betterlite-openapi/src/docs_settings.rs give DocsUrls two methods:
+  `pub fn root_redirect(&self) -> Option<&str>`, the ROOT_REDIRECT_URL target when docs_url is not Some("/"), else
+  None; and `pub fn serves_root(&self) -> bool`, true when openapi_url is Some("/"), or openapi_url is set and
+  docs_url or redoc_url is Some("/"), or root_redirect() is Some. In crates/betterlite-server-base/src/docs_routes.rs
+  add_root_redirect (L174-L183) and the route directory's docs() (app/edge/route_directory/registration.rs L211-L224)
+  read root_redirect() in place of their own two checks, so the redirect rule has one home. Make app/edge.rs `fn docs_urls` pub(crate) (change nothing else in edge.rs) so admin.rs resolves the same
+  DocsUrls from process_environment() that edge::mount_public mounts.
 
 
-  Tests in app/admin/models/tests.rs (module `app::admin::models::tests`, names start with `oneshot_`) build a
-  ServerState from the in-memory fakes B8610's tests use and call the routers with tower's oneshot. They assert
-  every keyed path answers something other than 404 on the mount_models router and is absent from the public one,
-  the three /public paths answer 200 on the public router, GET /adaptive_router/state answers 404 with an empty
-  RouterHandle and then a snapshot list after a router with one adaptive deployment is installed.
+  2. Split the root module. root_routes::routes (L35-L51) registers "/" and the state path in one Router. Replace it
+  with `pub fn home_routes() -> Router` (GET HOME_PATH) and `pub fn adaptive_router_routes(state: RootRouteState) ->
+  Router` (GET ADAPTIVE_ROUTER_STATE_PATH), and move root_routes/tests.rs onto the two functions without dropping a
+  case.
 
 
-  HTTP oracle cases through the booted proxy, master key oracle-master, no database. New cases in
-  tools/oracle/cases/model-admin/: GET / with the master key ("LiteLLM: RUNNING"), GET / without a key (401), GET
-  /adaptive_router/state with the master key and a config without adaptive routers (404 "No adaptive_router is
-  configured on this proxy."). The reload and model metrics cases that B8586 and B8386 planned
-  move here unchanged, and their folders are in this task's scope; the worker writes them from those tasks' texts.
-  B3190's three public endpoint cases already exist on main and answer once providers_routes is merged.
+  3. State and mount (crates/betterlite-server/src/app/admin/models.rs, tests in app/admin/models/tests.rs).
+  `pub(crate) fn mount_models(router: Router, state: &Arc<ServerState>, docs: &DocsUrls) -> Router` merges, once each
+  and on its own line: home_routes() only when `!docs.serves_root()`; adaptive_router_routes over a RootRouteState whose
+  AdaptiveRouterSnapshots impl (a struct in models.rs over `shared.router` and B10634's `shared.strategies`) answers an
+  empty list while that slot is unset or the RouterHandle holds no router, and otherwise B10634's `LiveStrategies::adaptive_snapshots()`,
+  read per request, so a router installed after mount answers too (deployments the database sync adds register once
+  B10635 lands); reload_routes::routes
+  over `ReloadRoutesState { config: shared.model_sync.reload_config, catalog: shared.model_sync.catalog_reload,
+  beta_headers: shared.model_sync.beta_headers, reloads: shared.periodic_reloads, clock: Arc::new(Utc::now) }` (the
+  reload values B10636 hands to Shared are the timer checks' own instances, and B10636 makes
+  BetaHeadersSource, which BetaConfigLoader implements, the routes' beta port; never build a second PeriodicReloads, catalog service or beta loader); and
+  model_metrics_routes::routes over `ModelMetricsState { store: shared.db as a PostgresModelMetricsStore, clock:
+  Arc::new(SystemClock), alerting_threshold_seconds: config.sections.alert_settings.alerting_threshold_seconds }`.
+  admin.rs `mount` adds one line that calls mount_models with `edge::docs_urls(&process_environment())`; touch no
+  other line of admin.rs.
+
+
+  4. Admission and the route list. The key auth stack runs route_match::stage first (routes/key_auth.rs L47), and it
+  answers 404 for a path admit() does not know; only /schedule/model_cost_map_reload/status and /model/cost_map/source
+  are in a table today. reload_routes.rs names its seven paths as pub consts and routes() uses them, models.rs
+  exports one `pub(crate) const PATHS` list built from the root, reload and model metrics consts, and
+  auth/route_match/models.rs admits it (that folder is always in scope). Add the fourteen registrations to
+  app/edge/route_directory/registration/admin.rs with LiteLLM's handler names: ("GET", "/", "home"), ("GET",
+  "/adaptive_router/state", "get_adaptive_router_state"), the reload handlers reload_model_cost_map,
+  schedule_model_cost_map_reload, cancel_model_cost_map_reload (DELETE), get_model_cost_map_reload_status,
+  get_model_cost_map_source, reload_anthropic_beta_headers, schedule_anthropic_beta_headers_reload,
+  cancel_anthropic_beta_headers_reload (DELETE), get_anthropic_beta_headers_reload_status, and model_streaming_metrics,
+  model_metrics, model_metrics_slow_responses, model_metrics_exceptions. The catalog probe lists a registration whenever
+  any route answers its path, and LiteLLM's /routes lists home too while the docs page shadows it. mounted() includes
+  ADMIN before docs(urls), so the two route_directory boot tests that read "/"
+  (root_redirect_yields_to_swagger_and_openapi_has_priority and redoc_at_root_prevents_duplicate_redirect in
+  tests/boot.rs) expect ["home", "swagger_ui_html", "openapi"] and ["home", "redoc_html"]. check_inventory
+  (tests/catalog.rs) walks ADMIN as a group and needs no change.
+
+
+  Tests in app/admin/models/tests.rs (module `app::admin::models::tests`) build a ServerState with
+  `routes::tests::state_for` and call the routers with tower's oneshot. They assert that every keyed path answers
+  something other than 404 on the mount_models router; that admit() accepts each path with its method; that
+  mount_models with docs at "/" has no GET / and with docs_url None answers 200 "LiteLLM: RUNNING"; that the full
+  `routes::router` boots under temp_env with the default environment (GET / is the Swagger page with the master key)
+  and with NO_DOCS=true (GET / without a key answers "LiteLLM: RUNNING"); that GET /adaptive_router/state answers 404
+  with an empty RouterHandle and one snapshot after B10634's start step has registered a config with one
+  auto_router/adaptive_router deployment; and that GET /model/cost_map/source answers the
+  model count of `shared.model_sync.cost_map`'s current snapshot. Tests in docs_settings/tests.rs, an rstest named
+  `root_owner`, cover serves_root and root_redirect for the default, NO_DOCS, NO_OPENAPI, DOCS_URL=/docs with and
+  without ROOT_REDIRECT_URL, REDOC_URL=/ and OPENAPI_URL=/.
+
+
+  HTTP oracle cases through the booted proxy, master key oracle-master, no database, in
+  tools/oracle/cases/model-admin/: root-swagger-with-key (default env, GET / with the master key: compare status and
+  content-type and ignore the body as docs/swagger-at-root.yaml does, under B7740's deviation), root-running-no-docs
+  (NO_DOCS "true", GET / with the master key: 200 "LiteLLM: RUNNING"), root-running-no-key (NO_DOCS "true", GET / with
+  no key: 200), root-running-no-openapi (NO_OPENAPI "true", GET / with the master key: 200), adaptive-router-none (GET
+  /adaptive_router/state with the master key and no adaptive deployment: 404 {"detail": {"error": "No adaptive_router
+  is configured on this proxy."}}) and adaptive-router-snapshot (one model_name smart-router with litellm_params.model
+  auto_router/adaptive_router and adaptive_router_config.available_models [fast, strong], plus fast and strong as two
+  openai deployments: 200 {"routers": [one snapshot]}, compared whole since a fresh router has no learned cells). The
+  reload and model metrics cases that B8586 and B8386 planned (their folders are in this task's scope) are written here
+  from those tasks' texts; compare status and body and ignore only the timestamp, loaded_at and revision fields. The
+  two docs cases swagger-at-root and docs-url-with-root-redirect are on main and run here too, as proof that GET / still
+  belongs to the docs routes when they take it.
 scope:
   paths:
     - crates/betterlite-server/src/app/admin.rs
     - crates/betterlite-server/src/app/admin/models.rs
     - crates/betterlite-server/src/app/admin/models/**
-    - crates/betterlite-server/src/routes/router_preview_validation.rs
+    - crates/betterlite-server/src/app/edge.rs
+    - crates/betterlite-server/src/app/edge/route_directory/registration.rs
+    - crates/betterlite-server/src/app/edge/route_directory/registration/admin.rs
+    - crates/betterlite-server/src/app/edge/route_directory/tests/boot.rs
+    - crates/betterlite-server-ops/src/root_routes.rs
+    - crates/betterlite-server-ops/src/root_routes/**
+    - crates/betterlite-server-ops/src/reload_routes.rs
+    - crates/betterlite-openapi/src/docs_settings.rs
+    - crates/betterlite-openapi/src/docs_settings/**
+    - crates/betterlite-server-base/src/docs_routes.rs
     - tools/oracle/cases/model-admin/**
     - tools/oracle/cases/reload-routes/**
-    - tools/oracle/cases/model-insights/**
     - tools/oracle/cases/model-metrics/**
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1731-L1742
+    why: The FastAPI app, which registers the docs pages before any router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2563-L2569
+    why: The root redirect, registered only when docs_url is not "/".
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19860-L19897
-    why: GET / and GET /adaptive_router/state, both with user_api_key_auth.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L386-L420
-    why: The /public provider routes, served without user_api_key_auth.
+    why: home and get_adaptive_router_state, both with user_api_key_auth.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19949
+    why: app.include_router(router), after the docs routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8165-L8179
+    why: _get_docs_url, "/" unless DOCS_URL or NO_DOCS.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L823-L844
+    why: public_routes, which lists "/".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1594-L1599
+    why: The public route shortcut that lets GET / through without a key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19335-L19850
+    why: The reload, schedule, cancel, status and source handlers and their decorators.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15532-L15954
+    why: The four model metrics handlers and their decorators.
 dod:
-  - text: mount_models merges the root, reload and model metrics routes once each inside the auth layers, over the shared RouterHandle, PeriodicReloads, database and ProxyLogging.
+  - text: mount_models merges home (only when the docs routes leave "/" free), the adaptive router state, the reload and the model metrics routes once each inside the auth layers, over the shared RouterHandle, LiveStrategies, reload values, PeriodicReloads, database and alerting threshold.
     proof: [models-mount-tests, oracle]
-  - text: The three /public provider routes answer without a key through mount_public.
-    proof: [models-mount-tests, oracle]
-  - text: The root, adaptive router, reload and model metrics routes answer like LiteLLM through the booted proxy.
-    proof: [oracle]
+  - text: DocsUrls answers whether a docs route takes "/" and the redirect target in one place, and docs_routes reads the redirect from it.
+    proof: [root-owner-tests, mount-regressions]
+  - text: Every new path is admitted by route_match and listed in GET /routes with LiteLLM's handler name.
+    proof: [models-mount-tests, mount-regressions]
+  - text: 'GET / answers the Swagger page by default and "LiteLLM: RUNNING" with or without a key when the docs leave "/" free; the adaptive router state, reload and model metrics routes answer like LiteLLM through the booted proxy.'
+    proof: [model-admin-cases, oracle]
 checks:
   optional: []
   commands:
     - id: models-mount-tests
-      why: a model admin router is missing, merged on the wrong side of the auth layers, or reads a second PeriodicReloads
+      why: a model admin router is missing, merged twice or outside the auth layers, a path is not admitted, or the state reads a second instance
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::models::/)'
+    - id: root-owner-tests
+      why: serves_root or root_redirect disagrees with LiteLLM's registration order for one of the docs settings
+      run: cargo nextest run --locked -p betterlite-openapi --no-tests=fail -E 'test(/^docs_settings::tests::root_owner/)'
+    - id: mount-regressions
+      why: the root split, the redirect move, the admission lines or the new registrations broke the root, docs, edge, route directory or route match tests
+      run: grep -q 'pub fn home_routes' crates/betterlite-server-ops/src/root_routes.rs && cargo nextest run --locked -p betterlite-server-ops -p betterlite-server-base -p betterlite-server -p betterlite-openapi --no-tests=fail -E 'test(/^root_routes::/) | test(/^docs_routes::/) | test(/^docs_settings::/) | test(/^app::edge::tests::/) | test(/^app::edge::route_directory::/) | test(/^auth::route_match::/)'
+    - id: model-admin-cases
+      why: without new case files the oracle proof compares nothing for the mounted routes
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/model-admin tools/oracle/cases/reload-routes tools/oracle/cases/model-metrics)"
 oracle_cases:
-  - tools/oracle/cases/model-admin/root-running.yaml
-  - tools/oracle/cases/model-admin/root-no-key.yaml
+  - tools/oracle/cases/model-admin/root-swagger-with-key.yaml
+  - tools/oracle/cases/model-admin/root-running-no-docs.yaml
+  - tools/oracle/cases/model-admin/root-running-no-key.yaml
+  - tools/oracle/cases/model-admin/root-running-no-openapi.yaml
   - tools/oracle/cases/model-admin/adaptive-router-none.yaml
-  - tools/oracle/cases/public-endpoints/providers-list.yaml
-  - tools/oracle/cases/public-endpoints/providers-fields-assembled.yaml
-  - tools/oracle/cases/public-endpoints/endpoints-discovery.yaml
+  - tools/oracle/cases/model-admin/adaptive-router-snapshot.yaml
+  - tools/oracle/cases/docs/swagger-at-root.yaml
+  - tools/oracle/cases/docs/docs-url-with-root-redirect.yaml
 
   - tools/oracle/cases/reload-routes/non-admin-reload.yaml
   - tools/oracle/cases/reload-routes/schedule-zero-hours.yaml
@@ -95,12 +191,14 @@ oracle_cases:
 
 deviations: []
 out_of_scope:
-  - "The handlers: B8597, B8586, B8386 and B3190. PeriodicReloads: B10055. The model insights routes, their merge line and cases: B8272. The availability route and its catalog hand-over: B379."
-  - "B3191's agent_fields_routes: the agents area."
-  - "Handing DeploymentSync and PeriodicReloads to Shared: the foundation parts."
+  - "The handlers: B8597, B8586 and B8386. The live strategy registration and adaptive_snapshots: B10634. The reload ports and their hand-over to Shared: B10636. Strategy registration for deployments the database sync adds, updates or deletes: B10635. PeriodicReloads: B10055."
+  - "The three /public provider routes: B8681 mounts them in app/edge.rs. The model insights routes, their merge line and cases: B8272. The availability route and its catalog hand-over: B379. B3191's agent_fields_routes: the agents area."
 pitfalls:
-  - Merging providers_routes in mount puts the /public paths behind the key check, and LiteLLM answers them without one.
-  - GET /adaptive_router/state reads the RouterHandle per request; capturing the router at mount time would answer 404 forever when the database sync installs the router later.
+  - Merging home_routes() while the Swagger page, ReDoc, the OpenAPI document or the root redirect sits at "/" panics when routes.rs merges mount_public into the keyed app, and LiteLLM answers the docs page there anyway.
+  - NO_OPENAPI=true frees "/" even though docs_url stays "/", because FastAPI registers the docs pages only with an openapi_url; a check on docs_url alone gets this case wrong.
+  - GET / answers 200 without a key once home is mounted, since "/" is a public route; a 401 case is wrong.
+  - The adaptive router state reads the RouterHandle and LiveStrategies per request; a value captured at mount time answers 404 forever when the database sync installs the router later.
+  - A route merged inside mount but missing from route_match's admission answers 404 before auth, which looks exactly like an unmounted route.
   - The reload status routes must read the same PeriodicReloads the timer checks write, or they report a pod that never reloaded.
 review_level: security
 budget:

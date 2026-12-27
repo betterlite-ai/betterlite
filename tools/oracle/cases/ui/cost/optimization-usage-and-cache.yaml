@@ -1,0 +1,63 @@
+# The Cost Optimization usage tab from a UTC+1 browser for 2026-01-14 to 2026-01-16: the aggregate and the cache leakage keys with include_current_utc_day and no explicit leakage limit, for everyone, then narrowed by model, by key hash and by user. The rows carry cache reads and writes, gateway-injected and provider caching savings, compression and auto-router savings, so every savings total is non-zero; the 2026-01-13 and 2026-01-17 rows stay out. An internal user always sends its own id.
+name: ui-cost-optimization-usage-and-cache
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: ui-user, user_email: ui-user@example.com}
+      - {user_id: ui-other, user_email: other@example.com}
+    teams: [{team_id: ui-team, team_alias: Team UI}]
+    keys:
+      # sk-ui-target hashes to 558afd921eebd1b98493d668ae872c4a66b8df5f218a337403a953ce0c2b8a83
+      - {token: sk-ui-target, user_id: ui-user, team_id: ui-team, role: internal_user}
+      - {token: sk-ui-other, user_id: ui-other, role: internal_user}
+    finops:
+      key_metadata:
+        - {token: sk-ui-target, key_alias: cached key}
+        - {token: sk-ui-other, key_alias: leaking key}
+      daily_usage:
+        - {id: before, user_id: ui-user, date: '2026-01-13', api_key: {key: sk-ui-target}, model: claude-3-5-haiku, model_group: cost-claude, custom_llm_provider: anthropic,
+          prompt_tokens: 900, completion_tokens: 90, cache_read_input_tokens: 800, prompt_caching_savings_spend: '0.4', spend: '3', api_requests: 9, successful_requests: 9,
+          created_at: '2026-01-13T10:00:00', updated_at: '2026-01-13T10:00:00'}
+        - {id: cached-claude, user_id: ui-user, date: '2026-01-14', api_key: {key: sk-ui-target}, model: claude-3-5-haiku, model_group: cost-claude, custom_llm_provider: anthropic,
+          prompt_tokens: 1200, completion_tokens: 150, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200, prompt_caching_savings_spend: '0.75',
+          gateway_injected_caching_savings_spend: '0.25', spend: '1.5', api_requests: 4, successful_requests: 4, total_response_time_ms: 2400, timed_requests: 4,
+          created_at: '2026-01-14T10:00:00', updated_at: '2026-01-14T10:00:00'}
+        - {id: compressed-gpt, user_id: ui-user, date: '2026-01-15', api_key: {key: sk-ui-target}, model: gpt-4o-mini, model_group: cost-gpt, custom_llm_provider: openai,
+          prompt_tokens: 600, completion_tokens: 80, compression_saved_tokens: 300, compression_savings_spend: '0.05', autorouter_savings_spend: '0.2', spend: '0.6',
+          api_requests: 3, successful_requests: 2, failed_requests: 1, created_at: '2026-01-15T10:00:00', updated_at: '2026-01-15T10:00:00'}
+        - {id: leaking-claude, user_id: ui-other, date: '2026-01-16', api_key: {key: sk-ui-other}, model: claude-3-5-haiku, model_group: cost-claude, custom_llm_provider: anthropic,
+          prompt_tokens: 5000, completion_tokens: 400, spend: '4.25', api_requests: 6, successful_requests: 6, created_at: '2026-01-16T10:00:00', updated_at: '2026-01-16T10:00:00'}
+        - {id: after, user_id: ui-other, date: '2026-01-17', api_key: {key: sk-ui-other}, model: claude-3-5-haiku, model_group: cost-claude, custom_llm_provider: anthropic,
+          prompt_tokens: 7000, completion_tokens: 700, spend: '7', api_requests: 8, successful_requests: 8, created_at: '2026-01-17T10:00:00', updated_at: '2026-01-17T10:00:00'}
+steps:
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&include_current_utc_day=true",
+      headers: &admin {authorization: Bearer oracle-master}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/daily/activity/aggregated/cache_leakage_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&include_current_utc_day=true",
+      headers: *admin, body: null}
+    compare: *json
+  # the model picker narrows both reads; the page sends model before api_key and user_id
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&model=claude-3-5-haiku&timezone=-60&include_current_utc_day=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/cache_leakage_keys?start_date=2026-01-14&end_date=2026-01-16&model=claude-3-5-haiku&timezone=-60&include_current_utc_day=true",
+      headers: *admin, body: null}
+    compare: *json
+  # the key picker sends the stored hash, never the raw key
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&api_key=558afd921eebd1b98493d668ae872c4a66b8df5f218a337403a953ce0c2b8a83&timezone=-60&include_current_utc_day=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=ui-other&timezone=-60&include_current_utc_day=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=ui-user&timezone=-60&include_current_utc_day=true",
+      headers: &user {authorization: Bearer sk-ui-target}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/cache_leakage_keys?start_date=2026-01-14&end_date=2026-01-16&model=claude-3-5-haiku&api_key=558afd921eebd1b98493d668ae872c4a66b8df5f218a337403a953ce0c2b8a83&user_id=ui-user&timezone=-60&include_current_utc_day=true",
+      headers: *user, body: null}
+    compare: *json

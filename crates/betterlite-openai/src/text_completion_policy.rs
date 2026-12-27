@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::openai_base_config::OpenAiSettings;
+use crate::text_completion_transport::error::TransformError;
 
 mod tests;
 
@@ -81,7 +82,7 @@ pub fn transform_completion_request(
     model: &str,
     messages: &[Value],
     optional_params: Map<String, Value>,
-) -> Result<Map<String, Value>, prompt::PromptError> {
+) -> Result<Map<String, Value>, TransformError> {
     let prompt_value = prompt::transform_prompt(messages)?;
     let mut request = Map::new();
     request.insert("model".to_owned(), Value::String(model.to_owned()));

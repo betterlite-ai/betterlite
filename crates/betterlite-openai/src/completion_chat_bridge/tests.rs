@@ -314,6 +314,18 @@ fn the_text_logprob_choices_reach_the_chat_call() {
 }
 
 #[test]
+fn the_guided_params_reach_the_chat_call_in_extra_body() {
+    let request = completion(r#"{"model":"m","prompt":"hi","guided_choice":["a","b"]}"#);
+    let chat = chat_request(&request).expect("chat");
+    assert_eq!(
+        chat.passthrough.get("extra_body"),
+        Some(&fixture(r#"{"guided_choice": ["a", "b"]}"#))
+    );
+    let plain = chat_request(&completion(r#"{"model":"m","prompt":"hi"}"#)).expect("chat");
+    assert!(!plain.passthrough.contains_key("extra_body"));
+}
+
+#[test]
 fn a_parameter_the_text_config_does_not_support_is_a_400() {
     let request = chat(
         r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":4}"#,

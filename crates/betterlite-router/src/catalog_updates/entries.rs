@@ -26,25 +26,39 @@ fn id_text(model_info: &JsonObject) -> Option<String> {
     }
 }
 
-// The first half of set_model_list: declared and duplicate ids, generated ids and one input per organization.
-#[must_use]
-pub fn deployment_inputs(entries: &[ModelEntry]) -> Vec<DeploymentInput> {
+// The ids the list itself declares more than once; an id a builder generated is never declared.
+fn declared_twice(entries: &[ModelEntry]) -> BTreeSet<String> {
     let declared: Vec<String> = entries
         .iter()
         .filter_map(|entry| id_text(&entry.model_info))
         .collect();
-    let duplicate_ids: BTreeSet<String> = declared
+    declared
         .iter()
         .filter(|id| declared.iter().filter(|other| other == id).count() > 1)
         .cloned()
-        .collect();
+        .collect()
+}
+
+// The first half of set_model_list: declared and duplicate ids, generated ids and one input per organization.
+#[must_use]
+pub fn deployment_inputs(
+    entries: &[ModelEntry],
+    generated_ids: &[Option<String>],
+) -> Vec<DeploymentInput> {
+    let duplicate_ids = declared_twice(entries);
     let mut inputs = Vec::new();
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         let mut model_info = entry.model_info.clone();
         let declared_id = id_text(&model_info);
-        if !model_info.contains_key("id") {
-            let generated = generate_model_id(&entry.model_name, &entry.litellm_params);
-            model_info.insert("id".to_owned(), Json::Text(generated));
+        // the builder hashed the row's params before it converted their numbers, as LiteLLM does
+        let handed = generated_ids.get(index).cloned().flatten();
+        let filled = match (handed, model_info.get("id")) {
+            (Some(id), None | Some(Json::Null)) => Some(id),
+            (_, None) => Some(generate_model_id(&entry.model_name, &entry.litellm_params)),
+            _ => None,
+        };
+        if let Some(id) = filled {
+            model_info.insert("id".to_owned(), Json::Text(id));
         }
         let input = DeploymentInput {
             model_name: entry.model_name.clone(),

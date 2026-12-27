@@ -47,6 +47,7 @@ mod agent_grants;
 mod config_source_cases;
 mod failure_alerts;
 mod fakes;
+mod handoff_registries;
 pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
@@ -445,6 +446,8 @@ fn database_harness() -> Harness {
     let mut harness = base_harness();
     harness.startup.database = Answer::Yes;
     harness.startup.model_info = Answer::Yes;
+    // a database start registers the background jobs, and the ROI step needs their scheduler
+    *harness.startup.jobs.lock().unwrap() = Some(handoff_support::registered_jobs());
     harness
         .environment
         .insert("DATABASE_URL".to_owned(), "postgres://example".to_owned());

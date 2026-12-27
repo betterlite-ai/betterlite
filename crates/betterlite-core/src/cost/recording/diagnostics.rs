@@ -141,7 +141,7 @@ where
         .filter(|name| !name.is_empty());
     let model = named.unwrap_or(&log.model).to_owned();
     let provider = identity::text_field(&log.model_call_details, "custom_llm_provider")?;
-    let base = identity::metadata::base_model(log)?;
+    let base = identity::metadata::base_model(&log.litellm_params)?;
     let router = match input.router_model_id.as_deref().filter(|id| !id.is_empty()) {
         Some(router) => Some(router.to_owned()),
         None => identity::metadata::router_model_id(log)?,

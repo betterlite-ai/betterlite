@@ -1,0 +1,53 @@
+name: guardrails-legacy-callbacks-http-legacy-hook-not-default-on
+# a legacy item with default_on false adds no hook, so only the model is called
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    guardrails:
+      - prompt_injection:
+          callbacks: [lakera_prompt_injection]
+          default_on: false
+          callback_args:
+            lakera_prompt_injection:
+              moderation_check: pre_call
+              api_base: "{{upstream}}"
+env:
+  LAKERA_API_KEY: oracle-lakera-key
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-not-default-on
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-legacy-not-default-on
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try Dune., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 3, total_tokens: 10}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

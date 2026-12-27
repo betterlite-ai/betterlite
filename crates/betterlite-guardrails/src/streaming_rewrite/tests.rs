@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::failure::UndeliverableStreamRewrite;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::{
@@ -464,12 +465,14 @@ async fn run_items<const DELIVERS: bool>(
     )]);
     let user = UserApiKey::from([("user".to_owned(), GuardrailValue::Text("u".to_owned()))]);
     let caller = principal();
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap());
     let step = StreamingStep {
         guardrail: "g",
         streaming_chunks: &mut streaming_chunks,
         hook_input: &mut hook_input,
         user_api_key_dict: &user,
         principal: &caller,
+        tool_calls: &tool_calls,
         logging_obj: None::<&mut GuardrailLogTarget>,
     };
     let outcome = Box::pin(run_streaming_step(fake, translation, step, record_applied)).await;
@@ -784,11 +787,13 @@ async fn streaming_rewrite_adapter_error(#[case] name: Option<&str>, #[case] exp
     rescan_less.rescans = false;
     let user = UserApiKey::new();
     let caller = principal();
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap());
     let adapter = LegacyHookStreamAdapter {
         inner: &fake,
         endpoint_translation: &rescan_less,
         user_api_key_dict: &user,
         principal: &caller,
+        tool_calls: &tool_calls,
     };
     let mut request_data = RequestData::from([("response".to_owned(), assembled(&["a"], &[]))]);
     let inputs = stream_inputs(Some(vec!["a".to_owned()]), None);
@@ -811,6 +816,7 @@ fn streaming_rewrite_adapter_cover_flags() {
     let translation = Translation::<true>::new(None);
     let user = UserApiKey::new();
     let caller = principal();
+    let tool_calls = Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap());
     let mut covering = Fake::new(LEGACY);
     covering.covers = true;
     let covering_adapter = LegacyHookStreamAdapter {
@@ -818,6 +824,7 @@ fn streaming_rewrite_adapter_cover_flags() {
         endpoint_translation: &translation,
         user_api_key_dict: &user,
         principal: &caller,
+        tool_calls: &tool_calls,
     };
     assert!(covering_adapter.messages_cover_full_request());
     let hiding = Fake::new(LEGACY);
@@ -826,6 +833,7 @@ fn streaming_rewrite_adapter_cover_flags() {
         endpoint_translation: &translation,
         user_api_key_dict: &user,
         principal: &caller,
+        tool_calls: &tool_calls,
     };
     assert!(!hiding_adapter.messages_cover_full_request());
 }

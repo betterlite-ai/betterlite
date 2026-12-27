@@ -11,6 +11,7 @@ path = "lib.rs"
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 betterlite-config = { path = "../../../../../crates/betterlite-config" }
+betterlite-core = { path = "../../../../../crates/betterlite-core" }
 betterlite-http = { path = "../../../../../crates/betterlite-http" }
 betterlite-oracle-helper-api = { path = "../../../helper-api" }
 betterlite-proxy = { path = "../../../../../crates/betterlite-proxy" }

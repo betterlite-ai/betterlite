@@ -350,6 +350,7 @@ fn overrides_write_truthy_values() {
         request_timeout: Some(30.0),
         max_tokens: Some(64),
         api_base: Some("http://base".to_owned()),
+        headers: None,
     };
     apply_overrides(&mut data, &overrides);
     assert_eq!(
@@ -366,11 +367,33 @@ fn overrides_skip_zero_and_empty_values() {
         request_timeout: Some(0.0),
         max_tokens: Some(0),
         api_base: Some(String::new()),
+        headers: Some(BTreeMap::new()),
     };
     apply_overrides(&mut data, &overrides);
     assert_eq!(
         Value::Object(data),
         json!({"temperature": 0.9, "max_tokens": 10})
+    );
+}
+
+#[test]
+fn cli_headers_merge_into_extra_headers() {
+    let mut data = object(&json!({"extra_headers": {"X-Team": "client", "x-keep": "1"}}));
+    let headers = BTreeMap::from([
+        ("x-team".to_owned(), "cli".to_owned()),
+        ("x-added".to_owned(), "2".to_owned()),
+    ]);
+    let overrides = CliOverrides {
+        temperature: None,
+        request_timeout: None,
+        max_tokens: None,
+        api_base: None,
+        headers: Some(headers),
+    };
+    apply_overrides(&mut data, &overrides);
+    assert_eq!(
+        Value::Object(data),
+        json!({"extra_headers": {"x-keep": "1", "x-team": "cli", "x-added": "2"}})
     );
 }
 

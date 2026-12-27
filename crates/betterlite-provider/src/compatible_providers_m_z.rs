@@ -14,6 +14,7 @@ use crate::prepared::deployment::Deployment;
 
 pub mod audio;
 mod chat;
+pub(crate) mod credentials;
 mod embedding;
 mod identity;
 mod support;

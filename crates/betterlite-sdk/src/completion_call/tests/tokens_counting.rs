@@ -1,13 +1,26 @@
 use betterlite_models::decisions::Json;
 
 use super::USER;
-use super::support::{
-    self, FakeLocalCounter, FakeProviderCounter, dig, json, secret, token_response,
+use super::support::{self, FakeLocalCounter, FakeProviderCounter, dig, json, secret};
+use crate::completion_call::tokens::{
+    LOCAL_TOKENIZER, TokenCountRequest, TokenCountResponse, count_tokens,
 };
-use crate::completion_call::tokens::{LOCAL_TOKENIZER, TokenCountRequest, count_tokens};
 
 fn token_messages() -> Vec<Json> {
     vec![json(USER)]
+}
+
+fn token_response(total_tokens: u64, request_model: &str, model_used: &str) -> TokenCountResponse {
+    TokenCountResponse {
+        total_tokens,
+        request_model: request_model.to_owned(),
+        model_used: model_used.to_owned(),
+        tokenizer_type: String::from(LOCAL_TOKENIZER),
+        original_response: None,
+        error: false,
+        error_message: None,
+        status_code: None,
+    }
 }
 
 #[tokio::test]

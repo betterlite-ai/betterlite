@@ -49,8 +49,8 @@ enum Scenario {
     ValidationPrecedence,
 }
 
-struct NamedLogger {
-    name: String,
+pub(super) struct NamedLogger {
+    pub(super) name: String,
 }
 
 impl CallbackLogger for NamedLogger {
@@ -59,8 +59,8 @@ impl CallbackLogger for NamedLogger {
     }
 }
 
-struct NamedResolver {
-    logger: Arc<dyn CallbackLogger>,
+pub(super) struct NamedResolver {
+    pub(super) logger: Arc<dyn CallbackLogger>,
 }
 
 impl LoggerResolver for NamedResolver {
@@ -122,7 +122,7 @@ where
     (result, buffer.contents())
 }
 
-fn named(class_name: &str) -> CallbackIdentity {
+pub(super) fn named(class_name: &str) -> CallbackIdentity {
     CallbackIdentity {
         class_name: class_name.to_owned(),
         attributes: IndexMap::new(),
@@ -155,7 +155,7 @@ fn channel_sink(capacity: usize) -> (CallbackSink, mpsc::Receiver<CallbackEvent>
     (CallbackSink::Channel(sender), receiver)
 }
 
-fn keys(registry: &CallbackRegistry, list: CallbackList) -> Vec<String> {
+pub(super) fn keys(registry: &CallbackRegistry, list: CallbackList) -> Vec<String> {
     registry
         .list_identities(list)
         .iter()

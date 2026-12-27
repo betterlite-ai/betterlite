@@ -5,7 +5,6 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::qualifire::QualifireGuardrail;
 use betterlite_guardrails::qualifire::error::QualifireError;
 use betterlite_guardrails::qualifire::init::QualifireArgs;
@@ -15,14 +14,14 @@ use indexmap::IndexMap;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 
-pub(super) fn build(
+pub(super) async fn build(
     ports: &ClassPorts,
     args: &QualifireArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let secrets: &dyn SecretLookup = &*ports.secrets;
     let environment: &dyn EnvironmentLookup = &*ports.environment;
-    let guard = QualifireGuardrail::new(args, secrets, environment, ports.client.client.clone())?;
+    let client = ports.client.client.clone();
+    let guard = QualifireGuardrail::new(args, &ports.secrets, environment, client).await?;
     Ok(LiveGuardrail::Vendor(Box::new(QualifireHook { guard })))
 }
 

@@ -1,0 +1,79 @@
+kind: http_scenario
+name: decisions-composed-provider-failures
+config: |-
+  model_list:
+    - model_name: jev-unauthorized
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-revoked-key
+        api_base: "{{upstream}}"
+    - model_name: jev-limited
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+    - model_name: jev-bad-shape
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: a-provider-401-keeps-its-authentication-status
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-failure-401}
+      body:
+        model: jev-unauthorized
+        state: {text: "Cancel my order."}
+        questions:
+          wants_cancel: {type: noul, instructions: "Does the customer want to cancel?"}
+    upstream:
+      - status: 401
+        headers: {content-type: application/json}
+        body: {error: {message: "Invalid API key", type: authentication_error}}
+    compare: &failed
+      headers: [content-type, x-litellm-call-id, retry-after, llm_provider-retry-after]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error wording}
+      body: whole
+  - name: a-provider-429-keeps-its-rate-limit-status
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-failure-429}
+      body:
+        model: jev-limited
+        input: "Cancel my order."
+        questions:
+          - {type: predicate, name: wants_cancel, instructions: "Does the customer want to cancel?"}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json, retry-after: "17"}
+        body: {error: {message: "Too many requests", type: rate_limit_error}}
+    compare: *failed
+  - name: a-valid-200-with-the-wrong-answers-shape-becomes-a-500
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-failure-shape}
+      body:
+        model: jev-bad-shape
+        state: {text: "Cancel my order."}
+        questions:
+          wants_cancel: {type: noul, instructions: "Does the customer want to cancel?"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: jev-latest
+          answers: [{type: noul, noul: 0.7}]
+          usage: {input_tokens: 30, output_tokens: 2}
+    compare: *failed

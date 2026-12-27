@@ -59,6 +59,7 @@ impl Sleeper for CancellableSleeper {
 fn unconnected_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }

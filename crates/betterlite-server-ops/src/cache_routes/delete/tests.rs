@@ -55,7 +55,7 @@ async fn an_uninitialized_cache_answers_500() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         body.detail,
-        "Cache Delete Failed(Cache not initialized. litellm.cache is None)"
+        "Cache Delete Failed(503: Cache not initialized. litellm.cache is None)"
     );
 }
 
@@ -71,7 +71,7 @@ async fn a_non_redis_cache_answers_500() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         body.detail,
-        "Cache Delete Failed(Cache type local does not support deleting a key. only `redis` is supported)"
+        "Cache Delete Failed(500: Cache type local does not support deleting a key. only `redis` is supported)"
     );
 }
 

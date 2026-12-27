@@ -29,7 +29,7 @@ fn tiers() -> TierSet {
         params: IndexMap::new(),
     };
     TierSet {
-        pools: BTreeMap::from([("REASONING".to_owned(), TierPool::Single(entry))]),
+        pools: IndexMap::from([("REASONING".to_owned(), TierPool::Single(entry))]),
         labels: BTreeMap::new(),
         definitions: None,
         fallback: None,

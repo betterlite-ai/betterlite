@@ -6,7 +6,6 @@ use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
-use futures_util::StreamExt as _;
 use futures_util::future::{BoxFuture, Either, select};
 
 use super::responses::{Capture, convert};
@@ -103,22 +102,5 @@ fn produce(answer: Response) -> ProducedResponse {
     if mime.is_none_or(|value| !value.starts_with("text/event-stream")) {
         return ProducedResponse::Plain(answer);
     }
-    let (parts, body) = answer.into_parts();
-    let mut frames = body.into_data_stream();
-    let stream = async_stream::stream! {
-        while let Some(frame) = frames.next().await {
-            match frame {
-                Ok(bytes) => yield Ok(bytes),
-                Err(error) => {
-                    tracing::error!(%error, "Cursor stream closed during keepalive relay");
-                    break;
-                }
-            }
-        }
-    };
-    ProducedResponse::Streaming(StreamedResponse {
-        status: parts.status,
-        headers: parts.headers,
-        body: stream.boxed(),
-    })
+    ProducedResponse::Streaming(StreamedResponse::relayed(answer, "Cursor"))
 }

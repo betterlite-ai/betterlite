@@ -1,0 +1,42 @@
+# The Tag Management page loads its create-modal model choices with modelInfoCall's fixed query and reads data[].model_name and model_info.id.
+name: ui-tag-model-info-ui-query
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: alpha-chat
+      litellm_params: {model: openai/alpha-backend, api_key: oracle-key}
+      model_info: {id: id-alpha}
+    - model_name: beta-chat
+      litellm_params: {model: openai/beta-backend, api_key: oracle-key}
+      model_info: {id: id-beta}
+env: {ORACLE_CASE_GROUP: ui-tag-model-info-ui-query}
+upstream: []
+database:
+  seed:
+    users: [{user_id: tag-admin}, {user_id: tag-viewer}]
+    keys:
+      - {token: sk-tag-admin, user_id: tag-admin, role: proxy_admin}
+      - {token: sk-tag-viewer, user_id: tag-viewer, role: proxy_admin_viewer}
+steps:
+  - request: {method: GET, path: &query "/v2/model/info?include_team_models=true&page=1&size=50", headers: {authorization: Bearer sk-tag-admin, content-type: application/json}, body: null}
+    compare: &choices
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /data/0/model_name, reference: alpha-chat, rust: alpha-chat, why: The option label is the deployment's model name, link: &source "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15288-L15529"}
+        - {pointer: /data/0/model_info/id, reference: id-alpha, rust: id-alpha, why: The option value is the configured deployment id, link: *source}
+        - {pointer: /data/1/model_name, reference: beta-chat, rust: beta-chat, why: The second deployment is listed in config order, link: *source}
+        - {pointer: /data/1/model_info/id, reference: id-beta, rust: id-beta, why: The second option value, link: *source}
+        - {pointer: /total_count, reference: 2, rust: 2, why: Both deployments fit the first 50-row page, link: *source}
+  # the page runs the same call for an admin viewer
+  - request: {method: GET, path: *query, headers: {authorization: Bearer sk-tag-viewer, content-type: application/json}, body: null}
+    compare: *choices
+  # an unknown session key is refused before the listing
+  - request: {method: GET, path: *query, headers: {authorization: Bearer sk-unknown-session, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

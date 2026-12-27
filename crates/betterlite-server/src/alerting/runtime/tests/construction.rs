@@ -25,6 +25,7 @@ fn standalone_options_carry_slack_alerting_defaults() {
         fixture.client.clone(),
         fixture.clock.handle(),
         fixture.tasks.clone(),
+        Arc::clone(&fixture.model_cost),
     );
     let runtime = AlertRuntime::new(options).expect("the standalone runtime assembles");
     let snapshot = runtime.snapshot();
@@ -68,6 +69,7 @@ fn a_supplied_client_is_kept_by_identity() {
         fixture.client.clone(),
         fixture.clock.handle(),
         fixture.tasks.clone(),
+        Arc::clone(&fixture.model_cost),
     );
     let runtime = AlertRuntime::new(options).expect("the standalone runtime assembles");
     let snapshot = runtime.snapshot();
@@ -89,6 +91,7 @@ fn a_standalone_cache_reads_its_settings_from_the_environment() {
         fixture.client.clone(),
         fixture.clock.handle(),
         fixture.tasks.clone(),
+        Arc::clone(&fixture.model_cost),
     );
     let runtime = AlertRuntime::new(options).expect("the standalone runtime assembles");
     let snapshot = runtime.snapshot();

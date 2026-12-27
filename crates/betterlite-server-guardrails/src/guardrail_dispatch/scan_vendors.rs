@@ -9,6 +9,8 @@ pub(super) mod ovalix;
 pub(super) mod rubrik;
 mod tests;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -22,6 +24,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::scan_vendor_error::ScanVendorError;
 use betterlite_guardrails::hook_registry::kind::HookKind;
+use betterlite_logging::callback_logger::CallbackLogger;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -68,12 +71,22 @@ pub(super) const AZURE_TEXT_OVERRIDES: HookOverrides = HookOverrides {
 
 pub(super) trait ApplyVendor: Send + Sync + 'static {
     const CLASS: &'static str;
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        BTreeMap::new()
+    }
+
     fn apply<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
         data: &'call mut Object,
         input_type: GuardrailInputType,
     ) -> HookFuture<'call, GuardrailApiInputs>;
+
+    // only Rubrik is also a CustomLogger, the RubrikLogger its initializer registers
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        None
+    }
 }
 pub(super) struct VendorApply<G>(pub(super) G);
 
@@ -86,6 +99,10 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
         APPLY_ONLY
     }
 
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        self.0.streaming_attributes()
+    }
+
     fn apply_guardrail<'call>(
         &'call self,
         inputs: GuardrailApiInputs,
@@ -95,9 +112,13 @@ impl<G: ApplyVendor> VendorHook for VendorApply<G> {
     ) -> HookFuture<'call, GuardrailApiInputs> {
         self.0.apply(inputs, data, input_type)
     }
+
+    fn callback_logger(&self) -> Option<Arc<dyn CallbackLogger>> {
+        self.0.callback_logger()
+    }
 }
 // a match here would need the other 45 HookKind variants named, since wildcard arms are denied
-pub(super) fn build(
+pub(super) async fn build(
     ports: &ClassPorts,
     kind: &HookKind,
     base: &GuardrailBase,
@@ -109,7 +130,7 @@ pub(super) fn build(
         return onyx::build(ports, args, base);
     }
     if let HookKind::OpenaiModeration(args) = kind {
-        return openai_moderation::build(ports, args, base);
+        return openai_moderation::build(ports, args, base).await;
     }
     if let HookKind::NomaV2(args) = kind {
         return noma_v2::build(ports, args, base);
@@ -124,7 +145,7 @@ pub(super) fn build(
         return rubrik::build(ports, args, base);
     }
     if let HookKind::AzurePromptShield(args) | HookKind::AzureTextModerations(args) = kind {
-        return azure::build(ports, args, base);
+        return azure::build(ports, args, base).await;
     }
     if let HookKind::Agent365(args) = kind {
         return agent_365::build(ports, args, base);

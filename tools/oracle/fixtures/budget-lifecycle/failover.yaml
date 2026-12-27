@@ -1,0 +1,19 @@
+- status: 500
+  # the free primary answers 500, which the router hands to its fallback; the paid fallback is served when it is allowed
+  headers: {content-type: application/json}
+  body:
+    error: {message: The free deployment is down., type: server_error, param: null, code: null}
+- status: 200
+  headers: {content-type: application/json}
+  body:
+    id: chatcmpl-budget-fallback
+    object: chat.completion
+    created: 1700000000
+    model: gpt-4o-mini-2024-07-18
+    system_fingerprint: fp_oracle
+    choices:
+      - index: 0
+        message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+        logprobs: null
+        finish_reason: stop
+    usage: {prompt_tokens: 64, completion_tokens: 32, total_tokens: 96}

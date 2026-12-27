@@ -49,9 +49,11 @@ where
             data: request.data,
             params: request.params,
             settings: context.settings,
+            secrets: context.secrets,
             drop_params: request.drop_params,
             asynchronous,
-        })?;
+        })
+        .await?;
         let data = prepared.data.as_ref();
         let call = match operation {
             Operation::Append => ProviderCall::Append {

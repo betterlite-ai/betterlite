@@ -43,17 +43,19 @@ fn hidden_text(hidden: &JsonMap, key: &str) -> String {
         .to_owned()
 }
 
+// get_custom_headers reads the call id from the request data, so a route without one passes None
 pub(super) fn success_headers(
     version: &str,
     detailed_timing: DetailedTiming,
     auth: &UserAPIKeyAuth,
     hidden: &JsonMap,
+    call_id: Option<&str>,
 ) -> Result<HeaderMap, CustomHeadersError> {
     let key = KeyHeaderView::from_key(auth)?;
     let model_region = key.allowed_model_region.clone().unwrap_or_default();
     let input = CustomHeadersInput {
         key,
-        call_id: None,
+        call_id: call_id.map(str::to_owned),
         model_id: Some(hidden_text(hidden, "model_id")),
         cache_key: Some(hidden_text(hidden, "cache_key")),
         api_base: Some(hidden_text(hidden, "api_base")),

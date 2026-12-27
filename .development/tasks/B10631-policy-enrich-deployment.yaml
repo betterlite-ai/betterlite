@@ -1,0 +1,110 @@
+id: B10631
+title: Policy enrichment reaches the configured router deployment through the production competitor client
+description: >-
+  B9321 mounts the policy inspection and enrichment routes in app::guardrails::policy_api and supplies B3252's
+  CompetitorModelClient with RouterCompetitorClient in policy_api/model.rs. The client calls B10548's
+  RouterCompletion with the requested model, one user message holding the prompt and the configured temperature,
+  and sets stream true only in stream_text. Until B9946 the router's completion target does not run the deployment
+  the router picked: router_completion.rs installs B10547's SdkAsyncTarget, completion_target/targets.rs resolves
+  only the model name and completion_target.rs passes api_base and api_key as None, so an enrichment call for a
+  model_list entry never reaches that entry's api_base. B9946 gives the router a target that runs the picked
+  deployment. This task proves enrichment through that target once B9946 has merged, and adapts the competitor
+  client where B9946's merged code needs it. It registers no route and adds no handler. Paths without a crate are
+  under crates/betterlite-server/src/.
+
+  The client. Read B9946's merged app/inference/router_completion.rs and app/inference/router_calls/slot.rs first.
+  When the process's one RouterCompletion is reached through B9946's Slot (router_calls(state)) rather than
+  router_completion(state), take it from there in policy_api.rs's mount, so enrichment shares the router the chat
+  routes use and never assembles a second one with its own counters. Keep the client's request (model, one user
+  message, temperature, stream only for stream_text), its per-call router check, its first-choice projection and
+  its no-router ModelClientError as B9321 left them. A provider call leaves through the picked deployment's api_base
+  and api_key with the deployment's own model in the body, never through OPENAI_BASE_URL or OPENAI_API_KEY. If the
+  call still misses the deployment after B9946, the fault is in B9946's target: report it with the failing test
+  instead of resolving deployments inside the client.
+
+  Unit tests in policy_api/tests.rs drive the composed area with tower, the same way B9321's tests do (policy_mount,
+  then policy_api::mount, under with_key_auth), against a local provider on 127.0.0.1:0 that records every
+  ChatRequest it receives and answers scripted replies in order. Its config has general_settings.master_key
+  oracle-master, one openai deployment with model_name airlines, model openai/gpt-4o, api_base the provider's /v1
+  and api_key oracle-key, and router_settings num_retries 0. The loader environment sets OPENAI_BASE_URL to the
+  same provider's /wrong path, so a call that ignores the deployment fails at the fixture, MAX_COMPETITOR_NAMES 1
+  and COMPETITOR_LLM_TEMPERATURE 0.7. Every scripted reply also carries a second choice whose text must not reach
+  the result. enrichment_uses_deployment installs the router with RouterHandle::install_from_config, POSTs
+  /policy/templates/enrich for template aviation-operations-security with parameters.brand_name, model airlines
+  and no competitors, and checks the response's competitors and competitor_variations plus exactly two provider
+  calls: discovery, then variations, both with model gpt-4o, temperature 0.7, one user message and stream false,
+  the variations prompt (B3252's build_variations_prompt) naming only the first discovered name.
+  router_reload_is_observed builds the area before any router is installed and POSTs the stream route: it answers
+  the LLM router not initialized error event and the provider sees nothing. It then installs the router and sends
+  the same request to the same Router. Now the answer is 200 text/event-stream with Cache-Control no-cache and
+  X-Accel-Buffering no, one competitor event and a done event with that name's variations, and the provider sees a
+  streamed discovery call and then a nonstream variations call. The provider and its fixtures live in tests.rs; B9321's mount, inspection,
+  no-router and stream-validation tests stay as they are.
+
+  Two booted HTTP cases in policies/policy-api-wiring compare against the pinned proxy with the HTTP driver (kind
+  absent), general_settings.master_key oracle-master, no database, router_settings num_retries 0 and an openai
+  deployment with api_base {{upstream}} and api_key oracle-key. default-discovery-model.yaml omits the request
+  model and names the deployment gpt-4o-mini (model openai/gpt-4o), so POST /policy/templates/enrich reaches it
+  through B3252's default; script the discovery reply and then the variations reply, and compare the JSON body,
+  content-type and the upstream authorization and content-type headers, with the provider body's model,
+  messages and temperature 0.3. competitor-environment.yaml sets MAX_COMPETITOR_NAMES=2 and
+  COMPETITOR_LLM_TEMPERATURE=0.7, names the deployment oracle-model, streams three names from POST
+  /policy/templates/enrich/stream and proves only the first two reach the competitor events, the done event and
+  the variations prompt, while both provider calls carry 0.7 and only the first carries stream true. Compare every
+  SSE JSON event in order, plus content-type, Cache-Control and X-Accel-Buffering. Ignore nothing: no case here
+  has a prose error leaf.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/guardrails/policy_api.rs
+    - crates/betterlite-server/src/app/guardrails/policy_api/**
+    - tools/oracle/cases/policies/policy-api-wiring/default-discovery-model.yaml
+    - tools/oracle/cases/policies/policy-api-wiring/competitor-environment.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L714-L753
+    why: Enrichment route from its decorator, the gpt-4o-mini default model and the discovery then variations order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L773-L810
+    why: The streamed llm_router.acompletion call with stream=True and the MAX_COMPETITOR_NAMES cut on streamed names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L870-L898
+    why: Stream route decorator, its default model and the Cache-Control and X-Accel-Buffering headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L907-L980
+    why: The nonstream variations and discovery router calls, their temperature and first-choice content.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L2053-L2055
+    why: MAX_COMPETITOR_NAMES default 100, COMPETITOR_LLM_TEMPERATURE default 0.3 and DEFAULT_COMPETITOR_DISCOVERY_MODEL gpt-4o-mini.
+dod:
+  - text: "Nonstream and streamed enrichment reach the configured router deployment's api_base with the deployment's model and the configured temperature, and a router installed after the area was built serves the next request."
+    proof: [deployment-tests, new-http-cases, oracle]
+  - text: "An omitted request model reaches the gpt-4o-mini deployment, and MAX_COMPETITOR_NAMES and COMPETITOR_LLM_TEMPERATURE from the environment cut the streamed names and set both provider calls' temperature, as the pinned proxy does."
+    proof: [new-http-cases, oracle]
+  - text: "B9321's mount, inspection, no-router and stream-validation tests still pass."
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: deployment-tests
+      why: the competitor client misses the picked deployment or ignores a router installed after mount
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::tests::enrichment_uses_deployment$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::tests::router_reload_is_observed$/)'
+    - id: new-http-cases
+      why: the default-model and environment paths through the router deployment have no HTTP proof
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/default-discovery-model.yaml)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/competitor-environment.yaml)"
+    - id: regressions
+      why: adapting the client to B9946 broke a mount, inspection or no-router test
+      run: grep -q 'fn router_reload_is_observed' crates/betterlite-server/src/app/guardrails/policy_api/tests.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::/)'
+oracle_cases:
+  - tools/oracle/cases/policies/policy-api-wiring/default-discovery-model.yaml
+  - tools/oracle/cases/policies/policy-api-wiring/competitor-environment.yaml
+deviations: []
+out_of_scope:
+  - "B9321 owns the mount, RouterCompetitorClient's request and no-router paths, the inspection routes, stream-validation-before-headers.yaml and inspect-and-crud-static-paths.yaml."
+  - "B9946 owns the router's completion target, its per-call deployment resolution and the process's one RouterCalls; B10548 owns the RouterCompletion assembly."
+  - "B3252 owns enrichment parsing, prompts, name streaming and the blocked-word definitions; B9320 owns config.sections.policy_engine and its two environment settings."
+  - "B9324 owns the unloaded enrichment matrix with request model oracle-model and default settings; B9753 owns the dashboard's enrichment requests."
+pitfalls:
+  - "DEFAULT_COMPETITOR_DISCOVERY_MODEL is matched against model_name, so default-discovery-model.yaml calls its deployment gpt-4o-mini while the provider body carries the deployment's model gpt-4o."
+  - "The streamed discovery stops at MAX_COMPETITOR_NAMES while the names arrive, so the third name never reaches a competitor event, the done event or the variations prompt."
+  - "The variations call after a streamed discovery is a plain completion, so its scripted reply is application/json, not SSE."
+  - "With OPENAI_BASE_URL pointed at the provider's /wrong path, a call through the SDK default answers 404 at the fixture, so the test fails there and never reaches a real host."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

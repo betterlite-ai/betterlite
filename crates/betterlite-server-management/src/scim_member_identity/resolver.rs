@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use super::classified::{ClassifiedGroupMember, SkipReason, roster_entries_named_by};
 use super::error::ScimMemberIdentityError;
@@ -38,7 +38,7 @@ fn named_member(value: &str, named: &[String]) -> ClassifiedGroupMember {
 }
 
 pub struct MemberResolver<'database> {
-    pub store: &'database PostgresStore,
+    pub stores: &'database RoutedStores,
 }
 
 impl MemberResolver<'_> {
@@ -51,7 +51,7 @@ impl MemberResolver<'_> {
         if member_type.as_deref() == Some("group") {
             return Ok(skipped_member(value, SkipReason::NestedGroup));
         }
-        let named = accounts_named_by_member_value(self.store, value).await?;
+        let named = accounts_named_by_member_value(&self.stores.writer, value).await?;
         if named.iter().any(|found| found == value) {
             // the keyed row still loses to an account that shares the value as an identity
             if let Some(other) = named.iter().find(|other| other.as_str() != value) {
@@ -67,7 +67,7 @@ impl MemberResolver<'_> {
         if member_type.as_deref().is_some_and(|kind| kind != "user") {
             return Ok(skipped_member(value, SkipReason::NonUserType));
         }
-        if member_type.is_none() && is_scim_managed_team(self.store, value).await? {
+        if member_type.is_none() && is_scim_managed_team(self.stores, value).await? {
             return Ok(skipped_member(value, SkipReason::ExistingTeam));
         }
         Ok(named_member(value, &named))
@@ -85,7 +85,7 @@ impl MemberResolver<'_> {
         }
         let mut matched: Vec<(String, Vec<String>)> = Vec::new();
         for value in written {
-            let resolved = users_named_by_member_value(self.store, value, None).await?;
+            let resolved = users_named_by_member_value(&self.stores.writer, value, None).await?;
             matched.push((
                 value.to_owned(),
                 roster_entries_named_by(value, roster, &resolved),

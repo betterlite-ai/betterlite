@@ -9,7 +9,7 @@ use crate::api::{eval_mutation_routes, eval_read_create_routes, eval_run_create_
 use crate::state::ServerState;
 
 mod exceptions;
-mod tests;
+pub(crate) mod tests;
 
 pub(super) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let step = pre_call_step(state);

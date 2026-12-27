@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -9,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
@@ -19,11 +21,12 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::spend::cli_writer_store;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_over};
 use crate::state::ServerState;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
+use crate::state::shared::routed_stores;
 
 const SEED_DUE_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "models", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at") VALUES ('hash-due', ARRAY[]::TEXT[], true, '30d', 0, NULL)"#;
 const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
@@ -90,7 +93,7 @@ async fn oversized_router_settings_are_rejected_before_decode() {
 fn rotated_events_read_the_shared_audit_sink() {
     let state = state_for(&shared_config());
     let collabs = super::wiring::collaborators(&state, None);
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&collabs.events.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(
         &collabs.events.audit.scheduler,
@@ -115,8 +118,8 @@ async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresSto
         fixture.options.url.expose_secret()
     ))
     .unwrap();
-    let state = state_for(&config);
-    let store = cli_writer_store(&state).expect("the writer store builds");
+    let store = cli_writer_store(&state_for(&config)).expect("the writer store builds");
+    let state = state_over(&config, Some(RoutedStores::writer_only(Arc::clone(&store))));
     (fixture, state, store)
 }
 
@@ -129,7 +132,10 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_once(state, Arc::clone(&store), tasks.clone()).await;
+    let stores = RoutedStores::writer_only(Arc::clone(&store));
+    super::scheduler::rotation_tick(&state, &stores, tasks.clone())
+        .run()
+        .await;
     tasks.close();
     tasks.wait().await;
     let reader = store.session().await.unwrap();
@@ -139,4 +145,15 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     assert_eq!(rows[0].get::<_, String>(1), "hash-due");
     drop(reader);
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn rotation_locks_with_the_shared_spend_lock() {
+    let state = state_for(&shared_config());
+    let stores = routed_stores(&state).expect("the writer store builds");
+    let tick = super::scheduler::rotation_tick(&state, &stores, TaskTracker::new());
+    assert!(addr_eq(
+        tick.lock,
+        Arc::as_ptr(&state.shared.model_sync.spend_lock)
+    ));
 }

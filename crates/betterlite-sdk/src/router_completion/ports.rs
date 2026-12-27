@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
-    SyncAttempt,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
+    PromptCalls, RouterChains, RouterError, RouterService, RouterStream, Selection, StreamTakeover,
+    SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -17,6 +18,13 @@ use crate::call_setup::RequestMap;
 pub trait Routing: Send + Sync {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
+    // The pick plus the request keys the route rewrote, for a caller that owns the request and replays it
+    async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
+        Ok(Picked {
+            deployment: self.select(selection).await?,
+            edits: RequestMap::new(),
+        })
+    }
     fn model_names_contains(&self, model: &str) -> bool;
     fn has_model_id(&self, model: &str) -> bool;
     async fn check(&self, deployment: &Deployment, request: &RequestMap)
@@ -48,6 +56,10 @@ pub trait FallbackRuns: Send + Sync {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError>;
+    // a walk with no live router behind it has no runtime chains, so the settings chains stand
+    fn router_chains(&self) -> RouterChains {
+        RouterChains::default()
+    }
 }
 
 // B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.
@@ -75,14 +87,26 @@ pub trait ReasoningSteps: Send + Sync {
     fn params(&self, deployment: &Deployment, request: &RequestMap) -> JsonObject;
 }
 
-// B336's compact_to_fit for the chat surface.
-#[async_trait]
+// B336's compact_to_fit: one handle per routed call, which keeps the call's compaction state across its attempts.
 pub trait Compaction: Send + Sync {
+    fn begin(&self, surface: &str) -> Arc<dyn CallCompaction>;
+}
+
+// The pre-routing hook's arm_compaction, the pre-call checks' compaction_pending and each attempt's compact_to_fit.
+#[async_trait]
+pub trait CallCompaction: Send + Sync {
+    async fn arm(
+        &self,
+        group: &str,
+        request: &RequestMap,
+        messages: &Json,
+        caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError>;
+    fn pending(&self, request: &RequestMap) -> bool;
     async fn compact(
         &self,
         deployment: &Deployment,
         request: RequestMap,
-        surface: &str,
     ) -> Result<RequestMap, RouterError>;
 }
 

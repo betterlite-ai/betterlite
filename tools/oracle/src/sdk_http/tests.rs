@@ -546,8 +546,17 @@ fn assert_python_has_no_proxy_server() {
         "litellm.proxy.pass_through_endpoints.success_handler",
         "litellm.proxy.pass_through_endpoints.streaming_handler",
     ];
-    // this driver measures the proxy's own background streaming task, so it imports the worker it drives
-    let proxy_worker_driver = "responses_poll_stream.py";
+    // these drivers measure a proxy function itself (the background streaming task, the file upload routing), so each imports the module it drives
+    let proxy_drivers = [
+        (
+            "responses_poll_stream.py",
+            "await background_streaming_task(",
+        ),
+        (
+            "file_upload_routing.py",
+            "await files_endpoints.route_create_file(",
+        ),
+    ];
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk_http");
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -556,12 +565,12 @@ fn assert_python_has_no_proxy_server() {
             for module in sdk_proxy_modules {
                 source = source.replace(module, "");
             }
-            if path.ends_with(proxy_worker_driver) {
-                // the exemption holds only while the driver still drives that task
-                assert!(
-                    source.contains("await background_streaming_task("),
-                    "{path:?}"
-                );
+            let driven = proxy_drivers
+                .iter()
+                .find(|(driver, _call)| path.ends_with(driver));
+            if let Some((_driver, call)) = driven {
+                // the exemption holds only while the driver still calls the function it drives
+                assert!(source.contains(call), "{path:?}");
             } else {
                 assert!(
                     !source.contains("fastapi") && !source.contains("litellm.proxy"),

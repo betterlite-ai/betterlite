@@ -12,10 +12,9 @@ use axum::response::IntoResponse as _;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_analytics::daily_metrics::DailySpendPage;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::daily_activity_repository::DailyActivityRepository;
 use betterlite_db::daily_activity_repository::database::PostgresDailyActivityDatabase;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -41,7 +40,6 @@ use chrono::{DateTime, Utc};
 use deadpool_postgres::Client;
 use indexmap::IndexMap;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::json_error;
@@ -49,6 +47,7 @@ use crate::error_body::unauthenticated;
 use crate::management_guards::caller::caller_has_admin_view;
 use crate::spend::totals::responses::detail_error;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub(crate) const ORGANIZATION_ACTIVITY_PATH: &str = "/organization/daily/activity";
 const ORGANIZATION_ALIAS_FIELD: &str = "organization_alias";
@@ -66,11 +65,11 @@ type SpendRepository<'db> = DailyActivityRepository<
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
         .route(ORGANIZATION_ACTIVITY_PATH, get(daily_activity))
-        .with_state(cli_writer_store(state))
+        .with_state(routed_stores(state))
 }
 
 async fn daily_activity(
-    State(database): State<Option<Arc<PostgresStore>>>,
+    State(database): State<Option<RoutedStores>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
@@ -82,14 +81,14 @@ async fn daily_activity(
         return query::invalid_pagination(&decoded.invalid);
     }
     let requested = decode(&decoded.values, decoded.page, decoded.page_size);
-    let Some(store) = database else {
+    let Some(stores) = database else {
         return database_missing();
     };
-    respond(store, &context, requested).await
+    respond(&stores, &context, requested).await
 }
 
 async fn respond(
-    store: Arc<PostgresStore>,
+    stores: &RoutedStores,
     context: &AuthContext,
     requested: OrganizationActivityQuery,
 ) -> Response {
@@ -100,21 +99,17 @@ async fn respond(
             return internal_error();
         }
     };
-    let availability = Availability::default();
-    let prisma = PrismaClient {
-        writer: store.as_ref(),
-        reader: store.as_ref(),
-        availability: &availability,
+    let scope_store = PostgresActivityStore {
+        client: stores.client(),
     };
-    let scope_store = PostgresActivityStore { client: prisma };
-    let session = match store.session().await {
-        Ok(session) => session,
+    let (writer, reader) = match stores.sessions().await {
+        Ok(opened) => opened,
         Err(error) => {
             tracing::warn!(error = %error, "the organization activity database is unavailable");
             return internal_error();
         }
     };
-    let repository = activity_repository(store.as_ref(), &session);
+    let repository = activity_repository(stores, &writer, reader.as_ref());
     let activity = SpendDailyActivity {
         repository: &repository,
     };
@@ -130,15 +125,13 @@ async fn respond(
 
 #[cfg_attr(test, mutants::skip)]
 fn activity_repository<'db>(
-    store: &'db PostgresStore,
-    session: &'db Client,
+    stores: &'db RoutedStores,
+    writer: &'db Client,
+    reader: Option<&'db Client>,
 ) -> SpendRepository<'db> {
     daily_activity_repository(
-        PostgresDailyActivityDatabase {
-            writer: session,
-            reader: Some(session),
-        },
-        PostgresStore::clone(store),
+        PostgresDailyActivityDatabase { writer, reader },
+        PostgresStore::clone(&stores.writer),
         Arc::new(SpendLogHistory::default()),
     )
 }

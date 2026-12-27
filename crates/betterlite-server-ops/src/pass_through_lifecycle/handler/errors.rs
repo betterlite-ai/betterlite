@@ -124,9 +124,9 @@ pub(super) fn failure_cause(hook_error: &ProxyHookError) -> FailureCause {
             status: *status,
             detail: hook_error.to_string(),
         }),
-        ProxyHookError::RejectedRequest { message, .. } | ProxyHookError::Other(message) => {
-            FailureCause::Other(message.clone())
-        }
+        ProxyHookError::RejectedRequest { message, .. }
+        | ProxyHookError::Provider { message, .. }
+        | ProxyHookError::Other(message) => FailureCause::Other(message.clone()),
         ProxyHookError::SensitiveDataRoute(source) => FailureCause::Other(source.to_string()),
     }
 }

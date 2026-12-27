@@ -59,6 +59,7 @@ scope:
   - docs/deviations/B759.yaml
   - tools/oracle/cases/self-hosted-native/metadata/ollama-listing.yaml
   - tools/oracle/cases/self-hosted-native/metadata/lemonade-listing.yaml
+  - crates/betterlite-server-management/src/model_listing.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L380-L410

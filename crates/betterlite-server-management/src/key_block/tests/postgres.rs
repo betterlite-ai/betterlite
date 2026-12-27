@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::PydanticBool;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -26,7 +29,7 @@ struct Environment {
 struct Harness {
     fixture: PostgresFixture,
     pool: Pool,
-    store: PostgresStore,
+    stores: RoutedStores,
 }
 
 impl Harness {
@@ -53,13 +56,13 @@ impl Harness {
         let pool = Pool::builder(Manager::new(config, NoTls))
             .build()
             .expect("a connection pool");
-        let store = PostgresStore {
+        let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        };
+        }));
         Self {
             fixture,
             pool,
-            store,
+            stores,
         }
     }
 
@@ -114,7 +117,7 @@ async fn postgres_find_and_update_round_trip() {
     let harness = Harness::open().await;
     harness.insert_key("hash-round-trip", &[]).await;
     let table = PostgresKeyBlock {
-        store: &harness.store,
+        stores: &harness.stores,
     };
     let found = table.find("hash-round-trip").await.expect("the row reads");
     let row = found.expect("the row exists");
@@ -152,7 +155,7 @@ async fn postgres_update_reads_the_policies_column() {
         .insert_key("hash-policies", &["policy-one", "policy-two"])
         .await;
     let table = PostgresKeyBlock {
-        store: &harness.store,
+        stores: &harness.stores,
     };
     let updated = table
         .update_blocked("hash-policies", true, now())
@@ -174,7 +177,7 @@ async fn postgres_update_reads_the_policies_column() {
 async fn postgres_update_missing_row_is_null() {
     let harness = Harness::open().await;
     let table = PostgresKeyBlock {
-        store: &harness.store,
+        stores: &harness.stores,
     };
     let updated = table
         .update_blocked("hash-absent", true, now())
@@ -188,7 +191,7 @@ async fn postgres_update_missing_row_is_null() {
 async fn postgres_find_missing_is_none() {
     let harness = Harness::open().await;
     let table = PostgresKeyBlock {
-        store: &harness.store,
+        stores: &harness.stores,
     };
     assert!(
         table

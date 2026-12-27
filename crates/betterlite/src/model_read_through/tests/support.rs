@@ -10,7 +10,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::errors::DbError;
@@ -63,8 +63,9 @@ use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists,
 };
 use crate::deployment_sync::ports::{
-    ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter, DeploymentSyncPorts,
-    GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild, UiSettingsSync,
+    CleanupSchedulerSlot, ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter,
+    DeploymentSyncPorts, GeneralSettingsEffects, LiveCleanupScheduler, ModelRows, NonLlmSync,
+    ReconcileData, RouterBuild, UiSettingsSync,
 };
 use crate::job_scheduler::{BoxFuture, JobFn, JobSpec, SchedulerError, SchedulerState};
 use crate::model_read_through::{DeploymentModelSync, ModelsReadThrough};
@@ -433,11 +434,13 @@ impl DeploymentRouter for RecordingRouter {
 fn empty_router() -> ProxyRouter {
     ProxyRouter::build(RouterParts {
         entries: Vec::new(),
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
+        environment: BTreeMap::new(),
         construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
@@ -540,7 +543,7 @@ fn overlay_state() -> OverlayState {
 fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> ReconcileData {
     let installer: Arc<dyn PassThroughInstaller> = Arc::new(NoopInstaller);
     let cache: Arc<dyn CacheMaxSize + Send + Sync> = Arc::new(NoopCache);
-    let scheduler: Box<dyn CleanupScheduler + Send> = Box::new(NoopScheduler);
+    let scheduler: LiveCleanupScheduler = Arc::new(AsyncMutex::new(NoopScheduler));
     ReconcileData {
         cipher: Arc::new(cipher()),
         warnings: Arc::new(Warnings::default()),
@@ -548,7 +551,7 @@ fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Rec
         secrets: secret_lookup(None),
         installer,
         effects: GeneralSettingsEffects {
-            scheduler: Some(Arc::new(AsyncMutex::new(scheduler))),
+            scheduler: Arc::new(CleanupSchedulerSlot::from(scheduler)),
             cache,
             plugins: Arc::new(PluginRegistry::default()),
             stagger: StaggerSettings::default(),
@@ -647,8 +650,7 @@ impl Harness {
 
     pub(crate) fn model_sync(&self, store: &Arc<PostgresStore>) -> DeploymentModelSync {
         DeploymentModelSync {
-            store: Arc::clone(store),
-            availability: Arc::new(Availability::default()),
+            stores: RoutedStores::writer_only(Arc::clone(store)),
             router: Arc::clone(&self.handle),
             sync: Arc::clone(&self.sync),
             lock: self.lock.clone(),

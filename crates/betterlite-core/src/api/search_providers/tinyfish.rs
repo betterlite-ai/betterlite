@@ -20,7 +20,7 @@ pub const TINYFISH_API_BASE: &str = "https://api.search.tinyfish.ai";
 pub const TINYFISH_RESULT_CAP: usize = 10;
 const KEY_VARIABLE: &str = "TINYFISH_API_KEY";
 const BASE_VARIABLE: &str = "TINYFISH_API_BASE";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[KEY_VARIABLE],
     base_var: Some(BASE_VARIABLE),
     default_base: Some(TINYFISH_API_BASE),

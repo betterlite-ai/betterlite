@@ -1,0 +1,26 @@
+# B7971 through B8702's mount: redirect_uri is required on the named authorize route, so FastAPI's 422 names it
+name: mcp-oauth-browser-authorize-missing-redirect-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+env: {}
+request:
+  method: GET
+  path: /github/authorize?state=oracle-state
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

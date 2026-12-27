@@ -9,7 +9,6 @@ use betterlite_server_management::key_block::ports::UpdatedToken;
 
 use super::record::prisma_record;
 use crate::routes::tests::state_for;
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -33,7 +32,7 @@ async fn block_route_evicts_through_the_slot_invalidation() {
 fn block_route_audits_through_the_shared_pipeline() {
     let state = state_for(&shared_config());
     let built = super::deps::build(&state);
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&built.audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&built.audit.scheduler, &parts.scheduler));
 }

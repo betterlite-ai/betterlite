@@ -1,0 +1,42 @@
+name: tinyfish
+# TinyFish sends GET with X-API-Key and Accept, country as location and a domain rewrite; limits 1 then 2 cut each reply on its own, and the extras survive.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-tinyfish, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-fixture, api_base: "{{upstream}}/v1/search"}}
+env: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/search/parity-tinyfish
+      headers: {authorization: Bearer search-parity, content-type: application/json}
+      body: {query: tinyfish first, max_results: 1, country: US, search_domain_filter: [tinyfish.example.test]}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, accept], ignore: []}
+  - request:
+      method: POST
+      path: /v1/search/parity-tinyfish
+      headers: {authorization: Bearer search-parity, content-type: application/json}
+      body: {query: tinyfish second, max_results: 2}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key, accept], ignore: []}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      query: tinyfish first
+      total_results: 3
+      page: 1
+      results:
+        - {position: 1, title: TinyFish one, url: "https://tinyfish.example.test/1", snippet: First TinyFish snippet., site_name: TinyFish}
+        - {position: 2, title: TinyFish two, url: "https://tinyfish.example.test/2", snippet: Second TinyFish snippet., site_name: TinyFish}
+        - {position: 3, title: TinyFish three, url: "https://tinyfish.example.test/3", snippet: Third TinyFish snippet., site_name: TinyFish}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      query: tinyfish second
+      total_results: 3
+      page: 1
+      results:
+        - {position: 1, title: TinyFish one, url: "https://tinyfish.example.test/1", snippet: First TinyFish snippet., site_name: TinyFish}
+        - {position: 2, title: TinyFish two, url: "https://tinyfish.example.test/2", snippet: Second TinyFish snippet., site_name: TinyFish}
+        - {position: 3, title: TinyFish three, url: "https://tinyfish.example.test/3", snippet: Third TinyFish snippet., site_name: TinyFish}

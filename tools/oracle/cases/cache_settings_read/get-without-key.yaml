@@ -1,0 +1,8 @@
+name: cache-settings-read-get-without-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /cache/settings, headers: {}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

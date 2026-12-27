@@ -1,33 +1,20 @@
 #![cfg(test)]
 
-use std::fs;
-use std::iter::Peekable;
 use std::path::Path;
 
-use betterlite_oracle_runner::mock::MAX_BODY;
-use betterlite_postgres_fixture::connection::RandomDatabaseName;
 use betterlite_postgres_fixture::discovery_skills::DiscoverySeed;
 use rstest::rstest;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tempfile::TempDir;
 
 use crate::OracleError;
-use crate::case::{Case, decode_case};
-use crate::cli::Options;
 use crate::http::Response;
-use crate::runner::{DatabaseEnvironment, run_group_with_url};
+use crate::tests::booted_pair::{boot_pair, capture};
+use crate::tests::case_corpus::{decode_corpus_case, replay_case_corpus};
 
 mod discovery_capture_contract;
 
-fn http_case(name: &str) -> Case {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("cases/http/discovery-parity")
-        .join(format!("{name}.yaml"));
-    let case = decode_case(&path, &fs::read(&path).unwrap()).unwrap();
-    assert_eq!(case.name, name);
-    case
-}
+const FOLDER: &str = "http/discovery-parity";
 
 #[rstest]
 #[case::absent("absent", Ok(None))]
@@ -39,10 +26,7 @@ fn http_case(name: &str) -> Case {
 #[case::sequence("sequence", Err(()))]
 #[case::truncated("truncated", Err(()))]
 fn discovery_case_decode(#[case] file: &str, #[case] expected: Result<Option<DiscoverySeed>, ()>) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fuzz/corpus/discovery_case")
-        .join(format!("{file}.yaml"));
-    let decoded = decode_case(&path, &fs::read(&path).unwrap());
+    let decoded = decode_corpus_case("discovery_case", file);
     match expected {
         Ok(seed) => assert_eq!(
             decoded.unwrap().database.unwrap().seed.discovery_skills,
@@ -54,55 +38,7 @@ fn discovery_case_decode(#[case] file: &str, #[case] expected: Result<Option<Dis
 
 #[test]
 fn replays_the_discovery_case_corpus() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/discovery_case");
-    let mut entries = fs::read_dir(root).unwrap().peekable();
-    assert!(entries.peek().is_some());
-    replay(entries);
-}
-
-fn replay(entries: Peekable<fs::ReadDir>) {
-    for entry in entries {
-        let path = entry.unwrap().path();
-        let bytes = fs::read(&path).unwrap();
-        assert!(bytes.len() <= MAX_BODY);
-        let _result = decode_case(&path, &bytes);
-    }
-}
-
-fn run_proxies(names: &[&str]) -> Option<TempDir> {
-    // edited test shards run this package without building the gateway binary; booted-tests builds it
-    if !Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/betterlite")
-        .exists()
-    {
-        return None;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let cases: Vec<_> = names.iter().map(|name| http_case(name)).collect();
-    let options = Options {
-        self_check: false,
-        paths: Vec::new(),
-    };
-    let environment =
-        <DatabaseEnvironment as clap::Parser>::try_parse_from([env!("CARGO_PKG_NAME")]).unwrap();
-    let outcomes = run_group_with_url(
-        &options,
-        root.path(),
-        &cases,
-        environment.postgres_test_url.as_ref(),
-        &mut RandomDatabaseName,
-    )
-    .unwrap();
-    assert_eq!(outcomes, vec![false; names.len()]);
-    Some(root)
-}
-
-fn capture(root: &Path, name: &str, side: &str) -> Response {
-    let mut entries = fs::read_dir(root.join(name)).unwrap();
-    let directory = entries.next().unwrap().unwrap().path();
-    assert!(entries.next().is_none());
-    let path = directory.join(format!("client-{side}.json"));
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    replay_case_corpus("discovery_case");
 }
 
 fn skills(response: &Response) -> &[Value] {
@@ -182,15 +118,18 @@ fn assert_catalog_side(root: &Path, side: &str) {
 
 #[test]
 fn discovery_catalog_http() {
-    let Some(root) = run_proxies(&[
-        "index-catalog",
-        "legacy-index-catalog",
-        "archive-download",
-        "archive-repeat",
-        "archive-missing",
-        "archive-invalid",
-        "archive-no-content",
-    ]) else {
+    let Some(root) = boot_pair(
+        FOLDER,
+        &[
+            "index-catalog",
+            "legacy-index-catalog",
+            "archive-download",
+            "archive-repeat",
+            "archive-missing",
+            "archive-invalid",
+            "archive-no-content",
+        ],
+    ) else {
         return;
     };
     assert_catalog_side(root.path(), "litellm");
@@ -213,7 +152,7 @@ fn assert_limit(response: &Response) {
 
 #[test]
 fn discovery_limit_http() {
-    let Some(root) = run_proxies(&["index-limit"]) else {
+    let Some(root) = boot_pair(FOLDER, &["index-limit"]) else {
         return;
     };
     assert_limit(&capture(root.path(), "index-limit", "litellm"));

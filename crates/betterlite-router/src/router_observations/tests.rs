@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+pub(crate) mod logged;
+
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;

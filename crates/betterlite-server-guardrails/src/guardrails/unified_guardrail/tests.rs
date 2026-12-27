@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod caller_view;
 pub(crate) mod support;
 
 use std::collections::BTreeMap;
@@ -38,8 +39,8 @@ use crate::guardrails::unified_chat::chat::ChatTranslation;
 use crate::guardrails::unified_chat::responses::ResponsesTranslationError;
 use crate::guardrails::unified_guardrail::failures::AdapterFailure as _;
 use crate::guardrails::unified_guardrail::tests::support::{
-    DeliveringTranslation, FakeGuardrail, FixedStamp, NoHook, blocked, capture_logs, no_call,
-    object, principal, registry, registry_with_assembler, value,
+    DeliveringTranslation, FakeGuardrail, FixedStamp, NoHook, blocked, cache, capture_logs,
+    no_call, object, principal, registry, registry_with_assembler, value,
 };
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
@@ -93,6 +94,7 @@ fn applied<G>(guardrail: G) -> GuardrailToApply<G> {
         guardrail: Arc::new(guardrail),
         guardrail_name: Some("pii".to_owned()),
         principal: principal(),
+        tool_calls: Arc::new(cache()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
@@ -328,12 +330,14 @@ async fn run_pipeline(rewrite: Rewrite, texts: &[&str]) -> PipelineRun {
     let mut hook_input = BTreeMap::new();
     let user = UserApiKey::new();
     let caller = principal();
+    let tool_calls = Arc::new(cache());
     let step = StreamingStep {
         guardrail: "pii",
         streaming_chunks: &mut streaming_chunks,
         hook_input: &mut hook_input,
         user_api_key_dict: &user,
         principal: &caller,
+        tool_calls: &tool_calls,
         logging_obj: None,
     };
     let outcome = Box::pin(run_streaming_step(

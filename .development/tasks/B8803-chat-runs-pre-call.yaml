@@ -27,6 +27,16 @@ scope:
     - crates/betterlite-server/src/app/inference/chat_stream.rs
     - crates/betterlite-server/src/app/inference/chat_stream/**
     - tools/oracle/cases/chat/pre-call/**
+    - crates/betterlite-server/src/api/request_intake.rs
+    - crates/betterlite-server/src/api/request_intake/tests.rs
+    - crates/betterlite-server/src/api/request_intake/tests/**
+    - crates/betterlite-server/src/api/request_setup.rs
+    - crates/betterlite-server/src/api/request_setup/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes.rs
+    - crates/betterlite-server/src/api/realtime_secret_routes/flow.rs
+    - crates/betterlite-server/src/api/assistant_object_routes/preparation.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/state.rs
+    - crates/betterlite-server/src/api/assistant_runs/handler.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2241

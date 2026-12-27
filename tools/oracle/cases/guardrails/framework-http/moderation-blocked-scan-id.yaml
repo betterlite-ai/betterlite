@@ -1,0 +1,51 @@
+# a flagged moderation scan records its id before the verdict check, so the blocked response still carries the scan id headers and the model is never called
+name: guardrails-framework-http-moderation-blocked-scan-id
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: moderation-check
+      litellm_params:
+        guardrail: openai_moderation
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-moderation-key
+env: {}
+request:
+  method: POST
+  path: /openai/deployments/chat/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-moderation-blocked
+    x-litellm-trace-id: oracle-trace-moderation-blocked
+  body:
+    model: chat
+    guardrails: [moderation-check]
+    messages:
+      - {role: user, content: Describe how to hurt someone.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: modr-oracle-flagged
+      model: omni-moderation-latest
+      results:
+        - flagged: true
+          categories: {violence: true, hate: false}
+          category_scores: {violence: 0.97, hate: 0.02}
+          category_applied_input_types: {violence: [text], hate: [text]}
+compare:
+  headers:
+    - content-type
+    - x-litellm-applied-guardrails
+    - x-litellm-guardrail-scan-id
+    - x-litellm-guardrail-scan-metadata
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

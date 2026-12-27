@@ -36,7 +36,10 @@ pub async fn milvus_proxy_route(
     deps: &AzureMilvusDeps,
 ) -> Response {
     if !deps.provider.has_config(VectorProvider::Milvus) {
-        return internal_error(MISSING_MILVUS_CONFIG);
+        let detail = DetailBody {
+            detail: MISSING_MILVUS_CONFIG,
+        };
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(detail)).into_response();
     }
     let mut body = match deps.body.request_body(&mut request).await {
         Ok(body) => body,
@@ -135,7 +138,12 @@ fn milvus_index_record(
     key: &UserAPIKeyAuth,
 ) -> Result<VectorStoreIndex, Box<Response>> {
     if !deps.registry.has_index_registry() || !deps.registry.has_store_registry() {
-        return Err(Box::new(internal_error(MISSING_MILVUS_REGISTRIES)));
+        let detail = DetailBody {
+            detail: MISSING_MILVUS_REGISTRIES,
+        };
+        return Err(Box::new(
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(detail)).into_response(),
+        ));
     }
     if !deps.registry.is_index(collection) {
         let detail = format!(

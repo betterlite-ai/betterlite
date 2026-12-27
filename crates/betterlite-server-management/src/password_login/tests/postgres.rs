@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use crate::password_login::ports::LoginRows as _;
 use crate::password_login::postgres::PostgresLoginRows;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, Utc};
@@ -22,12 +25,12 @@ async fn case_insensitive_lookup_and_password_writes() {
         .runtime(Runtime::Tokio1)
         .build()
         .unwrap();
-    let store = PostgresStore {
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let client = pool.get().await.unwrap();
     client.execute(r#"INSERT INTO "LiteLLM_UserTable" VALUES ('alice', 'Alice@Example.com', 'legacy', true, NULL), ('other', 'other@example.com', 'other', false, NULL)"#, &[]).await.unwrap();
-    let rows = PostgresLoginRows { store: &store };
+    let rows = PostgresLoginRows { stores: &stores };
     check_password_writes(&rows).await;
     drop(client);
     pool.close();

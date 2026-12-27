@@ -11,6 +11,7 @@ use axum::routing::post;
 use betterlite_auth::auth_model_patterns::view::DeploymentView;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::caller_identity::caller_identity;
 use betterlite_server_base::management_guards::caller::caller_has_admin_view;
@@ -33,7 +34,7 @@ use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use self::effects::UpdateEffects;
-use self::state::{TeamUpdateRouteState, router_view};
+use self::state::{TeamUpdateRouteState, member_defaults, router_view};
 
 mod effects;
 mod error;
@@ -130,7 +131,8 @@ async fn respond(
     };
     let settings = settings_of(state);
     let view = router_view(&state.server);
-    let effects = effects_of(state, presented, &view);
+    let model_cost = state.model_cost.load();
+    let effects = effects_of(state, presented, &view, &model_cost.catalog);
     let call = ManagementCall {
         function_name: "update_team",
         request_kwargs: JsonObject::new(),
@@ -198,16 +200,17 @@ fn effects_of<'state>(
     state: &'state TeamUpdateRouteState,
     presented: &'state Presented,
     view: &'state DeploymentView,
+    catalog: &'state ModelCatalog,
 ) -> UpdateEffects<'state> {
     UpdateEffects {
-        store: state.store.as_ref(),
+        stores: state.stores.as_ref(),
         server: &state.server,
         access: state.access.as_ref(),
         view,
         global_model_aliases: &state.global_model_aliases,
-        catalog: state.catalog.as_ref(),
+        catalog,
         router_configured: state.router_configured,
-        member_defaults: &state.member_defaults,
+        member_defaults: member_defaults(&state.server),
         member_caller: &presented.member_caller,
         invalidation: state.invalidation.as_deref(),
         inflight: &state.inflight,

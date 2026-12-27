@@ -153,7 +153,7 @@ async fn load_config(outputs: &StartupOutputs) {
     .load(CONFIG)
     .unwrap();
     start_from_config(
-        &outputs.guardrail_runtime,
+        &outputs.guardrails.runtime,
         &config.sections.guardrail_params,
     )
     .await
@@ -166,7 +166,7 @@ async fn load_config(outputs: &StartupOutputs) {
 }
 
 async fn loaded() -> StartupOutputs {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     load_config(&outputs).await;
     outputs
 }
@@ -341,7 +341,7 @@ async fn hook_ports_pipeline_callbacks_answer_streaming_support(
 ) {
     let [apply, native, success, iterator] = hooks;
     let [unified_execution, streaming_execution] = support;
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let mut fake = FakeCallback::named("fake", None);
     fake.overrides.apply_guardrail = apply;
     fake.native = native;
@@ -381,7 +381,7 @@ async fn hook_ports_answer_nothing_once_the_logging_is_gone() {
     assert!(gone.find("filter").is_none());
     assert!(gone.find_guardrail_callback("filter").is_none());
     let deferral = PolicyDeferral {
-        policies: Arc::clone(&outputs.policy_registry),
+        policies: Arc::clone(&outputs.policies.policies),
         logging: Weak::new(),
     };
     let requested = data(r#"{"model":"g","metadata":{"guardrails":["filter"]}}"#);
@@ -405,7 +405,7 @@ async fn hook_ports_standalone_pre_call_names_the_guardrails_that_run(
     register(&outputs.proxy_logging, FakeCallback::logger());
     callbacks(&outputs.proxy_logging).await;
     let deferral = PolicyDeferral {
-        policies: Arc::clone(&outputs.policy_registry),
+        policies: Arc::clone(&outputs.policies.policies),
         logging: Arc::downgrade(&outputs.proxy_logging),
     };
     let named: BTreeSet<String> = expected.iter().map(|name| (*name).to_owned()).collect();
@@ -414,9 +414,9 @@ async fn hook_ports_standalone_pre_call_names_the_guardrails_that_run(
 
 #[tokio::test]
 async fn hook_ports_deferral_resolves_policies_over_the_live_registry() {
-    let outputs = StartupOutputs::in_memory().unwrap();
+    let outputs = StartupOutputs::in_memory(&Arc::default()).unwrap();
     let deferral = PolicyDeferral {
-        policies: Arc::clone(&outputs.policy_registry),
+        policies: Arc::clone(&outputs.policies.policies),
         logging: Arc::downgrade(&outputs.proxy_logging),
     };
     assert!(deferral.resolved_policy_guardrails("filtered").is_empty());

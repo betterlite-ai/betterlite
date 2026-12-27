@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_guardrails::guardrail_ports::read_through::guardrail_read_through;
 use betterlite_server_guardrails::guardrails::admin_mutations::{MutationDatabase, MutationState};
@@ -13,6 +12,7 @@ use super::database::{Database, PolicyPersistence};
 use crate::shared_ports::agents::ProxyDbObjects;
 use crate::state::ServerState;
 use crate::state::end_user_identity::user_lookup;
+use crate::state::shared::shared_stores;
 
 impl GuardrailRouteState {
     #[must_use]
@@ -23,10 +23,9 @@ impl GuardrailRouteState {
             config: Arc::clone(&shared.proxy_config),
             has_client: shared.db.is_some(),
         };
-        let database = shared.db.as_ref().map(|store| {
+        let database = shared_stores(shared).map(|stores| {
             Arc::new(Database {
-                store: Arc::clone(store),
-                availability: Availability::default(),
+                stores,
                 publish: redis_config_change_publisher(shared.redis.usage.clone()),
             })
         });
@@ -38,7 +37,7 @@ impl GuardrailRouteState {
             })
         });
         let users = user_lookup(
-            shared.db.as_ref(),
+            shared_stores(shared).as_ref(),
             &shared.auth_cache,
             &state.end_user_identity.validation.settings,
             &state.auth_key_lookup.tasks,

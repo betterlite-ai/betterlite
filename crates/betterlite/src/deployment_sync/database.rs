@@ -33,10 +33,7 @@ impl UiSettingsSync for DatabaseUiSettings {
             return;
         };
         let repository = RecordingUiSettingsRepository {
-            inner: DatabaseUiSettingsRepository {
-                store: client.writer,
-                availability: client.availability,
-            },
+            inner: DatabaseUiSettingsRepository { client },
             applied: AtomicBool::new(false),
         };
         let mut flags = UiSettingsDict::new();

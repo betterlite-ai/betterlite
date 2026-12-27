@@ -13,6 +13,8 @@ use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::{PromptInfo, PromptLiteLLMParams, PromptSpec};
+use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
+use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::PromptRegistryMutation as _;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
@@ -21,6 +23,7 @@ use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::server_registries::vectors::VectorStores;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock};
@@ -51,6 +54,8 @@ pub(crate) struct FakeState {
     pub(crate) calls: Vec<&'static str>,
     pub(crate) failing: BTreeSet<&'static str>,
     pub(crate) agents: Vec<AgentResponse>,
+    pub(crate) vector_stores: Vec<LiteLlmManagedVectorStore>,
+    pub(crate) vector_indexes: Vec<LiteLlmManagedVectorStoreIndex>,
     pub(crate) prompts: Vec<PromptRow>,
     pub(crate) search_tools: Vec<StoredSearchTool>,
     pub(crate) config_param: Option<JsonValue>,
@@ -97,6 +102,14 @@ impl FakeStore {
         self.state().agents = agents;
     }
 
+    pub(crate) fn seed_vector_stores(&self, stores: Vec<LiteLlmManagedVectorStore>) {
+        self.state().vector_stores = stores;
+    }
+
+    pub(crate) fn seed_vector_indexes(&self, indexes: Vec<LiteLlmManagedVectorStoreIndex>) {
+        self.state().vector_indexes = indexes;
+    }
+
     pub(crate) fn seed_prompts(&self, rows: Vec<PromptRow>) {
         self.state().prompts = rows;
     }
@@ -122,6 +135,20 @@ impl DbObjectStore for FakeStore {
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
         self.record("attachments")
+    }
+
+    async fn vector_stores_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStore>, DbObjectStoreError> {
+        self.record("vector_stores")?;
+        Ok(self.state().vector_stores.clone())
+    }
+
+    async fn vector_indexes_from_db(
+        &self,
+    ) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, DbObjectStoreError> {
+        self.record("vector_store_indexes")?;
+        Ok(self.state().vector_indexes.clone())
     }
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {
@@ -394,6 +421,7 @@ fn build(general: &JsonValue, wiring: Wiring) -> Fixture {
         overlay: Arc::new(Mutex::new(overlay)),
         environment: Arc::new(Mutex::new(BTreeMap::new())),
         agents: Arc::new(AgentRegistry::default()),
+        vector_stores: Arc::new(VectorStores::default()),
         prompts,
         search_tool_router: router.clone(),
         database,

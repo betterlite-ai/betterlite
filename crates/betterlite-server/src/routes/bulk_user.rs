@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use axum::Router;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_server_management::bulk_user_routes;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod audit;
 mod backend;
@@ -19,15 +19,15 @@ mod tests;
 
 pub(super) struct Backend {
     server: Arc<ServerState>,
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     organizations: Router,
     dependencies: backend::Dependencies,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let backend = cli_writer_store(state).map(|store| Backend {
+    let backend = routed_stores(state).map(|stores| Backend {
         server: Arc::clone(state),
-        store,
+        stores,
         organizations: super::organization_members::routes(state),
         dependencies: backend::Dependencies::from_environment(&state.shared.environment),
     });

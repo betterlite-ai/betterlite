@@ -17,7 +17,7 @@ use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::membership_load::rows::{MembershipFilter, listed};
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
@@ -41,7 +41,7 @@ const NO_THROTTLE: i32 = 0;
 type MemberLookup = Result<Option<LiteLLMTeamMembership>, ResetDatabaseError>;
 type WriteResult = Result<(), ResetDatabaseError>;
 
-// The production membership table, the budget row and B737's writer team read over one store.
+// The production membership table and the budget row on the writer, and B737's writer team read over the routed stores.
 pub struct PostgresMemberResets {
     store: Arc<PostgresStore>,
     teams: TeamLookup,
@@ -49,21 +49,20 @@ pub struct PostgresMemberResets {
 
 impl PostgresMemberResets {
     #[must_use]
-    pub fn new(store: Arc<PostgresStore>, deadline_seconds: f64, tasks: TaskTracker) -> Self {
-        let availability = Arc::new(Availability::default());
+    pub fn new(stores: &RoutedStores, deadline_seconds: f64, tasks: TaskTracker) -> Self {
         let tracker = Arc::new(DbLookupStallTracker {
             clock: SystemClock,
             last_hit: Mutex::new(None),
         });
         let database_store = DatabaseTeamStore {
-            reader: store.as_ref().clone(),
-            writer: store.as_ref().clone(),
-            availability: Arc::clone(&availability),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: deadline_seconds,
             tracker: Arc::clone(&tracker),
             tasks: tasks.clone(),
         };
-        let permission = permission_store(store.as_ref(), deadline_seconds, tracker, tasks);
+        let permission = permission_store(stores, deadline_seconds, tracker, tasks);
         let teams = TeamLookup {
             cache: Arc::new(NoTeamCache),
             permission_cache: Arc::new(NoPermissionCache),
@@ -78,7 +77,10 @@ impl PostgresMemberResets {
             cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
             in_memory_ttl: NO_THROTTLE,
         };
-        Self { store, teams }
+        Self {
+            store: Arc::clone(&stores.writer),
+            teams,
+        }
     }
 
     // the included budget relation comes back nested, exactly as the row serializer writes it
@@ -110,18 +112,18 @@ impl PostgresMemberResets {
     }
 }
 
-// the permission lookup over the same store, with the deadline and stall tracker both lookups share
+// the permission lookup over the same stores, with the deadline and stall tracker both lookups share
 fn permission_store(
-    store: &PostgresStore,
+    stores: &RoutedStores,
     deadline_seconds: f64,
     tracker: Arc<DbLookupStallTracker>,
     tasks: TaskTracker,
 ) -> Arc<BoundedPermissionStore<PermissionTable>> {
     Arc::new(BoundedPermissionStore {
         table: Arc::new(PermissionTable {
-            reader: store.clone(),
-            writer: store.clone(),
-            availability: Arc::new(Availability::default()),
+            reader: stores.reader.as_ref().clone(),
+            writer: stores.writer.as_ref().clone(),
+            availability: Arc::clone(&stores.availability),
             use_writer: false,
         }),
         context: ReadContext {

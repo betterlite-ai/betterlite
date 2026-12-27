@@ -5,6 +5,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::params::ParameterError;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use http::HeaderMap;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
 use serde_json::Error as JsonError;
@@ -56,6 +57,15 @@ pub enum AzureProviderError {
     TimeoutValue(#[from] TryFromFloatSecsError),
     #[error(transparent)]
     Transport(#[from] TransportError),
+    // the message names the variable and never carries a value the manager answered
+    #[error("the Azure variable {name} could not be read")]
+    SecretRead {
+        name: &'static str,
+        #[source]
+        source: SecretLookupError,
+    },
+    #[error("the Azure call was prepared before its environment was read")]
+    UnreadEnvironment,
 }
 // the status a Python exception carries: a raised ValueError has none
 impl AzureProviderError {
@@ -75,7 +85,9 @@ impl AzureProviderError {
             | Self::Header { .. }
             | Self::Url { .. }
             | Self::Encode { .. }
-            | Self::Transport(_) => None,
+            | Self::Transport(_)
+            | Self::SecretRead { .. }
+            | Self::UnreadEnvironment => None,
         }
     }
 }
@@ -119,6 +131,10 @@ impl From<AzureProviderError> for OperationError {
             failure @ (AzureProviderError::MissingTextApiBase
             | AzureProviderError::MissingEmbeddingApiBase) => {
                 provider_error(500, "ValueError", failure.to_string())
+            }
+            failure @ (AzureProviderError::SecretRead { .. }
+            | AzureProviderError::UnreadEnvironment) => {
+                provider_error(500, "AzureOpenAIError", failure.to_string())
             }
             failure @ (AzureProviderError::ExtraBodyNotAnObject
             | AzureProviderError::ExtraBodyToken) => parameters(&failure.to_string()),

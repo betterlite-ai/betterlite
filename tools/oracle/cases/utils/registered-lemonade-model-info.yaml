@@ -1,0 +1,45 @@
+# Startup's registration asks Lemonade once, the first lookup asks again after that registration cleared the cache, and the second lookup reads the cached record.
+name: utils-registered-lemonade-model-info
+config: |
+  general_settings:
+    master_key: sk-test
+    background_health_checks: false
+  model_list:
+    - model_name: lemon
+      litellm_params:
+        model: lemonade/test-runtime
+      model_info:
+        id: runtime-lemonade
+env:
+  LEMONADE_API_BASE: "{{upstream}}/api/v1"
+upstream:
+  # Distinct context sizes show which reply each read used.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options:
+        ctx_size: 2048
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options:
+        ctx_size: 8192
+steps:
+  - request:
+      method: GET
+      path: /utils/model_info?model=lemonade/test-runtime
+      headers:
+        authorization: Bearer sk-test
+      body: null
+    compare: &lookup
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /utils/model_info?model=lemonade/test-runtime
+      headers:
+        authorization: Bearer sk-test
+      body: null
+    compare: *lookup

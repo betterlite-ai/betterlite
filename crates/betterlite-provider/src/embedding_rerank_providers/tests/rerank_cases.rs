@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
@@ -136,18 +134,15 @@ fn voyage_rerank_sends_its_typed_body() {
 }
 
 #[test]
-fn voyage_rerank_reads_the_key_from_the_environment() {
+fn voyage_rerank_takes_the_environment_key_without_a_passed_key() {
     let mut fixture = RerankFixture::new(ProviderId::Voyage, "rerank-2");
     fixture.setup.api_key = None;
-    fixture
-        .setup
-        .environment
-        .insert(String::from("VOYAGE_API_KEY"), String::from("env-key"));
+    fixture.options.environment_key = Some(key("env-key"));
     assert_eq!(
         header_of(&fixture.prepared(), "authorization").as_deref(),
         Some("Bearer env-key")
     );
-    fixture.setup.environment.clear();
+    fixture.options.environment_key = None;
     assert!(matches!(
         fixture.prepare(),
         Err(FamilyError::VoyageRerank(_))
@@ -326,12 +321,11 @@ fn the_rerank_config_names_its_params_and_url(
 ) {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
-    let environment = BTreeMap::new();
     let family = FamilyRerankConfig {
         config,
         cohere: &cohere,
         host: &host,
-        environment: &environment,
+        environment_key: None,
     };
     assert_eq!(
         family.get_complete_url(base, "rerank-v3.5", None),
@@ -350,12 +344,11 @@ fn the_rerank_config_names_its_params_and_url(
 fn the_rerank_config_rewrites_the_raw_response() {
     let cohere = cohere_rerank_settings::Settings::default();
     let host = jina_infinity_rerank::Settings::default();
-    let environment = BTreeMap::new();
     let family = FamilyRerankConfig {
         config: RerankConfig::Cohere,
         cohere: &cohere,
         host: &host,
-        environment: &environment,
+        environment_key: None,
     };
     let raw = RerankProviderResponse {
         status_code: 200,

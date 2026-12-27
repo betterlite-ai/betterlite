@@ -14,12 +14,13 @@ use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::routes::with_request_timeout;
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 fn route_state(state: &ServerState) -> Result<AgentSkillsState, StoredSkillReadError> {
     let sections = &state.config.sections;
     let clock = wall_clock();
     let reader = StoredSkillReads::new(
-        OwnedSkillRepository::new(state.shared.db.clone()),
+        OwnedSkillRepository::new(shared_stores(&state.shared)),
         SkillCacheLimits::default(),
         Arc::clone(&clock),
     )?;

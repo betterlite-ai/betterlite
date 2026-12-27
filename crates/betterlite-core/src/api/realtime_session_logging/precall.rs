@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
 use betterlite_logging::logging_pre_post::env::{PrePostEnv, TracingSink};
+use betterlite_logging::logging_pre_post::hooks::{ApiCallLogger, InputCallback};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -15,6 +18,7 @@ pub(super) fn run(
     input: &SessionInput<'_>,
     settings: PreCallSettings,
     redactor: &Redactor,
+    loggers: &[Arc<dyn ApiCallLogger>],
 ) {
     let call = PreCall {
         input: logged_input(input),
@@ -22,13 +26,17 @@ pub(super) fn run(
         additional_args: AdditionalArgs::default(),
     };
     let sink = TracingSink;
+    let callbacks: Vec<InputCallback<'_>> = loggers
+        .iter()
+        .map(|logger| InputCallback::Logger(logger.as_ref()))
+        .collect();
     let environment = PrePostEnv {
         debug: settings.debug,
         globals: settings.globals,
         decision: settings.decision,
         redactor,
         log: &sink,
-        input_callbacks: &[],
+        input_callbacks: &callbacks,
         sentry: None,
         logger_fn: None,
         now: Utc::now().fixed_offset(),

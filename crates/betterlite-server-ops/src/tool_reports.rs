@@ -57,7 +57,7 @@ pub(crate) async fn dispatch(
         return method_not_allowed();
     }
     let query = uri.query().unwrap_or_default().as_bytes();
-    let store = state.store.as_ref();
+    let store = state.store.as_ref().map(|stores| &stores.writer);
     match tail.as_str() {
         POLICY_OPTIONS_TAIL => Json(policy_options()).into_response(),
         LIST_TAIL => list_tools_report(store, query).await.into_response(),

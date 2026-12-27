@@ -4,12 +4,10 @@ use std::sync::Arc;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
 
+use crate::registry::catalog::s3_v2::batch_deps;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
-use crate::s3_batch::flush::SystemMonotonic;
-use crate::s3_batch::logger::{S3BatchDeps, S3BatchLogger};
+use crate::s3_batch::logger::S3BatchLogger;
 use crate::s3_transport::option_value::OptionValue;
-use crate::s3_transport::signing::SystemClock;
-use crate::s3_transport::transport::HttpS3Client;
 use crate::s3_v2::parameters::resolve_s3_parameters;
 use crate::s3_v2::source::Source;
 
@@ -38,21 +36,7 @@ pub fn build_audit_logger(
         inputs.env.as_ref(),
     );
     let http = audit_client(inputs, parameters.connection.verify.as_ref())?;
-    S3BatchLogger::new(
-        parameters,
-        S3BatchDeps {
-            client: Arc::new(HttpS3Client { client: http }),
-            clock: Arc::new(SystemClock),
-            monotonic: Arc::new(SystemMonotonic::default()),
-            environment: Arc::clone(&inputs.env),
-            aws: Arc::clone(&inputs.aws),
-            throttle_observer: None,
-            cold_storage_logger: None,
-            tasks: Some(inputs.tracker.clone()),
-            shutdown: inputs.shutdown.clone(),
-        },
-    )
-    .map_err(|error| CatalogError::Init {
+    S3BatchLogger::new(parameters, batch_deps(inputs, http)).map_err(|error| CatalogError::Init {
         message: error.to_string(),
     })
 }

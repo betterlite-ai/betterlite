@@ -1,0 +1,55 @@
+# An unsigned assertion, one signed by a key the IdP metadata does not hold and an expired one each answer 401 before any user or session is written, so the one AuthnRequest stays open for all three.
+name: sso-saml-callback-unsigned-wrong-key-and-expired
+config: |
+  general_settings:
+    master_key: sk-b1626-rejected-signatures
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_unsigned
+      mutation: unsigned
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: &reason "betterlite keeps LiteLLM's 'SAML authentication failed: ' and 'Could not process SAML response: ' prefixes and words the validator reason after them itself (docs/deviations/B1626.yaml), and the saml_callback handler tests pin the prefixes"
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_wrong_key
+      mutation: wrong_key
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: *reason}]}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: dana@example.org
+      attributes:
+        email: [dana@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_expired
+      mutation: expired
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: *reason}]}

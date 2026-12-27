@@ -22,7 +22,7 @@ use crate::router_completion::types::RouterStream;
 mod billing;
 pub mod native;
 mod stages;
-mod tests;
+pub(crate) mod tests;
 
 // The aquery arguments: retrieval config, store params, leftover request fields and the router.
 pub struct QueryRequest {

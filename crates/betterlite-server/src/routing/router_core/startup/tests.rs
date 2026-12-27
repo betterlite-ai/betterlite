@@ -5,6 +5,7 @@ use std::ptr::from_ref;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
@@ -27,12 +28,16 @@ use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::prompt_affinity::prefix::prompt_caching_cache_key;
 use betterlite_router::prompt_affinity::service::{FilterRequest, SuccessEvent};
 use betterlite_router::router_core::services::RouteServices as _;
+use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::{
     RouteIncrement, RouteKey, RouteValue, RoutingValueStore, StoreRead,
 };
+use betterlite_router::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use betterlite_router::usage_routing::window::window_keys;
 use betterlite_tokenizer::reservation::RequestBody;
+use chrono::Utc;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -67,12 +72,12 @@ fn load_with(source: &str, environment: &BTreeMap<String, String>) -> Config {
     .unwrap()
 }
 
-fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerState {
+pub(crate) fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerState {
     let config = load_with(source, environment);
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(1)).unwrap();
     let shared_state = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             environment.clone(),
         )
@@ -81,7 +86,7 @@ fn state_with(source: &str, environment: &BTreeMap<String, String>) -> ServerSta
     ServerState::new(&config, Arc::new(executor), shared_state)
 }
 
-fn config_source(checks: &[&str]) -> String {
+pub(crate) fn config_source(checks: &[&str]) -> String {
     let joined = checks.join(", ");
     format!("model_list: []\nrouter_settings:\n  optional_pre_call_checks: [{joined}]\n")
 }
@@ -108,7 +113,7 @@ fn deployment(model: &str, id: &str) -> DeploymentSpec {
     .unwrap()
 }
 
-fn limit_deployment(field: &str, limit: i64) -> DeploymentSpec {
+pub(crate) fn limit_deployment(field: &str, limit: i64) -> DeploymentSpec {
     let mut params = JsonObject::new();
     params.insert(
         String::from("model"),
@@ -174,7 +179,13 @@ async fn the_configured_optional_checks_are_built(
     #[case] model_rate_limits: bool,
 ) {
     let state = state_with(&config_source(checks), &BTreeMap::new());
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     assert_eq!(services.prompt_affinity().is_some(), prompt_caching);
     assert_eq!(services.model_rate_limits().is_some(), model_rate_limits);
 }
@@ -185,13 +196,24 @@ async fn a_state_without_a_runtime_builds_no_model_rate_limit_check() {
     let mut state = state_with(&source, &BTreeMap::new());
     assert!(state.token_limits.is_some());
     assert!(
-        startup_services(&state)
-            .unwrap()
-            .model_rate_limits()
-            .is_some()
+        startup_services(
+            &state,
+            &state.config,
+            state.token_limits.as_ref(),
+            &state.shared.cache
+        )
+        .unwrap()
+        .model_rate_limits()
+        .is_some()
     );
     state.token_limits = None;
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     assert!(services.prompt_affinity().is_some());
     assert!(services.model_rate_limits().is_none());
 }
@@ -199,7 +221,13 @@ async fn a_state_without_a_runtime_builds_no_model_rate_limit_check() {
 #[tokio::test]
 async fn the_scheduler_is_the_queue_the_route_reads() {
     let state = state_with(&config_source(&[]), &BTreeMap::new());
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let queue = services.scheduler().unwrap();
     let route_queue = services.request_scheduler().unwrap();
     assert_eq!(from_ref(route_queue), Arc::as_ptr(&queue));
@@ -223,7 +251,13 @@ async fn the_prompt_caching_check_writes_its_pins_to_the_shared_cache(
         BTreeMap::new()
     };
     let state = state_with(&config_source(&["prompt_caching"]), &environment);
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let messages: Vec<Json> = serde_json::from_str(PINNED_MESSAGES).unwrap();
     services
         .prompt_affinity()
@@ -371,7 +405,13 @@ async fn affinity_selected(
 #[tokio::test]
 async fn the_prompt_affinity_reads_the_cache_flag_ttl_and_alias_map() {
     let state = affinity_state();
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let messages: Vec<Message> = serde_json::from_str(RAW_MESSAGES).unwrap();
     let expected_facts = facts::bundled_facts().unwrap();
     let alias_map = BTreeMap::from([(
@@ -404,7 +444,13 @@ async fn the_model_rate_limit_check_counts_in_the_runtime_store() {
         &config_source(&["enforce_model_rate_limits"]),
         &BTreeMap::new(),
     );
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("rpm", 1);
     let before = minute_label(SystemTime::now());
@@ -433,7 +479,13 @@ async fn the_model_rate_limit_check_reserves_io_tokens_through_the_runtime() {
         &config_source(&["enforce_model_rate_limits"]),
         &BTreeMap::new(),
     );
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("itpm", 1_000_000);
     let mut request = prompt_body("this is a moderately long prompt that reserves several tokens");
@@ -455,7 +507,13 @@ async fn the_model_rate_limit_check_accumulates_io_reservations_across_requests(
         &config_source(&["enforce_model_rate_limits"]),
         &BTreeMap::new(),
     );
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("itpm", 3);
     let mut first = prompt_body("hello world");
@@ -480,7 +538,13 @@ async fn the_model_rate_limit_check_refunds_sync_io_reservations() {
         &config_source(&["enforce_model_rate_limits"]),
         &BTreeMap::new(),
     );
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("itpm", 3);
     let mut request = prompt_body("hello world");
@@ -502,7 +566,13 @@ async fn the_model_rate_limit_check_refunds_async_io_reservations() {
         &config_source(&["enforce_model_rate_limits"]),
         &BTreeMap::new(),
     );
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("itpm", 3);
     let mut request = prompt_body("hello world");
@@ -551,7 +621,13 @@ async fn the_model_rate_limit_check_reads_the_runtimes_shared_store() {
         5,
     )
     .await;
-    let services = startup_services(&state).unwrap();
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
     let error = services
         .model_rate_limits()
         .unwrap()
@@ -562,4 +638,83 @@ async fn the_model_rate_limit_check_reads_the_runtimes_shared_store() {
         panic!("expected a rate limit, got {error:?}");
     };
     assert_eq!(exceeded.channel, RateLimitChannel::Tpm);
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_runtimes_request_counter() {
+    let mut state = state_with("model_list: []\n", &BTreeMap::new());
+    let runtime = state.token_limits.as_ref().unwrap();
+    runtime
+        .counters
+        .write("dep-a", 3, Some(Duration::from_secs(60)));
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 3,
+            window: 0
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    state.token_limits = None;
+    let without_runtime = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
+    assert_eq!(
+        without_runtime.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+}
+
+#[tokio::test]
+async fn the_route_services_read_the_group_window_from_the_router_cache() {
+    let state = state_with("model_list: []\n", &BTreeMap::new());
+    let now = Utc::now();
+    let window = Json::Object(IndexMap::from([(
+        "dep-a".to_owned(),
+        Json::Number(Number::from(4_i64)),
+    )]));
+    let next = now
+        .checked_add_signed(chrono::TimeDelta::minutes(1))
+        .unwrap();
+    let (_tokens, this_minute) = window_keys("g", now);
+    let (_next_tokens, next_minute) = window_keys("g", next);
+    let cache = &state.shared.cache;
+    cache.set_cache(&this_minute, &window, CacheOptions::default());
+    cache.set_cache(&next_minute, &window, CacheOptions::default());
+    let services = startup_services(
+        &state,
+        &state.config,
+        state.token_limits.as_ref(),
+        &state.shared.cache,
+    )
+    .unwrap();
+    assert_eq!(
+        services.rpm_counts("dep-a", "g"),
+        RpmUsage::Counted(RpmCounts {
+            local: 0,
+            window: 4
+        })
+    );
+    assert_eq!(
+        services.rpm_counts("dep-b", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
+    assert_eq!(
+        services.rpm_counts("dep-a", "other"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
 }

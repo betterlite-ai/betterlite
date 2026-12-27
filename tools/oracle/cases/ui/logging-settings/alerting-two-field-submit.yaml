@@ -1,0 +1,150 @@
+# The alerting settings tab reads GET /alerting/settings, a bare array of descriptors with slack_alerting first. Its
+# submit merges the descriptor values the page holds over the submitted form values, so every descriptor travels,
+# drops slack_alerting, and POSTs /config/field/update twice with config_type general_settings: field_name
+# alerting_args with the merged values, then field_name alerting with ["slack"] or []. The second submit turns Slack
+# off again and resends the same merged values. The reads after each submit come from the stored row.
+name: ui-logging-settings-alerting-two-field-submit
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-alerting-two-field-submit}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alert-admin, user_email: admin@example.com}]
+    keys: [{token: sk-alert-admin, user_id: alert-admin, role: proxy_admin}]
+steps:
+  # the tab's mount read: Slack is off and every argument holds its default
+  - request: &read
+      method: GET
+      path: /alerting/settings
+      headers: &admin {authorization: Bearer sk-alert-admin, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /0/field_name
+          reference: slack_alerting
+          rust: slack_alerting
+          why: the bare array starts with the Slack switch, not a {data} wrapper
+          link: &descriptors "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16633-L16754"
+        - pointer: /0/field_value
+          reference: false
+          rust: false
+          why: no alerting list is stored or configured yet
+          link: *descriptors
+  # Slack on and budget_alert_ttl changed to 7200: the first write carries every other descriptor value too
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: alerting_args
+        field_value: &args
+          daily_report_frequency: 43200
+          report_check_interval: 300
+          budget_alert_ttl: 7200
+          outage_alert_ttl: 60
+          region_outage_alert_ttl: 60
+          minor_outage_alert_threshold: 5
+          major_outage_alert_threshold: 10
+          max_outage_alert_list_size: 10
+          daily_spend_per_user_threshold: null
+          monthly_spend_per_user_threshold: null
+          spend_anomaly_multiplier: 3
+          spend_anomaly_baseline_days: 7
+          spend_anomaly_min_spend: 10
+          user_spend_check_interval: 3600
+        config_type: general_settings
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/alerting_args/budget_alert_ttl
+          reference: 7200
+          rust: 7200
+          why: the validated alerting_args object is stored whole in the general_settings row
+          link: &field "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18258-L18370"
+  # the second write of the same submit: the switch becomes the alerting list
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: alerting, field_value: [slack], config_type: general_settings}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/alerting
+          reference: [slack]
+          rust: [slack]
+          why: the alerting field write stores the list beside the arguments saved first
+          link: *field
+        - pointer: /param_value/alerting_args/budget_alert_ttl
+          reference: 7200
+          rust: 7200
+          why: the second field write keeps the first one's value
+          link: *field
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /0/stored_in_db
+          reference: true
+          rust: true
+          why: an alerting list is now stored in the database row
+          link: *descriptors
+        - pointer: /3/field_name
+          reference: budget_alert_ttl
+          rust: budget_alert_ttl
+          why: the arguments follow in SlackAlertingArgs field order after the switch
+          link: *descriptors
+        - pointer: /3/stored_in_db
+          reference: true
+          rust: true
+          why: the stored alerting_args object names this argument
+          link: *descriptors
+  # Slack off again: the page resends the merged values it still holds, then an empty alerting list
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: alerting_args, field_value: *args, config_type: general_settings}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: alerting, field_value: [], config_type: general_settings}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/alerting
+          reference: []
+          rust: []
+          why: the switch turned off stores an empty list rather than deleting the field
+          link: *field
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /0/stored_in_db
+          reference: true
+          rust: true
+          why: the empty list is still a stored alerting value
+          link: *descriptors

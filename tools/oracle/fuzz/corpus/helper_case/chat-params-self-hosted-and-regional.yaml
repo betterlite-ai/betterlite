@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-self-hosted-and-regional-seed
+call: {b10542: {calls: [{model: MiniMax-M2, custom_llm_provider: minimax, base_model: null}]}}
+env: {}
+compare: {ignore: []}

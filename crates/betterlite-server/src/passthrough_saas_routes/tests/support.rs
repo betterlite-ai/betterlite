@@ -20,12 +20,12 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::generic_timeout::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::pass_through_credentials::error::PassThroughSecretError;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::deps::{ProviderCredentials, SaasRouteDeps};
@@ -138,7 +138,7 @@ impl ProviderCredentials for RecordingCredentials {
         &self,
         custom_llm_provider: &str,
         region: Option<&str>,
-    ) -> Result<Option<SecretString>, PassThroughSecretError> {
+    ) -> Result<Option<SecretString>, SecretLookupError> {
         self.calls.lock().unwrap().push(CredentialCall {
             provider: custom_llm_provider.to_owned(),
             region: region.map(str::to_owned),

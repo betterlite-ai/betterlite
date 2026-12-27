@@ -10,6 +10,7 @@ use crate::process::{Gateway, GatewaySpec};
 use betterlite_oracle_runner::helpers::sync_litellm;
 
 pub(crate) mod dashboard_fixture;
+mod restricted_python;
 
 pub(crate) struct GatewayInput<'input> {
     pub(crate) options: &'input Options,
@@ -78,6 +79,8 @@ pub(crate) fn spec(
             root.join("tools/oracle/litellm"),
         )
     } else {
+        let directory = restricted_python::restricted_python_dir(&root)?;
+        restricted_python::add_to_python_path(&mut env, &directory)?;
         (root.join("target/debug/betterlite"), root)
     };
     args.extend(["--config", config, "--host", "127.0.0.1", "--port"].map(String::from));

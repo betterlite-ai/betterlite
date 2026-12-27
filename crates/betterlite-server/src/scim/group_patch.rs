@@ -8,12 +8,14 @@ use crate::error_body::unauthenticated;
 use crate::routes::{team_member_delete, team_member_writes, user_management};
 use crate::scim_user_patch::validation::decode;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::patch;
 use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_repository::decoder::{TeamRecord, decode_team_record};
 use betterlite_db::team_repository::repository::TeamTable;
@@ -45,7 +47,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         users: Arc::new(user_management::Engine {
             teams,
             audit,
-            store: state.shared.db.clone(),
+            stores: shared_stores(&state.shared),
             server: Arc::clone(state),
         }),
         delete: team_member_delete::engine::build(state),
@@ -71,12 +73,12 @@ async fn patch_group(
         Err(response) => return Ok(*response),
     };
     tracing::debug!(operations = request.operations.len(), "SCIM group PATCH");
-    let store = services
+    let stores = services
         .users
-        .store
-        .as_deref()
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let group = Box::pin(apply(&services, store, &id, &request)).await?;
+    let group = Box::pin(apply(&services, stores, &id, &request)).await?;
     let mut response = Json(group).into_response();
     set_scim_content_type(&mut response);
     Ok(response)
@@ -84,16 +86,17 @@ async fn patch_group(
 
 async fn apply(
     services: &Services,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     id: &str,
     request: &Patch,
 ) -> Result<Group, PatchError> {
-    let lookups = ScimLookups { store };
+    let store = stores.writer.as_ref();
+    let lookups = ScimLookups { stores };
     let existing = lookups.check_team_exists(id).await?;
     let snapshot = team_member_user_ids(&existing).into_iter().collect();
     let base = existing.fields.base;
     let metadata = base.metadata.unwrap_or_default();
-    let changes = Changes::evaluate(services, store, request, &snapshot, metadata).await?;
+    let changes = Changes::evaluate(services, stores, request, &snapshot, metadata).await?;
     let renamed = changes
         .alias
         .as_ref()
@@ -115,7 +118,7 @@ async fn apply(
         current.symmetric_difference(&target).cloned().collect()
     };
     let config = &services.users.server.config.sections;
-    recompute_scim_member_roles(store, &affected, &config.scim_role_settings.roles).await?;
+    recompute_scim_member_roles(stores, &affected, &config.scim_role_settings.roles).await?;
     let latest = teams.find_unique(id).await.map_err(ProjectionError::from)?;
     let mut team = decode_team_record(latest.or(updated).as_ref())?.ok_or_else(|| {
         ProjectionError::GroupNotFound {

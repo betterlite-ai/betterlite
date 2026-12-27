@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Final, NoReturn, Protocol, runtime_checkable
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 from betterlite._completion.errors import UnsupportedCallArgument, raise_native_error
@@ -10,6 +10,7 @@ from betterlite._endpoints.payload import CallPayload, CallValue, to_call_payloa
 from betterlite._endpoints.runner import AsyncNativeCall
 from betterlite._endpoints.settings import read_settings
 from betterlite._native import NativeRealtimeError, NativeRealtimeSession
+from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite.types.realtime import (
     RealtimeClientSecretResponse,
 )
@@ -98,9 +99,17 @@ def raise_realtime_error(error: NativeRealtimeError) -> NoReturn:
             raise_native_error(error)
 
 
-def realtime_session() -> NativeRealtimeSession:
-    settings: dict[str, JsonValue] = {"litellm_settings": read_settings(SETTINGS)}
-    return NativeRealtimeSession(json.dumps(settings))
+# the call's cost settings; Rust reads the six callback lists, _async_success_callback too
+def realtime_session(dynamic_callbacks: CallValue = None) -> NativeRealtimeSession:
+    settings = {
+        "litellm_settings": read_settings(SETTINGS),
+        "cost": {
+            "model_cost": model_cost,
+            "cost_discount_config": cost_discount_config,
+            "cost_margin_config": cost_margin_config,
+        },
+    }
+    return NativeRealtimeSession(json.dumps(settings), dynamic_callbacks)
 
 
 # Python objects cannot cross into Rust, so they are refused; the rest travel under "arguments"
@@ -232,6 +241,7 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
         case RealtimeWebSocket():
             if client is not None:
                 raise UnsupportedCallArgument("client")
+            dynamic_callbacks = kwargs.pop("callbacks", None)
             values: dict[str, CallValue] = {
                 "model": model,
                 "api_base": api_base,
@@ -243,7 +253,7 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
                 **kwargs,
             }
             try:
-                await realtime_session().arealtime(
+                await realtime_session(dynamic_callbacks).arealtime(
                     realtime_payload(values).text,
                     websocket.receive_text,
                     websocket.send_text,

@@ -49,6 +49,19 @@ scope:
     - tools/oracle/cases/agent-activity/**
     - crates/betterlite-server-spend/src/daily_activity_entities.rs
     - crates/betterlite-server-spend/src/daily_activity_entities/**
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server-spend/src/daily_activity_router.rs
+    - crates/betterlite-server-spend/src/daily_activity_router/**
+    - crates/betterlite-server-spend/src/aggregate_activity_routes.rs
+    - crates/betterlite-server-spend/src/aggregate_activity_routes/**
+    - crates/betterlite-server-spend/src/daily_activity_common.rs
+    - crates/betterlite-server-spend/src/daily_activity_common/**
+    - crates/betterlite-server-spend/src/daily_activity_export.rs
+    - crates/betterlite-server-spend/src/daily_activity_export/**
+    - crates/betterlite-server-spend/src/daily_activity_routes.rs
+    - crates/betterlite-server-spend/src/daily_activity_routes/**
+    - tools/oracle/src/helpers/server/b3095.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L311-L375

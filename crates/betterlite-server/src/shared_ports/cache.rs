@@ -1,27 +1,38 @@
 pub mod params;
 
 mod failure;
+mod redis_reads;
 mod reinit;
 mod runtime;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::handler::retrieve::ReplacedRead;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 
+use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 use crate::proxy_router::handle::RouterHandle;
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
-// litellm.cache, the global /cache/settings replaces while requests read it
+// litellm.cache, the global /cache/settings replaces while requests read it, with the redis kwargs it was opened with
 #[derive(Default)]
 pub struct ResponseCacheSlot {
-    held: RwLock<Option<Arc<Cache>>>,
+    pub(crate) held: RwLock<Option<LiveCache>>,
+    replaced: RwLock<Option<ReplacedCacheRead>>,
+}
+
+// the cache object a hook assigned async_get_cache on, and that read; weak, so neither outlives its owner
+struct ReplacedCacheRead {
+    cache: Weak<Cache>,
+    read: Weak<dyn ReplacedRead>,
 }
 
 impl ResponseCacheSlot {
@@ -30,7 +41,52 @@ impl ResponseCacheSlot {
         self.held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|live| Arc::clone(&live.cache))
+    }
+
+    // the /cache routes show vars(litellm.cache.cache), and the Cache keeps no redis kwargs of its own
+    #[must_use]
+    pub fn live(&self) -> Option<LiveCache> {
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|live| LiveCache {
+                cache: Arc::clone(&live.cache),
+                redis: live.redis.clone(),
+            })
+    }
+
+    // litellm.cache.async_get_cache = hook.async_get_cache on the cache held now; with no cache nothing is replaced
+    pub fn replace_read(&self, read: Weak<dyn ReplacedRead>) {
+        let Some(cache) = self.get() else {
+            return;
+        };
+        let replaced = ReplacedCacheRead {
+            cache: Arc::downgrade(&cache),
+            read,
+        };
+        *self
+            .replaced
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(replaced);
+    }
+
+    // the replaced read while that same cache object is the one read; a cache /cache/settings installs later reads its own way
+    #[must_use]
+    pub fn replaced_read(&self, cache: &Arc<Cache>) -> Option<Arc<dyn ReplacedRead>> {
+        let held = self
+            .replaced
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|entry| (Weak::clone(&entry.cache), Weak::clone(&entry.read)));
+        let (patched, read) = held?;
+        if !Weak::ptr_eq(&patched, &Arc::downgrade(cache)) {
+            return None;
+        }
+        read.upgrade()
     }
 }
 
@@ -65,6 +121,8 @@ pub struct CacheAttachTargets {
 // every collaborator _init_cache reads besides the stored params
 pub struct CacheRuntimeEnv {
     pub environment: BTreeMap<String, String>,
+    // the Redis cache and its usage client read their REDIS_* names through the manager on every open
+    pub secrets: LiveSecrets,
     pub wiring: Arc<RedisCacheWiring>,
     pub router: Arc<RouterHandle>,
     pub enable_redis_auth_cache: bool,
@@ -80,6 +138,7 @@ pub struct ResponseCacheReinit {
 }
 
 // ProxyConfig._init_cache's startup caller publishes the resolved coordination Redis; the database reload leaves it alone
+#[derive(Clone)]
 pub struct CacheRuntime {
     pub slot: Arc<ResponseCacheSlot>,
     pub reinit: Arc<ResponseCacheReinit>,

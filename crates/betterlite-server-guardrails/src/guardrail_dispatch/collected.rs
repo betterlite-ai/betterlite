@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_guardrails::custom_code::{
+    CallbackRegistry as CustomCodeRegistry, CustomCodeGuardrail,
+};
 use betterlite_guardrails::javelin::{CallbackRegistry as JavelinRegistry, JavelinGuardrail};
 use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::initialize::CallbackRegistry;
@@ -51,6 +54,12 @@ impl RepelloRegistry for Collected<RepelloAILifecycle> {
 
 impl JavelinRegistry for Collected<JavelinGuardrail> {
     fn add_litellm_callback(&mut self, guardrail: Arc<JavelinGuardrail>) {
+        self.0 = Some(guardrail);
+    }
+}
+
+impl CustomCodeRegistry for Collected<CustomCodeGuardrail> {
+    fn add_litellm_callback(&mut self, guardrail: Arc<CustomCodeGuardrail>) {
         self.0 = Some(guardrail);
     }
 }

@@ -1,0 +1,29 @@
+# Posting the same signed response twice signs in once; the second post finds the assertion ID already consumed and answers the replay 401, though the AuthnRequest key is kept.
+name: sso-saml-callback-reused-assertion
+config: |
+  general_settings:
+    master_key: sk-b1626-reused-assertion
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion: &replayed
+      subject: gita@example.org
+      attributes:
+        email: [gita@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_reused_assertion
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion: *replayed
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

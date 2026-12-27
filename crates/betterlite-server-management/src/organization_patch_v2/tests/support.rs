@@ -11,6 +11,7 @@ use betterlite_auth::auth_identity::records::{
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_base::auth_context::AuthContext;
@@ -449,7 +450,7 @@ fn patch_state(
     writes: Arc<dyn PatchWrites>,
 ) -> OrganizationPatchState {
     OrganizationPatchState {
-        database,
+        database: database.map(RoutedStores::writer_only),
         access,
         writes,
         budget_reset: BudgetResetSettings::default(),

@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
-use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
@@ -13,7 +12,6 @@ use betterlite_db::budget_sweep::phase::ResetPhase;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
-use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::owner::PodId;
@@ -48,16 +46,6 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use betterlite_server::spend::runtime::parts::SpendRuntimeParts;
 use betterlite_server::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
-use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
-use betterlite_server_management::key_create_caller::CreateCaller;
-use betterlite_server_management::key_delete::caller::DeleteCaller;
-use betterlite_server_management::key_management::error::CaughtFailure;
-use betterlite_server_management::key_regenerate::ports::Regenerated;
-use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
-use betterlite_server_management::ui_session_cleanup::error::{HookError, SessionDeletionError};
-use betterlite_server_management::ui_session_cleanup::ports::{
-    CleanupClock, DeletedKeyHook, DeletedKeyHookCall, SessionDeletion, VerificationTokenDeleter,
-};
 use betterlite_server_ops::periodic_reloads::sources::{
     BetaHeadersSource, BetaMatrixFuture, CostMapFuture, ModelCostMapSource, ReloadSources,
 };
@@ -70,6 +58,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio::time::Instant;
 use tokio_postgres::{Client, NoTls};
@@ -123,8 +112,10 @@ impl Case {
     }
 
     pub(super) fn handle(&self) -> DatabaseHandle {
+        let store = Arc::clone(&self.store);
         DatabaseHandle {
-            store: Arc::clone(&self.store),
+            reader: Arc::clone(&store),
+            store,
             availability: Arc::new(Availability::default()),
             reconnect: None,
         }
@@ -142,6 +133,7 @@ impl Case {
 pub(super) fn handle_without_database() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -210,18 +202,6 @@ impl GatewayRequestClock for FixedClock {
     }
 }
 
-impl RotationClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
-impl CleanupClock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
 #[derive(Debug, Clone, Copy, Error)]
 #[error("the fake failed")]
 pub(super) struct FakeError;
@@ -250,8 +230,9 @@ pub(super) struct RecordingLease {
 
 impl RecordingLease {
     pub(super) fn granting() -> Self {
+        let available = AtomicBool::new(true);
         Self {
-            available: AtomicBool::new(true),
+            available,
             outcome: Some(true),
             acquired: AtomicUsize::new(0),
             released: AtomicUsize::new(0),
@@ -628,51 +609,6 @@ impl PartitionPort for RecordingPartitions {
     }
 }
 
-pub(super) struct RecordingRegenerator;
-
-#[async_trait]
-impl KeyRegenerator for RecordingRegenerator {
-    async fn regenerate(
-        &self,
-        _request: &RegenerateKeyRequest,
-        _existing: &LiteLLMVerificationToken,
-        _caller: &CreateCaller,
-        _changed_by: &str,
-    ) -> Result<Regenerated, CaughtFailure> {
-        Err(CaughtFailure::Failure {
-            class: "Test",
-            message: String::from("unexpected regenerator call"),
-        })
-    }
-}
-
-pub(super) struct RecordingDeleter;
-
-#[async_trait]
-impl VerificationTokenDeleter for RecordingDeleter {
-    async fn delete(
-        &self,
-        _tokens: &[String],
-        _caller: &DeleteCaller,
-        _litellm_changed_by: Option<&str>,
-    ) -> Result<SessionDeletion, SessionDeletionError> {
-        Err(SessionDeletionError::Response(
-            serde_json::from_str::<u8>("bad").unwrap_err(),
-        ))
-    }
-}
-
-pub(super) struct RecordingDeletedHook;
-
-#[async_trait]
-impl DeletedKeyHook for RecordingDeletedHook {
-    async fn deleted(&self, _call: DeletedKeyHookCall<'_>) -> Result<(), HookError> {
-        Err(HookError {
-            message: String::from("unexpected deleted hook call"),
-        })
-    }
-}
-
 pub(super) struct FakeCostMapSource;
 
 impl ModelCostMapSource for FakeCostMapSource {
@@ -707,14 +643,6 @@ pub(super) fn general_settings() -> SettingsStore {
 
 pub(super) fn reset_settings() -> BudgetResetSettings {
     BudgetResetSettings::default()
-}
-
-pub(super) fn rotation_settings() -> KeyRotationSettings {
-    KeyRotationSettings::default()
-}
-
-pub(super) fn rotation_reset_settings() -> RotationResetSettings {
-    RotationResetSettings::default()
 }
 
 pub(super) struct TestPricing {
@@ -814,6 +742,7 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }

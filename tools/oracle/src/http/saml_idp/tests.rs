@@ -177,6 +177,23 @@ fn carries_subject_and_attributes_through_the_signed_response() {
 }
 
 #[test]
+fn signs_an_idp_initiated_response_when_no_request_is_captured() {
+    prepare();
+    let mut unsolicited = assertion(None, "_assertion_unsolicited");
+    unsolicited.request_id_capture = None;
+    let steps = [step("POST", None, Some(unsolicited))];
+    validate_steps(Path::new("<case>"), &steps).expect("a step with no request capture is valid");
+    let stub = StubServer::start(vec![answer(200, Vec::new(), "")]);
+    let responses = run_transcript(&stub, &steps);
+    assert_eq!(responses.len(), 1);
+    let body = stub.received_body(0).expect("the unsolicited post arrives");
+    let xml = response_xml(&form_value(&body, "SAMLResponse"));
+    assert!(xml.contains("ID=\"_assertion_unsolicited\""));
+    assert!(xml.contains("SignatureValue"));
+    assert!(!xml.contains("InResponseTo"));
+}
+
+#[test]
 fn defaults_validity_offsets_like_the_source_fixture() {
     let yaml = "\
 subject: alice@example.com
@@ -200,10 +217,10 @@ fn reuses_the_exact_signed_output_for_replay_steps() {
     let assertion = assertion(None, "_assertion_replay");
     let mut signer = SamlSigner::new();
     let first = signer
-        .form_body(&assertion, &seed.saml_request)
+        .form_body(&assertion, Some(seed.saml_request.as_str()))
         .expect("the first body signs");
     let second = signer
-        .form_body(&assertion, &seed.saml_request)
+        .form_body(&assertion, Some(seed.saml_request.as_str()))
         .expect("the replay body builds");
     assert_eq!(first, second);
     let stub = StubServer::start(vec![
@@ -405,7 +422,7 @@ fn assertion(mutation: Option<Mutation>, assertion_id: &str) -> SamlAssertion {
         ]),
         audience: SP_ENTITY.to_owned(),
         destination: format!("{PROXY_BASE}/sso/key/generate"),
-        request_id_capture: "authn".to_owned(),
+        request_id_capture: Some("authn".to_owned()),
         assertion_id: assertion_id.to_owned(),
         not_before_offset_seconds: -60,
         not_on_or_after_offset_seconds: 300,
@@ -454,7 +471,7 @@ fn redirect_step(capture_name: &str) -> Step {
 }
 
 fn saml_step(mut assertion: SamlAssertion, capture_name: &str) -> Step {
-    assertion.request_id_capture = capture_name.to_owned();
+    assertion.request_id_capture = Some(capture_name.to_owned());
     step("POST", None, Some(assertion))
 }
 

@@ -1,16 +1,24 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
+use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
 use betterlite_openai::gigachat_files::{GigachatFileUploader, GigachatFilesConfig};
 use betterlite_openai::gigachat_utils::UuidIds;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 
-use crate::regional_host_dispatch::gigachat::{GigachatTokenBearer, chat_config, image_downloader};
+use crate::regional_host_dispatch::gigachat::{
+    GigachatTokenBearer, chat_config, completion_key, image_downloader,
+};
 
 use super::support::{FailingTokens, FakeTokens, FakeTransport, proxy_policy, secret};
 
@@ -128,5 +136,66 @@ async fn chat_config_carries_the_bearer_and_the_uploader() {
     assert_eq!(
         config.uploader.upload(IMAGE).await,
         Some(String::from("file-from-uploader"))
+    );
+}
+
+// LiteLLM's five-step GigaChat chain, once get_llm_provider has put a GIGACHAT_API_KEY env into the passed key: request key, API key env, litellm.api_key, litellm.gigachat_key, credentials env
+#[rstest]
+#[case::request_key(
+    [Some("sk-request"), Some("sk-env"), Some("sk-global"), Some("sk-section"), Some("sk-cred")],
+    Some("sk-request")
+)]
+#[case::api_key_env_beats_the_globals(
+    [None, Some("sk-env"), Some("sk-global"), Some("sk-section"), Some("sk-cred")],
+    Some("sk-env")
+)]
+#[case::global_key(
+    [None, None, Some("sk-global"), Some("sk-section"), Some("sk-cred")],
+    Some("sk-global")
+)]
+#[case::section_key(
+    [None, None, None, Some("sk-section"), Some("sk-cred")],
+    Some("sk-section")
+)]
+#[case::credentials_env([None, None, None, None, Some("sk-cred")], Some("sk-cred"))]
+#[case::no_key([None, None, None, None, None], None)]
+#[tokio::test]
+async fn gigachat_key_chain(#[case] sources: [Option<&str>; 5], #[case] expected: Option<&str>) {
+    let [
+        request_key,
+        api_key_env,
+        global_key,
+        section_key,
+        credentials_env,
+    ] = sources;
+    let environment: BTreeMap<String, String> = [
+        ("GIGACHAT_API_KEY", api_key_env),
+        ("GIGACHAT_CREDENTIALS", credentials_env),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+    .collect();
+    let settings = RegionalKeys {
+        api_base: None,
+        api_key: global_key.map(secret),
+        headers: None,
+        gigachat_key: section_key.map(secret),
+        nlp_cloud_key: None,
+        environment: Environment::default(),
+    };
+    let passed = request_key.map(secret);
+    let key = completion_key(
+        &LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
+        passed.as_ref(),
+        &settings,
+    )
+    .await
+    .expect("the environment answers");
+    assert_eq!(
+        key.as_ref().map(|secret| secret.expose_secret().to_owned()),
+        expected.map(str::to_owned)
     );
 }

@@ -1,0 +1,69 @@
+kind: http_scenario
+name: ui-playground-audio-speech-and-transcription
+# The playground's speech call sends model, input, voice and the chosen format; its transcription form adds language, prompt, format and temperature to the file.
+config: |-
+  model_list:
+    - model_name: playground-tts
+      litellm_params:
+        model: openai/tts-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+    - model_name: playground-whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: speech-with-voice-and-format
+    request:
+      method: POST
+      path: /audio/speech
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-tags: playground
+      body: {model: playground-tts, input: Hello from the playground, voice: alloy, response_format: mp3}
+    upstream:
+      - status: 200
+        headers:
+          content-type: audio/mpeg
+        body: "000102"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: transcription-with-every-form-option
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        x-litellm-tags: playground
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: playground-whisper}
+          - {name: file, filename: clip.mp3, content_type: audio/mpeg, text: audio-bytes}
+          - {name: language, text: en}
+          - {name: prompt, text: A short greeting.}
+          - {name: response_format, text: json}
+          - {name: temperature, text: "0.2"}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello from the playground}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole

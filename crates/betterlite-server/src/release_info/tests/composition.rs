@@ -9,7 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use tower::ServiceExt as _;
 
 use crate::release_info::routes;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

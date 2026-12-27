@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
@@ -12,7 +13,7 @@ use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::sleep;
 
@@ -26,20 +27,25 @@ use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
 use crate::db_config_overlay::runtime_sink::rows::into_db_error;
 use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
 
-const CONFIG: &str =
+pub(super) const CONFIG: &str =
     "model_list:\n  - model_name: gpt\ngeneral_settings:\n  master_key: os.environ/MASTER\n";
 const OIDC_CONFIG: &str = "general_settings:\n  master_key: os.environ/oidc/google/audience\n";
 const SHARED_CONFIG: &str = "general_settings:\n  master_key: os.environ/SHARED\n";
 
-// the port, the recording installer behind it, and the state and environment it mutates, so a test reads what the reload committed
-struct Port {
-    overlay: Arc<dyn ConfigOverlayPort>,
+// the port, the recording installer behind it, the state and environment it mutates and the traceback channel it sends to, so a test reads what the reload committed
+pub(super) struct Port {
+    pub(super) overlay: Arc<dyn ConfigOverlayPort>,
     installer: Arc<RecordingInstaller>,
     state: Arc<AsyncMutex<OverlayState>>,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub(super) tracebacks: watch::Sender<TracebackPolicy>,
 }
 
-fn port(path: &Path, database: Option<OverlayDatabase>, recording: RecordingInstaller) -> Port {
+pub(super) fn port(
+    path: &Path,
+    database: Option<OverlayDatabase>,
+    recording: RecordingInstaller,
+) -> Port {
     port_with_oidc(path, database, recording, None)
 }
 
@@ -59,6 +65,7 @@ fn port_with_oidc(
         initial_state.secrets.lookup.oidc_http = endpoint;
     }
     let state = Arc::new(AsyncMutex::new(initial_state));
+    let tracebacks = watch::Sender::new(TracebackPolicy::default());
     let parts = OverlayParts {
         state: Arc::clone(&state),
         source: file_source(path),
@@ -70,12 +77,14 @@ fn port_with_oidc(
             live: Mutex::new(Vec::new()),
             drain: Mutex::new(None),
         }),
+        tracebacks: tracebacks.clone(),
     };
     Port {
         overlay: Arc::new(OverlayPortAdapter::start(parts)),
         installer,
         state,
         environment,
+        tracebacks,
     }
 }
 

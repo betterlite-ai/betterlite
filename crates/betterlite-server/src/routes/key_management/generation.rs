@@ -2,12 +2,11 @@ use crate::routing::router_weights;
 use std::sync::Arc;
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::team_repository::repository::{
     TeamDatabase as RepositoryTeamDatabase, TeamRepository,
@@ -43,10 +42,9 @@ use crate::routes::key_update::events;
 use crate::routes::key_update::support::LoggedFailure;
 use crate::state::ServerState;
 
-// The per-call collaborators: the writer, the pinned settings, the retry ports and the team and limit reads.
+// The per-call collaborators: the routed stores, the pinned settings, the retry ports and the team and limit reads.
 struct Locals<'deps> {
-    store: &'deps PostgresStore,
-    availability: Availability,
+    stores: &'deps RoutedStores,
     deployments: Option<DeploymentSet>,
     settings: KeyPersistenceSettings,
     database_tz: TimeZoneDatabase,
@@ -60,12 +58,11 @@ struct Locals<'deps> {
 fn resolve_locals<'deps>(
     effects: &'deps ProductionEffects<'_>,
 ) -> Result<Locals<'deps>, CaughtFailure> {
-    let Some(store) = effects.database else {
+    let Some(stores) = effects.database else {
         return Err(exception_failure(DATABASE_MESSAGE.to_owned()));
     };
     Ok(Locals {
-        store,
-        availability: Availability::default(),
+        stores,
         deployments: router_weights::deployments(effects.state)
             .inspect_err(|error| {
                 tracing::warn!(
@@ -82,8 +79,8 @@ fn resolve_locals<'deps>(
             .map_err(|error| exception_failure(error.to_string()))?,
         teams: TeamRepository {
             database: RepositoryTeamDatabase {
-                db: store,
-                writer_db: store,
+                db: stores.read_target(),
+                writer_db: stores.writer.as_ref(),
             },
             use_writer: true,
         },
@@ -98,11 +95,7 @@ pub(super) async fn run_create(
     changed_by: Option<&str>,
 ) -> Result<GenerateKeyResponse, CaughtFailure> {
     let locals = resolve_locals(effects)?;
-    let prisma = PrismaClient {
-        writer: locals.store,
-        reader: locals.store,
-        availability: &locals.availability,
-    };
+    let prisma = locals.stores.client();
     let models = model_repository(prisma, stored_cipher(effects));
     let membership = PostgresKeyMembership {
         client: Some(prisma),
@@ -156,7 +149,7 @@ fn persistence_state<'graph>(
     tables: (&'graph PostgresKeyMembership<'graph>, &'graph NoCache),
 ) -> KeyPersistenceState<'graph, PostgresKeyMembership<'graph>, NoCache> {
     KeyPersistenceState {
-        database: Some(locals.store),
+        database: Some(locals.stores.writer.as_ref()),
         models: Some(models),
         configured: locals.deployments.as_ref().map(|set| &set.catalog),
         membership: tables.0,

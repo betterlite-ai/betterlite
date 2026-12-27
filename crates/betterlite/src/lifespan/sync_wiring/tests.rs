@@ -3,12 +3,13 @@
 mod database_ui;
 mod live_settings;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -43,7 +44,12 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
+use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock as ByokClock,
+};
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::outcome::Unavailable;
@@ -52,7 +58,9 @@ use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
@@ -74,9 +82,7 @@ use betterlite_server_ops::periodic_reloads::sources::{
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::server_registries::PassThroughState;
-use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver,
-};
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock as VertexClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -87,7 +93,7 @@ use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::TempDir;
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
 use super::deployment::{
@@ -130,6 +136,7 @@ use crate::deployment_sync::ports::{ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
 use crate::job_scheduler::{BoxFuture, JobFn, SystemClock as JobSystemClock};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::router_boot::tests::support::test_client;
 
 const CONFIG_FILE: &str = "config.yaml";
 const RELOADED_CONFIG: &str = "general_settings:\n  disable_spend_logs: true\n";
@@ -302,6 +309,7 @@ struct Base {
     python_hooks: Arc<PythonHooks>,
     logging: Arc<ProxyLogging>,
     pass_through: Arc<PassThroughState>,
+    lookups: SelfHostedLookups,
 }
 
 struct Registries {
@@ -334,6 +342,7 @@ impl World {
             config_params: &self.config_params,
             object_sync: &self.object_sync,
             router: &self.registries.router,
+            lookups: &self.base.lookups,
             callbacks: &self.registries.callbacks,
             credentials: &self.registries.credentials,
             auth_cache: &self.registries.auth_cache,
@@ -377,7 +386,7 @@ impl World {
 }
 
 fn pass_through_state() -> Arc<PassThroughState> {
-    let secrets = PassThroughSecrets {
+    let secrets = LiveSecrets {
         environment: Arc::new(AsyncMutex::new(BTreeMap::<String, String>::new())),
         lookup: Arc::new(SecretLookup::environment_only()),
     };
@@ -416,6 +425,10 @@ fn base() -> Base {
         python_hooks: Arc::new(PythonHooks::new(None)),
         logging: test_proxy_logging().unwrap().logging,
         pass_through: pass_through_state(),
+        lookups: SelfHostedLookups {
+            client: test_client(),
+            credentials: SelfHostedCredentials::default(),
+        },
     }
 }
 
@@ -474,6 +487,7 @@ fn world() -> World {
         overlay: &overlay.state,
         environment: &base.environment,
         agents: &Arc::new(AgentRegistry::default()),
+        vector_stores: &Arc::default(),
         prompts: Prompts {
             registry: Arc::default(),
             callbacks,
@@ -484,6 +498,7 @@ fn world() -> World {
     });
     let database = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::default(),
         reconnect: None,
     };
@@ -537,10 +552,14 @@ fn object_rows(database: &DatabaseHandle) -> DatabaseObjectRows {
     };
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         settings,
     );
     let guardrail_rows = DatabaseGuardrailRows::new(
+        Arc::default(),
         Arc::default(),
         Arc::clone(&database.availability),
         redis_config_change_publisher::<TableError>(None),
@@ -565,9 +584,7 @@ fn job_handles() -> BackgroundJobHandles {
         update_daily_tag_spend: Arc::clone(&tick),
         spend_logs_monitor: None,
         periodic_reload: Arc::clone(&tick),
-        fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: factory,
+        fallback_stats: factory,
         cleanup: tick,
     }
 }
@@ -584,6 +601,12 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
     );
     JobParts {
         additional_caches: Vec::new(),
+        byok_credentials: Arc::new(ByokCredentialCache {
+            max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+            ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+            clock: Box::new(ByokClock),
+            entries: Mutex::new(HashMap::new()),
+        }),
         logging: Arc::clone(&base.logging),
         slack_alerting,
         tasks: TaskTracker::new(),
@@ -676,7 +699,10 @@ async fn the_reconcile_data_holds_the_shared_cipher_installer_and_effects() {
         &data.effects.job,
         &world.registries.cleanup_job
     ));
-    assert!(data.effects.scheduler.is_none());
+    assert!(Arc::ptr_eq(
+        &data.effects.scheduler,
+        &world.base.values.cleanup_scheduler
+    ));
     assert_eq!(data.effects.timezone.as_deref(), Some(TIMEZONE));
     assert_eq!(data.effects.identity, IDENTITY);
 }

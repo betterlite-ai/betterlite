@@ -51,8 +51,9 @@ use tokio::task::JoinSet;
 use super::super::open::finish;
 use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
+use super::provision_fixture;
 use super::support::capture_logs;
-use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
+use super::{CountingRefresh, close_opened, environment_map, load_config, open_with_replica};
 use super::{lifecycle_inputs, serving_reconnect, stalled_handle, stalled_pool, unreachable_pool};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyStateVariable;
@@ -66,6 +67,7 @@ const POST_CONNECT_WARNING: &str = "Retaining the connected Prisma client after 
 fn unavailable_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -92,6 +94,7 @@ fn closed_pool_running(
     let pool = Arc::new(NativePoolProvider.build(&url, None).unwrap());
     let handle = DatabaseHandle {
         store: Arc::new(pool.store()),
+        reader: Arc::new(pool.store()),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -469,6 +472,7 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
     let handle = DatabaseHandle {
         availability: Arc::new(Availability::default()),
         store: Arc::new(pool.store()),
+        reader: Arc::new(pool.store()),
         reconnect: None,
     };
     let config = load_config("", &[]);
@@ -919,6 +923,22 @@ async fn open_database_opens_the_read_replica_from_the_environment() {
     close_opened(opened, writer).await;
     assert!(!reader_pool.is_connected());
     replica.close().await;
+}
+
+#[tokio::test]
+async fn open_database_hands_the_reader_store_to_the_handle() {
+    let writer = provision_fixture(Vec::new()).await;
+    let replica = ConfigDatabase::open(Vec::new()).await;
+    let replica_name = replica.fixture.options.config.get_dbname().unwrap();
+    let opened = open_with_replica(&writer, replica.fixture.options.url.expose_secret()).await;
+    assert_eq!(current_database(&opened.handle.reader).await, replica_name);
+    assert!(!Arc::ptr_eq(&opened.handle.reader, &opened.handle.store));
+    close_opened(opened, writer).await;
+    replica.close().await;
+    let alone_writer = provision_fixture(Vec::new()).await;
+    let alone = open_with_replica(&alone_writer, "").await;
+    assert!(Arc::ptr_eq(&alone.handle.reader, &alone.handle.store));
+    close_opened(alone, alone_writer).await;
 }
 
 #[tokio::test]

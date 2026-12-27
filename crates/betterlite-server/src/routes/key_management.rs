@@ -2,21 +2,22 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::post;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
 use tokio::sync::{OnceCell, RwLock};
 
-use crate::app::spend::cli_writer_store;
 use crate::routes::key_update::hooks::{LoadedHooks, load_hooks};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod cache;
 mod effects;
 mod errors;
 mod generation;
 mod handlers;
+pub(crate) mod openapi;
 mod tests;
 
 const GENERATE_PATH: &str = "/key/generate";
@@ -25,7 +26,7 @@ const SERVICE_ACCOUNT_GENERATE_PATH: &str = "/key/service-account/generate";
 // Everything the two generate routes read besides the request: the writer pool, the stored-secret cipher and the MCP registry.
 pub(super) struct KeyManagementState {
     pub(super) server: Arc<ServerState>,
-    pub(super) database: Option<Arc<PostgresStore>>,
+    pub(super) database: Option<RoutedStores>,
     pub(super) cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     pub(super) registry: SharedRegistry,
     hooks: OnceCell<Arc<LoadedHooks>>,
@@ -53,7 +54,7 @@ impl KeyManagementState {
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let mounted = Arc::new(KeyManagementState {
         server: Arc::clone(state),
-        database: cli_writer_store(state),
+        database: routed_stores(state),
         cipher: StoredCipher {
             settings: state.config.general_settings.cipher.clone(),
             nonces: OsNonces,

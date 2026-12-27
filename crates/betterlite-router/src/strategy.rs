@@ -11,7 +11,7 @@ use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::weights;
 use crate::router_core::error::RoutingError;
 use crate::router_core::route::RouteContext;
-use crate::simple_shuffle::pick;
+use crate::simple_shuffle::{pick, scoped};
 use crate::strategy_dispatch::service::StrategyDispatch;
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 use crate::strategy_dispatch::types::Resolution;
@@ -65,7 +65,7 @@ where
     R: Rng + Send,
 {
     match strategy {
-        Strategy::SimpleShuffle => Ok(pick(&weights(context.deployments)?, random)?),
+        Strategy::SimpleShuffle => shuffle(&context, random),
         Strategy::LeastBusy => least_busy::select(&context, random).await,
         Strategy::LatencyBasedRouting => latency_routing::select(&context, random).await,
         Strategy::CostBasedRouting => cost_routing::select(&context, random).await,
@@ -74,3 +74,23 @@ where
         Strategy::Lar1 => lar1_routing::select(&context, random).await,
     }
 }
+
+// simple_shuffle: the request's scoped weights for the group decide first, then weight, rpm and tpm
+fn shuffle<R>(context: &StrategyContext<'_>, random: &mut R) -> Result<usize, RoutingError>
+where
+    R: Rng,
+{
+    let candidates = weights(context.deployments)?;
+    let Some(group) = context.route.request.scoped_weights else {
+        return Ok(pick(&candidates, random)?);
+    };
+    // a deployment without an id weighs 0, and no validated weight is keyed by an empty id
+    let ids = context
+        .deployments
+        .iter()
+        .map(|deployment| deployment.id().unwrap_or_default());
+    let eligible: Vec<_> = ids.zip(candidates).collect();
+    Ok(scoped::select(&eligible, group, random)?)
+}
+
+mod tests;

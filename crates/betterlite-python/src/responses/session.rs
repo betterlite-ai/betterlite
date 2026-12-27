@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::{ConfigLoader, startup::process_environment};
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
@@ -15,7 +16,7 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -23,6 +24,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::OpenAiDefaults;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -61,6 +63,7 @@ pub(crate) struct SessionState {
     pub(crate) executor: ChatExecutor,
     pub(crate) mcp: ResponsesMcpPorts,
     pub(crate) searches: RagSearcher,
+    pub(crate) tool_calls: Arc<DualLocalCache>,
 }
 
 // The vector store session's own settings text, so both families resolve the same module credentials.
@@ -77,7 +80,7 @@ struct SearchSession<'wire> {
 
 impl SessionState {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(text: &str) -> Result<Self, SessionError> {
+    pub(crate) fn build(text: &str, tool_calls: Arc<DualLocalCache>) -> Result<Self, SessionError> {
         let mut wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
         let pinned = wire.environment.take();
@@ -85,7 +88,8 @@ impl SessionState {
         let (client, catalog, executor) = session_executor(&environment)?;
         let lookup = environment.clone();
         let config = ConfigLoader { lookup }.load("{}")?;
-        let subscription = SubscriptionRuntime::new(&config, &client);
+        let subscription =
+            SubscriptionRuntime::new(&config, &client, Arc::clone(&executor.model_cost));
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let credentials = session_credentials(
             secret_text(wire.api_key.as_ref()),
@@ -115,6 +119,7 @@ impl SessionState {
             executor,
             mcp,
             searches,
+            tool_calls,
         })
     }
 
@@ -234,7 +239,8 @@ fn session_executor(
     environment: &BTreeMap<String, String>,
 ) -> Result<(ProxiedClient, Arc<ModelCatalog>, ChatExecutor), SessionError> {
     let client = outbound_client(environment)?;
-    let catalog = BundledCatalog::default().get();
+    let model_cost = Arc::new(CatalogStore::bundled());
+    let catalog = Arc::clone(&model_cost.load().catalog);
     let completion = CompletionCatalog::new(&catalog);
     let capabilities = CatalogCapabilities {
         chat_models: completion.chat_models,
@@ -253,7 +259,7 @@ fn session_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        bundled_catalog: Arc::clone(&catalog),
+        model_cost,
     };
     Ok((client, catalog, executor))
 }

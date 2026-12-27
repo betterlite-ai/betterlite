@@ -1,11 +1,12 @@
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
 use crate::hosted_platform_dispatch::handler::HandlerError;
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
-use super::support::{ChatFixture, ChatRecorder, chat_dispatch, headers, params, secret};
+use super::support::{ChatFixture, ChatRecorder, chat_dispatch, headers, params, resolved, secret};
 
 struct Sources {
     request_key: Option<&'static str>,
@@ -17,7 +18,7 @@ struct Sources {
     env_base: Option<&'static str>,
 }
 
-// the NLP Cloud chain: the section key comes before the environment and the global key, and the GPU base is the last fallback
+// the NLP Cloud chain the credential step runs: the section key comes before the environment and the global key, and the GPU base is the last fallback
 #[rstest]
 #[case::request_sources(
     Sources {
@@ -84,7 +85,8 @@ struct Sources {
     None,
     "https://api.nlpcloud.io/v1/gpu/"
 )]
-fn nlp_cloud_chain(
+#[tokio::test]
+async fn nlp_cloud_chain(
     #[case] sources: Sources,
     #[case] expected_key: Option<&str>,
     #[case] expected_base: &str,
@@ -92,22 +94,43 @@ fn nlp_cloud_chain(
     let mut fixture = ChatFixture::baseline();
     fixture.api_key = sources.request_key.map(secret);
     fixture.settings.nlp_cloud_key = sources.section_key.map(secret);
-    fixture.settings.environment.nlp_cloud_api_key = sources.env_key.map(secret);
     fixture.settings.api_key = sources.global_key.map(secret);
-    fixture.api_base = sources.request_base.map(str::to_owned);
     fixture.settings.api_base = sources.global_base.map(str::to_owned);
-    fixture.settings.environment.nlp_cloud_api_base = sources.env_base.map(str::to_owned);
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: sources.request_base,
+    };
+    let variables = [
+        ("NLP_CLOUD_API_KEY", sources.env_key),
+        ("NLP_CLOUD_API_BASE", sources.env_base),
+    ];
+    let (key, base) = resolved(
+        Regional::NlpCloud,
+        Purpose::Chat,
+        passed,
+        &fixture.settings,
+        &variables,
+    )
+    .await;
+    assert_eq!(key, expected_key.map(str::to_owned));
+    assert_eq!(base.as_deref(), Some(expected_base));
+}
+
+// the credential step resolved the chains, so the arm reads no section value and keeps only the GPU base
+#[test]
+fn nlp_cloud_takes_the_key_and_base_as_they_came() {
+    let mut fixture = ChatFixture::baseline();
+    fixture.settings.nlp_cloud_key = Some(secret("sk-section"));
+    fixture.settings.api_base = Some(String::from("http://global.example/v1"));
     let handler = ChatRecorder::succeeding();
     let (outcome, _state) = chat_dispatch(ChatConfigTag::NlpCloud, &fixture, &handler);
     outcome.expect("the nlp cloud arm answers");
     let call = handler.first();
+    assert!(call.api_key.is_none());
     assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        expected_key.map(str::to_owned)
+        call.api_base.as_deref(),
+        Some("https://api.nlpcloud.io/v1/gpu/")
     );
-    assert_eq!(call.api_base.as_deref(), Some(expected_base));
 }
 
 #[test]

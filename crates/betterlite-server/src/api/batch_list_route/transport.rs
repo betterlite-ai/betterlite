@@ -25,6 +25,7 @@ use betterlite_openai::batches::records::BatchPage;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
 pub(crate) struct ProviderInput {
@@ -54,15 +55,18 @@ pub(crate) fn provider_input(
 pub(crate) async fn list(
     client: &ProxiedClient,
     settings: &ResourceSdkSettings,
+    secrets: &LiveSecrets,
     xai_settings: &XaiSettings,
     input: ProviderInput,
 ) -> Result<BatchListRouteResult, ProviderError> {
     validate_batch_list_limit(input.limit).map_err(ProviderError::Limit)?;
     let resolved = BatchProviderList {
         settings: settings.clone(),
+        secrets: secrets.clone(),
     };
     let result = resolved
         .run(&provider_request(input))
+        .await
         .map_err(ProviderError::Prepare)?;
     let call = result.call;
     let limits = ApiLimits::default();
@@ -212,6 +216,9 @@ pub(crate) enum ProviderError {
 }
 pub(crate) fn failure_response(error: &ProviderError) -> Response {
     let status = match error {
+        ProviderError::Prepare(BatchProviderListError::Secret(_)) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         ProviderError::Limit(_) | ProviderError::Prepare(_) | ProviderError::Unsupported { .. } => {
             StatusCode::BAD_REQUEST
         }

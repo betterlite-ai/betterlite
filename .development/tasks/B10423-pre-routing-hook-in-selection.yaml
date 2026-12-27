@@ -18,8 +18,8 @@ description: >-
 
 
   The seam. In router_core/pipeline/pre_routing.rs (declare it in pipeline.rs) declare `PreRoutingHook`, an
-  async_trait with one method over the model, the messages, the input, specific_deployment and the request kwargs,
-  answering B021's PreRoutingHookResponse (model, messages, litellm_params) or None, and implement it for B021's
+  async_trait with one method over the model, the messages, the input, specific_deployment, the request kwargs and
+  B021's `Option<&dyn CompactionArm>`, answering B021's PreRoutingHookResponse (model, messages, litellm_params) or None, and implement it for B021's
   service in its module (automatic_router_pipeline/). RouteServices (router_core/services.rs) gains a
   `pre_routing(&self) -> Option<&dyn PreRoutingHook>` accessor, default None.
 
@@ -42,6 +42,18 @@ description: >-
   and the sdk test fakes. select_sync answers no writes, since the sync path runs no hook.
 
 
+  Compaction. LiteLLM arms the call's compaction state inside the hook (router.py L13837-L13870), after the strategy
+  pick and before any deployment filter reads compaction_pending. B10553 gives each async Selection the call's
+  CallCompaction handle (its sixth field) and arms it in B8630's selection adapter before prepare_route, by the
+  requested group, from its arming table (crates/betterlite-router/src/router_compaction/armings.rs). pipeline::select
+  takes an `Option<&dyn CompactionArm>` and hands it to the hook. In completion_ports, implement B021's CompactionArm
+  over the Selection's handle: its method calls the handle's arm with the selected strategy's registered model name
+  as the group, or the requested group when the hook selected none, so the entry still comes from B10553's table and
+  B10553's arm still runs reject_recursive_compactor and arm_compaction. When the router has a hook, the selection
+  adapter passes that arm and drops B10553's table arm before prepare_route, so a call is armed once, by the hook; with
+  no hook B10553's table arm stays. A Selection with no handle (the sync path, single calls) passes None.
+
+
   Server. RouterServices (crates/betterlite-server/src/routing/router_core.rs) gets `with_pre_routing` over the
   service B021's server module (routing/automatic_router_pipeline.rs) builds, and B8630's router_completion assembly
   passes it when the config registers a pre-routing strategy.
@@ -52,7 +64,11 @@ description: >-
   litellm_params pins them on the request; no hook leaves the request and the group alone; the sync facade never
   calls the hook. In betterlite-server, app::inference::router_completion tests named `pre_routing_` build a
   RouterCompletion from a config.yaml whose model_list has an auto-router marker over two tiers against a
-  betterlite_http_fixture mock upstream and check that the call reaches the tier's deployment and its pinned params.
+  betterlite_http_fixture mock upstream and check that the call reaches the tier's deployment and its pinned params;
+  pre_routing_arms_once gives that marker context_compaction with a compactor-model row and the tier a small
+  model_info window, sends a request over the tier's budget and checks that the upstream sees one compactor call and
+  then the tier call whose messages carry B336's summary message, and, with num_retries 1 and the first tier call
+  answering 500, that the retry sends the same compacted messages with no second compactor call. router_core::tests::pre_routing also checks that the arm handed to select reaches the hook.
   No HTTP oracle case: B021's own cases cover the auto-router's answers, and they run through this seam once both
   land.
 scope:
@@ -99,6 +115,8 @@ dod:
   proof: [pipeline-tests]
 - text: A hook answer's tier params and selection stamp reach the request the attempt sends, and no answer restores the caller's values.
   proof: [pipeline-tests, server-tests]
+- text: The hook arms the call's compaction handle once through B021's CompactionArm, and a long request to a compacting marker reaches the tier compacted.
+  proof: [pipeline-tests, server-tests]
 - text: RouterCompletion's selection runs B021's service through the seam, and the sync path and the existing router tests are unchanged.
   proof: [server-tests, regressions]
 checks:
@@ -122,7 +140,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-- "The hook's own logic (strategy selection, the auto-router, the complexity router, compaction arming): B021, B362 and B366."
+- "The hook's own logic (strategy selection, the auto-router, the complexity router, where it calls the compaction arm): B021, B362 and B366. The CallCompaction handle, its arm and the arming table: B10553."
 - "The routes that reach the selection: B10418 to B10421, B10429, B10430 and B10577."
 pitfalls:
 - 'Resolve the strategy only after the hook; prepare reads the routing group by model name, and the hook may hand back another model.'

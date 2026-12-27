@@ -12,6 +12,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_categories::contracts::RefusalResponse;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -160,6 +161,7 @@ fn router_from_generic_causes() {
         cause: FailureCause::Class(bad_request("boom")),
         failed_deployment_id: Some(String::from("dep-a")),
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     let from_class = router_from_generic(failed);
     assert_eq!(class_name(&from_class.class), "BadRequestError");
@@ -168,6 +170,7 @@ fn router_from_generic_causes() {
         cause: FailureCause::Class(bad_request("boom")),
         failed_deployment_id: Some(String::from("dep-a")),
         retry_skip_deployment_id: Some(String::from("dep-b")),
+        response_headers: None,
     }));
     assert_eq!(
         router_from_generic(skipped).failed_deployment_id.as_deref(),
@@ -184,6 +187,7 @@ fn generic_cause_messages_hop() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     let from_messages = router_from_generic(messages);
     assert_eq!(class_name(&from_messages.class), "BadRequestError");
@@ -197,6 +201,7 @@ fn generic_cause_messages_hop() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(class_message(&router_from_generic(hop).class), "hop broke");
 }
@@ -209,6 +214,7 @@ fn generic_cause_arguments() {
         ))),
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(
         class_message(&router_from_generic(passthrough).class),
@@ -221,6 +227,7 @@ fn generic_cause_arguments() {
         },
         failed_deployment_id: None,
         retry_skip_deployment_id: None,
+        response_headers: None,
     }));
     assert_eq!(
         class_message(&router_from_generic(argument).class),
@@ -267,11 +274,16 @@ fn retry_skip_id_rules() {
 
 #[test]
 fn fallback_error_catalog() {
-    let provider = fallback_error(FallbackError::Provider(Box::new(bad_request(
-        "provider failed",
-    ))));
+    let provider = fallback_error(FallbackError::Provider(Box::new(ProviderFailure {
+        error: bad_request("provider failed"),
+        deployment_id: Some(String::from("dep-a")),
+        deployment_num_retries: None,
+        retry_after: None,
+    })));
     assert_eq!(class_name(&provider.class), "BadRequestError");
     assert_eq!(class_message(&provider.class), "provider failed");
+    // the exception keeps failed_deployment_id, which the fallback cooldown and the caller read
+    assert_eq!(provider.failed_deployment_id.as_deref(), Some("dep-a"));
     let unhealthy = fallback_error(FallbackError::Routing(Box::new(RoutingError::Catalog(
         CatalogLookupError::NoHealthyDeployments {
             model: String::from("chat"),

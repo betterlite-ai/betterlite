@@ -1,0 +1,76 @@
+# The Price Data tab reads the reload status and the cost map source on load, then a hard refresh POSTs /reload/model_cost_map and reads both again, scheduling every 6 hours POSTs /schedule/model_cost_map_reload?hours=6 and reads the status, and cancelling DELETEs the schedule and reads the status again; every request carries the session bearer and a JSON content type with no body.
+name: ui-model-deployments-price-data-reload-schedule
+config: |
+  general_settings:
+    master_key: oracle-master
+# Both proxies run with the forced local cost map, so a reload reads the bundled file; the remote URL is a closed loopback port, so a reload that went to the network fails instead of reaching GitHub.
+env:
+  LITELLM_MODEL_COST_MAP_URL: http://127.0.0.1:9/model_prices_and_context_window.json
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # no schedule row yet, so every status field is null
+  - request:
+      method: GET
+      path: &status /schedule/model_cost_map_reload/status
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}
+  - request: {method: GET, path: &source /model/cost_map/source, headers: *session, body: null}
+    compare: &source_info
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /loaded_at, why: each proxy stamps the time it loaded the cost map}
+        - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}
+  # the hard refresh swaps in the bundled map, answers its model count and stamps the row's last run
+  - request: {method: POST, path: /reload/model_cost_map, headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /timestamp, why: each proxy stamps the reload with its own clock}
+        - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}
+  # the row now has a last run but no interval, so it is not scheduled and has no next run
+  - request: {method: GET, path: *status, headers: *session, body: null}
+    compare: &ran
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /last_run, why: each database stamps the manual reload with its proxy's clock}
+        - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}
+  - request: {method: GET, path: *source, headers: *session, body: null}
+    compare: *source_info
+  - request: {method: POST, path: "/schedule/model_cost_map_reload?hours=6", headers: *session, body: null}
+    compare: &stamped
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /timestamp, why: each proxy stamps the answer with its own clock}
+  # scheduled every 6 hours, with the next run 6 hours after the manual reload
+  - request: {method: GET, path: *status, headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /last_run, why: each database stamps the manual reload with its proxy's clock}
+        - {pointer: /next_run, why: the next run is 6 hours after each proxy's own last run}
+        - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}
+  - request: {method: DELETE, path: /schedule/model_cost_map_reload, headers: *session, body: null}
+    compare: *stamped
+  # the cancel nulls the interval and keeps the row, so the last run stays and the next run is gone
+  - request: {method: GET, path: *status, headers: *session, body: null}
+    compare: *ran

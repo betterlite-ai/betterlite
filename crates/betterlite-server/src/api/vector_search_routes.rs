@@ -1,6 +1,8 @@
 mod indexes;
+pub(crate) mod leg;
 mod processing;
 pub(crate) mod registry;
+pub(crate) mod router_port;
 mod sdk;
 mod tests;
 
@@ -25,30 +27,36 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 
 use self::registry::{RegistryError, Stores};
-use crate::api::anthropic_messages_routes::key::MessagesKey;
+use self::router_port::VectorStoreRouter;
 use crate::api::fine_tuning_reply::unauthenticated;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_store_routes::{Call, Operation, search_method_error, validate_destination};
-use crate::app::spend::cli_writer_store;
+use crate::app::inference::pre_call::step_over;
+use crate::app::inference::route_ports::vector_store::vector_store_router;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::json_error;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::PreCall;
+use crate::pre_call_step::PreCallSettings;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub(crate) const INDEX_PATH: &str = "/v1/indexes";
 const NO_HOOK: &str = "Managed vector stores not configured. Please ensure the proxy is initialized with database support.";
+// the transport deadline the route answers 408, called directly or through the router
+const TIMED_OUT: &str = "request timed out";
 
 pub(super) struct Routes {
     pub(super) server: Arc<ServerState>,
     stores: Result<Stores, RegistryError>,
-    pub(super) step: Admission,
+    pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    // route_request's llm_router branch, which hands both vector route types to the router with or without a model
+    router: Option<Arc<dyn VectorStoreRouter>>,
     pub(super) version: Option<String>,
 }
 
@@ -65,13 +73,7 @@ impl ClientSource for sdk::Pending<'_> {
 
 impl Routes {
     fn new(server: Arc<ServerState>, options: ProcessorSettings) -> Self {
-        let settings = &server.config.sections.moderation_model;
-        let defaults = ModelDefaults {
-            completion_model: settings.completion_model.clone(),
-            image_generation_model: settings.image_generation_model.clone(),
-            moderation_model: settings.moderation_model.clone(),
-        };
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings {
+        let settings = PreCallSettings {
             fallback_errors: server.config.sections.fallback_errors.clone(),
             pre_call: server.config.sections.pre_call.clone(),
             overrides: CliOverrides {
@@ -79,14 +81,16 @@ impl Routes {
                 request_timeout: options.user_request_timeout,
                 max_tokens: options.user_max_tokens,
                 api_base: options.user_api_base,
+                headers: server.shared.cli.cli_overrides.headers.clone(),
             },
             user_model: options.user_model,
-            model_defaults: defaults,
-        });
+            model_defaults: ModelDefaults::from(&server.config.sections.moderation_model),
+        };
         Self {
-            stores: Stores::new(&server, cli_writer_store(&server)),
+            stores: Stores::new(&server, routed_stores(&server)),
+            step: step_over(&server, settings),
+            router: Some(vector_store_router(&server)),
             server,
-            step: Admission(Arc::new(step)),
             version: options.version,
         }
     }
@@ -95,7 +99,7 @@ impl Routes {
 pub(super) fn timeout_response() -> Response {
     json_error(
         StatusCode::REQUEST_TIMEOUT,
-        "request timed out",
+        TIMED_OUT,
         "invalid_request_error",
         "408",
     )

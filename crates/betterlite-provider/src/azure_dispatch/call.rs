@@ -4,6 +4,7 @@ use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{Headers, OpenAiSettings};
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,7 +24,8 @@ pub struct Composition {
     pub globals: Globals,
     pub chat_defaults: AzureChatSettings,
     pub o_series_defaults: OpenAiSettings,
-    pub openai_system_messages_first: bool,
+    // the server's reader of the six names at each call; a composition built from a plain map has none
+    pub live_secrets: Option<LiveSecrets>,
 }
 // an adapter's environment, not its identity: every value compares equal and stays out of Debug output
 #[derive(Clone, Default)]
@@ -49,7 +51,7 @@ impl Composition {
             globals: Globals::default(),
             chat_defaults: AzureChatSettings::default(),
             o_series_defaults: OpenAiSettings::default(),
-            openai_system_messages_first: false,
+            live_secrets: None,
         }
     }
     // an environment secret is unset when the variable is missing or empty
@@ -114,6 +116,8 @@ pub struct ChatCall {
     // main.py's stream kwarg: a value when the caller passed one, None when it passed none at all
     pub stream: Option<bool>,
     pub supplied: Option<SuppliedClient>,
+    // litellm.openai_system_messages_first as this call read it
+    pub openai_system_messages_first: bool,
 }
 #[derive(Clone)]
 pub struct TextCall {

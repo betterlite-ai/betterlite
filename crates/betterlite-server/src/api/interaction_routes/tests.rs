@@ -20,6 +20,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_interactions::reservation::{ReleaseFuture, ReservationRelease};
 use betterlite_models::call_helpers::metadata::MetadataMap;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -28,11 +29,12 @@ use tower::ServiceExt as _;
 
 use super::{VERSION, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::context;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
 
 const CREATE: &str = r#"{"model":"gemini-2.5-flash","input":"hello","previous_interaction_id":"last","store":false,"generation_config":{"temperature":0}}"#;
@@ -91,7 +93,8 @@ impl PreCall<UserAPIKeyAuth> for Probe {
                 },
             });
         }
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default());
+        let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default(), redactor);
         let mut prepared = Admission(Arc::new(step)).pre_call(input).await?;
         let data = &mut prepared.data;
         let metadata = if data.contains_key("background") {

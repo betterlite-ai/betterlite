@@ -1,0 +1,55 @@
+# The Compactifai deployment names its base and no key, and only Vault holds COMPACTIFAI_API_KEY, so the credential stage reads it when the chat runs and the upstream sees it as the bearer token.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-compactifai-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - COMPACTIFAI_API_KEY
+    model_list:
+      - model_name: compact
+        litellm_params:
+          model: compactifai/gpt-4o
+          api_base: "{{upstream}}/v1"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-compactifai-key
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: compactifai-reply, object: chat.completion, created: 1700000000, model: gpt-4o, choices: [{index: 0, message: {role: assistant, content: hello from vault over compactifai}, finish_reason: stop}]}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: compact
+    messages:
+      - {role: user, content: Say hello over compactifai.}
+    stream: false
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Response ids are generated independently.}
+    - {pointer: /created, why: Response timestamps are generated independently.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal."}

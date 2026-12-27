@@ -1,0 +1,28 @@
+kind: http_scenario
+name: hosted-rerank-invalid
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: hosted-rerank
+      litellm_params: {model: hosted_vllm/test-rerank, api_base: "{{upstream}}/v1/rerank", api_key: hosted-rerank-key}
+      model_info: {id: hosted-rerank-invalid-id}
+env: {}
+steps:
+  # truncation_side accepts only left or right, so the 400 comes before any provider request
+  - name: invalid-truncation-side
+    request:
+      method: POST
+      path: /v1/rerank
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-rerank-invalid}
+      body:
+        model: hosted-rerank
+        query: which document talks about gardens
+        documents: [notes on music, a guide to gardens]
+        truncation_side: middle
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message for the rejected truncation option.}

@@ -19,8 +19,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_a
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::routes::{router, tests::state_for};
-use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::routes::tests::{router, state_for};
+use crate::server::tests::serve_once;
 use crate::state::ServerState;
 use crate::virtual_key_auth::websocket::{
     SocketAnswer, SocketException, SocketRequest, authenticate,
@@ -79,7 +79,7 @@ async fn connect(
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), app, stream, remote).await;
+        serve_once(app, stream, remote).await;
     });
     let mut request = url.into_client_request().unwrap();
     if protocol == "beta" {
@@ -102,7 +102,7 @@ async fn connect(
     client
 }
 
-// a refused upgrade is an ordinary response, so the production listener ends its connection
+// A refused upgrade is an ordinary response, so the client can opt out of keep-alive.
 #[tokio::test]
 async fn ordinary_response_closes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -111,11 +111,11 @@ async fn ordinary_response_closes() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
-        serve_connection(configure_connection_builder(), app, stream, remote).await;
+        serve_once(app, stream, remote).await;
     });
     let mut client = TcpStream::connect(address).await.unwrap();
     client
-        .write_all(b"GET /v1/responses HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n")
+        .write_all(b"GET /v1/responses HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade, close\r\nupgrade: websocket\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n")
         .await
         .unwrap();
     let mut raw = String::new();

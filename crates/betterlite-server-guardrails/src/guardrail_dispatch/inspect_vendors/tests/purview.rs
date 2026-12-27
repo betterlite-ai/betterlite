@@ -11,8 +11,12 @@ use futures_util::FutureExt as _;
 use tokio::sync::mpsc;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
+use crate::guardrail_dispatch::ports::CallerToolCalls as _;
 use crate::guardrail_dispatch::stream::{StreamCall, VendorStream};
 use crate::guardrail_dispatch::tests::NoAssembly;
+use crate::guardrail_dispatch::tests::test_ports::{
+    keyed_store, store_lookup_call, tool_output_request,
+};
 
 use super::fixtures;
 use super::test_ports::key;
@@ -24,7 +28,7 @@ use super::vendor_support::{
 #[tokio::test]
 async fn inspect_purview_pre_call_blocks_with_trusted_key_identity() {
     let fixture = fixtures::serve_purview(200, PURVIEW_BLOCKING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut data = object(r#"{"model":"gpt","messages":[{"role":"user","content":"secret"}]}"#);
     let result = live
         .pre_call(&key(r#"{"user_id":"user-1"}"#), &mut data, "completion")
@@ -40,9 +44,34 @@ async fn inspect_purview_pre_call_blocks_with_trusted_key_identity() {
 }
 
 #[tokio::test]
+async fn inspect_purview_caller_view_pre_call_scans_only_the_callers_replayed_call() {
+    let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
+    let port = keyed_store();
+    let key_a = key(r#"{"user_id":"user-1","api_key":"sk-a"}"#);
+    let key_b = key(r#"{"user_id":"user-1","api_key":"sk-b"}"#);
+    store_lookup_call(&port.for_key(Some(&key_a)));
+    let live = purview_live(&fixture.base, port);
+    let mut for_a = tool_output_request();
+    live.pre_call(&key_a, &mut for_a, "aresponses")
+        .await
+        .unwrap();
+    let mut for_b = tool_output_request();
+    live.pre_call(&key_b, &mut for_b, "aresponses")
+        .await
+        .unwrap();
+    assert_eq!(
+        scans(&fixture),
+        vec![
+            scan("uploadText", "{\"city\":\"Paris\"}\n\nthe tool output"),
+            scan("uploadText", "the tool output"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn inspect_purview_pre_call_allows_clean_prompt() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut data = object(CHAT_DATA);
     let before = data.clone();
     let outcome = live
@@ -59,7 +88,7 @@ async fn inspect_purview_pre_call_allows_clean_prompt() {
 #[tokio::test]
 async fn inspect_purview_pre_call_rejects_untrusted_identity() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let hinted = object(
         r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}],"metadata":{"user_api_key_user_id":"user-1"}}"#,
     );
@@ -95,7 +124,7 @@ async fn inspect_purview_pre_call_rejects_untrusted_identity() {
 #[tokio::test]
 async fn inspect_purview_pre_call_rejects_missing_identity() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut missing_data = object(CHAT_DATA);
     let missing = live
         .pre_call(&key("{}"), &mut missing_data, "completion")
@@ -112,7 +141,7 @@ async fn inspect_purview_pre_call_rejects_missing_identity() {
 #[tokio::test]
 async fn inspect_purview_streaming_blocks_flagged_output() {
     let fixture = fixtures::serve_purview(200, PURVIEW_BLOCKING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let stream_key = BTreeMap::from([(
         "user_id".to_owned(),
         GuardrailValue::Text("user-1".to_owned()),
@@ -136,7 +165,7 @@ async fn inspect_purview_streaming_blocks_flagged_output() {
 #[tokio::test]
 async fn inspect_purview_streaming_allows_clean_chunks() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let stream_key = BTreeMap::from([(
         "user_id".to_owned(),
         GuardrailValue::Text("user-1".to_owned()),
@@ -152,7 +181,7 @@ async fn inspect_purview_streaming_allows_clean_chunks() {
 #[tokio::test]
 async fn inspect_purview_streaming_fails_closed_on_bytes_and_missing_identity() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut data = object(r#"{"model":"gpt","messages":[{"role":"user","content":"hi"}]}"#);
     let raw = StreamItem::Bytes(b"data: x\n\n".to_vec());
     let (missing, missing_collected) =
@@ -186,7 +215,7 @@ async fn inspect_purview_streaming_fails_closed_on_bytes_and_missing_identity() 
 #[tokio::test]
 async fn inspect_purview_streaming_rejects_identity_before_draining() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut data = object(r#"{"model":"gpt","messages":[{"role":"user","content":"hi"}]}"#);
     let stream_key = UserApiKey::new();
     let (writer, input) = mpsc::channel(1);
@@ -214,7 +243,7 @@ async fn inspect_purview_streaming_rejects_identity_before_draining() {
 #[tokio::test]
 async fn inspect_purview_post_call_success_blocks_flagged_response() {
     let fixture = fixtures::serve_purview(200, PURVIEW_BLOCKING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut data = object(CHAT_DATA);
     let mut response = value(
         r#"{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"secret"}}]}"#,
@@ -235,7 +264,7 @@ async fn inspect_purview_post_call_success_blocks_flagged_response() {
 #[tokio::test]
 async fn inspect_purview_logging_hook_audits_prompt_and_response() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let live = purview_live(&fixture.base);
+    let live = purview_live(&fixture.base, keyed_store());
     let mut kwargs = object(LOGGING_KWARGS);
     let mut result = value(LOGGING_RESULT);
     let result_before = result.clone();
@@ -256,7 +285,7 @@ async fn inspect_purview_logging_hook_audits_prompt_and_response() {
 #[tokio::test]
 async fn inspect_purview_logging_hook_swallows_audit_errors() {
     let failing = fixtures::serve_purview(500, "{}").await;
-    let live = purview_live(&failing.base);
+    let live = purview_live(&failing.base, keyed_store());
     let mut kwargs = object(LOGGING_KWARGS);
     let mut result = value(LOGGING_RESULT);
     let result_before = result.clone();
@@ -274,7 +303,7 @@ async fn inspect_purview_logging_hook_swallows_audit_errors() {
     );
 
     let idle = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let quiet = purview_live(&idle.base);
+    let quiet = purview_live(&idle.base, keyed_store());
     let mut anonymous = object(r#"{"model":"gpt","messages":[{"role":"user","content":"hello"}]}"#);
     let mut anonymous_result = value(LOGGING_RESULT);
     quiet
@@ -287,7 +316,7 @@ async fn inspect_purview_logging_hook_swallows_audit_errors() {
 #[tokio::test]
 async fn inspect_live_logging_hook_forwards_for_vendor_only() {
     let fixture = fixtures::serve_purview(200, PURVIEW_PASSING).await;
-    let vendor = purview_live(&fixture.base);
+    let vendor = purview_live(&fixture.base, keyed_store());
     let mut kwargs = object(LOGGING_KWARGS);
     let mut result = value(LOGGING_RESULT);
     vendor

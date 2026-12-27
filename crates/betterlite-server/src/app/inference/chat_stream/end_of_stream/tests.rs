@@ -92,6 +92,8 @@ fn ended(
         log,
         request_data: JsonObject::new(),
         tracker,
+        cache: None,
+        failure: None,
     };
     Ended { end, state, reads }
 }
@@ -179,6 +181,8 @@ fn run_items(server: &ServerState, end: &StreamEnd, frames: [&str; 2]) -> ItemSt
             log: end.log.clone(),
             request_data: JsonObject::new(),
             tracker: end.tracker.clone(),
+            cache: None,
+            failure: None,
         },
     };
     upstream_items(source, server.executor.deployments.first().unwrap())

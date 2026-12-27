@@ -36,6 +36,7 @@ use betterlite_policy::registry::PolicyRegistry;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
 use betterlite_redis::config_sync::publish::{PublishChange, redis_config_change_publisher};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{GenericClient as _, Manager, Pool};
@@ -133,7 +134,10 @@ fn handler() -> InMemoryGuardrailHandler {
     let factories = GuardrailFactories::new(Arc::new(NoPolicies), Arc::new(NoNames));
     InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings {
             strict_modes: true,
             global_skip_tool_message: false,
@@ -146,7 +150,12 @@ fn build_harness(store: Arc<PostgresStore>) -> Harness {
     assert!(slot.set(Arc::clone(&store)).err().is_none());
     let availability = Arc::new(Availability::default());
     let publish: PublishChange<TableError> = redis_config_change_publisher(None);
-    let adapter = DatabaseGuardrailRows::new(Arc::clone(&slot), Arc::clone(&availability), publish);
+    let adapter = DatabaseGuardrailRows::new(
+        Arc::clone(&slot),
+        Arc::clone(&slot),
+        Arc::clone(&availability),
+        publish,
+    );
     let guardrails = Arc::new(GuardrailRuntime::new(
         handler(),
         GuardrailRegistry::new(adapter),
@@ -156,6 +165,7 @@ fn build_harness(store: Arc<PostgresStore>) -> Harness {
     let tool_policies = Arc::new(Mutex::new(ToolPolicyRegistry::default()));
     let rows = DatabaseObjectRows::new(
         DatabaseHandle {
+            reader: Arc::clone(&store),
             store,
             availability,
             reconnect: None,

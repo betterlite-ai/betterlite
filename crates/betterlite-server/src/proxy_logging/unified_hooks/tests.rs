@@ -9,6 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -150,6 +151,9 @@ async fn run_pipeline_pre(
                 data: request_data,
                 user_api_key_dict: &key_fields,
                 principal: &caller,
+                tool_calls: Arc::new(
+                    DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+                ),
                 logging_obj: None,
                 logging_call_type: None,
             },

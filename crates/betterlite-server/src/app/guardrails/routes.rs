@@ -4,7 +4,7 @@ pub mod database;
 mod live;
 mod state;
 mod tests;
-mod validation;
+pub(crate) mod validation;
 
 use std::sync::Arc;
 

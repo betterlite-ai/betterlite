@@ -1,0 +1,106 @@
+name: policy-config-http-config-list-info
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: privacy
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}"
+  policies:
+    child:
+      inherit: root
+      guardrails:
+        remove: [privacy]
+    root:
+      description: Check private data
+      guardrails:
+        add: [privacy]
+      pipeline:
+        mode: pre_call
+        steps:
+          - guardrail: privacy
+  policy_attachments:
+    - policy: root
+      scope: "*"
+      default: true
+    - policy: child
+      teams: [support]
+      keys: ["internal-*"]
+      models: [chat]
+      tags: [trusted]
+      priority: 0
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /policy/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policy/info/child
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policies/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policies/attachments/list
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policies/list?version_status=production
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policies/list?version_status=draft
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /policies/list?version_status=published
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

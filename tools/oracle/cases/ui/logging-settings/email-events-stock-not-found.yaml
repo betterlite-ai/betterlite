@@ -1,0 +1,83 @@
+# The email-events panel on the logging and alerts page still calls three routes through the retained client:
+# GET /email/event_settings on mount, PATCH /email/event_settings with {settings: [{event, enabled}]} on save,
+# and POST /email/event_settings/reset with no body, each with the page's Authorization and Content-Type
+# headers. The pinned MIT checkout has no handler for any of them (only the enterprise router would add one),
+# so both gateways answer FastAPI's stock 404 envelope with a JSON content type, with the admin's session key
+# and with no key at all. betterlite builds no email-event service and does not turn the missing route into
+# a success.
+name: ui-logging-settings-email-events-stock-not-found
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: ui-logging-settings-email-events-stock-not-found}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+steps:
+  # the panel's mount read with the admin's session key
+  - request:
+      method: GET
+      path: /email/event_settings
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare: &not-found
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: Not Found
+          rust: Not Found
+          why: the MIT router has no email-event handler, so even a proxy admin gets the stock not-found envelope
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L950-L971
+  # the same read without a key is not found too: no auth dependency runs on a route that does not exist
+  - request:
+      method: GET
+      path: /email/event_settings
+      headers: &anonymous {content-type: application/json}
+      body: null
+    compare: *not-found
+  # after the failed read the panel holds no settings, so Save sends an empty list
+  - request:
+      method: PATCH
+      path: /email/event_settings
+      headers: *admin
+      body: {settings: []}
+    compare: *not-found
+  # the save body when the panel holds both events, one of them toggled
+  - request:
+      method: PATCH
+      path: /email/event_settings
+      headers: *admin
+      body:
+        settings:
+          - {event: Virtual Key Created, enabled: false}
+          - {event: New User Invitation, enabled: true}
+    compare: *not-found
+  - request:
+      method: PATCH
+      path: /email/event_settings
+      headers: *anonymous
+      body:
+        settings:
+          - {event: Virtual Key Created, enabled: false}
+          - {event: New User Invitation, enabled: true}
+    compare: *not-found
+  # Reset posts no body, only the two headers
+  - request:
+      method: POST
+      path: /email/event_settings/reset
+      headers: *admin
+      body: null
+    compare: *not-found
+  - request:
+      method: POST
+      path: /email/event_settings/reset
+      headers: *anonymous
+      body: null
+    compare: *not-found

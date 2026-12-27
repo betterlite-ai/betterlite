@@ -1,0 +1,69 @@
+name: b8662-estimates-unmapped-model-and-provider-budget-errors
+config: |
+  general_settings:
+    master_key: oracle-b8662-estimates-errors
+  model_list:
+    - model_name: unmapped-group
+      litellm_params:
+        model: openai/b8662-unmapped-model
+        api_key: sk-oracle-upstream
+      model_info:
+        id: dep-unmapped
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-errors, content-type: application/json}
+      body: {model: unmapped-group}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the 400 status, type, param and code of the missing messages answer are the contract"}
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-errors, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the 400 status, type, param and code of the answer without model or completion_response are the contract"}
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-errors, content-type: application/json}
+      body: {model: unmapped-group, messages: [{role: user, content: hello}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the cost map's not-mapped wording is each implementation's own; the 400 status, invalid_request_error type and model param are the contract"}
+  - request:
+      method: POST
+      path: /spend/calculate
+      headers: {authorization: Bearer oracle-b8662-estimates-errors, content-type: application/json}
+      body: {model: b8662-unknown-bare-model, messages: [{role: user, content: hello}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the cost map's not-mapped wording is each implementation's own; the 400 status, invalid_request_error type and model param are the contract"}
+  - request:
+      method: GET
+      path: /provider/budgets
+      headers: {authorization: Bearer oracle-b8662-estimates-errors, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the status, type, param and code of the missing provider budget config answer are the contract"}

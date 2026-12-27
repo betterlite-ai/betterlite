@@ -1,0 +1,20 @@
+kind: helper
+name: chat-params-fallback-branches
+call:
+  b10542:
+    calls:
+      - {model: llama3, custom_llm_provider: ollama, base_model: null}
+      - {model: llama3.1, custom_llm_provider: ollama_chat, base_model: null}
+      - {model: Llama-4-Maverick-17B-128E-Instruct-FP8, custom_llm_provider: meta_llama, base_model: null}
+      - {model: llama3.1-8b, custom_llm_provider: cerebras, base_model: null}
+      - {model: anthropic.claude-3-5-sonnet-20240620-v1:0, custom_llm_provider: bedrock_converse, base_model: null}
+      - {model: gemini-2.5-flash, custom_llm_provider: palm, base_model: null}
+      - {model: luminous-base, custom_llm_provider: aleph_alpha, base_model: null}
+      - {model: meta-llama/Llama-2-7b-chat-hf, custom_llm_provider: anyscale, base_model: null}
+      - {model: voyage-3, custom_llm_provider: voyage, base_model: null}
+      - {model: bge-small-en-v1.5, custom_llm_provider: infinity, base_model: null}
+      - {model: jina-embeddings-v3, custom_llm_provider: jina_ai, base_model: null}
+      - {model: nova-3, custom_llm_provider: deepgram, base_model: null}
+      - {model: gpt-4o, custom_llm_provider: not-a-provider, base_model: null}
+env: {}
+compare: {ignore: []}

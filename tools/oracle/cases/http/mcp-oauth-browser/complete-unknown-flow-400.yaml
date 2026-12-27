@@ -1,0 +1,19 @@
+# B7971 through B8702's mount: a valid delivery with a flow handle that has no flow cookie is the 400 "unknown or expired connect flow"
+name: mcp-oauth-browser-complete-unknown-flow-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: POST
+  path: /authorize/complete
+  headers: {host: proxy.example.test}
+  body_kind: bytes
+  body: {fixture: mcp-oauth-browser/complete-unknown-flow.form, content_type: application/x-www-form-urlencoded}
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

@@ -199,10 +199,10 @@ async fn run_flow(
 }
 
 fn team_directory(state: &KeyManagementState) -> Option<TeamRepository<'_>> {
-    state.database.as_deref().map(|store| TeamRepository {
+    state.database.as_ref().map(|stores| TeamRepository {
         database: RepositoryTeamDatabase {
-            db: store,
-            writer_db: store,
+            db: stores.read_target(),
+            writer_db: stores.writer.as_ref(),
         },
         use_writer: true,
     })

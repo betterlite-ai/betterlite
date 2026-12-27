@@ -1,0 +1,18 @@
+name: google-pse
+# Google PSE needs GOOGLE_PSE_ENGINE_ID; the key and cx ride in the GET query, num is capped at 10 and only the first domain is used.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-google-pse, litellm_params: {search_provider: google_pse, api_key: sk-google-pse-fixture, api_base: "{{upstream}}/customsearch/v1"}}
+env: {GOOGLE_PSE_ENGINE_ID: fixture-engine}
+request:
+  method: POST
+  path: /v1/search/parity-google-pse
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: programmable search, max_results: 15, search_domain_filter: [first.example.test, second.example.test]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {kind: "customsearch#search", items: [{title: Google PSE fixture result, link: "https://first.example.test/page", snippet: Google PSE snippet., displayLink: first.example.test}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [content-type], ignore: []}

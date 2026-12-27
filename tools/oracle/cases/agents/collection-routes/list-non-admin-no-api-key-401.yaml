@@ -1,0 +1,26 @@
+# A non-admin key listing without a litellm_params_template api_key is refused with 401 before the request reaches Gemini.
+name: agents-collection-routes-list-non-admin-no-api-key-401
+config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_key: oracle-key
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
+database:
+  seed:
+    users: [{user_id: agents-member}]
+    keys:
+      - {token: sk-agents-member, user_id: agents-member, role: internal_user}
+request:
+  method: GET
+  path: /v1beta/agents
+  headers: {authorization: Bearer sk-agents-member, x-litellm-call-id: oracle-call-agents-list-401}
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

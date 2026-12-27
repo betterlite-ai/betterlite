@@ -1,7 +1,7 @@
 use super::{Duration, HandleErrorLayer, ServiceBuilder};
-use crate::app::spend::cli_writer_store;
 use crate::routing::fallback_management::{Invalid, configuration::settings_store, parse};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -14,13 +14,14 @@ type Answer = Result<Response, Invalid>;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let cfg = &state.config;
     let store = if cfg.sections.model_patch.store_model_in_db {
-        cli_writer_store(state).map(|writer| -> Arc<dyn Repository> { writer })
+        routed_stores(state).map(|stores| -> Arc<dyn Repository> { Arc::new(stores) })
     } else {
         None
     };
     let names = cfg.model_list.iter().map(|item| item.model_name.clone());
     let settings = settings_store(cfg, &state.shared.environment);
-    let service = Service::new(cfg, settings, store, Some(names.collect()));
+    let model_cost = Arc::clone(&state.shared.model_cost);
+    let service = Service::new(cfg, settings, store, Some(names.collect()), model_cost);
     let layers = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
             StatusCode::REQUEST_TIMEOUT

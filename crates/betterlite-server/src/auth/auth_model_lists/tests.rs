@@ -14,6 +14,7 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
 
@@ -118,7 +119,7 @@ async fn listing_reads_authorized_models() {
         authorized,
         ["oracle-shared", "oracle-azure", "oracle-bare"].map(str::to_owned)
     );
-    let application = routes::router(Arc::clone(&state), Router::new(), Router::new());
+    let application = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::get("/v1/models")
@@ -232,7 +233,7 @@ fn listing_has_no_deployment_rows() {
     let slot = Slot::new(
         &config,
         &shared(
-            BundledCatalog::default().get(),
+            Arc::new(CatalogStore::bundled()),
             transport(),
             BTreeMap::new(),
         )

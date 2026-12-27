@@ -24,6 +24,7 @@ fn chat_call(body: &str, credentials: Credentials) -> ChatCall {
         extra_headers: None,
         timeout: None,
         metadata: None,
+        openai_system_messages_first: false,
     }
 }
 

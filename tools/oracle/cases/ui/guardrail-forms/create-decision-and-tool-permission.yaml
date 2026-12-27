@@ -1,0 +1,136 @@
+# AddGuardrailForm's decision-model payload carries decision_model and the trimmed checks with their
+# threshold, and the provider-specific params are not copied for it. Its tool-permission payload carries the
+# rules, default_action, on_disallowed_action and the violation message. The page reads the v2 list after
+# each create, newest first, and the detail page reads /guardrails/<id>/info. The tool-permission editor then
+# PATCHes the edited rules together with both actions and a null message once the template is cleared.
+name: ui-guardrail-forms-create-decision-and-tool-permission
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-create-decision-and-tool-permission}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        guardrail:
+          guardrail_name: decision-form
+          litellm_params:
+            guardrail: decision_model
+            mode: pre_call
+            default_on: false
+            decision_model: risk-scorer
+            checks:
+              - {name: personal-data, instructions: "Does the text share personal data?", action: block, threshold: 0.8}
+              - {name: tone, instructions: "Is the text rude?", action: log, threshold: 0.5}
+          guardrail_info: {}
+    captures: [{name: decision, source: {body: {pointer: /guardrail_id}}}]
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail id}]
+  - request:
+      method: GET
+      path: "/guardrails/{{capture:decision:query}}/info"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &detail_clock
+        - {pointer: /guardrail_id, why: *id}
+        - {pointer: /created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /litellm_params/decision_model
+          reference: risk-scorer
+          rust: risk-scorer
+          why: the decision-model form sends its own decision_model and checks and no provider-specific params
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/add_guardrail_form.tsx#L478-L734
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin
+      body:
+        guardrail:
+          guardrail_name: tool-form
+          litellm_params:
+            guardrail: tool_permission
+            mode: pre_call
+            default_on: false
+            rules:
+              - {id: allow-search, tool_name: "^search_", decision: allow}
+              - {id: deny-delete, tool_name: "^delete_", decision: deny}
+            default_action: deny
+            on_disallowed_action: block
+            violation_message_template: This tool is not allowed here
+          guardrail_info: {}
+    captures: [{name: tools, source: {body: {pointer: /guardrail_id}}}]
+    compare: *created
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: *clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+        - {pointer: /guardrails/1/guardrail_id, why: *id}
+        - {pointer: /guardrails/1/created_at, why: *clock}
+        - {pointer: /guardrails/1/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /guardrails/0/guardrail_name
+          reference: tool-form
+          rust: tool-form
+          why: the database rows list newest first
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L366-L377
+  - request:
+      method: PATCH
+      path: "/guardrails/{{capture:tools:query}}"
+      headers: *admin
+      body:
+        litellm_params:
+          rules: [{id: allow-search, tool_name: "^search_", decision: allow}]
+          default_action: allow
+          on_disallowed_action: rewrite
+          violation_message_template: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *detail_clock
+  - request:
+      method: GET
+      path: "/guardrails/{{capture:tools:query}}/info"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *detail_clock
+      expected_difference:
+        - pointer: /litellm_params/default_action
+          reference: allow
+          rust: allow
+          why: the editor sends both actions with the rules whenever any of them changed
+          link: &patch https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails/_components/guardrail_info.tsx#L280-L470
+        - pointer: /litellm_params/violation_message_template
+          reference: null
+          rust: null
+          why: a cleared template is sent as null and removes the stored message
+          link: *patch

@@ -284,36 +284,6 @@ async fn production_jwt_projects_reuse_the_central_cache() {
 const DATABASE_URL: &str = "postgresql://localhost:1/test";
 
 #[tokio::test]
-async fn database_composition_installs_the_managed_agent_lookup() {
-    let mut config = empty_config();
-    config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
-    let state = state_for(&config);
-    let mut ports = Ports::default();
-    complete(&state, &mut ports).unwrap();
-    assert!(ports.agents.is_some());
-}
-
-#[tokio::test]
-async fn database_composition_keeps_an_installed_managed_agent_lookup() {
-    let mut config = empty_config();
-    config.sections.database_urls.config_url = Some(SecretString::from(DATABASE_URL));
-    let state = state_for(&config);
-    let mut ports = Ports::default();
-    complete(&state, &mut ports).unwrap();
-    let installed = Arc::clone(ports.agents.as_ref().unwrap());
-    complete(&state, &mut ports).unwrap();
-    assert!(Arc::ptr_eq(&installed, ports.agents.as_ref().unwrap()));
-}
-
-#[tokio::test]
-async fn composition_without_a_database_installs_no_managed_agent_lookup() {
-    let state = state_for(&empty_config());
-    let mut ports = Ports::default();
-    complete(&state, &mut ports).unwrap();
-    assert!(ports.agents.is_none());
-}
-
-#[tokio::test]
 async fn mapping_without_a_database_checks_agent_bindings_before_fallback() {
     let mut config = empty_config();
     config.sections.jwt_verification.issuer = Some(String::from("https://issuer.example"));
@@ -373,110 +343,13 @@ async fn database_backed_jwt_without_agent_claims_reaches_the_team_stage() {
     jwks.finish().unwrap();
 }
 
-use betterlite_auth::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
 use betterlite_auth::auth_backend_dispatch::mapping;
-use betterlite_auth::auth_backend_dispatch::ports::{
-    AgentIdentity as _, AuthError, MappingOutcome,
-};
+use betterlite_auth::auth_backend_dispatch::ports::MappingOutcome;
 use betterlite_auth::jwt_claims::TypedValue;
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
-use betterlite_db::postgres_store::session::PostgresStore;
-
-use crate::state::auth_backend_dispatch::StoreAgentIdentity;
 
 fn verified_claims(text: &str) -> VerifiedClaims {
     let claims: TypedValue = serde_json::from_str(text).unwrap();
     VerifiedClaims::new(claims, JwtAuthSettings::default(), Vec::new())
-}
-
-fn managed_agent(binding_revision: Option<&str>) -> ManagedAgentContext {
-    ManagedAgentContext {
-        agent_id: String::from("agent-1"),
-        binding_revision: binding_revision.map(str::to_owned),
-        mode: ManagedAgentMode::Autonomous,
-        user_id: None,
-        subject_oid: None,
-    }
-}
-
-#[tokio::test]
-async fn agent_identity_without_a_database_is_unbound() {
-    let identity = StoreAgentIdentity {
-        client: None,
-        cache: None,
-    };
-    let resolved = identity
-        .resolve(&verified_claims(
-            r#"{"iss":"issuer","tid":"tenant","azp":"client"}"#,
-        ))
-        .await
-        .unwrap();
-    assert!(resolved.is_none());
-}
-
-#[tokio::test]
-async fn agent_identity_without_a_database_records_policy_unavailable() {
-    let identity = StoreAgentIdentity {
-        client: None,
-        cache: None,
-    };
-    let error = identity
-        .record(&managed_agent(Some("revision")))
-        .await
-        .unwrap_err();
-    let AuthError::Identity(failure) = error else {
-        panic!("a missing store is an identity failure");
-    };
-    assert_eq!(failure.status, 503);
-    assert_eq!(failure.message, "Agent policy could not be loaded");
-}
-
-#[tokio::test]
-async fn agent_identity_lookup_failure_is_policy_unavailable() {
-    let identity = StoreAgentIdentity {
-        client: Some(Arc::new(PostgresStore { pool: None })),
-        cache: None,
-    };
-    let error = identity
-        .resolve(&verified_claims(
-            r#"{"iss":"issuer","tid":"tenant","azp":"client"}"#,
-        ))
-        .await
-        .unwrap_err();
-    let AuthError::Identity(failure) = error else {
-        panic!("a failed lookup is an identity failure");
-    };
-    assert_eq!(failure.status, 503);
-    assert_eq!(failure.message, "Agent identity could not be loaded");
-}
-
-#[tokio::test]
-async fn agent_identity_record_denial_is_403() {
-    let identity = StoreAgentIdentity {
-        client: Some(Arc::new(PostgresStore { pool: None })),
-        cache: None,
-    };
-    let error = identity.record(&managed_agent(None)).await.unwrap_err();
-    let AuthError::Identity(failure) = error else {
-        panic!("a denied record is an identity failure");
-    };
-    assert_eq!(failure.status, 403);
-    assert_eq!(
-        failure.message,
-        "Agent authentication requires a binding revision"
-    );
-}
-
-#[tokio::test]
-async fn agent_identity_untyped_claims_are_internal_errors() {
-    let identity = StoreAgentIdentity {
-        client: None,
-        cache: None,
-    };
-    let error = identity.resolve(&verified_claims("[1]")).await.unwrap_err();
-    let AuthError::Failure(failure) = error else {
-        panic!("untyped claims are an internal failure");
-    };
-    assert_eq!(as_proxy_exception(&failure).exception().code, "500");
 }

@@ -33,7 +33,7 @@ use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::SpendLogsPort;
 use crate::job_scheduler::BoxFuture;
 
-mod tests;
+pub(crate) mod tests;
 
 // update_spend_logs_job's census-gated pass under the write lock, or the drain's _run_spend_logs_job
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

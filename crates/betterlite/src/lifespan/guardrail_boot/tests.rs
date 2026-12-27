@@ -8,11 +8,14 @@ use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_guardrails::guardrail_initializers::error::InitializerError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use secrecy::{ExposeSecret, SecretString};
 
-use self::support::{FakeStarter, boot_guardrail_config, config_from, config_with_lookup};
-use super::{GuardrailBootError, start_configured, start_legacy};
+use self::support::{
+    boot_guardrail_config, boot_with_ports, class_ports, config_from, config_with_lookup,
+};
+use super::{GuardrailBootError, start_configured};
 use crate::config_boot::test_support::capture_logs;
 use crate::lifespan::router_boot::tests::support::{environment, standalone_cache};
 
@@ -21,9 +24,6 @@ const HIDE_SECRETS_PRE_CALL: &str = "guardrails:\n  - guardrail_name: hide\n    
 const TOOL_POLICY_PRE_MCP_CALL: &str = "guardrails:\n  - guardrail_name: policy\n    litellm_params:\n      guardrail: tool_policy\n      mode: pre_mcp_call\n";
 const SCAN_ONLY_WITH_GLOBAL_SKIP: &str = "litellm_settings:\n  skip_tool_message_in_guardrail: true\nguardrails:\n  - guardrail_name: policy\n    litellm_params:\n      guardrail: tool_policy\n      mode: pre_call\n      scan_only_tool_results: true\n";
 const SCAN_ONLY_WITHOUT_GLOBAL_SKIP: &str = "guardrails:\n  - guardrail_name: policy\n    litellm_params:\n      guardrail: tool_policy\n      mode: pre_call\n      scan_only_tool_results: true\n";
-const LEGACY_TWO_CALLBACKS: &str = "litellm_settings:\n  guardrails:\n    - pii:\n        callbacks: [presidio, lakera_prompt_injection]\n        default_on: true\n        callback_args:\n          presidio:\n            language: en\n";
-const LEGACY_LOGGING_ONLY: &str = "litellm_settings:\n  guardrails:\n    - pii:\n        callbacks: [presidio, lakera]\n        default_on: true\n        logging_only: true\n        callback_args:\n          presidio:\n            language: en\n";
-const LEGACY_NOT_DEFAULT: &str = "litellm_settings:\n  guardrails:\n    - pii:\n        callbacks: [presidio]\n        callback_args:\n          presidio:\n            language: en\n";
 
 #[tokio::test]
 async fn start_configured_registers_the_guardrail_and_returns_router_entry() {
@@ -127,6 +127,44 @@ async fn guardrail_environment_reaches_the_handler() {
     assert_eq!(fields.api_base.as_deref(), Some("https://guard.example"));
 }
 
+// the overlay writes Started's live map after boot, so the handler must read that map and not a copy of it
+#[tokio::test]
+async fn boot_handler_reads_the_class_ports_live_map() {
+    let config = config_from(TOOL_POLICY_PRE_CALL);
+    let ports = class_ports(&environment(&[]));
+    let live_map = Arc::clone(&ports.secrets.environment);
+    let boot = boot_with_ports(&config, ports);
+    live_map
+        .lock()
+        .await
+        .insert("GUARD_KEY".to_owned(), "written-after-boot".to_owned());
+    let mut guardrail = config
+        .sections
+        .guardrail_params
+        .guardrails
+        .first()
+        .cloned()
+        .expect("the configured guardrail loads");
+    guardrail.litellm_params.base.fields.api_key = Some(SecretString::from("os.environ/GUARD_KEY"));
+    let started = initialize_guardrail(
+        boot.runtime.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .expect("the guardrail starts after boot");
+    assert_eq!(
+        started
+            .litellm_params
+            .base
+            .fields
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("written-after-boot")
+    );
+}
+
 #[tokio::test]
 async fn strict_guardrail_modes_skip_an_unsupported_event_hook() {
     let config = config_from(TOOL_POLICY_PRE_MCP_CALL);
@@ -206,52 +244,6 @@ async fn start_configured_without_guardrails_returns_an_empty_router_list() {
     let handler = boot.runtime.handler().read().await;
     assert!(handler.list_in_memory_guardrails().is_empty());
     drop(handler);
-}
-
-#[test]
-fn start_legacy_calls_the_starter_with_the_plan() {
-    let config = config_from(LEGACY_TWO_CALLBACKS);
-    let mut starter = FakeStarter::with_started(&["lakera_prompt_injection"]);
-    start_legacy(&config.sections.legacy_guardrails, &mut starter)
-        .expect("legacy guardrails start");
-    assert_eq!(starter.calls.len(), 1);
-    assert_eq!(starter.calls[0].callbacks, ["presidio"]);
-    let args = serde_json::to_string(&starter.calls[0].callback_args).expect("args serialize");
-    assert_eq!(args, r#"{"presidio":{"language":"en"}}"#);
-}
-
-#[test]
-fn start_legacy_rewrites_logging_only_presidio_even_when_started() {
-    let config = config_from(LEGACY_LOGGING_ONLY);
-    let mut starter = FakeStarter::with_started(&["presidio"]);
-    start_legacy(&config.sections.legacy_guardrails, &mut starter)
-        .expect("legacy guardrails start");
-    assert_eq!(starter.calls.len(), 1);
-    assert_eq!(starter.calls[0].callbacks, ["lakera"]);
-    let args = serde_json::to_string(&starter.calls[0].callback_args).expect("args serialize");
-    assert_eq!(args, r#"{"presidio":{"logging_only":true}}"#);
-}
-
-#[test]
-fn start_legacy_skips_the_starter_when_nothing_should_start() {
-    let config = config_from(LEGACY_NOT_DEFAULT);
-    let mut starter = FakeStarter::with_started(&[]);
-    start_legacy(&config.sections.legacy_guardrails, &mut starter).expect("nothing starts");
-    assert!(starter.calls.is_empty());
-}
-
-#[test]
-fn start_legacy_propagates_a_starter_failure() {
-    let config = config_from(LEGACY_TWO_CALLBACKS);
-    let mut starter = FakeStarter::with_started(&[]);
-    starter.fail = true;
-    let error = start_legacy(&config.sections.legacy_guardrails, &mut starter)
-        .expect_err("the failure stops startup");
-    assert!(matches!(
-        &error,
-        GuardrailBootError::Startup(StartupError::Legacy { message }) if message == "boom"
-    ));
-    assert_eq!(error.to_string(), "boom");
 }
 
 #[tokio::test]

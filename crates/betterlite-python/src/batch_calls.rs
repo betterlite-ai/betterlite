@@ -3,7 +3,6 @@ mod error;
 mod payload;
 mod session;
 mod tests;
-mod transport;
 
 use self::error::NativeBatchError;
 use self::session::NativeBatchSession;

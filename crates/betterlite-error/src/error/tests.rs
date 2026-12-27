@@ -12,6 +12,7 @@ use super::details::{
     RateLimitDetails, ResponseDetails, ResponseStatus, SchemaValidationDetails, TimeoutDetails,
     TimeoutStatus,
 };
+use super::message::set_class_message;
 use super::{ErrorClass, ErrorContext, TaxonomyError, class_message};
 use crate::envelope::WireField;
 use crate::rate_limit::{RateLimitCategory, RateLimitDimension};
@@ -297,6 +298,15 @@ fn authentication_with_a_body_code_never_sets_openai_code() {
         ))
     }));
     assert_eq!(class.metadata().openai_code, None);
+}
+
+#[test]
+fn unclassified_without_body_fields_keeps_its_metadata() {
+    let metadata = ErrorClass::Unclassified(Box::new(context("unexpected failure"))).metadata();
+    assert_eq!(metadata.status_code, 500);
+    assert_eq!(metadata.error_type, WireField::MISSING);
+    assert_eq!(metadata.param, WireField::MISSING);
+    assert_eq!(metadata.code, String::from("500"));
 }
 
 #[test]
@@ -757,4 +767,23 @@ fn taxonomy_client_message_never_includes_the_cause_text() {
     };
     assert!(!context.message.contains(secret));
     assert!(!error.to_string().contains(secret));
+}
+
+#[rstest]
+#[case::bad_request(ErrorClass::BadRequest(Box::new(ResponseDetails {
+    status: ResponseStatus::default(),
+    ..ResponseDetails::from(context("litellm.BadRequestError: mapped"))
+})))]
+#[case::internal_server(ErrorClass::InternalServer(Box::new(context("mapped"))))]
+#[case::rate_limit(ErrorClass::RateLimit(Box::new(RateLimitDetails {
+    context: context("mapped"),
+    category: RateLimitCategory::VendorRateLimit,
+    dimension: None,
+    headers: BTreeMap::new(),
+})))]
+fn set_message_is_the_message_the_class_answers(#[case] mut class: ErrorClass) {
+    let status = class.metadata().status_code;
+    set_class_message(&mut class, "the raw text".to_owned());
+    assert_eq!(class_message(&class), "the raw text");
+    assert_eq!(class.metadata().status_code, status);
 }

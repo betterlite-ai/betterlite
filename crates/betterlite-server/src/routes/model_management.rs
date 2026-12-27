@@ -57,6 +57,7 @@ async fn handler_deprecations(
     };
     let ports = RoutePorts {
         state: state.as_ref(),
+        router: state.routers.get(),
     };
     Json(deprecations(&ports, window)).into_response()
 }
@@ -74,23 +75,24 @@ async fn handler_group_info(
     let Ok(values) = query_values(raw_query.as_deref()) else {
         return validation(INTEGER_MESSAGE);
     };
-    let model_group = values.get("model_group").cloned();
     let auth = match caller_key(&extension.principal) {
         Ok(auth) => auth,
         Err(error) => return RouteError::Caller(error).into_response(),
     };
-    if state.model_list_empty || state.router.is_none() {
-        return Json(DataBody {
-            data: Vec::<ModelGroupInfoProxy>::new(),
-        })
-        .into_response();
+    // LiteLLM answers the empty list when llm_model_list or llm_router is empty, and a database sync makes the list the router's.
+    let Some(router) = state.routers.get() else {
+        return empty_groups();
+    };
+    if router.catalog_snapshot().models.is_empty() {
+        return empty_groups();
     }
     let ports = RoutePorts {
         state: state.as_ref(),
+        router: Some(router),
     };
     let request = GroupInfoRequest {
-        model_group: model_group.as_deref(),
-        user_model: None,
+        model_group: values.get("model_group").map(String::as_str),
+        user_model: state.user_model.as_deref(),
         infer_model_from_keys: state.infer_model_from_keys,
     };
     // LiteLLM appends append_agents_to_model_group's rows after the model_group filter and before the callback filter.
@@ -112,6 +114,13 @@ async fn handler_group_info(
 #[derive(Serialize)]
 struct DataBody {
     data: Vec<ModelGroupInfoProxy>,
+}
+
+fn empty_groups() -> Response {
+    Json(DataBody {
+        data: Vec::<ModelGroupInfoProxy>::new(),
+    })
+    .into_response()
 }
 
 // The query values this route's typed parameters could not accept; the handler answers them as FastAPI's int_parsing 422.

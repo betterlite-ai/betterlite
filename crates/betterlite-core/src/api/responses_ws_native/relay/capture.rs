@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
-use betterlite_models::usage_sum::usage_sum;
 use betterlite_openai::api::responses_shapes::websocket::{
     PresidioGuardrailCallback, ResponsesClientWebSocket,
 };
@@ -23,9 +22,8 @@ use crate::api::responses_ws_frame_policy::{
 use crate::api::responses_ws_native::error::WsNativeError;
 use crate::api::responses_ws_native::logging::{WsNativeLogging, traceback_text};
 use crate::api::responses_ws_native::request::{is_supplied, json_object};
-use crate::cost::realtime::RealtimeBilling;
 use crate::cost::realtime::error::RealtimeCostError;
-use crate::cost::realtime::responses_ws::{collect_usage, partition_by_service_tier};
+use crate::cost::realtime::responses_ws;
 
 // multiple_inherent_impl leaves relay.rs the type's one inherent impl, so storage and logging are a trait
 #[async_trait]
@@ -147,18 +145,7 @@ fn record_usage_for_failure(
     messages: &[IndexMap<String, Json>],
     logging: &dyn WsNativeLogging,
 ) -> Result<(), RealtimeCostError> {
-    let usages = collect_usage(messages)?;
-    let partition = partition_by_service_tier(messages)?;
-    let service_tier = if partition.len() == 1 {
-        partition.keys().next().cloned().flatten()
-    } else {
-        None
-    };
-    let billing = RealtimeBilling {
-        results: messages.to_vec(),
-        usage: usage_sum(&usages)?,
-        service_tier,
-    };
+    let billing = responses_ws::billing(messages.to_vec())?;
     let response_cost = logging.response_cost(&billing).unwrap_or(Decimal::ZERO);
     logging.record_partial_usage(&billing.usage, response_cost);
     Ok(())

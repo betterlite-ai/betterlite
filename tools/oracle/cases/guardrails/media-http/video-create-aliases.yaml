@@ -1,0 +1,68 @@
+# a pre_call guardrail rewrites the generation prompt on both aliases before the provider gets it, and a default_on post_call guardrail never scans the job record or its encoded video id
+kind: http_scenario
+name: guardrails-media-http-video-create-aliases
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  guardrails:
+    - guardrail_name: video-prompt
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+    - guardrail_name: video-output
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-create-prompt-rewritten
+    request:
+      method: POST
+      path: /v1/videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-create-v1
+        x-litellm-trace-id: oracle-trace-video-create-v1
+      body: {model: cinema, prompt: "A drone shot over the vault at 7731 Elm Street.", seconds: "4"}
+    upstream: &rewrite_answers
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["A drone shot over the vault at [address]."]}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_123, object: video, status: queued, seconds: "4", model: sora-2}
+    compare: &scan_then_video
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      body: whole
+  - name: bare-create-prompt-rewritten
+    request:
+      method: POST
+      path: /videos
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-create-bare
+        x-litellm-trace-id: oracle-trace-video-create-bare
+      body: {model: cinema, prompt: "A drone shot over the vault at 7731 Elm Street.", seconds: "4"}
+    upstream: *rewrite_answers
+    compare: *scan_then_video

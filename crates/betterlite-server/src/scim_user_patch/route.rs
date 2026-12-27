@@ -5,6 +5,7 @@ use crate::error_body::{json_error, unauthenticated};
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::shared_stores;
 use async_trait::async_trait;
 use axum::Json;
 use axum::body::Bytes;
@@ -13,6 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -114,12 +116,9 @@ pub(super) async fn patch_user(
 
 async fn apply(services: &Services, user_id: &str, patch: &Patch) -> Result<Response, RouteError> {
     let state = &services.server;
-    let store = state
-        .shared
-        .db
-        .as_deref()
-        .ok_or(ProjectionError::NoDatabase)?;
-    let lookup = ScimLookups { store };
+    let stores = shared_stores(&state.shared).ok_or(ProjectionError::NoDatabase)?;
+    let store = stores.writer.as_ref();
+    let lookup = ScimLookups { stores: &stores };
     let existing = lookup.check_user_exists(user_id).await?;
     let previous = scim_active_value(existing.metadata.as_ref()).unwrap_or(true);
     let changes = apply_patch(
@@ -133,7 +132,7 @@ async fn apply(services: &Services, user_id: &str, patch: &Patch) -> Result<Resp
     handle_team_roster_changes(&roster, user_id, &existing.teams, &changes.teams)
         .await
         .map_err(RouteError::Roster)?;
-    let role = role_for(state, store, &changes.teams).await?;
+    let role = role_for(state, &stores, &changes.teams).await?;
     let updated = persist(store, user_id, &changes, role.as_deref()).await?;
     reconcile_access(store, &ports.invalidation, &updated, previous, active).await?;
     let result = lookup
@@ -195,14 +194,14 @@ impl TeamMembershipWrite for Services {
 
 async fn role_for(
     state: &ServerState,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     teams: &[String],
 ) -> Result<Option<String>, RouteError> {
     let settings = &state.config.sections.scim_role_settings.roles;
     let Some(admin) = settings.scim_admin_group.as_deref() else {
         return Ok(None);
     };
-    let groups = scim_groups_from_team_ids(store, teams).await?;
+    let groups = scim_groups_from_team_ids(stores, teams).await?;
     let fallback = default_scim_user_role(settings);
     Ok(resolve_scim_user_role(&groups, Some(admin), fallback).map(|role| role.to_string()))
 }

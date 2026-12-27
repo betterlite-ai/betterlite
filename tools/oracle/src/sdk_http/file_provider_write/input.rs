@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use super::super::error::SdkHttpError;
 use super::outcome::step_outcome;
 use super::providers::OracleProviders;
-use super::{Params, Purpose, Step, StepOutcome, UploadStep};
+use super::{FileArg, Params, Purpose, Step, StepOutcome, UploadStep};
 pub(super) async fn run_step(
     write: &FileWrite<'_, OracleProviders>,
     step: &Step,
@@ -43,17 +43,8 @@ pub(super) async fn run_step(
 }
 fn upload_input(step: &UploadStep, params: WriteParams<(), ()>) -> UploadInput<(), ()> {
     UploadInput {
-        file: FileUpload {
-            filename: Some(step.file.filename.clone()),
-            content_type: Some(step.file.content_type.clone()),
-            data: step.file.content.clone().into_bytes(),
-        },
-        purpose: match step.purpose {
-            Purpose::Assistants => CreatePurpose::Assistants,
-            Purpose::Batch => CreatePurpose::Batch,
-            Purpose::FineTune => CreatePurpose::FineTune,
-            Purpose::Messages => CreatePurpose::Messages,
-        },
+        file: FileUpload::from(&step.file),
+        purpose: CreatePurpose::from(step.purpose),
         expires_after: step.expires_after.map(|expires| ExpiresAfter {
             seconds: expires.seconds,
         }),
@@ -61,6 +52,26 @@ fn upload_input(step: &UploadStep, params: WriteParams<(), ()>) -> UploadInput<(
         extra_headers: step.extra_headers.clone(),
         extra_body: step.extra_body.clone(),
         params,
+    }
+}
+impl From<Purpose> for CreatePurpose {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Assistants => Self::Assistants,
+            Purpose::Batch => Self::Batch,
+            Purpose::FineTune => Self::FineTune,
+            Purpose::Messages => Self::Messages,
+        }
+    }
+}
+// the (filename, content, content_type) tuple as the multipart part carries it
+impl From<&FileArg> for FileUpload {
+    fn from(file: &FileArg) -> Self {
+        Self {
+            filename: Some(file.filename.clone()),
+            content_type: Some(file.content_type.clone()),
+            data: file.content.clone().into_bytes(),
+        }
     }
 }
 // the decorator always hands the call a logger; the harness base stands in for an absent api_base

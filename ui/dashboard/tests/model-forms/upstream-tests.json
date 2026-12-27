@@ -1,0 +1,7 @@
+[
+  "src/components/add_model/AddModelForm.integration.test.tsx",
+  "src/components/add_model/handle_add_model_submit.test.tsx",
+  "src/components/add_model/add_auto_router_tab.integration.test.tsx",
+  "src/components/edit_auto_router/edit_auto_router_modal.integration.test.tsx",
+  "src/app/(dashboard)/models-and-endpoints/panels/AddModelPanel.integration.test.tsx"
+]

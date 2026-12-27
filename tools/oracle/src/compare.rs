@@ -21,7 +21,7 @@ pub(crate) fn compare(
     upstream::compare_provider_requests(left_requests, right_requests, compare)
 }
 
-fn compare_responses(
+pub(crate) fn compare_responses(
     left: &Response,
     right: &Response,
     compare: &Compare,

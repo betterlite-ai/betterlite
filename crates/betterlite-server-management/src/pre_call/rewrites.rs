@@ -26,6 +26,7 @@ pub struct CliOverrides {
     pub request_timeout: Option<f64>,
     pub max_tokens: Option<i64>,
     pub api_base: Option<String>,
+    pub headers: Option<BTreeMap<String, String>>,
 }
 
 #[must_use]
@@ -198,6 +199,27 @@ pub fn apply_overrides(data: &mut Map<String, Value>, overrides: &CliOverrides) 
     if let Some(base) = overrides.api_base.as_ref().filter(|base| !base.is_empty()) {
         data.insert("api_base".to_owned(), Value::String(base.clone()));
     }
+    if let Some(headers) = overrides
+        .headers
+        .as_ref()
+        .filter(|headers| !headers.is_empty())
+    {
+        merge_headers(data, headers);
+    }
+}
+
+// LiteLLM reads --headers and never sends them; a CLI header replaces a client one of the same name in any case
+fn merge_headers(data: &mut Map<String, Value>, headers: &BTreeMap<String, String>) {
+    // a non-object extra_headers holds no header names, so the CLI map takes its place
+    let mut merged = match data.remove("extra_headers") {
+        Some(Value::Object(existing)) => existing,
+        Some(_) | None => Map::new(),
+    };
+    for (name, value) in headers {
+        merged.retain(|existing, _value| !existing.eq_ignore_ascii_case(name));
+        merged.insert(name.clone(), Value::String(value.clone()));
+    }
+    data.insert("extra_headers".to_owned(), Value::Object(merged));
 }
 
 pub fn apply_aliases<K>(

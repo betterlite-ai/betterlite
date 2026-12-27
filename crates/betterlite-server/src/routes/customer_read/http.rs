@@ -91,8 +91,12 @@ async fn info_response(state: &CustomerReadState, raw_query: Option<&str>) -> Re
         Ok(end_user_id) => end_user_id,
         Err(error) => return error.into_response(),
     };
-    let database = state.database.as_deref();
-    let store = database.map(|store| PostgresCustomerReadStore { store });
+    let store = state
+        .database
+        .as_ref()
+        .map(|stores| PostgresCustomerReadStore {
+            store: stores.writer.as_ref(),
+        });
     let outcome = end_user_info(store.as_ref(), &end_user_id).await;
     read_json(state, outcome)
 }
@@ -102,8 +106,12 @@ async fn list_response(state: &CustomerReadState, context: &AuthContext) -> Resp
         Ok(role) => role,
         Err(response) => return *response,
     };
-    let database = state.database.as_deref();
-    let store = database.map(|store| PostgresCustomerReadStore { store });
+    let store = state
+        .database
+        .as_ref()
+        .map(|stores| PostgresCustomerReadStore {
+            store: stores.writer.as_ref(),
+        });
     let outcome = list_end_users(store.as_ref(), role.as_deref()).await;
     read_json(state, outcome)
 }
@@ -147,21 +155,23 @@ async fn daily_activity_response(
     if let Err(error) = require_activity_admin(role.as_deref()) {
         return activity_error(&error);
     }
-    let Some(store) = state.database.as_deref() else {
+    let Some(stores) = state.database.as_ref() else {
         return activity_error(&CustomerActivityError::DatabaseNotConnected);
     };
-    let session = match store.session().await {
-        Ok(session) => session,
+    let (writer, reader) = match stores.sessions().await {
+        Ok(opened) => opened,
         Err(error) => {
             tracing::warn!(error = %error, "the customer activity database is unavailable");
             return internal_error();
         }
     };
-    let repository = activity_repository(store, &session);
+    let repository = activity_repository(&stores.writer, &writer, reader.as_ref());
     let activity = SpendCustomerActivity {
         repository: &repository,
     };
-    let read_store = PostgresCustomerReadStore { store };
+    let read_store = PostgresCustomerReadStore {
+        store: stores.writer.as_ref(),
+    };
     match customer_daily_activity(Some(&read_store), role.as_deref(), requested, &activity).await {
         Ok(page) => Json(page).into_response(),
         Err(error) => activity_error(&error),
@@ -171,13 +181,11 @@ async fn daily_activity_response(
 #[cfg_attr(test, mutants::skip)]
 fn activity_repository<'db>(
     store: &'db PostgresStore,
-    session: &'db Client,
+    writer: &'db Client,
+    reader: Option<&'db Client>,
 ) -> SpendRepository<'db> {
     daily_activity_repository(
-        PostgresDailyActivityDatabase {
-            writer: session,
-            reader: Some(session),
-        },
+        PostgresDailyActivityDatabase { writer, reader },
         PostgresStore::clone(store),
         Arc::new(SpendLogHistory::default()),
     )

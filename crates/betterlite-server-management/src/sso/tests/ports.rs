@@ -31,6 +31,7 @@ use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::identity::{AgentIdentityFailure, MicrosoftInteractiveSubject};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::saml_assertion::binding::SamlReplayCache;
 use betterlite_auth::saml_provider::cache::SamlCache;
 use betterlite_auth::saml_provider::idp_metadata::IdpSettings;
 use betterlite_auth::session_token_codec::builders::SessionTokenError;
@@ -176,6 +177,23 @@ impl SamlCache for Data {
         assert!(cache_key.starts_with("saml_authn_request:"));
         self.saml.lock().unwrap().push(cache_key.to_owned());
         Ok(())
+    }
+}
+
+#[async_trait]
+impl SamlReplayCache for Data {
+    async fn has_authn_request(&self, cache_key: &str) -> bool {
+        self.saml
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|stored| stored == cache_key)
+    }
+    async fn consume_assertion(&self, _: &str, _: u32) -> Option<f64> {
+        Some(1.0_f64)
+    }
+    fn shared(&self) -> bool {
+        false
     }
 }
 

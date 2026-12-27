@@ -1,0 +1,120 @@
+name: volcengine-responses-v1-lifecycle
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: volcengine-responses
+      litellm_params:
+        model: volcengine/deepseek-v3-2-251201
+      model_info: {id: volcengine-responses-deployment}
+  router_settings: {num_retries: 0}
+env:
+  VOLCENGINE_API_BASE: "{{upstream}}/volcengine-base"
+  ARK_API_BASE: "{{upstream}}/ark-base"
+  ARK_API_KEY: oracle-ark-key
+  VOLCENGINE_API_KEY: oracle-volcengine-key
+# one answer per step, in step order: create, retrieve, input items, cancel, delete
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_volc_v1
+      object: response
+      created_at: 1741476546
+      status: completed
+      model: deepseek-v3-2-251201
+      output:
+        - {type: message, id: msg_volc_v1, status: completed, role: assistant, content: [{type: output_text, text: Hello, annotations: []}]}
+      usage: {input_tokens: 2, output_tokens: 1, total_tokens: 3}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_volc_v1
+      object: response
+      created_at: 1741476546
+      status: completed
+      model: deepseek-v3-2-251201
+      output:
+        - {type: message, id: msg_volc_v1, status: completed, role: assistant, content: [{type: output_text, text: Hello, annotations: []}]}
+      usage: {input_tokens: 2, output_tokens: 1, total_tokens: 3}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data:
+        - {type: message, id: msg_input_v1, status: completed, role: user, content: [{type: input_text, text: Say hello.}]}
+      first_id: msg_input_v1
+      last_id: msg_input_v1
+      has_more: false
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: resp_volc_v1
+      object: response
+      created_at: 1741476546
+      status: cancelled
+      model: deepseek-v3-2-251201
+      output: []
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_volc_v1, object: response, deleted: true}
+steps:
+  - request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-v1-create}
+      body: {model: volcengine-responses, input: Say hello.}
+    captures: [{name: response_id, source: {body: {pointer: /id}}}]
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the proxy encrypts the advertised response id with a fresh nonce}
+  - request:
+      method: GET
+      path: "/v1/responses/{{capture:response_id:query}}"
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-v1-get}
+      body: null
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the proxy encrypts the advertised response id with a fresh nonce}
+  # pagination comes from the GET body; include reaches the provider as one comma-joined query value
+  - request:
+      method: GET
+      path: "/v1/responses/{{capture:response_id:query}}/input_items"
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-v1-input-items}
+      body:
+        after: msg_after_v1
+        before: msg_before_v1
+        include: [message.input_image.image_url, file_search_call.results]
+        limit: 2
+        order: asc
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: "/v1/responses/{{capture:response_id:query}}/cancel"
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-v1-cancel}
+      body: null
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: the proxy encrypts the advertised response id with a fresh nonce}
+  - request:
+      method: DELETE
+      path: "/v1/responses/{{capture:response_id:query}}"
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b9231-v1-delete}
+      body: null
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []

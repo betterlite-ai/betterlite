@@ -80,6 +80,7 @@ fn chat_call(call_id: String, request: ClientChatRequest, calls: Arc<dyn ChatCal
         request: Box::new(request),
         first_message_has_content: true,
         calls,
+        logging: None,
     })
 }
 

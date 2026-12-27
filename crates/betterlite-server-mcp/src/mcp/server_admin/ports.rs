@@ -14,11 +14,11 @@ use crate::mcp::server_writes::{CreatedServer, DeletedServer, ServerWriteError, 
 use crate::proxy_config_state::error::ConfigStateError;
 
 // The whole stored proxy configuration, the value ProxyConfig.get_config hands back
-pub(crate) type StoredConfig = BTreeMap<String, JsonValue>;
+pub type StoredConfig = BTreeMap<String, JsonValue>;
 
 // B4711's reads and B4712's writes; the implementation encodes each payload as an McpServerRequest
 #[async_trait]
-pub(crate) trait McpServerStore: Send + Sync {
+pub trait McpServerStore: Send + Sync {
     async fn get_server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError>;
 
     async fn get_all_servers(&self) -> Result<Vec<McpServerTable>, McpTableError>;
@@ -41,7 +41,7 @@ pub(crate) trait McpServerStore: Send + Sync {
 
 // B6765's RegistryMutator, reduced to the calls these routes make so the port stays object-safe
 #[async_trait]
-pub(crate) trait McpRegistryAdmin: Send + Sync {
+pub trait McpRegistryAdmin: Send + Sync {
     async fn add(&self, server: &McpServerTable) -> Result<(), MutationError>;
 
     async fn update(&self, server: &McpServerTable) -> Result<(), MutationError>;
@@ -53,7 +53,7 @@ pub(crate) trait McpRegistryAdmin: Send + Sync {
 
 // B4715's mint-relevant token identity and its purge of the cached per-user tokens
 #[async_trait]
-pub(crate) trait McpTokenMaintenance: Send + Sync {
+pub trait McpTokenMaintenance: Send + Sync {
     fn identity_changed(&self, before: &McpServerTable, after: &McpServerTable) -> bool;
 
     async fn purge(&self, server_id: &str) -> Result<usize, TokenResolutionError>;
@@ -61,7 +61,7 @@ pub(crate) trait McpTokenMaintenance: Send + Sync {
 
 // LiteLLM's ProxyConfig.get_config and save_config, implemented by B8627 over B8380's ProxyConfigState
 #[async_trait]
-pub(crate) trait ConfigStore: Send + Sync {
+pub trait ConfigStore: Send + Sync {
     async fn get_config(&self) -> Result<StoredConfig, ConfigStateError>;
 
     async fn save_config(&self, config: StoredConfig) -> Result<(), ConfigStateError>;
@@ -69,7 +69,7 @@ pub(crate) trait ConfigStore: Send + Sync {
 
 // The live RegistrySettings.public_mcp_servers list B10162 owns; set must change the next public read
 #[async_trait]
-pub(crate) trait PublicServerSetting: Send + Sync {
+pub trait PublicServerSetting: Send + Sync {
     async fn get(&self) -> Vec<String>;
 
     async fn set(&self, ids: Vec<String>);
