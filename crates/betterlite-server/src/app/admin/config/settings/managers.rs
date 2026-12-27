@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,6 +14,7 @@ use betterlite_secret_managers::{
         SecretManagerClient,
         conjur_http::ConjurHttpTransport,
         http_transport::{HttpExchange, TlsVerification},
+        protocols::SyncSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
         vault_http::VaultHttpTransport,
@@ -82,6 +84,21 @@ pub(super) fn overrides(
 
 type ManagerPorts = (SecretManagerClient, Arc<dyn StoredKeyWriter>);
 
+fn manager_ports<Manager, Failure>(
+    created: Result<Manager, Failure>,
+    reader: fn(Arc<dyn SyncSecretReader>) -> SecretManagerClient,
+) -> Result<ManagerPorts, SecretManagerInitError>
+where
+    Manager: SyncSecretReader + StoredKeyWriter,
+    Failure: Display,
+{
+    let manager = created.map_err(|error| SecretManagerInitError {
+        message: error.to_string(),
+    })?;
+    let shared = Arc::new(manager);
+    Ok((reader(Arc::<Manager>::clone(&shared)), shared))
+}
+
 // A probe needs the typed client only while its manager remains selected.
 #[derive(Clone)]
 struct Control {
@@ -109,49 +126,6 @@ impl Control {
         }
     }
 
-    fn build(
-        &self,
-        kind: KeyManagementSystem,
-        env: &EnvironmentSnapshot,
-    ) -> Result<ManagerPorts, SecretManagerInitError> {
-        let exchange = Arc::clone(&self.exchange);
-        let clock = Arc::new(Instant::now);
-        match kind {
-            KeyManagementSystem::HashicorpVault => {
-                let transport = VaultHttpTransport {
-                    exchange,
-                    tls: self.tls.clone(),
-                };
-                let manager = Vault::new(&env.values, transport, clock).map_err(|error| {
-                    SecretManagerInitError {
-                        message: error.to_string(),
-                    }
-                })?;
-                let vault = Arc::new(manager);
-                let client = SecretManagerClient::Vault(Arc::<Vault>::clone(&vault));
-                Ok((client, vault))
-            }
-            KeyManagementSystem::Cyberark => {
-                let manager = Cyber::new(&env.values, ConjurHttpTransport { exchange }, clock)
-                    .map_err(|error| SecretManagerInitError {
-                        message: error.to_string(),
-                    })?;
-                let cyber = Arc::new(manager);
-                let client = SecretManagerClient::CyberArk(Arc::<Cyber>::clone(&cyber));
-                Ok((client, cyber))
-            }
-            KeyManagementSystem::AwsKms
-            | KeyManagementSystem::AwsSecretManager
-            | KeyManagementSystem::GoogleSecretManager
-            | KeyManagementSystem::GoogleKms
-            | KeyManagementSystem::AzureKeyVault
-            | KeyManagementSystem::Local
-            | KeyManagementSystem::Custom => Err(SecretManagerInitError {
-                message: "unsupported override manager".to_owned(),
-            }),
-        }
-    }
-
     fn current(&self) -> Option<SecretManagerClient> {
         self.manager
             .read()
@@ -176,7 +150,31 @@ impl SecretManagerSelection for Control {
         kind: KeyManagementSystem,
         env: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        let (client, writer) = self.build(kind, env)?;
+        let exchange = Arc::clone(&self.exchange);
+        let clock = Arc::new(Instant::now);
+        let (client, writer) = match kind {
+            KeyManagementSystem::HashicorpVault => {
+                let transport = VaultHttpTransport {
+                    exchange,
+                    tls: self.tls.clone(),
+                };
+                let vault = Vault::new(&env.values, transport, clock);
+                manager_ports(vault, SecretManagerClient::Vault)
+            }
+            KeyManagementSystem::Cyberark => {
+                let cyber = Cyber::new(&env.values, ConjurHttpTransport { exchange }, clock);
+                manager_ports(cyber, SecretManagerClient::CyberArk)
+            }
+            KeyManagementSystem::AwsKms
+            | KeyManagementSystem::AwsSecretManager
+            | KeyManagementSystem::GoogleSecretManager
+            | KeyManagementSystem::GoogleKms
+            | KeyManagementSystem::AzureKeyVault
+            | KeyManagementSystem::Local
+            | KeyManagementSystem::Custom => Err(SecretManagerInitError {
+                message: "unsupported override manager".to_owned(),
+            }),
+        }?;
         let selected = Arc::new(ManagerState {
             client,
             settings: Some(SecretManagerSettings {

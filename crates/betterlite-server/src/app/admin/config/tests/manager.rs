@@ -15,6 +15,7 @@ use betterlite_secret_managers::{
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::vault_config_routes::{self, PROBE_PATH};
+use rstest::rstest;
 
 use super::{MASTER, ServerState, config, send, settings, state_for};
 
@@ -38,6 +39,39 @@ fn assert_selected_writer(state: &ServerState, client: &Arc<dyn StoredKeyWriter>
     let active = state.shared.secrets.manager.read().unwrap();
     let writer = active.as_ref().unwrap().writer.as_ref().unwrap();
     assert!(Arc::ptr_eq(writer, client));
+}
+
+#[rstest]
+#[case::vault(KeyManagementSystem::HashicorpVault, "HCP_VAULT_TOKEN")]
+#[case::cyberark(KeyManagementSystem::Cyberark, "CYBERARK_API_KEY")]
+#[case::unsupported(KeyManagementSystem::Local, "unsupported override manager")]
+#[tokio::test]
+async fn oneshot_failed_override_keeps_the_selected_reader_and_writer(
+    #[case] kind: KeyManagementSystem,
+    #[case] reason: &str,
+) {
+    let state = state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    let env = EnvironmentSnapshot {
+        values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "token".to_owned())]),
+    };
+    let mut vault = ports.vault.runtime.lock().unwrap();
+    let control = &mut vault.control;
+    control
+        .initialize(KeyManagementSystem::HashicorpVault, &env)
+        .unwrap();
+    let original = control.vault_client().unwrap();
+    let failure = control
+        .initialize(kind, &EnvironmentSnapshot::default())
+        .unwrap_err();
+    assert!(failure.message.contains(reason));
+    assert_eq!(
+        control.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    assert!(Arc::ptr_eq(&original, &control.vault_client().unwrap()));
+    let writer: Arc<dyn StoredKeyWriter> = original;
+    assert_selected_writer(&state, &writer);
 }
 
 #[tokio::test]
