@@ -78,7 +78,7 @@ async fn real_agent_spend(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let page: DailySpendPage = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(page.metadata.total_api_requests, requests);
     let entities = &page.results.first().unwrap().breakdown.entities;
@@ -146,7 +146,10 @@ async fn all_reports_check_agents(#[case] suffix: &str) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(&bytes[..], br#"{"detail":{"error":"Access to agents is disabled for your role. Contact your proxy admin."}}"#);
+    assert_eq!(
+        bytes,
+        r#"{"detail":{"error":"Access to agents is disabled for your role. Contact your proxy admin."}}"#
+    );
     database.close().await;
 }
 
@@ -233,7 +236,7 @@ async fn report_scope(fields: &str, raw: &str) -> ResolvedScope {
     };
     let params: AgentQueryParams = serde_json::from_str(raw).unwrap();
     let query = agent_entity_query(&params);
-    let result = resolve_entity_scope(Entity::Agent, &inputs, &query)
+    let result = Box::pin(resolve_entity_scope(Entity::Agent, &inputs, &query))
         .await
         .unwrap();
     database.close().await;
@@ -242,10 +245,10 @@ async fn report_scope(fields: &str, raw: &str) -> ResolvedScope {
 
 #[tokio::test]
 async fn agent_resolves_owned_rows() {
-    let result = report_scope(
+    let result = Box::pin(report_scope(
         OWNER,
         r#"{"agent_ids":"b,a,a","exclude_agent_ids":"x","api_key":"filter"}"#,
-    )
+    ))
     .await;
     let input = result.scope.as_ref();
     assert_eq!(input.table, DailyActivityTable::Agent);
@@ -263,7 +266,7 @@ async fn agent_resolves_owned_rows() {
 
 #[tokio::test]
 async fn agent_admin_reads_all_names() {
-    let result = report_scope(ADMIN, "{}").await;
+    let result = Box::pin(report_scope(ADMIN, "{}")).await;
     assert_eq!(result.scope.as_ref().entity_ids, None);
     let metadata = result.entity_metadata.unwrap();
     assert_eq!(metadata.len(), 2);

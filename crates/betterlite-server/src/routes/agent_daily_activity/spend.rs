@@ -30,9 +30,9 @@ impl AgentScopes for ReportAgents {
         ids: Option<Vec<String>>,
         auth: &UserAPIKeyAuth,
     ) -> Result<AgentSelection, AgentReportError> {
-        let scope = self
-            .0
-            .resolve_scope(ids, auth)
+        // The concrete resolver future exceeds 18 KiB. Box it here so other entity
+        // reports sharing the same dispatch future don't carry that much state.
+        let scope = Box::pin(self.0.resolve_scope(ids, auth))
             .await
             .map_err(report_failure)?;
         Ok(AgentSelection {
