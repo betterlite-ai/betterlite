@@ -95,5 +95,5 @@ pitfalls:
   - "Ruff flags LiteLLM's own signatures here (FBT001, FBT002, A002, ARG002). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
-  max_changed_lines: 4550
+  max_changed_lines: 5200
   max_new_expects: 18
