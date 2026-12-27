@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -239,8 +240,7 @@ async fn fal_artifact_pending_buffer_failure_has_no_provider_headers() {
     assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
 }
 
-#[tokio::test]
-async fn fal_artifact_fatal_parameter_charset_has_no_provider_headers() {
+async fn fal_charset_response(body: &str) -> Response {
     let artifact = serve(
         reply(
             "504 Gateway Timeout",
@@ -252,7 +252,7 @@ async fn fal_artifact_fatal_parameter_charset_has_no_provider_headers() {
                 ("x-request-id", "fal-artifact"),
                 ("x-ratelimit-remaining-requests", "9"),
             ],
-            "Bad gateway",
+            body,
         ),
         Duration::ZERO,
     )
@@ -263,17 +263,30 @@ async fn fal_artifact_fatal_parameter_charset_has_no_provider_headers() {
         .oneshot(content_request("fal_ai", "fal-ai/demo"))
         .await
         .unwrap();
+    assert_eq!(
+        queue.finish().unwrap().line,
+        "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
+    );
+    assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
+    response
+}
+
+#[tokio::test]
+async fn fal_artifact_fatal_parameter_charset_has_no_provider_headers() {
+    let response = fal_charset_response("Bad gateway").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let headers = response.headers().clone();
     assert!(headers.contains_key("x-litellm-call-id"));
     assert!(!headers.contains_key("x-request-id"));
     assert!(!headers.contains_key("llm_provider-x-request-id"));
     assert!(!headers.contains_key("x-ratelimit-remaining-requests"));
-    assert_eq!(
-        queue.finish().unwrap().line,
-        "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
-    );
-    assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
+}
+
+#[tokio::test]
+async fn fal_empty_artifact_skips_charset_and_keeps_provider_headers() {
+    let response = fal_charset_response("").await;
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_provider_headers(response.headers(), "fal-artifact", "9");
 }
 
 #[tokio::test]

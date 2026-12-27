@@ -57,6 +57,9 @@ where
 
 struct Continuation(Option<u32>, String, bool);
 fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError> {
+    if body.is_empty() {
+        return Ok(String::new());
+    }
     let encoding = header_encoding(headers);
     let values: Vec<_> = headers
         .get_all(CONTENT_TYPE)
