@@ -631,32 +631,42 @@ fn endpoint_video_characters() {
     check_video_character_create();
 }
 
-fn check_video_mock_generation() {
-    let generated = dispatch(
-        "avideo_generation",
-        arguments(
-            r#"{"model":"openai/sora-2","prompt":"cat","custom_llm_provider":"bogus","mock_response":{"id":"vid-mock","object":"video","status":"completed"}}"#,
-        ),
-    )
-    .unwrap();
-    let GenericOutcome::Json(Json::Object(created)) = generated else {
-        panic!("expected mock video")
+fn video_mock_field(call: &str, args: &str, key: &str) -> Option<Json> {
+    let outcome = dispatch(call, arguments(args)).unwrap();
+    let GenericOutcome::Json(Json::Object(mocked)) = outcome else {
+        panic!("expected mock video object");
     };
-    assert_eq!(created.get("id"), Some(&Json::Text("vid-mock".to_owned())));
+    mocked.get(key).cloned()
 }
 
-fn check_video_mock_status_text() {
-    let status = dispatch(
-        "video_status",
-        arguments(
-            r#"{"video_id":"vid-1","mock_response":"{\"id\":\"vid-text\",\"object\":\"video\",\"status\":\"queued\"}"}"#,
+fn check_video_mock_objects() {
+    let cases = [
+        (
+            "avideo_generation",
+            r#"{"model":"openai/sora-2","prompt":"cat","custom_llm_provider":"bogus","mock_response":{"id":"vid-mock","object":"video","status":"completed"}}"#,
+            "vid-mock",
         ),
-    )
-    .unwrap();
-    let GenericOutcome::Json(Json::Object(texted)) = status else {
-        panic!("expected mock text video")
-    };
-    assert_eq!(texted.get("id"), Some(&Json::Text("vid-text".to_owned())));
+        (
+            "video_status",
+            r#"{"video_id":"vid-1","mock_response":"{\"id\":\"vid-text\",\"object\":\"video\",\"status\":\"queued\"}"}"#,
+            "vid-text",
+        ),
+    ];
+    for (call, args, expected) in cases {
+        assert_eq!(
+            video_mock_field(call, args, "id"),
+            Some(Json::Text(expected.to_owned())),
+            "{call}"
+        );
+    }
+    let character = r#"{"character_id":"char-1","mock_response":{"id":"char-mock","name":"hero","created_at":1}}"#;
+    for (key, expected) in [("id", "char-mock"), ("object", "character")] {
+        assert_eq!(
+            video_mock_field("video_get_character", character, key),
+            Some(Json::Text(expected.to_owned())),
+            "{key}"
+        );
+    }
 }
 
 fn check_video_mock_list() {
@@ -674,24 +684,6 @@ fn check_video_mock_list() {
         empty,
         GenericOutcome::Json(Json::List(empty_items)) if empty_items.is_empty()
     ));
-}
-
-fn check_video_mock_character() {
-    let character = dispatch(
-        "video_get_character",
-        arguments(
-            r#"{"character_id":"char-1","mock_response":{"id":"char-mock","name":"hero","created_at":1}}"#,
-        ),
-    )
-    .unwrap();
-    let GenericOutcome::Json(Json::Object(mocked)) = character else {
-        panic!("expected mock character")
-    };
-    assert_eq!(mocked.get("id"), Some(&Json::Text("char-mock".to_owned())));
-    assert_eq!(
-        mocked.get("object"),
-        Some(&Json::Text("character".to_owned()))
-    );
 }
 
 fn check_video_mock_content() {
@@ -717,10 +709,8 @@ fn check_video_mock_content() {
 
 #[test]
 fn endpoint_video_mock_responses() {
-    check_video_mock_generation();
-    check_video_mock_status_text();
+    check_video_mock_objects();
     check_video_mock_list();
-    check_video_mock_character();
     check_video_mock_content();
 }
 

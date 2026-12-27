@@ -79,14 +79,17 @@ async fn send(
     parts: RequestParts,
 ) -> Answer {
     let operation = if create { "create" } else { "search" };
-    let resolved =
-        resolve_provider(operation, custom).map_err(|error| vector_error(&error, state))?;
+    let resolved = resolve_provider(operation, custom).map_err(|error| {
+        raised_exception(&error, &state.redactor)
+            .map_or_else(|| internal(&error), GenericError::from)
+    })?;
     if resolved.tag != VectorStoresConfigTag::OpenAI {
         let failure = VectorStoreSearchError::Unsupported {
             operation,
             provider: resolved.provider.to_string(),
         };
-        return Err(vector_error(&failure, state));
+        return Err(raised_exception(&failure, &state.redactor)
+            .map_or_else(|| internal(&failure), GenericError::from));
     }
     let explicit_key = target.api_key.clone();
     let deployment = target.resolve(state)?;
@@ -170,7 +173,4 @@ fn headers(
     let mut configured = validate_environment(BTreeMap::new(), explicit_key, globals, env_key);
     configured.extend(secret_headers(caller));
     http_headers(configured)
-}
-fn vector_error(error: &VectorStoreSearchError, state: &SessionState) -> GenericError {
-    raised_exception(error, &state.redactor).map_or_else(|| internal(error), GenericError::from)
 }
