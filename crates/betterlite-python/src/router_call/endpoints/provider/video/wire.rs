@@ -114,10 +114,27 @@ fn resolve_call(
     ))
 }
 fn build(kind: Kind, context: Build<'_>, extra_query: Option<RequestMap>) -> WireResult<Built> {
+    let get = |url, query| (Method::GET, url, query, RequestBody::Empty);
     match kind {
         Kind::Generation => generation(context),
         Kind::List => list(context, extra_query.unwrap_or_default()),
-        Kind::Status | Kind::Content | Kind::GetCharacter => read(kind, context),
+        Kind::Status => {
+            let id = require_text(context.fields, "video_id")?;
+            let url = path_url(&id, context.base, "").map_err(internal)?;
+            Ok(get(url, context.query))
+        }
+        Kind::Content => {
+            let id = require_text(context.fields, "video_id")?;
+            let variant = opt_text(context.fields, "variant")?;
+            let (url, _params) =
+                content_request(&id, context.base, variant.as_deref()).map_err(internal)?;
+            Ok(get(url, context.query))
+        }
+        Kind::GetCharacter => {
+            let id = require_text(context.fields, "character_id")?;
+            let url = get_character_request(&id, context.base).map_err(internal)?;
+            Ok(get(url, context.query))
+        }
         Kind::Remix => remix(context),
         Kind::CreateCharacter => create_character(context),
         Kind::Edit => edit(context),
@@ -175,23 +192,6 @@ fn list(context: Build<'_>, extra_query: RequestMap) -> WireResult<Built> {
     let query = query_pairs(Some(request_map))?;
     Ok((Method::GET, url, query, RequestBody::Empty))
 }
-fn read(kind: Kind, context: Build<'_>) -> WireResult<Built> {
-    let url = if kind == Kind::GetCharacter {
-        let id = require_text(context.fields, "character_id")?;
-        get_character_request(&id, context.base).map_err(internal)?
-    } else {
-        let id = require_text(context.fields, "video_id")?;
-        if kind == Kind::Content {
-            let variant = opt_text(context.fields, "variant")?;
-            content_request(&id, context.base, variant.as_deref())
-                .map_err(internal)?
-                .0
-        } else {
-            path_url(&id, context.base, "").map_err(internal)?
-        }
-    };
-    Ok((Method::GET, url, context.query, RequestBody::Empty))
-}
 fn remix(context: Build<'_>) -> WireResult<Built> {
     let (video_id, prompt) = prompt_fields(context.fields)?;
     let _user = opt_text(context.fields, "user")?;
@@ -200,10 +200,8 @@ fn remix(context: Build<'_>) -> WireResult<Built> {
     Ok((Method::POST, url, context.query, json_body(&data)?))
 }
 fn create_character(mut context: Build<'_>) -> WireResult<Built> {
-    let upload = context.upload.take().filter(|file| file.field == "video");
-    let fields = &mut *context.fields;
-    let name = require_text(fields, "name")?;
-    let video_text = opt_text(fields, "video")?;
+    let name = require_text(context.fields, "name")?;
+    let (upload, video_text) = video_source(&mut context)?;
     let media = media_reference(upload.as_ref(), video_text.as_deref())
         .ok_or_else(|| argument("video", "a file reference"))?;
     let form = create_character_request(&name, media, context.base);
@@ -211,21 +209,23 @@ fn create_character(mut context: Build<'_>) -> WireResult<Built> {
     Ok(multipart(form.url, context.query, context.boundary, parts))
 }
 fn edit(mut context: Build<'_>) -> WireResult<Built> {
-    let extra = context.extra_body.take();
-    let upload = context.upload.take().filter(|file| file.field == "video");
-    let fields = &mut *context.fields;
-    let (video_id, prompt) = prompt_fields(fields)?;
-    let video_text = opt_text(fields, "video")?;
+    let (video_id, prompt) = prompt_fields(context.fields)?;
+    let (upload, video_text) = video_source(&mut context)?;
     let video_file = media_reference(upload.as_ref(), video_text.as_deref());
     let form = edit_request(VideoEditRequest {
         prompt,
         video_id,
         api_base: context.base.to_owned(),
         video_file,
-        extra_body: extra,
+        extra_body: context.extra_body,
         prefetched_source_data: None,
     });
     edit_body(form, upload.as_ref(), context.boundary, context.query)
+}
+fn video_source(context: &mut Build<'_>) -> WireResult<(Option<VideoUpload>, Option<String>)> {
+    let upload = context.upload.take().filter(|file| file.field == "video");
+    let text = opt_text(context.fields, "video")?;
+    Ok((upload, text))
 }
 fn extension(context: Build<'_>) -> WireResult<Built> {
     let (video_id, prompt) = prompt_fields(&mut *context.fields)?;
@@ -237,12 +237,8 @@ fn extension(context: Build<'_>) -> WireResult<Built> {
         api_base: context.base.to_owned(),
         extra_body: context.extra_body,
     });
-    Ok((
-        Method::POST,
-        form.url,
-        context.query,
-        json_body(&form.body)?,
-    ))
+    let body = json_body(&form.body)?;
+    Ok((Method::POST, form.url, context.query, body))
 }
 
 fn prompt_fields(fields: &mut RequestMap) -> WireResult<(String, String)> {

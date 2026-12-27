@@ -134,26 +134,25 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
                 return text_stream(stream, arguments)
             return stream
         case str():
-            if kind in {"text_completion", "atext_completion"} and arguments is not None:
-                fields = JSON_OBJECT.validate_json(value)
-                if fields.get("kind") == "chunks":
-                    return sync_answer(fields, arguments)
-            return json_answer(kind, value)
+            return json_answer(kind, value, arguments)
 
 
-def json_answer(kind: str, value: str) -> BaseModel | JsonValue:
+def json_answer(
+    kind: str, value: str, arguments: dict[str, CallValue] | None,
+) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
     model = MODELS.get(kind)
     if model is None:
         plain = JSON.validate_json(value)
         match plain:
             case dict():
                 plain.pop("_hidden_params", None)
-            case list() | bool() | float() | str() | int() | None:
-                return plain
         return plain
     fields = JSON_OBJECT.validate_json(value)
-    if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
-        return text_from_chat(calls.model_response(calls.REPLY.validate_json(value)))
+    if model is u.TextCompletionResponse:
+        if fields.get("kind") == "chunks" and arguments is not None:
+            return sync_answer(fields, arguments)
+        if fields.get("object") == "chat.completion":
+            return text_from_chat(calls.model_response(calls.REPLY.validate_json(value)))
     hidden = fields.pop("_hidden_params", None)
     result = model.model_validate(fields)
     private: dict[str, CallValue] | None = result.__pydantic_private__

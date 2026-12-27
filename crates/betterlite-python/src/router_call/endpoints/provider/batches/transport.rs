@@ -16,6 +16,19 @@ use betterlite_openai::batches::{
 use betterlite_openai::files::error::StatusError;
 use std::sync::{Mutex, PoisonError};
 
+macro_rules! openai_batch {
+    ($transport:ident, $call:ident, $base:expr, $timeout:expr, $retries:expr, $op:expr) => {{
+        let settings = ClientSettings {
+            api_key: $call.api_key.clone(),
+            api_base: $base,
+            timeout: Some($timeout),
+            max_retries: $retries,
+            organization: $call.organization.clone(),
+        };
+        $transport.openai($call.is_async, settings, $op).await
+    }};
+}
+
 pub(super) struct Transport<'call> {
     pub(super) shared: &'call BatchTransport,
     // The core port returns a status-only failure, so this slot keeps each attempt's SDK fields.
@@ -37,16 +50,14 @@ impl Transport<'_> {
         let result = openai_batches(&self.shared.client)
             .batch(client, operation)
             .await;
-        if let Err(BatchesError::Sdk {
-            source:
-                SdkError::Status {
-                    status,
-                    error_type,
-                    param,
-                    code,
-                    message,
-                },
-        }) = &result
+        if let Err(BatchesError::Sdk { source }) = &result
+            && let SdkError::Status {
+                status,
+                error_type,
+                param,
+                code,
+                message,
+            } = source
         {
             let mut saved = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
             *saved = Some(StatusError {
@@ -71,18 +82,17 @@ impl BatchCreateTransport for Transport<'_> {
         };
         let request = BatchCreate::from_request(&openai.body)
             .map_err(|_missing| BatchProviderCreateError::Provider { status: 400 })?;
-        let settings = ClientSettings {
-            api_key: openai.api_key.clone(),
-            api_base: openai.api_base.clone(),
-            timeout: Some(Timeout::Seconds(openai.timeout)),
-            max_retries: openai.max_retries.map(i64::from),
-            organization: openai.organization.clone(),
-        };
-        self.openai(openai.is_async, settings, BatchOperation::Create(&request))
-            .await
-            .map_err(|error| BatchProviderCreateError::Provider {
-                status: create_status(&error),
-            })
+        openai_batch!(
+            self,
+            openai,
+            openai.api_base.clone(),
+            Timeout::Seconds(openai.timeout),
+            openai.max_retries.map(i64::from),
+            BatchOperation::Create(&request)
+        )
+        .map_err(|error| BatchProviderCreateError::Provider {
+            status: create_status(&error),
+        })
     }
 }
 
@@ -94,19 +104,14 @@ impl BatchReadDispatch for Transport<'_> {
             return self.shared.retrieve(call).await;
         };
         let request = BatchQuery::from_request(&openai.request)?;
-        let settings = ClientSettings {
-            api_key: openai.api_key.clone(),
-            api_base: Some(openai.api_base.clone()),
-            timeout: Some(openai.timeout.clone()),
-            max_retries: openai.max_retries,
-            organization: openai.organization.clone(),
-        };
-        self.openai(
-            openai.is_async,
-            settings,
-            BatchOperation::Retrieve(&request),
+        openai_batch!(
+            self,
+            openai,
+            Some(openai.api_base.clone()),
+            openai.timeout.clone(),
+            openai.max_retries,
+            BatchOperation::Retrieve(&request)
         )
-        .await
         .map_err(DispatchFailure::from)
     }
 }

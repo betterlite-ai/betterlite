@@ -46,7 +46,7 @@ from vector_server import (
     search_payload,
 )
 
-from betterlite._completion.arguments import JSON, JSON_OBJECT, SessionLike
+from betterlite._completion.arguments import JSON, JSON_OBJECT, MESSAGES, SessionLike
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as ResponseStream
 from betterlite._router.calls import native_errors
@@ -363,11 +363,8 @@ def test_calls_batch_operations() -> None:
         listed = asyncio.run(listing.alist_batches(
             "public", extra_headers={"x-trace": "batch"}, extra_body={"note": "batch"},
         ))
-        match listed:
-            case {"data": [*batches]}:
-                assert batches
-            case object():
-                pytest.fail("expected a batch page")
+        page = JSON_OBJECT.validate_python(listed)
+        assert MESSAGES.validate_python(page["data"])
         asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID))
         assert [call["path"] for call in pages.calls] == [
             BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
@@ -454,14 +451,16 @@ def test_calls_moderation_error() -> None:
 
 
 @pytest.mark.parametrize("create", [False, True])
-def test_calls_batch_provider_error(*, create: bool) -> None:
-    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
+def test_calls_batch_error(*, create: bool) -> None:
+    with rejecting_provider(400) as router:
         if create:
-            asyncio.run(router.acreate_batch(
+            pending = router.acreate_batch(
                 "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
-            ))
+            )
         else:
-            asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID))
+            pending = router.aretrieve_batch("public", batch_id=BATCH_ID)
+        with pytest.raises(BadRequestError) as raised:
+            asyncio.run(pending)
     assert raised.value.status_code == HTTPStatus.BAD_REQUEST
     assert raised.value.type == "invalid_request_error"
     assert raised.value.code == "denied"
