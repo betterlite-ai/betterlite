@@ -45,10 +45,7 @@ impl RunningSettings {
     }
 
     pub fn publish(&self, config: &ProxyConfigState) {
-        let mut snapshot = self.general();
-        if *snapshot != config.general_settings {
-            snapshot.clone_from(&config.general_settings);
-        }
+        self.general().clone_from(&config.general_settings);
         self.storage
             .store(config.store_model_in_db, Ordering::Release);
     }
@@ -60,27 +57,17 @@ pub(crate) struct LivePolicy {
     pub(crate) snapshot: Arc<RunningSettings>,
 }
 
-impl LivePolicy {
-    pub(crate) fn slot(self: &Arc<Self>, config: &Config, shared: &Shared) -> Slot {
-        Slot {
-            settings: Arc::<Self>::clone(self),
-            body_safety: BodySafetySlot::new(config, shared),
-        }
-    }
-}
-
 impl PolicySettings for LivePolicy {
     fn current(&self) -> Settings {
-        let mut settings = self.startup.clone();
         let current = self.snapshot.general();
-        if let Some(value) = current.get("allowed_ips") {
-            settings.allowed_ips =
-                serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()));
+        let allowed_ips = current.get("allowed_ips").and_then(|value| {
+            serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()))
+        });
+        Settings {
+            allowed_ips,
+            use_x_forwarded_for: current.get("use_x_forwarded_for") == Some(&JsonValue::Bool(true)),
+            ..self.startup.clone()
         }
-        if let Some(JsonValue::Bool(forwarded)) = current.get("use_x_forwarded_for") {
-            settings.use_x_forwarded_for = *forwarded;
-        }
-        settings
     }
 }
 
@@ -88,6 +75,15 @@ impl PolicySettings for LivePolicy {
 pub struct Slot {
     pub settings: Arc<dyn PolicySettings>,
     pub body_safety: BodySafetySlot,
+}
+
+impl LivePolicy {
+    pub(crate) fn slot(self: &Arc<Self>, config: &Config, shared: &Shared) -> Slot {
+        Slot {
+            settings: Arc::<Self>::clone(self),
+            body_safety: BodySafetySlot::new(config, shared),
+        }
+    }
 }
 
 impl ModelGrantLookup for Slot {

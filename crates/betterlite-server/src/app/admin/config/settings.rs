@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use async_trait::async_trait;
 use axum::{Extension, Router, body::Body, http::Request};
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::Config;
 use betterlite_server_base::{auth_context::AuthContext, key_fields::values::Amount};
 use betterlite_server_management::{
     config_override_support::environment::RuntimeEnvironment,
@@ -32,7 +34,6 @@ use crate::proxy_logging::state::{ProxyLogging, callbacks::callbacks};
 use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
 use crate::state::{ServerState, auth_request_policy::LivePolicy, shared::Shared};
-use betterlite_config::types::Config;
 
 pub(crate) struct SettingsSlot {
     pub(crate) policy: Arc<LivePolicy>,
@@ -43,11 +44,25 @@ pub(crate) struct SettingsSlot {
 impl SettingsSlot {
     pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
         let snapshot = Arc::clone(&shared.config_sync.policy);
-        if let Ok(initial) = shared.config_sync.live_config.try_lock() {
+        let startup = &config.sections.auth_request_policy;
+        if let Ok(mut initial) = shared.config_sync.live_config.try_lock() {
+            // In-memory servers have no file overlay to seed their settings store.
+            if initial.config_file_path.as_os_str().is_empty()
+                && initial.general_settings.iter().next().is_none()
+            {
+                let mut fields = BTreeMap::new();
+                if let Some(ips) = &startup.allowed_ips {
+                    fields.insert("allowed_ips".to_owned(), JsonValue::from(ips.clone()));
+                }
+                if startup.use_x_forwarded_for {
+                    fields.insert("use_x_forwarded_for".to_owned(), JsonValue::Bool(true));
+                }
+                initial.general_settings.load_yaml(fields);
+            }
             snapshot.publish(&initial);
         }
         let policy = Arc::new(LivePolicy {
-            startup: config.sections.auth_request_policy.clone(),
+            startup: startup.clone(),
             store: Arc::clone(&shared.general_settings),
             snapshot,
         });

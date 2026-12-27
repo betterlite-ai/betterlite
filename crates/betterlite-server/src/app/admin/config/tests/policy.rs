@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::super::persistence;
+use super::super::settings::SettingsSlot;
 use super::live::ip_request;
 use super::{
     MASTER, MASTER_KEY, ServerState, config, database, outputs_with, routes, send, started_service,
@@ -25,6 +26,36 @@ use super::{
 };
 
 const UPDATE: &str = "/config/field/update";
+
+#[tokio::test]
+async fn oneshot_remount_keeps_the_published_ip_policy() {
+    let loaded = config(&format!(
+        "{MASTER}  use_x_forwarded_for: true\n  allowed_ips: [10.0.0.1]\n"
+    ));
+    let state = routes::tests::state_for(&loaded);
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let path = "/api/plugins";
+    ip_request(&app, "10.0.0.1", path, None, StatusCode::OK).await;
+    ip_request(&app, "10.0.0.2", path, None, StatusCode::FORBIDDEN).await;
+    {
+        let mut current = state.shared.config_sync.live_config.lock().await;
+        current.general_settings.load_yaml(BTreeMap::new());
+        let ips = serde_json::from_str(r#"{"allowed_ips":["10.0.0.2"]}"#).unwrap();
+        current
+            .general_settings
+            .apply_db_row(DbRow::GeneralSettings, ips);
+        state.shared.config_sync.policy.publish(&current);
+    }
+    let remount = SettingsSlot::new(&loaded, &state.shared);
+    let policy = remount
+        .policy
+        .slot(&loaded, &state.shared)
+        .settings
+        .current();
+    assert_eq!(policy.allowed_ips.unwrap(), ["10.0.0.2"]);
+    assert!(!policy.use_x_forwarded_for);
+    ip_request(&app, "10.0.0.1", path, None, StatusCode::FORBIDDEN).await;
+}
 
 #[derive(Default)]
 struct StalledInstall(Notify);
