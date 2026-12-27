@@ -1,5 +1,7 @@
+use super::super::update_state;
+use betterlite_server_ops::config_update::store::ConfigUpdateStore;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use axum::{
@@ -20,8 +22,9 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 
 use super::{
-    ErrorDetail, MASTER, MASTER_KEY, Ordering, config, database, deletion_state, outputs_with,
-    patch, routes, send, settings, started_service, state_for,
+    ConfigOverlayPort, ConfigOverlayPortError, ErrorDetail, MASTER, MASTER_KEY, Ordering,
+    SavedCallbacks, callback_reply, config, database, outputs_with, patch, router_from_config,
+    routes, send, settings, started_service, state_for, with_overlay,
 };
 use crate::shared_ports::settings::ProxySettingsStore;
 
@@ -37,7 +40,12 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let (state, _) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let path = "/config/field/info?field_name=forward_client_headers_to_llm_api";
     let body = r#"{"forward_client_headers_to_llm_api":true}"#;
@@ -70,7 +78,12 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let (state, refresh) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let (state, refresh) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let ports = settings::build(&state);
     let change =
@@ -161,7 +174,12 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         fixture.options.url.expose_secret()
     ));
     let started = started_service(true);
-    let (state, _) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
     let shared = &state.shared.general_settings;
     let mut fields = shared.state.clone();
     fields.database.as_mut().unwrap().store = Arc::new(ConcurrentSave(Arc::clone(&fields.config)));
@@ -212,4 +230,84 @@ async fn oneshot_ui_flags_wait_for_a_busy_store_before_caching() {
     assert_eq!(live.lock().await.general_settings.get(key), flags.get(key));
     assert_eq!(ui.config.allowlisted_settings().get(key), flags.get(key));
     assert_eq!(ui.config.general_settings().get(key), flags.get(key));
+}
+
+#[derive(Default)]
+struct RouterRows(OnceLock<Arc<dyn ConfigUpdateStore>>);
+
+#[async_trait]
+impl ConfigOverlayPort for RouterRows {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        let row = self
+            .0
+            .get()
+            .unwrap()
+            .read_section(Section::RouterSettings)
+            .await
+            .unwrap();
+        let data = BTreeMap::from([(
+            "router_settings".to_owned(),
+            serde_json::to_value(row).unwrap(),
+        )]);
+        Ok(ConfigWithBaseline::from_values(data))
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        _db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        panic!("no pass-through update")
+    }
+}
+
+#[tokio::test]
+async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let overlay = Arc::new(RouterRows::default());
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::<RouterRows>::clone(&overlay),
+    )
+    .await;
+    let store = update_state(&state.shared).database.unwrap();
+    let _store = overlay.0.get_or_init(|| store);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let initial = callback_reply(&app).await;
+    assert_eq!(
+        initial.router_settings.get("routing_groups"),
+        Some(&JsonValue::Array(Vec::new()))
+    );
+    let body = r#"{"router_settings":{"routing_strategy":"least-busy","model_group_alias":{"fast":"route-fast"},"routing_groups":[{"group_name":"g","models":["m"],"routing_strategy":"simple-shuffle"}]}}"#;
+    let (status, _) = send(&app, Method::POST, "/config/update", Some(MASTER_KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved = callback_reply(&app).await.router_settings;
+    assert_eq!(
+        saved.get("routing_strategy"),
+        Some(&JsonValue::from("least-busy"))
+    );
+    assert_eq!(
+        saved.get("model_group_alias").unwrap().get("fast"),
+        Some(&JsonValue::from("route-fast"))
+    );
+    assert_eq!(
+        saved
+            .get("routing_groups")
+            .unwrap()
+            .pointer("/0/group_name"),
+        Some(&JsonValue::from("g"))
+    );
+    started.service.shutdown().await;
+    drop(app);
+    drop(overlay);
+    fixture.close_async().await.unwrap();
 }

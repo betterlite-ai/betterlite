@@ -21,15 +21,15 @@ use crate::state::ServerState;
 pub(super) fn settings(state: &ServerState) -> CallbackConfigState {
     let shared = &state.shared;
     let registry = Registry(Arc::clone(&shared.callbacks));
-    let live = router::LiveSettings::from(state);
+    let live = Arc::new(router::LiveSettings::from(state));
     CallbackConfigState {
-        overlay: Arc::clone(&shared.config_sync.config_overlay),
+        overlay: Arc::<router::LiveSettings>::clone(&live),
         saver: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
         database_connected: shared.db.is_some(),
         store_model_in_db: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
         callbacks: Arc::new(registry),
         alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
-        router: Some(Arc::new(live)),
+        router: Some(live),
         environment: Arc::new(shared.environment.clone()),
         audit: Arc::clone(&shared.audit.sink),
         clock: Arc::new(SystemCallbackClock),

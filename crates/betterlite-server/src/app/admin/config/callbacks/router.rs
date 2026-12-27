@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use async_trait::async_trait;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -16,30 +20,51 @@ use crate::state::ServerState;
 
 pub(super) struct LiveSettings {
     routers: Arc<RouterViews>,
-    initial: RouterRuntimeSettings,
-    view: SettingsView,
+    overlay: Arc<dyn ConfigOverlayPort>,
+    defaults: BTreeMap<String, JsonValue>,
+    latency: BTreeMap<String, JsonValue>,
+    resolved: RwLock<BTreeMap<String, JsonValue>>,
 }
 
 impl From<&ServerState> for LiveSettings {
     fn from(state: &ServerState) -> Self {
-        let mut values = startup_values(&state.config);
-        let groups = values.remove("routing_groups");
-        let view = SettingsView {
-            routing_groups: groups
-                .as_ref()
-                .and_then(JsonValue::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            latency_routing_args: Some(latency_arguments(&state.config)),
-        };
         Self {
             routers: Arc::clone(&state.shared.router_views),
-            initial: RouterRuntimeSettings {
-                values,
-                routing_groups_input: groups,
-            },
-            view,
+            overlay: Arc::clone(&state.shared.config_sync.config_overlay),
+            defaults: startup_values(&state.config),
+            latency: latency_arguments(&state.config),
+            resolved: RwLock::default(),
         }
+    }
+}
+
+// The callback handler reloads the overlay immediately before its synchronous router read.
+#[async_trait]
+impl ConfigOverlayPort for LiveSettings {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        let config = self.overlay.reload_config().await?;
+        let mut settings = BTreeMap::new();
+        if let Some(JsonValue::Object(section)) = config.values.get("router_settings") {
+            settings.extend(
+                section
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        *self
+            .resolved
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = settings;
+        Ok(config)
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        self.overlay
+            .serve_pass_through_endpoints(db_endpoints)
+            .await
     }
 }
 
@@ -48,7 +73,35 @@ impl RouterSettingsReader for LiveSettings {
         let Some(current) = self.routers.current() else {
             return BTreeMap::new();
         };
-        let mut values = self.initial.get_settings(&self.view);
+        let mut settings = self.defaults.clone();
+        settings.extend(
+            self.resolved
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        );
+        let routing_groups_input = settings.remove("routing_groups");
+        let mut latency = self.latency.clone();
+        if let Some(JsonValue::Object(arguments)) = settings.get("routing_strategy_args") {
+            for (name, value) in &mut latency {
+                if let Some(argument) = arguments.get(name) {
+                    *value = argument.clone();
+                }
+            }
+        }
+        let view = SettingsView {
+            routing_groups: routing_groups_input
+                .as_ref()
+                .and_then(JsonValue::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            latency_routing_args: Some(encoded(&latency).to_string()),
+        };
+        let runtime = RouterRuntimeSettings {
+            values: settings,
+            routing_groups_input,
+        };
+        let mut values = runtime.get_settings(&view);
         overlay(&mut values, &current.router.applied_settings());
         values
     }
@@ -118,19 +171,21 @@ fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
 }
 
 // get_settings exposes the latency logger's resolved arguments as a JSON string.
-fn latency_arguments(config: &Config) -> String {
+fn latency_arguments(config: &Config) -> BTreeMap<String, JsonValue> {
     let args = latency_settings(&config.sections.latency_observations);
-    let fields = BTreeMap::from([
-        ("ttl", JsonValue::from(args.ttl_seconds)),
-        (
-            "lowest_latency_buffer",
-            JsonValue::from(args.lowest_latency_buffer),
-        ),
-        (
-            "max_latency_list_size",
-            JsonValue::from(args.max_latency_list_size),
-        ),
-        ("ttft_percentile", JsonValue::from(args.ttft_percentile)),
-    ]);
-    encoded(&fields).to_string()
+    BTreeMap::from(
+        [
+            ("ttl", JsonValue::from(args.ttl_seconds)),
+            (
+                "lowest_latency_buffer",
+                JsonValue::from(args.lowest_latency_buffer),
+            ),
+            (
+                "max_latency_list_size",
+                JsonValue::from(args.max_latency_list_size),
+            ),
+            ("ttft_percentile", JsonValue::from(args.ttft_percentile)),
+        ]
+        .map(|(key, value)| (key.to_owned(), value)),
+    )
 }

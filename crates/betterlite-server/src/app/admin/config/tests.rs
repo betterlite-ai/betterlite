@@ -432,7 +432,12 @@ async fn oneshot_delete_persists_audits_and_refreshes_deployments() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let (state, refresh) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let (state, refresh) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let (status, _) = send(
         &app,
@@ -522,16 +527,17 @@ async fn oneshot_latency_arguments_include_the_router_defaults() {
     assert_eq!(values.get("ttft_percentile"), Some(&JsonValue::Null));
 }
 
-async fn deletion_state(
+async fn with_overlay(
     loaded: &Config,
     mut startup: StartupOutputs,
+    overlay: Arc<dyn ConfigOverlayPort>,
 ) -> (Arc<ServerState>, Arc<DeploymentRefresh>) {
     let store = cli_writer_store(&state_for(loaded)).unwrap();
     let refresh = Arc::new(DeploymentRefresh(AtomicUsize::new(0)));
     startup.db = Some(Arc::clone(&store));
     startup.routed_db = Some(RoutedStores::writer_only(store));
     startup.model_sync.deployment_sync = Arc::<DeploymentRefresh>::clone(&refresh);
-    startup.config_sync.config_overlay = Arc::new(SavedCallbacks);
+    startup.config_sync.config_overlay = overlay;
     startup
         .config_sync
         .live_config
@@ -605,7 +611,7 @@ async fn oneshot_audit_ports_read_shared_audit() {
     let started = started_service(true);
     let startup = outputs_with(&started.service);
     let slot = Arc::clone(&startup.audit);
-    let (state, _) = deletion_state(&loaded, startup).await;
+    let (state, _) = with_overlay(&loaded, startup, Arc::new(SavedCallbacks)).await;
     assert!(Arc::ptr_eq(&state.shared.audit.service, &slot));
     let tracker = TaskTracker::new();
     let parts = Slot::parts_with_tracker(&state, &tracker);
@@ -763,7 +769,12 @@ async fn oneshot_settings_read_and_save_the_shared_overlay() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let (state, _) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
     let ports = settings::build(&state);
     ports
         .search
