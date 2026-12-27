@@ -661,256 +661,212 @@ fn endpoint_video_mock_responses() {
     assert!(invalid.0.contains("id"), "{}", invalid.0);
 }
 
-#[test]
-fn endpoint_video_rejects_unknown_arguments() {
-    let cases = [
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","bogus":true,"api_key":"sk-test","api_base":"http://127.0.0.1:1/v1"}"#,
-            "bogus",
-        ),
-        ("avideo_list", r#"{"bogus":true}"#, "bogus"),
-        (
-            "avideo_status",
-            r#"{"video_id":"vid-1","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "avideo_content",
-            r#"{"video_id":"vid-1","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "video_remix",
-            r#"{"video_id":"vid-1","prompt":"cat","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "avideo_create_character",
-            r#"{"name":"hero","video":"clip.mp4","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "video_get_character",
-            r#"{"character_id":"char-1","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "avideo_edit",
-            r#"{"video_id":"vid-1","prompt":"cat","bogus":true}"#,
-            "bogus",
-        ),
-        (
-            "video_extension",
-            r#"{"video_id":"vid-1","prompt":"cat","seconds":"4","bogus":true}"#,
-            "bogus",
-        ),
-    ];
-    for (name, text, key) in cases {
-        let (message, _status) = error_info(name, arguments(text));
-        assert!(message.contains(key), "{name}: {message}");
-    }
+#[rstest]
+#[case::generation(
+    "avideo_generation",
+    r#"{"prompt":"cat","bogus":true,"api_key":"sk-test","api_base":"http://127.0.0.1:1/v1"}"#,
+    "bogus"
+)]
+#[case::list("avideo_list", r#"{"bogus":true}"#, "bogus")]
+#[case::status("avideo_status", r#"{"video_id":"vid-1","bogus":true}"#, "bogus")]
+#[case::content("avideo_content", r#"{"video_id":"vid-1","bogus":true}"#, "bogus")]
+#[case::remix(
+    "video_remix",
+    r#"{"video_id":"vid-1","prompt":"cat","bogus":true}"#,
+    "bogus"
+)]
+#[case::create_character(
+    "avideo_create_character",
+    r#"{"name":"hero","video":"clip.mp4","bogus":true}"#,
+    "bogus"
+)]
+#[case::get_character(
+    "video_get_character",
+    r#"{"character_id":"char-1","bogus":true}"#,
+    "bogus"
+)]
+#[case::edit(
+    "avideo_edit",
+    r#"{"video_id":"vid-1","prompt":"cat","bogus":true}"#,
+    "bogus"
+)]
+#[case::extension(
+    "video_extension",
+    r#"{"video_id":"vid-1","prompt":"cat","seconds":"4","bogus":true}"#,
+    "bogus"
+)]
+fn endpoint_video_rejects_unknown_arguments(
+    #[case] name: &str,
+    #[case] text: &str,
+    #[case] key: &str,
+) {
+    let (message, _status) = error_info(name, arguments(text));
+    assert!(message.contains(key), "{name}: {message}");
 }
 
-#[test]
-fn endpoint_video_rejects_bad_arguments() {
-    let cases = [
-        ("avideo_generation", r#"{"prompt":true}"#, "prompt"),
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","seconds":4}"#,
-            "seconds",
-        ),
-        ("avideo_list", r#"{"limit":"two"}"#, "limit"),
-        ("avideo_status", r#"{"video_id":true}"#, "video_id"),
-        (
-            "avideo_content",
-            r#"{"video_id":"vid-1","variant":3}"#,
-            "variant",
-        ),
-        (
-            "video_remix",
-            r#"{"video_id":"vid-1","prompt":true}"#,
-            "prompt",
-        ),
-        (
-            "avideo_create_character",
-            r#"{"name":true,"video":"clip.mp4"}"#,
-            "name",
-        ),
-        ("avideo_create_character", r#"{"name":"hero"}"#, "video"),
-        (
-            "video_get_character",
-            r#"{"character_id":null}"#,
-            "character_id",
-        ),
-        (
-            "avideo_edit",
-            r#"{"video_id":"vid-1","prompt":true}"#,
-            "prompt",
-        ),
-        (
-            "video_extension",
-            r#"{"video_id":"vid-1","prompt":"cat","seconds":4}"#,
-            "seconds",
-        ),
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","custom_llm_provider":5}"#,
-            "custom_llm_provider",
-        ),
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","extra_headers":{"X":1}}"#,
-            "extra_headers",
-        ),
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","extra_query":"no"}"#,
-            "extra_query",
-        ),
-        (
-            "avideo_generation",
-            r#"{"prompt":"cat","extra_body":"no"}"#,
-            "extra_body",
-        ),
-        (
-            "avideo_generation",
-            r#"{"model":5,"prompt":"cat"}"#,
-            "model",
-        ),
-        ("avideo_list", r#"{"after":5}"#, "after"),
-        ("avideo_list", r#"{"order":5}"#, "order"),
-        ("avideo_list", r#"{"user":5}"#, "user"),
-        (
-            "video_remix",
-            r#"{"video_id":"vid-1","prompt":"cat","user":5}"#,
-            "user",
-        ),
-    ];
-    for (name, text, key) in cases {
-        let (message, _status) = error_info(name, arguments(text));
-        assert!(message.contains(key), "{name}: {message}");
-    }
+#[rstest]
+#[case::prompt_bool("avideo_generation", r#"{"prompt":true}"#, "prompt")]
+#[case::seconds_number("avideo_generation", r#"{"prompt":"cat","seconds":4}"#, "seconds")]
+#[case::limit_text("avideo_list", r#"{"limit":"two"}"#, "limit")]
+#[case::video_id_bool("avideo_status", r#"{"video_id":true}"#, "video_id")]
+#[case::variant_number("avideo_content", r#"{"video_id":"vid-1","variant":3}"#, "variant")]
+#[case::remix_prompt_bool("video_remix", r#"{"video_id":"vid-1","prompt":true}"#, "prompt")]
+#[case::character_name_bool(
+    "avideo_create_character",
+    r#"{"name":true,"video":"clip.mp4"}"#,
+    "name"
+)]
+#[case::character_missing_video("avideo_create_character", r#"{"name":"hero"}"#, "video")]
+#[case::character_id_null("video_get_character", r#"{"character_id":null}"#, "character_id")]
+#[case::edit_prompt_bool("avideo_edit", r#"{"video_id":"vid-1","prompt":true}"#, "prompt")]
+#[case::extension_seconds_number(
+    "video_extension",
+    r#"{"video_id":"vid-1","prompt":"cat","seconds":4}"#,
+    "seconds"
+)]
+#[case::provider_number(
+    "avideo_generation",
+    r#"{"prompt":"cat","custom_llm_provider":5}"#,
+    "custom_llm_provider"
+)]
+#[case::headers_number(
+    "avideo_generation",
+    r#"{"prompt":"cat","extra_headers":{"X":1}}"#,
+    "extra_headers"
+)]
+#[case::query_text(
+    "avideo_generation",
+    r#"{"prompt":"cat","extra_query":"no"}"#,
+    "extra_query"
+)]
+#[case::body_text(
+    "avideo_generation",
+    r#"{"prompt":"cat","extra_body":"no"}"#,
+    "extra_body"
+)]
+#[case::model_number("avideo_generation", r#"{"model":5,"prompt":"cat"}"#, "model")]
+#[case::list_after_number("avideo_list", r#"{"after":5}"#, "after")]
+#[case::list_order_number("avideo_list", r#"{"order":5}"#, "order")]
+#[case::list_user_number("avideo_list", r#"{"user":5}"#, "user")]
+#[case::remix_user_number(
+    "video_remix",
+    r#"{"video_id":"vid-1","prompt":"cat","user":5}"#,
+    "user"
+)]
+fn endpoint_video_rejects_bad_arguments(#[case] name: &str, #[case] text: &str, #[case] key: &str) {
+    let (message, _status) = error_info(name, arguments(text));
+    assert!(message.contains(key), "{name}: {message}");
 }
 
-#[test]
-fn endpoint_video_provider_errors() {
-    let cases = [
-        (
-            "avideo_generation",
-            arguments(r#"{"model":"sora-2","prompt":"cat","custom_llm_provider":"bogus"}"#),
-            "'bogus' is not a valid LlmProviders",
-        ),
-        (
-            "avideo_generation",
-            arguments(
-                r#"{"model":"openai/sora-2","prompt":"cat","custom_llm_provider":"anthropic"}"#,
-            ),
-            "video generation is not supported for anthropic",
-        ),
-        (
-            "video_list",
-            arguments(r#"{"custom_llm_provider":"bogus"}"#),
-            "\"bogus\" is not a provider betterlite knows",
-        ),
-        (
-            "video_list",
-            arguments(r#"{"custom_llm_provider":"anthropic"}"#),
-            "video list is not supported for anthropic",
-        ),
-        (
-            "avideo_generation",
-            arguments(r#"{"model":"gemini/veo","prompt":"cat"}"#),
-            "no video config is installed for 'gemini'",
-        ),
-        (
-            "video_list",
-            arguments(r#"{"custom_llm_provider":"gemini"}"#),
-            "no video config is installed for 'gemini'",
-        ),
-        (
-            "avideo_generation",
-            arguments(r#"{"prompt":"cat","custom_llm_provider":"edenai"}"#),
-            "no video config is installed for 'edenai'",
-        ),
-    ];
-    for (name, args, expected) in cases {
-        let (message, status) = error_info(name, args);
-        assert_eq!(status, Some(400), "{name}: {message}");
-        assert!(message.contains(expected), "{name}: {message}");
-    }
+#[rstest]
+#[case::invalid_provider(
+    "avideo_generation",
+    r#"{"model":"sora-2","prompt":"cat","custom_llm_provider":"bogus"}"#,
+    "'bogus' is not a valid LlmProviders"
+)]
+#[case::unsupported_generation(
+    "avideo_generation",
+    r#"{"model":"openai/sora-2","prompt":"cat","custom_llm_provider":"anthropic"}"#,
+    "video generation is not supported for anthropic"
+)]
+#[case::invalid_list_provider(
+    "video_list",
+    r#"{"custom_llm_provider":"bogus"}"#,
+    "\"bogus\" is not a provider betterlite knows"
+)]
+#[case::unsupported_list(
+    "video_list",
+    r#"{"custom_llm_provider":"anthropic"}"#,
+    "video list is not supported for anthropic"
+)]
+#[case::gemini_generation(
+    "avideo_generation",
+    r#"{"model":"gemini/veo","prompt":"cat"}"#,
+    "no video config is installed for 'gemini'"
+)]
+#[case::gemini_list(
+    "video_list",
+    r#"{"custom_llm_provider":"gemini"}"#,
+    "no video config is installed for 'gemini'"
+)]
+#[case::edenai_generation(
+    "avideo_generation",
+    r#"{"prompt":"cat","custom_llm_provider":"edenai"}"#,
+    "no video config is installed for 'edenai'"
+)]
+fn endpoint_video_provider_errors(#[case] name: &str, #[case] text: &str, #[case] expected: &str) {
+    let (message, status) = error_info(name, arguments(text));
+    assert_eq!(status, Some(400), "{name}: {message}");
+    assert!(message.contains(expected), "{name}: {message}");
 }
 
-#[test]
-fn endpoint_video_operation_provider_errors() {
-    let missing = encode_video_id_with_provider("vid-1", "anthropic", None);
-    let unsupported = encode_video_id_with_provider("vid-1", "gemini", None);
-    let cases = [
-        (
-            "avideo_status",
-            RequestMap::from([("video_id".to_owned(), Json::Text(missing.clone()))]),
-            "video status is not supported for anthropic",
-        ),
-        (
-            "avideo_status",
-            RequestMap::from([("video_id".to_owned(), Json::Text(unsupported.clone()))]),
-            "video status is not supported for gemini",
-        ),
-        (
-            "avideo_content",
-            RequestMap::from([("video_id".to_owned(), Json::Text(missing.clone()))]),
-            "video support download is not supported for anthropic",
-        ),
-        (
-            "video_remix",
-            RequestMap::from([
-                ("video_id".to_owned(), Json::Text(missing.clone())),
-                ("prompt".to_owned(), Json::Text("cat".to_owned())),
-            ]),
-            "video remix is not supported for anthropic",
-        ),
-        (
-            "video_remix",
-            RequestMap::from([
-                ("video_id".to_owned(), Json::Text(unsupported.clone())),
-                ("prompt".to_owned(), Json::Text("cat".to_owned())),
-            ]),
-            "no video config is installed for 'gemini'",
-        ),
-        (
-            "avideo_edit",
-            RequestMap::from([
-                ("video_id".to_owned(), Json::Text(missing.clone())),
-                ("prompt".to_owned(), Json::Text("cat".to_owned())),
-            ]),
-            "video edit is not supported for anthropic",
-        ),
-        (
-            "video_extension",
-            RequestMap::from([
-                ("video_id".to_owned(), Json::Text(missing.clone())),
-                ("prompt".to_owned(), Json::Text("cat".to_owned())),
-                ("seconds".to_owned(), Json::Text("4".to_owned())),
-            ]),
-            "video extension is not supported for anthropic",
-        ),
-        (
-            "avideo_create_character",
-            arguments(r#"{"name":"hero","video":"clip.mp4","custom_llm_provider":"anthropic"}"#),
-            "video create character is not supported for anthropic",
-        ),
-        (
-            "video_get_character",
-            arguments(r#"{"character_id":"char-1","custom_llm_provider":"anthropic"}"#),
-            "video get character is not supported for anthropic",
-        ),
-    ];
-    for (name, args, expected) in cases {
-        let (message, status) = error_info(name, args);
-        assert_eq!(status, Some(400), "{name}: {message}");
-        assert!(message.contains(expected), "{name}: {message}");
-    }
+#[rstest]
+#[case::status_anthropic(
+    "avideo_status",
+    "anthropic",
+    "video status is not supported for anthropic"
+)]
+#[case::status_gemini("avideo_status", "gemini", "video status is not supported for gemini")]
+#[case::content_anthropic(
+    "avideo_content",
+    "anthropic",
+    "video support download is not supported for anthropic"
+)]
+#[case::remix_anthropic(
+    "video_remix",
+    "anthropic",
+    "video remix is not supported for anthropic"
+)]
+#[case::remix_gemini("video_remix", "gemini", "no video config is installed for 'gemini'")]
+#[case::edit_anthropic(
+    "avideo_edit",
+    "anthropic",
+    "video edit is not supported for anthropic"
+)]
+#[case::extension_anthropic(
+    "video_extension",
+    "anthropic",
+    "video extension is not supported for anthropic"
+)]
+#[case::create_character_anthropic(
+    "avideo_create_character",
+    "anthropic",
+    "video create character is not supported for anthropic"
+)]
+#[case::get_character_anthropic(
+    "video_get_character",
+    "anthropic",
+    "video get character is not supported for anthropic"
+)]
+fn endpoint_video_operation_provider_errors(
+    #[case] name: &str,
+    #[case] provider: &str,
+    #[case] expected: &str,
+) {
+    let video_id = encode_video_id_with_provider("vid-1", provider, None);
+    let args = match name {
+        "avideo_status" | "avideo_content" => {
+            RequestMap::from([("video_id".to_owned(), Json::Text(video_id))])
+        }
+        "video_remix" | "avideo_edit" => RequestMap::from([
+            ("video_id".to_owned(), Json::Text(video_id)),
+            ("prompt".to_owned(), Json::Text("cat".to_owned())),
+        ]),
+        "video_extension" => RequestMap::from([
+            ("video_id".to_owned(), Json::Text(video_id)),
+            ("prompt".to_owned(), Json::Text("cat".to_owned())),
+            ("seconds".to_owned(), Json::Text("4".to_owned())),
+        ]),
+        "avideo_create_character" => arguments(&format!(
+            r#"{{"name":"hero","video":"clip.mp4","custom_llm_provider":"{provider}"}}"#
+        )),
+        _ => arguments(&format!(
+            r#"{{"character_id":"char-1","custom_llm_provider":"{provider}"}}"#
+        )),
+    };
+    let (message, status) = error_info(name, args);
+    assert_eq!(status, Some(400), "{name}: {message}");
+    assert!(message.contains(expected), "{name}: {message}");
 }
 
 #[test]

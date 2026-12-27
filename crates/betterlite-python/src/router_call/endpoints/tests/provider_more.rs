@@ -66,34 +66,29 @@ fn endpoint_embedding_resource_hidden_params() {
         Some(&Json::Text("openai".to_owned()))
     );
 }
-#[test]
-fn endpoint_video_custom_provider_model_handling() {
-    let cases = [
-        ("openai/sora-2", "sora-2"),
-        ("anthropic/claude-video", "anthropic/claude-video"),
-        ("custom-video-model", "custom-video-model"),
-    ];
-    for (model, expected) in cases {
-        let text =
-            format!(r#"{{"model":"{model}","prompt":"cat","custom_llm_provider":"openai"}}"#);
-        let (result, line, _head, body) = call_server(
-            "avideo_generation",
-            arguments(&text),
-            r#"{"id":"vid-1","object":"video","status":"queued"}"#,
-        );
-        assert!(line.starts_with("POST /v1/videos "), "{line}");
-        assert!(body.contains(expected), "{body}");
-        let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
-            panic!("expected a video object")
-        };
-        let Some(Json::Text(id)) = fields.get("id") else {
-            panic!("expected wrapped id")
-        };
-        let decoded = decode_video_id_with_provider(id);
-        assert_eq!(decoded.video_id, "vid-1");
-        assert_eq!(decoded.custom_llm_provider.as_deref(), Some("openai"));
-        assert_eq!(decoded.model_id.as_deref(), Some(expected));
-    }
+#[rstest]
+#[case::openai_prefix("openai/sora-2", "sora-2")]
+#[case::anthropic_prefix("anthropic/claude-video", "anthropic/claude-video")]
+#[case::unprefixed("custom-video-model", "custom-video-model")]
+fn endpoint_video_custom_provider_model_handling(#[case] model: &str, #[case] expected: &str) {
+    let text = format!(r#"{{"model":"{model}","prompt":"cat","custom_llm_provider":"openai"}}"#);
+    let (result, line, _head, body) = call_server(
+        "avideo_generation",
+        arguments(&text),
+        r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    );
+    assert!(line.starts_with("POST /v1/videos "), "{line}");
+    assert!(body.contains(expected), "{body}");
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected a video object")
+    };
+    let Some(Json::Text(id)) = fields.get("id") else {
+        panic!("expected wrapped id")
+    };
+    let decoded = decode_video_id_with_provider(id);
+    assert_eq!(decoded.video_id, "vid-1");
+    assert_eq!(decoded.custom_llm_provider.as_deref(), Some("openai"));
+    assert_eq!(decoded.model_id.as_deref(), Some(expected));
 }
 #[test]
 fn endpoint_video_empty_provider_id_default() {

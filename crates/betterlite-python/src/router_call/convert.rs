@@ -201,7 +201,7 @@ impl NativeErrorPayload {
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
-        let body = body_fields(class).and_then(|fields| body_object(class, fields));
+        let body = body(class);
         let metadata = class.metadata();
         let mut headers = BTreeMap::new();
         if let ErrorClass::RateLimit(details) = class {
@@ -236,27 +236,47 @@ impl NativeErrorPayload {
     }
 }
 
-type BodyFields<'a> = (&'a Option<String>, &'a Option<String>, &'a Option<String>);
-fn body_fields(class: &ErrorClass) -> Option<BodyFields<'_>> {
-    let fields = match class {
+type BodyParts<'a> = (&'a Option<String>, &'a Option<String>, &'a Option<String>);
+
+fn body(class: &ErrorClass) -> Option<Json> {
+    let (kind, param, code) = body_parts(class)?;
+    let mut body = JsonObject::new();
+    for (name, value) in [
+        ("type", kind.as_deref()),
+        ("param", param.as_deref()),
+        ("code", code.as_deref()),
+    ] {
+        if let Some(text) = value {
+            body.insert(name.to_owned(), Json::Text(text.to_owned()));
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    body.insert("message".to_owned(), Json::Text(class_message(class)));
+    Some(Json::Object(body))
+}
+
+fn body_parts(class: &ErrorClass) -> Option<BodyParts<'_>> {
+    match class {
         ErrorClass::BadRequest(details)
         | ErrorClass::ContextWindowExceeded(details)
         | ErrorClass::ContentPolicyViolation(details) => {
-            (&details.body_type, &details.body_param, &details.body_code)
+            Some((&details.body_type, &details.body_param, &details.body_code))
         }
         ErrorClass::RateLimit(limit) => {
-            let details = &limit.context;
-            (&details.body_type, &details.body_param, &details.body_code)
+            let context = &limit.context;
+            Some((&context.body_type, &context.body_param, &context.body_code))
         }
-        ErrorClass::InternalServer(details) => {
-            (&details.body_type, &details.body_param, &details.body_code)
+        ErrorClass::InternalServer(context) => {
+            Some((&context.body_type, &context.body_param, &context.body_code))
         }
         ErrorClass::UnprocessableEntity(details) => {
-            (&details.body_type, &details.body_param, &details.body_code)
+            Some((&details.body_type, &details.body_param, &details.body_code))
         }
         ErrorClass::Api(api) => {
             let context = &api.context;
-            (&context.body_type, &context.body_param, &context.body_code)
+            Some((&context.body_type, &context.body_param, &context.body_code))
         }
         ErrorClass::Authentication(_)
         | ErrorClass::NotFound(_)
@@ -271,25 +291,6 @@ fn body_fields(class: &ErrorClass) -> Option<BodyFields<'_>> {
         | ErrorClass::UnsupportedParams(_)
         | ErrorClass::GuardrailRaised(_)
         | ErrorClass::MidStreamFallback(_)
-        | ErrorClass::Unclassified(_) => return None,
-    };
-    Some(fields)
-}
-
-fn body_object(class: &ErrorClass, fields: BodyFields<'_>) -> Option<Json> {
-    let mut body = JsonObject::new();
-    for (name, value) in [
-        ("type", fields.0.as_deref()),
-        ("param", fields.1.as_deref()),
-        ("code", fields.2.as_deref()),
-    ] {
-        if let Some(text) = value {
-            body.insert(name.to_owned(), Json::Text(text.to_owned()));
-        }
+        | ErrorClass::Unclassified(_) => None,
     }
-    if body.is_empty() {
-        return None;
-    }
-    body.insert("message".to_owned(), Json::Text(class_message(class)));
-    Some(Json::Object(body))
 }

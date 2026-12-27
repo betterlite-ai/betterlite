@@ -1,3 +1,5 @@
+mod media;
+use self::media::{character_parts, edit_body, media_reference};
 use super::super::fields::{
     argument, opt_i64, opt_text, query_pairs, reject_remaining, require_text, take_map,
     take_text_map,
@@ -9,11 +11,8 @@ use super::super::{
 use super::{check_provider, choose, field_parts, headers, json_body, media_part};
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
-use betterlite_http::proxy::multipart::MultipartPart as HttpPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
-use betterlite_openai::video_edits::character::CharacterPart;
 use betterlite_openai::video_edits::character::transform_video_create_character_request as create_character_request; // ast-grep-ignore: no-long-names
 use betterlite_openai::video_edits::character::transform_video_get_character_request as get_character_request; // ast-grep-ignore: no-long-names
 use betterlite_openai::video_edits::edit::{
@@ -142,11 +141,7 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
     options_fields.retain(|key, _value| !is_litellm_owned_kwarg(key));
     fields.retain(|key, _| !matches!(key.as_str(), "size" | "user" | "characters"));
     let options: VideoCreate = convert(&options_fields)?;
-    let reference = match (&reference_file, reference_text.as_deref()) {
-        (Some(file), _) => Some(MediaBody::Bytes(&file.bytes)),
-        (None, Some(text)) => Some(MediaBody::Text(text)),
-        (None, None) => None,
-    };
+    let reference = media_reference(reference_file.as_ref(), reference_text.as_deref());
     let form = create_request(context.model, &prompt, context.base, &options, reference);
     let mut parts = field_parts(&form.fields)?;
     for part in form.files {
@@ -189,21 +184,13 @@ fn status_request(mut context: Build<'_>) -> WireResult<Built> {
 }
 fn content(mut context: Build<'_>) -> WireResult<Built> {
     let query = query_pairs(context.extra_query.take())?;
-    let fields = &mut *context.fields;
-    let video_id = require_text(fields, "video_id")?;
-    let variant = opt_text(fields, "variant")?;
-    let (url, _params) =
-        content_request(&video_id, context.base, variant.as_deref()).map_err(internal)?;
+    let url = content_url(&mut *context.fields, context.base)?;
     Ok((Method::GET, url, query, RequestBody::Empty))
 }
 fn remix(mut context: Build<'_>) -> WireResult<Built> {
     let query = query_pairs(context.extra_query.take())?;
     let body = context.extra_body.take().unwrap_or_default();
-    let fields = &mut *context.fields;
-    let video_id = require_text(fields, "video_id")?;
-    let prompt = require_text(fields, "prompt")?;
-    let _user = opt_text(fields, "user")?;
-    let extra: VideoOptions = convert(&body)?;
+    let (video_id, prompt, extra) = remix_data(&mut *context.fields, &body)?;
     let (url, data) = remix_request(&video_id, &prompt, context.base, &extra).map_err(internal)?;
     Ok((Method::POST, url, query, json_body(&data)?))
 }
@@ -213,24 +200,10 @@ fn create_character(mut context: Build<'_>) -> WireResult<Built> {
     let fields = &mut *context.fields;
     let name = require_text(fields, "name")?;
     let video_text = opt_text(fields, "video")?;
-    let (media, given) = match (&upload, video_text.as_deref()) {
-        (Some(file), _) => (MediaBody::Bytes(&file.bytes), upload.as_ref()),
-        (None, Some(text)) => (MediaBody::Text(text), None),
-        (None, None) => return Err(argument("video", "a file reference")),
-    };
+    let media = media_reference(upload.as_ref(), video_text.as_deref())
+        .ok_or_else(|| argument("video", "a file reference"))?;
     let form = create_character_request(&name, media, context.base);
-    let mut parts = Vec::with_capacity(form.files.len());
-    for part in form.files {
-        parts.push(match part {
-            CharacterPart::Text { field, text } => HttpPart {
-                name: field.to_owned(),
-                file_name: None,
-                content_type: None,
-                data: text.as_bytes().to_vec(),
-            },
-            CharacterPart::File(part) => media_part(part, given)?,
-        });
-    }
+    let parts = character_parts(form.files, upload.as_ref())?;
     Ok((
         Method::POST,
         form.url,
@@ -255,11 +228,7 @@ fn edit(mut context: Build<'_>) -> WireResult<Built> {
     let video_id = require_text(fields, "video_id")?;
     let prompt = require_text(fields, "prompt")?;
     let video_text = opt_text(fields, "video")?;
-    let video_file = match (&upload, video_text.as_deref()) {
-        (Some(file), _) => Some(MediaBody::Bytes(&file.bytes)),
-        (None, Some(text)) => Some(MediaBody::Text(text)),
-        (None, None) => None,
-    };
+    let video_file = media_reference(upload.as_ref(), video_text.as_deref());
     let form = edit_request(VideoEditRequest {
         prompt,
         video_id,
@@ -268,26 +237,13 @@ fn edit(mut context: Build<'_>) -> WireResult<Built> {
         extra_body: extra,
         prefetched_source_data: None,
     });
-    let body = match form.files {
-        Some(part) => {
-            let mut parts = field_parts(&form.body)?;
-            parts.push(media_part(part, upload.as_ref())?);
-            RequestBody::Multipart {
-                boundary: context.boundary,
-                parts,
-            }
-        }
-        None => json_body(&form.body)?,
-    };
-    Ok((Method::POST, form.url, query, body))
+    edit_body(form, upload.as_ref(), context.boundary, query)
 }
 fn extension(mut context: Build<'_>) -> WireResult<Built> {
     let query = query_pairs(context.extra_query.take())?;
     let extra = context.extra_body.take();
-    let fields = &mut *context.fields;
-    let video_id = require_text(fields, "video_id")?;
-    let prompt = require_text(fields, "prompt")?;
-    let seconds = require_text(fields, "seconds")?;
+    let (video_id, prompt) = prompt_fields(&mut *context.fields)?;
+    let seconds = require_text(&mut *context.fields, "seconds")?;
     let form = extension_request(VideoExtensionRequest {
         prompt,
         video_id,
@@ -296,4 +252,28 @@ fn extension(mut context: Build<'_>) -> WireResult<Built> {
         extra_body: extra,
     });
     Ok((Method::POST, form.url, query, json_body(&form.body)?))
+}
+
+fn prompt_fields(fields: &mut RequestMap) -> WireResult<(String, String)> {
+    let video_id = require_text(fields, "video_id")?;
+    let prompt = require_text(fields, "prompt")?;
+    Ok((video_id, prompt))
+}
+
+fn content_url(fields: &mut RequestMap, base: &str) -> WireResult<String> {
+    let video_id = require_text(fields, "video_id")?;
+    let variant = opt_text(fields, "variant")?;
+    let (url, _params) = content_request(&video_id, base, variant.as_deref()).map_err(internal)?;
+    Ok(url)
+}
+
+fn remix_data(
+    fields: &mut RequestMap,
+    body: &RequestMap,
+) -> WireResult<(String, String, VideoOptions)> {
+    let video_id = require_text(fields, "video_id")?;
+    let prompt = require_text(fields, "prompt")?;
+    let _user = opt_text(fields, "user")?;
+    let extra: VideoOptions = convert(body)?;
+    Ok((video_id, prompt, extra))
 }
