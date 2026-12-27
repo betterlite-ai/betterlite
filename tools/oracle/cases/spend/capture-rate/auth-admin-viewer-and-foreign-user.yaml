@@ -1,0 +1,82 @@
+name: b8663-auth-admin-viewer-and-foreign-user
+config: |
+  general_settings:
+    master_key: oracle-b8663-auth
+env: {}
+upstream: []
+capture_billing_fixture: success
+database:
+  seed:
+    users: [{user_id: admin}, {user_id: viewer}, {user_id: foreign}]
+    keys:
+      - {token: sk-bill-admin, user_id: admin, role: proxy_admin}
+      - {token: sk-bill-viewer, user_id: viewer, role: proxy_admin_viewer}
+      - {token: sk-bill-foreign, user_id: foreign, role: internal_user, allowed_routes: [/spend/capture_rate]}
+    daily_usage:
+      - {table: user, id: first, entity_id: admin, key_index: 0, date: "2026-09-17", model: gpt-4o, custom_llm_provider: openai, spend: "6.5"}
+      - {table: user, id: text, entity_id: foreign, key_index: 2, date: "2026-09-17", model: instruct, custom_llm_provider: text-completion-openai, spend: "1.5"}
+      - {table: user, id: second, entity_id: viewer, key_index: 1, date: "2026-09-18", model: gpt-4o, custom_llm_provider: openai, spend: "4"}
+      - {table: user, id: excluded, entity_id: admin, key_index: 0, date: "2026-09-17", model: other, custom_llm_provider: azure, spend: "32"}
+      - {table: user, id: outside, entity_id: admin, key_index: 0, date: "2026-09-19", model: gpt-4o, custom_llm_provider: openai, spend: "64"}
+steps:
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18
+      headers: {}
+      body: null
+    compare: &error
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: GET
+      path: /spend/capture_rate
+      headers: {authorization: Bearer sk-unknown-capture}
+      body: null
+    compare: *error
+  # The key allows this path so the handler's own admin check decides.
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18
+      headers: &bill-foreign {authorization: Bearer sk-bill-foreign}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/capture_rate?threshold=0
+      headers: *bill-foreign
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17
+      headers: *bill-foreign
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18
+      headers: {authorization: Bearer sk-bill-admin}
+      body: null
+    compare: *exact
+  # The two billed days cost 15 and the captured rows sum to 12, exactly at the custom threshold.
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=0.8&provider=openai&project_ids=proj-alpha&project_ids=proj-beta
+      headers: {authorization: Bearer sk-bill-viewer}
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=1
+      headers: &admin {authorization: Bearer oracle-b8663-auth}
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-17&threshold=0.01
+      headers: *admin
+      body: null
+    compare: *exact
