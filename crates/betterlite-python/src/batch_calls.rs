@@ -1,6 +1,6 @@
 pub(crate) mod convert;
 pub(crate) mod error;
-pub(crate) mod payload;
+mod payload;
 pub(crate) mod session;
 mod tests;
 

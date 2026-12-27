@@ -1,5 +1,5 @@
 pub(crate) mod convert;
-pub(crate) mod error;
+mod error;
 mod moderate;
 mod native;
 pub(crate) mod session;
