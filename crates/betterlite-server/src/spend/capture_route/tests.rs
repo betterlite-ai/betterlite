@@ -24,16 +24,19 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::handler::CaptureRateHandle;
+use super::handler::{CaptureKey, CaptureRateHandle};
 use super::query::decode_capture_query;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
-use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::capture_rate::store::{
     CapturedSpendError, CapturedSpendRequest, CapturedSpendSource,
 };
 
 mod corpus;
+mod mount;
+#[cfg(debug_assertions)]
+mod recording;
 
 struct FakeSpend {
     days: BTreeMap<String, Decimal>,
@@ -122,8 +125,9 @@ impl FakeCredentials {
     }
 }
 
-impl BillingCredentials for FakeCredentials {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+#[async_trait]
+impl CaptureKey for FakeCredentials {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         if self.failures {
             return Err(BillingCredentialError::Lookup(
                 SecretLookupError::UnsupportedOidcProvider,
@@ -169,8 +173,7 @@ fn handle(harness: &Harness) -> CaptureRateHandle {
         .as_ref()
         .map(|fake| -> Arc<dyn CapturedSpendSource> { Arc::<FakeSpend>::clone(fake) });
     let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeBilling>::clone(&harness.billing);
-    let credentials: Arc<dyn BillingCredentials> =
-        Arc::<FakeCredentials>::clone(&harness.credentials);
+    let credentials: Arc<dyn CaptureKey> = Arc::<FakeCredentials>::clone(&harness.credentials);
     CaptureRateHandle {
         spend,
         http_get,
@@ -513,12 +516,13 @@ fn assert_billing_request(harness: &Harness) {
     let requests = harness.billing.requests.lock().unwrap();
     let request = requests.first().unwrap();
     assert_eq!(request.url, "https://api.openai.com/v1/organization/costs");
-    assert!(
-        request
-            .query
-            .iter()
-            .any(|(name, value)| name == "project_ids[]" && value == "p2")
-    );
+    let projects: Vec<_> = request
+        .query
+        .iter()
+        .filter(|(name, _)| name == "project_ids[]")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(projects, ["p1", "p2"]);
     let authorization = request.headers.get(AUTHORIZATION).unwrap();
     assert_eq!(authorization.to_str().unwrap(), "Bearer admin");
     drop(requests);

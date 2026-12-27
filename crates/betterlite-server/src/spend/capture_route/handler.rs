@@ -9,15 +9,17 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::effective_user_role;
 use betterlite_models::capture_rate::report::CheckResult;
 use betterlite_models::capture_rate::settings::SpendCaptureProvider;
-use betterlite_provider::billing::BillingHttpGet;
+use betterlite_provider::billing::{BillingHttpGet, OPENAI_ADMIN_KEY_ENV_VAR};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 
 use super::error::{CaptureRouteError, MAX_RANGE_DAYS};
 use super::query::{CaptureQuery, decode_capture_query};
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::error_body::unauthenticated;
-use crate::spend::capture_rate::credentials::BillingCredentials;
+use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials};
 use crate::spend::capture_rate::report::{ProviderCheck, capture_rate_report};
 use crate::spend::capture_rate::store::CapturedSpendSource;
 use crate::spend::capture_rate::{
@@ -30,7 +32,29 @@ use crate::team_access::caller::TeamCaller;
 pub struct CaptureRateHandle {
     pub spend: Option<Arc<dyn CapturedSpendSource>>,
     pub http_get: Arc<dyn BillingHttpGet>,
-    pub credentials: Arc<dyn BillingCredentials>,
+    pub credentials: Arc<dyn CaptureKey>,
+}
+
+// Secret managers can block. Resolve the live credential off the request
+// thread, then give the synchronous billing port only this request's key.
+#[async_trait]
+pub trait CaptureKey: Send + Sync {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError>;
+}
+
+#[async_trait]
+impl CaptureKey for LiveSecrets {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+        Ok(self.secret_str(OPENAI_ADMIN_KEY_ENV_VAR).await?)
+    }
+}
+
+struct ResolvedKey(Option<SecretString>);
+
+impl BillingCredentials for ResolvedKey {
+    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+        Ok(self.0.clone())
+    }
 }
 
 struct UnusedPublisher;
@@ -103,10 +127,15 @@ async fn report(
 ) -> Result<CheckResult, CaptureRateJobError<Infallible>> {
     let publisher = UnusedPublisher;
     let alert = UnusedAlert;
+    let key = handle
+        .credentials
+        .admin_key()
+        .await
+        .map_err(CaptureRateJobError::Credentials)?;
     let job = CaptureRateJob {
         spend,
         http_get: handle.http_get.as_ref(),
-        credentials: handle.credentials.as_ref(),
+        credentials: &ResolvedKey(key),
         publisher: &publisher,
         alert: &alert,
     };
