@@ -724,9 +724,7 @@ async fn artifact_timeout_parameter_and_escape_codecs() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         (
             "text/plain; charset*=IBM500''%a4%a3%86%60%f1%f6%93%85",
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0"
-                .as_bytes()
-                .to_vec(),
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0".to_vec(),
         ),
         (
             "text/plain; charset=hz-gb-2312",
