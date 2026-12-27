@@ -50,7 +50,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use super::embedder::{CallError, metadata_map};
+use super::embedder::{CallError, embedding_base, metadata_map};
 use super::tokenizer::Worker;
 use super::{
     EmbeddingRouter, SemanticBackend, SemanticDeps, build_response_cache, build_semantic_backend,
@@ -711,4 +711,17 @@ async fn response_cache_qdrant_initialization() {
     assert!(checked.load(Ordering::SeqCst));
     assert_eq!(cache.cache_type, LiteLlmCacheType::QdrantSemantic);
     assert!(backend.unwrap().upgrade().is_some());
+}
+
+#[test]
+fn embedder_endpoints_do_not_send_other_providers_to_openai() {
+    assert_eq!(
+        embedding_base(DEFAULT_MODEL, None),
+        Some("https://api.openai.com/v1")
+    );
+    assert_eq!(embedding_base("other/encoder", None), None);
+    assert_eq!(
+        embedding_base("other/encoder", Some("https://example.test/")),
+        Some("https://example.test")
+    );
 }

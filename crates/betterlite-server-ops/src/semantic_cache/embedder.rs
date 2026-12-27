@@ -141,15 +141,10 @@ impl EmbeddingCalls for Calls<'_> {
         let name = text("model").unwrap_or(&request.model);
         let model = name.strip_prefix("openai/").unwrap_or(name);
         let base = text("api_base").or(self.settings.base.as_deref());
-        let endpoint = match base {
-            Some(url) => Some(url.trim_end_matches('/')),
-            None if model.contains('/') => None,
-            None => Some("https://api.openai.com/v1"),
-        };
         let key = text("api_key").map(SecretString::from);
         let (url, headers) = validate_environment(
             key.as_ref().or(self.settings.key.as_ref()),
-            endpoint,
+            embedding_base(model, base),
             EndpointType::Embeddings,
             None,
             false,
@@ -243,5 +238,14 @@ impl QdrantPort for QdrantEmbedder {
             .ok_or_else(|| QdrantEmbedError::Failed {
                 message: "the embedding response carries no vector".to_owned(),
             })
+    }
+}
+
+// A named provider needs its own endpoint before any credentials can be sent.
+pub(super) fn embedding_base<'base>(model: &str, base: Option<&'base str>) -> Option<&'base str> {
+    match base {
+        Some(url) => Some(url.trim_end_matches('/')),
+        None if model.contains('/') => None,
+        None => Some("https://api.openai.com/v1"),
     }
 }
