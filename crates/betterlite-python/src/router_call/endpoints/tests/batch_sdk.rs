@@ -59,6 +59,27 @@ fn endpoint_batch_creation_timeout(#[case] phases: &str, #[case] seconds: &str) 
     assert_eq!(request.args.get("timeout"), Some(&expected));
 }
 
+#[test]
+fn endpoint_batch_safe_fallback() {
+    let text = r#"{"model":"m","fallbacks":[{"m":[{"model":"m","max_retries":0}]}]}"#;
+    let request = Request::parse("acreate_batch", text).unwrap();
+    assert_eq!(
+        request.args.get("fallbacks"),
+        arguments(text).get("fallbacks"),
+    );
+}
+
+#[test]
+fn endpoint_moderation_timeout() {
+    let text = r#"{"model":"m","input":"hello","timeout":{"read":6,"connect":2}}"#;
+    let request = Request::parse("moderation", text).unwrap();
+    assert!(!request.args.contains_key("timeout"));
+    assert_eq!(
+        request.args.get("input"),
+        Some(&Json::Text("hello".to_owned()))
+    );
+}
+
 #[rstest]
 #[case::connect(r#"{"read":6,"connect":-2}"#)]
 #[case::write(r#"{"read":6,"write":-2}"#)]
