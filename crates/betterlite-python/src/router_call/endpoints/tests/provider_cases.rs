@@ -152,19 +152,29 @@ fn endpoint_vector_provider_errors() {
     );
 }
 
-#[test]
-fn endpoint_vector_mock_responses() {
-    let create = dispatch(
+fn vector_mock_fields(name: &str, text: &str, response: &str) -> RequestMap {
+    let (outcome, _line, _head, _body) = call_server(name, arguments(text), response);
+    let GenericOutcome::Json(Json::Object(fields)) = outcome.unwrap() else {
+        panic!("expected an HTTP vector response")
+    };
+    fields
+}
+
+fn verify_vector_create_mock() {
+    let created = dispatch(
         "vector_store_create",
         arguments(
             r#"{"name":"docs","custom_llm_provider":"bogus","mock_response":{"id":"vs-mock","object":"vector_store"}}"#,
         ),
     )
     .unwrap();
-    let GenericOutcome::Json(Json::Object(created)) = create else {
+    let GenericOutcome::Json(Json::Object(fields)) = created else {
         panic!("expected create mock")
     };
-    assert_eq!(created.get("id"), Some(&Json::Text("vs-mock".to_owned())));
+    assert_eq!(fields.get("id"), Some(&Json::Text("vs-mock".to_owned())));
+}
+
+fn verify_vector_search_mock() {
     let search = dispatch(
         "avector_store_search",
         arguments(
@@ -183,6 +193,9 @@ fn endpoint_vector_mock_responses() {
         panic!("expected search data")
     };
     assert_eq!(found_items.len(), 1_usize);
+}
+
+fn verify_vector_search_sample() {
     let sample = dispatch(
         "avector_store_search",
         arguments(r#"{"vector_store_id":"vs-1","query":"trees","mock_response":"anything"}"#),
@@ -195,54 +208,39 @@ fn endpoint_vector_mock_responses() {
         panic!("expected sample data")
     };
     assert_eq!(sample_items.len(), 1_usize);
-    let (empty, _empty_line, _empty_head, _empty_body) = call_server(
+}
+
+#[test]
+fn endpoint_vector_mock_responses() {
+    verify_vector_create_mock();
+    verify_vector_search_mock();
+    verify_vector_search_sample();
+    let expected = RequestMap::from([("data".to_owned(), Json::List(Vec::new()))]);
+    let empty = vector_mock_fields(
         "avector_store_search",
-        arguments(r#"{"vector_store_id":"vs-1","query":"trees","mock_response":[]}"#),
+        r#"{"vector_store_id":"vs-1","query":"trees","mock_response":[]}"#,
         r#"{"data":[]}"#,
     );
-    let GenericOutcome::Json(Json::Object(empty_fields)) = empty.unwrap() else {
-        panic!("expected an empty search")
-    };
-    assert_eq!(
-        empty_fields,
-        RequestMap::from([("data".to_owned(), Json::List(Vec::new()))])
-    );
-    let (empty_text, _text_line, _text_head, _text_body) = call_server(
+    assert_eq!(empty, expected);
+    let empty_text = vector_mock_fields(
         "avector_store_search",
-        arguments(r#"{"vector_store_id":"vs-1","query":"trees","mock_response":""}"#),
+        r#"{"vector_store_id":"vs-1","query":"trees","mock_response":""}"#,
         r#"{"data":[]}"#,
     );
-    let GenericOutcome::Json(Json::Object(text_fields)) = empty_text.unwrap() else {
-        panic!("expected an empty text search")
-    };
-    assert_eq!(
-        text_fields,
-        RequestMap::from([("data".to_owned(), Json::List(Vec::new()))])
-    );
-    let (created_http, _created_line, _created_head, _created_body) = call_server(
+    assert_eq!(empty_text, expected);
+    let created_ok = RequestMap::from([("ok".to_owned(), Json::Bool(true))]);
+    let created = vector_mock_fields(
         "vector_store_create",
-        arguments(r#"{"name":"docs","mock_response":{}}"#),
+        r#"{"name":"docs","mock_response":{}}"#,
         r#"{"ok":true}"#,
     );
-    let GenericOutcome::Json(Json::Object(created_fields)) = created_http.unwrap() else {
-        panic!("expected an HTTP create")
-    };
-    assert_eq!(
-        created_fields,
-        RequestMap::from([("ok".to_owned(), Json::Bool(true))])
-    );
-    let (created_text, _create_line, _create_head, _create_body) = call_server(
+    assert_eq!(created, created_ok);
+    let created_text = vector_mock_fields(
         "vector_store_create",
-        arguments(r#"{"name":"docs","mock_response":"anything"}"#),
+        r#"{"name":"docs","mock_response":"anything"}"#,
         r#"{"ok":true}"#,
     );
-    let GenericOutcome::Json(Json::Object(result_fields)) = created_text.unwrap() else {
-        panic!("expected an HTTP text create")
-    };
-    assert_eq!(
-        result_fields,
-        RequestMap::from([("ok".to_owned(), Json::Bool(true))])
-    );
+    assert_eq!(created_text, created_ok);
 }
 
 #[rstest]
@@ -269,8 +267,7 @@ fn endpoint_batch_rejects_argument(#[case] name: &str, #[case] args: &str, #[cas
     assert!(message.contains(key), "{name}: {message}");
 }
 
-#[test]
-fn endpoint_video_generation_options() {
+fn video_generation_args() -> (RequestMap, String) {
     let encoded = encode_character_id("char_1", "openai", None);
     let mut args = arguments(
         r#"{"model":"openai/sora-2","prompt":"cat","seconds":"4","size":"1280x720","user":"u1","litellm_metadata":"private","extra_query":{"trace":"1"},"extra_headers":{"X-Trace":"t1","Authorization":"Bearer override"},"extra_body":{"custom":"value","litellm_metadata":"extra-private"}}"#,
@@ -289,11 +286,10 @@ fn endpoint_video_generation_options() {
         )
         .unwrap(),
     );
-    let (result, line, head, body) = call_server(
-        "avideo_generation",
-        args,
-        r#"{"id":"vid-1","object":"video","status":"queued","seconds":"4"}"#,
-    );
+    (args, encoded)
+}
+
+fn check_video_generation_wire(line: &str, head: &str, body: &str) {
     assert!(line.starts_with("POST /v1/videos?trace=1 "), "{line}");
     assert!(head.contains("multipart/form-data"), "{head}");
     assert!(head.contains("authorization: Bearer override"), "{head}");
@@ -303,15 +299,21 @@ fn endpoint_video_generation_options() {
     assert!(body.contains("name=\"seconds\""), "{body}");
     assert!(body.contains("1280x720"), "{body}");
     assert!(body.contains("name=\"user\""), "{body}");
+}
+
+fn check_video_generation_parts(body: &str, encoded: &str) {
     assert!(body.contains("custom"), "{body}");
     assert!(body.contains("value"), "{body}");
     assert!(body.contains("char_1"), "{body}");
-    assert!(!body.contains(encoded.as_str()), "{body}");
+    assert!(!body.contains(encoded), "{body}");
     assert!(body.contains("ref.png"), "{body}");
     assert!(body.contains("image/png"), "{body}");
     assert!(body.contains("hello"), "{body}");
     assert!(!body.contains("private"), "{body}");
     assert!(!body.contains("extra-private"), "{body}");
+}
+
+fn check_video_generation_reply(result: Result<GenericOutcome, GenericError>) {
     let GenericOutcome::Json(Json::Object(response)) = result.unwrap() else {
         panic!("expected a video object")
     };
@@ -323,6 +325,39 @@ fn endpoint_video_generation_options() {
     assert_eq!(decoded.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(decoded.model_id.as_deref(), Some("sora-2"));
     assert!(matches!(response.get("usage"), Some(Json::Object(_))));
+}
+
+#[test]
+fn endpoint_video_generation_options() {
+    let (args, encoded) = video_generation_args();
+    let (result, line, head, body) = call_server(
+        "avideo_generation",
+        args,
+        r#"{"id":"vid-1","object":"video","status":"queued","seconds":"4"}"#,
+    );
+    check_video_generation_wire(&line, &head, &body);
+    check_video_generation_parts(&body, &encoded);
+    check_video_generation_reply(result);
+}
+
+#[test]
+fn endpoint_video_generation_extra_body_skips_null() {
+    let (result, line, _head, body) = call_server(
+        "avideo_generation",
+        arguments(
+            r#"{"model":"openai/sora-2","prompt":"cat","seconds":"8","extra_body":{"seconds":null,"custom":null,"kept":"value"}}"#,
+        ),
+        r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+    );
+    assert!(line.starts_with("POST /v1/videos "), "{line}");
+    assert!(body.contains("name=\"seconds\"\r\n\r\n8\r\n"), "{body}");
+    assert!(body.contains("name=\"kept\"\r\n\r\nvalue\r\n"), "{body}");
+    assert!(!body.contains("custom"), "{body}");
+    assert!(!body.contains("null"), "{body}");
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
 }
 
 #[test]
@@ -539,8 +574,7 @@ fn endpoint_video_extension() {
     ));
 }
 
-#[test]
-fn endpoint_video_characters() {
+fn check_video_character_get() {
     let encoded = encode_character_id("char_1", "openai", None);
     let args = RequestMap::from([
         ("character_id".to_owned(), Json::Text(encoded)),
@@ -565,6 +599,9 @@ fn endpoint_video_characters() {
         fields.get("object"),
         Some(&Json::Text("character".to_owned()))
     );
+}
+
+fn check_video_character_create() {
     let mut create = arguments(r#"{"name":"hero","extra_query":{"q":"1"}}"#);
     create.insert(
         "video".to_owned(),
@@ -589,7 +626,12 @@ fn endpoint_video_characters() {
 }
 
 #[test]
-fn endpoint_video_mock_responses() {
+fn endpoint_video_characters() {
+    check_video_character_get();
+    check_video_character_create();
+}
+
+fn check_video_mock_generation() {
     let generated = dispatch(
         "avideo_generation",
         arguments(
@@ -601,6 +643,9 @@ fn endpoint_video_mock_responses() {
         panic!("expected mock video")
     };
     assert_eq!(created.get("id"), Some(&Json::Text("vid-mock".to_owned())));
+}
+
+fn check_video_mock_status_text() {
     let status = dispatch(
         "video_status",
         arguments(
@@ -612,6 +657,9 @@ fn endpoint_video_mock_responses() {
         panic!("expected mock text video")
     };
     assert_eq!(texted.get("id"), Some(&Json::Text("vid-text".to_owned())));
+}
+
+fn check_video_mock_list() {
     let listed = dispatch(
         "video_list",
         arguments(r#"{"mock_response":[{"id":"vid-list","object":"video","status":"queued"}]}"#),
@@ -626,6 +674,9 @@ fn endpoint_video_mock_responses() {
         empty,
         GenericOutcome::Json(Json::List(empty_items)) if empty_items.is_empty()
     ));
+}
+
+fn check_video_mock_character() {
     let character = dispatch(
         "video_get_character",
         arguments(
@@ -641,6 +692,9 @@ fn endpoint_video_mock_responses() {
         mocked.get("object"),
         Some(&Json::Text("character".to_owned()))
     );
+}
+
+fn check_video_mock_content() {
     let raw = "raw-video";
     let (content, line, _head, _body) = call_server(
         "avideo_content",
@@ -659,6 +713,15 @@ fn endpoint_video_mock_responses() {
         arguments(r#"{"prompt":"cat","mock_response":{"status":"queued"}}"#),
     );
     assert!(invalid.0.contains("id"), "{}", invalid.0);
+}
+
+#[test]
+fn endpoint_video_mock_responses() {
+    check_video_mock_generation();
+    check_video_mock_status_text();
+    check_video_mock_list();
+    check_video_mock_character();
+    check_video_mock_content();
 }
 
 #[rstest]
