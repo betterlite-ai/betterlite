@@ -5,6 +5,7 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, logging_view};
 use crate::api::responses_read_routes::error::internal;
+use crate::cost_service::{NeverCounts, calculation::ServiceCost};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
@@ -16,11 +17,20 @@ use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::recording::{CostCalculation as _, CostRequest};
+use betterlite_core::cost::special::request::LoggingView;
+use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
 
 use crate::pre_call::step_port::PreCallOutput;
+
+const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -103,6 +113,83 @@ pub(super) fn headers(
     })
 }
 
+// Price the native response before the route replaces its model with the client's alias.
+pub(super) async fn priced(
+    state: &CreateState,
+    mut created: ResponsesResult,
+    model: &str,
+    model_id: Option<&str>,
+) -> ResponsesResult {
+    let ResponsesResult::Responses(stamped) = &mut created else {
+        return created;
+    };
+    let hidden = &mut stamped.hidden;
+    let usage = stamped.response.usage.as_ref();
+    // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
+    if matches!(hidden.get(CUSTOM_LLM_PROVIDER), Some(Json::Text(name)) if name == "edenai") {
+        set_response_cost(hidden, usage.and_then(|value| value.cost));
+    }
+    if matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
+        if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
+            hidden.insert("response_cost".to_owned(), decimal_json(cost));
+        } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service) {
+            let view = ResponseView::Typed(TypedResponse {
+                kind: ResponseKind::Responses,
+                model: stamped.response.model.as_deref(),
+                usage: BillingUsage::Response(tokens),
+                service_tier: None,
+                hidden_params: Some(hidden),
+            });
+            let params = JsonObject::new();
+            let request = cost_request(model, model_id, hidden, &params, &view);
+            let calculator = ServiceCost {
+                service,
+                counter: &NeverCounts,
+            };
+            if let Ok(charge) = calculator.calculate(&request).await {
+                hidden.insert("response_cost".to_owned(), decimal_json(charge.amount));
+            }
+        }
+    }
+    created
+}
+
+fn cost_request<'call>(
+    model: &'call str,
+    model_id: Option<&'call str>,
+    hidden: &'call JsonObject,
+    params: &'call JsonObject,
+    response: &'call ResponseView<'call>,
+) -> CostRequest<'call> {
+    let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
+        Some(name.as_str())
+    } else {
+        None
+    };
+    CostRequest {
+        model,
+        cache_hit: Some(matches!(hidden.get("cache_hit"), Some(Json::Bool(true)))),
+        custom_llm_provider: provider,
+        base_model: None,
+        call_type: "aresponses",
+        optional_params: params,
+        custom_pricing: false,
+        prompt: "",
+        standard_built_in_tools_params: params,
+        router_model_id: model_id,
+        data_residency: None,
+        vertex_location: None,
+        region_name: None,
+        body: None,
+        logging: LoggingView {
+            model: Some(model),
+            params: None,
+            timing: None,
+        },
+        response,
+    }
+}
+
 pub(super) async fn answered(
     state: &CreateState,
     created: ResponsesResult,
@@ -111,21 +198,12 @@ pub(super) async fn answered(
     called: &mut CalledRequest,
 ) -> ProducedResponse {
     if let ResponsesResult::Responses(stamped) = &created {
-        let mut hidden: Object = match transcode(&stamped.hidden) {
+        let hidden: Object = match transcode(&stamped.hidden) {
             Ok(fields) => fields,
             Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
         };
-        // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
-        let provider = hidden
-            .get("custom_llm_provider")
-            .and_then(JsonValue::as_str);
-        let cost = stamped.response.usage.as_ref().and_then(|usage| usage.cost);
-        if let (Some("edenai"), None | Some(JsonValue::Null), Some(Json::Number(amount))) = (
-            provider,
-            hidden.get("response_cost"),
-            cost.map(decimal_json),
-        ) {
-            hidden.insert("response_cost".to_owned(), JsonValue::Number(amount));
+        if let Some(JsonValue::Object(extra)) = hidden.get("additional_headers") {
+            headers.extra.extend(extra.clone());
         }
         headers.response_cost = header_cost(&hidden, &called.hooked.data);
         headers.hidden_params = hidden;

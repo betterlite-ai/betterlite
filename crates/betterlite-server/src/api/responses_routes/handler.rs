@@ -126,6 +126,7 @@ pub(super) async fn execute(
         }
     };
     let deployment = &planned.provider.deployment;
+    let model = deployment.litellm_model.clone();
     headers.api_base = Some(deployment.api_base.clone());
     headers.model_id = Some(deployment.model_id.clone());
     headers.timeout = Some(deployment.timeout_seconds);
@@ -137,7 +138,7 @@ pub(super) async fn execute(
     };
     let step = cache_step(&state.cache, &state.server).await;
     let outcome = Box::pin(hooked::call(planned, prepared, step)).await;
-    Box::pin(complete(state, outcome, &mut headers, &request)).await
+    Box::pin(complete(state, outcome, &mut headers, &request, &model)).await
 }
 
 async fn complete(
@@ -145,11 +146,13 @@ async fn complete(
     called: Result<(ResponsesResult, CalledRequest), Box<Response>>,
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
+    model: &str,
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let produced =
-                processing::answered(state, created, headers, request, &mut served).await;
+            let priced =
+                processing::priced(state, created, model, headers.model_id.as_deref()).await;
+            let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
             (produced, served.headers)
