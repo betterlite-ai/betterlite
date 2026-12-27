@@ -106,7 +106,12 @@ pub(crate) async fn reserve(
         skip_budget_checks: skip,
         request: Some(&release),
     };
-    let reservation = request_reservation(facts);
+    // Even a free request must clear the prior reservation, but it needs no router or Redis snapshot.
+    let reservation = if skip {
+        None
+    } else {
+        request_reservation(facts)
+    };
     let services = reservation.as_ref().map(RequestReservation::services);
     reserve_after_common_checks(input, services.as_ref())
         .await
