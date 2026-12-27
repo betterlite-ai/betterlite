@@ -91,9 +91,7 @@ struct Projection(ConfigMap);
 impl Projection {
     fn set<T: Serialize>(&mut self, name: &str, value: T) {
         match serde_json::to_value(value) {
-            Ok(field) => {
-                self.0.insert(name.to_owned(), field);
-            }
+            Ok(field) => self.0.extend([(name.to_owned(), field)]),
             Err(error) => tracing::warn!(%error, name, "could not encode a setting"),
         }
     }
