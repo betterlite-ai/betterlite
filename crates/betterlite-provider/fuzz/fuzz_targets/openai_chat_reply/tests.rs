@@ -388,8 +388,10 @@ async fn replays_the_deployment_prices() {
     assert!(pinned.contains(r#""cost":0.000055"#), "{pinned}");
     let tiered = stream_usage(context("five"), UPLOAD, plain.as_bytes()).await;
     assert!(tiered.contains(r#""cost":0.00016"#), "{tiered}");
-    let ambiguous = ["one", "two", "two"].map(String::from);
+    let ambiguous = ["one", "two", "two", "four", "five"].map(String::from);
     assert!(prices.select(&ambiguous, Some("two")).is_none());
+    let incomplete = ["one", "three"].map(String::from);
+    assert!(prices.select(&incomplete, Some("three")).is_none());
     assert!(prices.select(&ids, Some("missing")).is_none());
     assert!(prices.select(&ids, None).is_none());
 }

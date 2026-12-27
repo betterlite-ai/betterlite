@@ -5,8 +5,7 @@ use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_models::controls::call_params::DropParams;
-use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::controls::{call_params::DropParams, json_value::JsonValue};
 use betterlite_models::decisions::Json;
 use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::price_lookup::{PriceLookup, PricedModel};
@@ -21,11 +20,9 @@ use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
 use crate::legacy_dispatch::settings::LegacyInputs;
-use crate::operation::OperationError;
-use crate::prepared::body::convert;
-use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use crate::{operation::OperationError, prepared::body::convert, provider::Provider};
 
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
@@ -85,6 +82,9 @@ impl StreamPrices {
     }
     #[must_use]
     pub fn select(&self, ids: &[String], id: Option<&str>) -> Option<StreamPrice> {
+        if ids.len() != self.0.len() {
+            return None;
+        }
         let index = identity(ids, id)?;
         self.0.get(index)?.clone()
     }
