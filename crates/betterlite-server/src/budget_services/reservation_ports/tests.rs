@@ -2,19 +2,30 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_auth::budget_counter::{BudgetCounter, CounterEntityType};
+use betterlite_auth::current_spend::{CurrentSpendError, SpendQuery, WindowDescriptors};
 use betterlite_auth::reservation_admission::engine::AdmissionRequest;
 use betterlite_auth::spend_reseed::cache::ReseedCache as _;
+use betterlite_auth::spend_reseed::cache::dual::ReseedCacheError;
+use betterlite_auth::spend_reseed::reseed::CoalescedError;
+use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_redis::redis_cache_admin::info_parse::{InfoValue, parse_info};
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::aio::MultiplexedConnection;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::ReservationBackend;
-use crate::budget_services::tests::support::{cache, counter, redis_cache, redis_number, services};
+use crate::budget_services::production::counter_cache;
+use crate::budget_services::settlement_ports;
+use crate::budget_services::tests::support::{
+    cache, counter, redis_cache, redis_number, services, settlement_parts,
+};
 
 const KEY_COUNTER: &str = "spend:key:reservation-ports";
 const USER_COUNTER: &str = "spend:user:reservation-ports";
@@ -88,6 +99,64 @@ async fn redis_reads(connection: &mut MultiplexedConnection) -> (i64, i64) {
         *count
     };
     (calls("cmdstat_mget"), calls("cmdstat_get"))
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::reseed(true)]
+#[tokio::test]
+async fn validation_counters_keep_the_cache_failure(#[case] reseed: bool) {
+    // Let the first lookup miss to exercise the second read under the reseed lock.
+    let allow_miss = AtomicBool::new(reseed);
+    let spend_cache = counter_cache(Arc::new(move || {
+        if allow_miss.swap(false, Ordering::Relaxed) {
+            0.0_f64
+        } else {
+            f64::NAN
+        }
+    }))
+    .unwrap();
+    let ports = settlement_ports(spend_cache, Some(settlement_parts()), true);
+    let reader = ports.validation.unwrap();
+    let query = SpendQuery {
+        counter_key: KEY_COUNTER,
+        fallback_spend: Decimal::ZERO,
+        max_budget: Some(Decimal::TEN),
+        window: WindowDescriptors {
+            entity_type: None,
+            entity_id: None,
+            duration: None,
+            start: None,
+        },
+        fallback_authoritative: false,
+    };
+    let error = reader.current_spend(&query, true).await.unwrap_err();
+    let cause = match (reseed, error) {
+        (false, CurrentSpendError::Cache(source))
+        | (true, CurrentSpendError::Reseed(CoalescedError::Cache(source))) => source,
+        other => panic!("unexpected failure reading spend: {other:?}"),
+    };
+    assert!(matches!(
+        cause,
+        ReseedCacheError::Memory(BackendError::Cache {
+            source: CacheError::InvalidClock
+        })
+    ));
+}
+
+#[rstest]
+#[case::cache_only(false)]
+#[case::with_settlement(true)]
+#[tokio::test]
+async fn job_spend_read_reports_the_backend_failure(#[case] with_settlement: bool) {
+    let spend_cache = counter_cache(Arc::new(|| f64::NAN)).unwrap();
+    let ports = settlement_ports(spend_cache, with_settlement.then(settlement_parts), false);
+    let reader = ports.spend.unwrap().reader;
+    let error = reader
+        .read_spend(KEY_COUNTER, Decimal::ZERO, Decimal::TEN)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CurrentSpendError::Cache(_)));
 }
 
 #[tokio::test]

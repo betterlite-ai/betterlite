@@ -189,7 +189,7 @@ where
     }
 }
 
-fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadError {
+pub(super) fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadError {
     match error {
         CurrentSpendError::Unverifiable { counter_key } => {
             CurrentSpendError::Unverifiable { counter_key }
