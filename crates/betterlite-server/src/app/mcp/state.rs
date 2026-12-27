@@ -42,7 +42,7 @@ impl McpState {
         let identity = McpIdentity::build(&core, &state.config, &state.shared);
         identity.gateway.bind(state);
         let tokens = McpTokens::build(&core, &identity, &state.shared);
-        let upstream = McpUpstream::build(&core, &tokens, &state.shared, &state.config)
+        let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);
         Self {

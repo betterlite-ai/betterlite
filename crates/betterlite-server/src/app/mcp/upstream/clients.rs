@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -11,12 +10,9 @@ use betterlite_db::mcp_user_env_vars::{
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings, error::McpSigV4Error};
-use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
 use betterlite_mcp::client::sessions::environment::{SAFE_STDIO_KEYS, SDK_DEFAULT_KEYS};
-use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
-use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::{OsNonces, diagnostics::TracingDiagnostics};
 use betterlite_server_mcp::mcp::oauth_caches::MCPOAuth2TokenCache;
@@ -28,32 +24,12 @@ use betterlite_server_mcp::mcp::upstream_client::{
     ports::{AwsSigner, CallbackFactory, UserEnvReader},
 };
 use futures_util::future::BoxFuture;
-use tokio::sync::OnceCell;
 
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::tokens::McpTokens;
 use crate::state::shared::Shared;
 
 const LITELLM_VERSION: &str = "1.105.1";
-
-pub type CallbackSlot = Arc<OnceCell<Box<dyn CallbackFactory>>>;
-
-// Callback handlers can depend on the area that creates the clients.
-struct Callbacks(CallbackSlot);
-
-impl CallbackFactory for Callbacks {
-    fn handlers(
-        &self,
-        caller: CallerCapture<UserAPIKeyAuth>,
-        enabled: ClientCapabilities,
-    ) -> ServerRequestHandlers {
-        self.0
-            .get()
-            .map_or_else(ServerRequestHandlers::default, |factory| {
-                factory.handlers(caller, enabled)
-            })
-    }
-}
 
 struct Signer(Arc<NativeSources>);
 
@@ -142,7 +118,7 @@ pub(super) fn build(
     tokens: &McpTokens,
     shared: &Shared,
     settings: Settings,
-    callbacks: CallbackSlot,
+    callbacks: Box<dyn CallbackFactory>,
 ) -> Result<UpstreamClients, CacheError> {
     let grant = HttpGrantPost {
         client: Arc::new(shared.http.clone()),
@@ -155,7 +131,7 @@ pub(super) fn build(
             Arc::new(grant),
             Arc::new(SystemWallClock),
         )?),
-        callbacks: Box::new(Callbacks(callbacks)),
+        callbacks,
         signer: Arc::clone(&shared.jwt_signer),
         aws: Box::new(Signer(Arc::clone(&shared.aws_credentials.native))),
     };

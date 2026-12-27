@@ -77,7 +77,10 @@ fn router(handshake: Handshake) -> Router {
     Router::new().nest_service("/mcp", service)
 }
 
-pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>, Handshake) {
+pub(super) async fn start(
+    mcp: &McpState,
+    configure: impl FnOnce(&mut MCPServer),
+) -> (MCPServer, JoinSet<()>, Handshake) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -91,6 +94,7 @@ pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>, Handshake)
     )
     .unwrap();
     server.fields.url = Some(format!("http://{address}/mcp"));
+    configure(&mut server);
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,
@@ -220,7 +224,7 @@ async fn native_failure(
 }
 
 #[tokio::test]
-async fn refused_connection_is_unreachable() {
+async fn refused_connection_maps_to_502() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -242,7 +246,7 @@ async fn stall_notification(request: Request, next: Next) -> Response {
 }
 
 #[tokio::test]
-async fn stalled_http_post_is_gateway_timeout() {
+async fn http_timeout_maps_to_504() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = router(Arc::default()).layer(from_fn(stall_notification));

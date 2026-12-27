@@ -1,3 +1,4 @@
+mod callbacks;
 mod capture;
 pub mod clients;
 pub mod failure;
@@ -7,7 +8,6 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
-use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::proxy::base_builder;
 use betterlite_http::tls::{TlsError, apply_policy};
@@ -23,11 +23,10 @@ use tokio::task::JoinError;
 use tokio_util::sync::DropGuard;
 
 use self::capture::ServerErrorCapture;
-use self::clients::CallbackSlot;
 use self::listing::Listing;
 use super::core::McpCore;
 use super::tokens::McpTokens;
-use crate::state::shared::Shared;
+use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamBuildError {
@@ -49,7 +48,6 @@ pub struct McpUpstream {
     pub runtime: Arc<SdkRuntime>,
     pub clients: Arc<UpstreamClients>,
     pub listing: Arc<Listing>,
-    pub callbacks: CallbackSlot,
     validation: OnceCell<Result<(), Arc<UpstreamBuildError>>>,
     _shutdown: DropGuard,
 }
@@ -58,9 +56,10 @@ impl McpUpstream {
     pub fn build(
         core: &McpCore,
         tokens: &McpTokens,
-        shared: &Shared,
-        config: &Config,
+        state: &Arc<ServerState>,
     ) -> Result<Self, UpstreamBuildError> {
+        let config = &state.config;
+        let shared = &state.shared;
         let timeouts = Timeouts::try_from(&config.sections.mcp_tool_helpers)?;
         let tls = TlsPolicy::resolve(config, &shared.environment, None)?;
         let base = HttpBase {
@@ -79,12 +78,11 @@ impl McpUpstream {
         ));
         let root = &config.sections.request_root_paths.server_root_path;
         let settings = clients::settings(core, shared, tls, timeouts.client, root);
-        let callbacks = CallbackSlot::default();
         let clients = Arc::new(clients::build(
             tokens,
             shared,
             settings,
-            Arc::clone(&callbacks),
+            callbacks::factory(state),
         )?);
         let (fetcher, guard) = listing::fetcher(core, shared, &runtime);
         let listing = listing::build(core, &clients, fetcher, timeouts.listing, redactor);
@@ -92,7 +90,6 @@ impl McpUpstream {
             runtime,
             clients,
             listing,
-            callbacks,
             validation: OnceCell::new(),
             _shutdown: guard,
         })

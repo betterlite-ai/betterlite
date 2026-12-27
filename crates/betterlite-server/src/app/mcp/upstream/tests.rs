@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod callbacks;
 mod clients;
 mod server;
 
@@ -13,6 +14,7 @@ use betterlite_db::mcp_stored_contracts::MCPUpstreamProtocol;
 use betterlite_http::tls::TlsError;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use rmcp::model::ProtocolVersion;
 use tokio::task::yield_now;
@@ -224,16 +226,14 @@ async fn validates_ca_before_connecting() {
     let state = state_in(&empty_config(), env);
     let mcp = McpState::shared(&state);
     let upstream = mcp.upstream.as_ref().unwrap();
+    let cached = upstream.validate_tls().await.unwrap_err();
     // MCP startup reads this registry before priming discovery. A late check would block here.
     let registry = mcp.core.registry.servers.write().await;
-    let result = timeout(Duration::from_secs(5), Box::pin(start(&state)))
-        .await
-        .unwrap();
+    let result = Box::pin(start(&state)).now_or_never().unwrap();
     drop(registry);
     let ServerError::McpUpstream(error) = result.unwrap_err() else {
         panic!("expected the cached MCP startup failure");
     };
-    let cached = upstream.validate_tls().await.unwrap_err();
     assert!(Arc::ptr_eq(&cached, &error));
     assert!(matches!(
         error.as_ref(),
@@ -295,7 +295,7 @@ async fn real_clients_and_tool_owners() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
     let upstream = mcp.upstream.as_ref().unwrap();
-    let (record, mut tasks, handshake) = server::start(&mcp).await;
+    let (record, mut tasks, handshake) = server::start(&mcp, |_| {}).await;
     let direct = server::fetch(upstream, &record).await;
     assert_eq!(direct, ["forecast", "history"]);
     let info = handshake.get().unwrap();
@@ -323,11 +323,13 @@ async fn real_clients_and_tool_owners() {
 }
 
 #[tokio::test]
-async fn explicit_protocol_sends_litellm_version() {
+async fn explicit_protocol_version() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
-    let (mut record, mut tasks, handshake) = server::start(&mcp).await;
-    record.fields.protocol_version = Some(MCPUpstreamProtocol::Mar2025);
+    let (record, mut tasks, handshake) = server::start(&mcp, |server| {
+        server.fields.protocol_version = Some(MCPUpstreamProtocol::Mar2025);
+    })
+    .await;
     let tools = server::fetch(mcp.upstream.as_ref().unwrap(), &record).await;
     assert_eq!(tools.len(), 2);
     let info = handshake.get().unwrap();

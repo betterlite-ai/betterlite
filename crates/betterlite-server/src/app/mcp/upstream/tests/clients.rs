@@ -8,71 +8,18 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp_user_env_vars::codec::seal_user_env_vars;
 use betterlite_http::mcp_sigv4::McpSigV4Settings;
-use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
-use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::request_context::McpContext;
-use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
-use betterlite_server_mcp::mcp::upstream_client::{
-    ClientRequest, environment::EnvError, ports::CallbackFactory,
-};
+use betterlite_server_mcp::mcp::upstream_client::{ClientRequest, environment::EnvError};
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::OnceCell;
 
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for, state_in, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 
-struct Recording(Arc<OnceCell<ClientCapabilities>>);
-
-impl CallbackFactory for Recording {
-    fn handlers(
-        &self,
-        caller: CallerCapture<UserAPIKeyAuth>,
-        enabled: ClientCapabilities,
-    ) -> ServerRequestHandlers {
-        assert_eq!(caller.client_ip.as_deref(), Some("127.0.0.1"));
-        self.0.set(enabled).unwrap();
-        ServerRequestHandlers::default()
-    }
-}
-
 #[tokio::test]
-async fn forwards_caller_to_callbacks() {
-    let state = state_for(&empty_config());
-    let mcp = McpState::shared(&state);
-    let upstream = mcp.upstream.as_ref().unwrap();
-    let seen = Arc::new(OnceCell::new());
-    let factory = Recording(Arc::clone(&seen));
-    assert!(upstream.callbacks.set(Box::new(factory)).is_ok());
-    let server = serde_json::from_str(
-        r#"{"server_id":"docs","name":"docs","transport":"http","url":"https://docs.example.org/mcp","allow_sampling":true}"#,
-    ).unwrap();
-    let mut input = ListingRequest::default();
-    input.caller.client_ip = Some("127.0.0.1");
-    let mut request = ClientRequest {
-        server: &server,
-        mcp_auth_header: None,
-        extra_headers: input.extra_headers,
-        stdio_env: None,
-        subject_token: None,
-        caller: input.caller,
-        protocol_override: None,
-    };
-    let prepared = upstream
-        .clients
-        .create_client(&mut request, &mut McpContext::default())
-        .await
-        .unwrap();
-    let enabled = seen.get().unwrap();
-    assert!(enabled.sampling);
-    assert!(!enabled.elicitation);
-    assert_eq!(prepared.settings.callbacks.capabilities(), *enabled);
-}
-
-#[tokio::test]
-async fn session_inherits_only_stdio_environment() {
+async fn session_inherits_stdio_keys() {
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/bin".to_owned()),
         ("LANG".to_owned(), "C".to_owned()),

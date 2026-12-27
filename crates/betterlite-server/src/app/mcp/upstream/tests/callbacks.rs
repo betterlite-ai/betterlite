@@ -1,0 +1,162 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::{Router, routing::post};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_mcp::client::sdk_runtime::handler::{
+    ElicitationRequest, SamplingRequest, ServerRequestHandlers,
+};
+use betterlite_mcp::request_context::McpContext;
+use betterlite_mcp::sampling_convert::response::SamplingResponse;
+use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
+use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
+use http::header::CONTENT_TYPE;
+use rmcp::model::ElicitationAction;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+use super::server;
+use crate::app::inference::chat_stream::tests::{booted, config};
+use crate::app::mcp::state::McpState;
+use crate::app::start;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::{ServerState, logging_wiring};
+
+#[tokio::test]
+async fn automatic_callback_handshake() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let (record, mut tasks, handshake) = server::start(&mcp, |server| {
+        server.fields.allow_sampling = true;
+        server.fields.allow_elicitation = true;
+    })
+    .await;
+    let tools = server::fetch(mcp.upstream.as_ref().unwrap(), &record).await;
+    assert_eq!(tools.len(), 2);
+    let info = handshake.get().unwrap();
+    assert!(info.capabilities.sampling.is_some());
+    let elicitation = info.capabilities.elicitation.as_ref().unwrap();
+    assert!(elicitation.form.is_some());
+    assert!(elicitation.url.is_some());
+    tasks.shutdown().await;
+}
+
+async fn handlers(
+    state: &Arc<ServerState>,
+    auth: Option<&UserAPIKeyAuth>,
+) -> ServerRequestHandlers {
+    let mcp = McpState::shared(state);
+    let upstream = mcp.upstream.as_ref().unwrap();
+    let record = serde_json::from_str(
+        r#"{"server_id":"docs","name":"docs","transport":"http","url":"https://docs.example.org/mcp","allow_sampling":true,"allow_elicitation":true}"#,
+    ).unwrap();
+    let mut input = ListingRequest::default();
+    input.caller.client_ip = Some("127.0.0.1");
+    input.caller.auth = auth;
+    let mut request = ClientRequest {
+        server: &record,
+        mcp_auth_header: None,
+        extra_headers: input.extra_headers,
+        stdio_env: None,
+        subject_token: None,
+        caller: input.caller,
+        protocol_override: None,
+    };
+    let prepared = upstream
+        .clients
+        .create_client(&mut request, &mut McpContext::default())
+        .await
+        .unwrap();
+    prepared.settings.handlers
+}
+
+fn sampling() -> SamplingRequest {
+    serde_json::from_str(
+        r#"{"messages":[{"role":"user","content":{"type":"text","text":"Hello"}}],"maxTokens":12,"metadata":{"note":"test"}}"#,
+    ).unwrap()
+}
+
+#[tokio::test]
+async fn callbacks_without_caller() {
+    let state = state_for(&empty_config());
+    let callbacks = handlers(&state, None).await;
+    let sample = callbacks
+        .sampling
+        .unwrap()
+        .respond(sampling())
+        .await
+        .unwrap();
+    let SamplingResponse::Error(denial) = sample else {
+        panic!("expected an authentication denial");
+    };
+    assert_eq!(denial.code, -1);
+    assert!(denial.message.contains("authenticated user context"));
+    let request = ElicitationRequest::Url {
+        message: "login".to_owned(),
+        url: "https://idp.example.org".to_owned(),
+        elicitation_id: None,
+    };
+    let result = callbacks
+        .elicitation
+        .unwrap()
+        .respond(request)
+        .await
+        .unwrap();
+    assert_eq!(result.action, ElicitationAction::Decline);
+}
+
+async fn gateway() -> (Arc<ServerState>, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let provider = Router::new().route("/v1/chat/completions", post(|| async {
+        ([(CONTENT_TYPE, "application/json")],
+         r#"{"id":"chatcmpl-mcp","object":"chat.completion","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#)
+    }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    let yaml = config(&address.to_string(), "");
+    let (_router, state) = Box::pin(booted(&yaml)).await;
+    Box::pin(start(&state)).await.unwrap();
+    (state, tasks)
+}
+
+#[tokio::test]
+async fn forwards_caller_to_callbacks() {
+    let (state, mut tasks) = Box::pin(gateway()).await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        "api_key".to_owned(),
+        JsonData::String("sk-sampling".to_owned()),
+    )])))
+    .unwrap();
+    let callbacks = handlers(&state, Some(&caller)).await;
+    let result = callbacks
+        .sampling
+        .unwrap()
+        .respond(sampling())
+        .await
+        .unwrap();
+    assert!(matches!(result, SamplingResponse::Message(_)), "{result:?}");
+    let user = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let restricted = handlers(&state, Some(&user)).await;
+    let denied = restricted
+        .sampling
+        .unwrap()
+        .respond(sampling())
+        .await
+        .unwrap();
+    let SamplingResponse::Error(error) = denied else {
+        panic!("expected a model access denial");
+    };
+    assert!(error.message.contains("Model access denied"));
+    tasks.shutdown().await;
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
