@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use betterlite_server::server::listener::ListenerOptions;
+
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
 use crate::lifespan::tests::handoff_support::{
@@ -24,6 +26,7 @@ impl ProxyServe for CapturingServe {
         address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let inputs = app.inputs(address);
+        assert_eq!(inputs.listener, ListenerOptions::default());
         let startup = &inputs.startup;
         let handed = [
             format!("serves on {}:{}", inputs.host, inputs.port),
