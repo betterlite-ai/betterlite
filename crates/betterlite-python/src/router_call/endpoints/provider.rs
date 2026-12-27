@@ -24,12 +24,14 @@ use betterlite_core::operation::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
 };
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
+use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
@@ -40,6 +42,7 @@ enum Input {
 struct Provider {
     calls: Arc<Calls>,
     resources: Resources,
+    api_base: RuntimeApiBase,
 }
 struct Calls(Arc<SessionState>, Arc<dyn WrapperClock>);
 pub(in crate::router_call) struct Registry {
@@ -71,6 +74,7 @@ pub(in crate::router_call) fn entries(
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         resources,
+        api_base: RuntimeApiBase::bundled(),
     });
     let mut entries = relay::routes(client, clock, env)?;
     let mut videos = video::routes(&state);
@@ -130,24 +134,30 @@ impl GenericCallExecutor for Provider {
         args.retain(|_key, value| *value != Json::Null);
         args.shift_remove("client");
         args.shift_remove("_file_encoding");
-        let target: Target = convert(&args)?;
-        let metadata = RouteMetadata::from_args(&args);
+        let mut metadata = RouteMetadata::from_args(&args);
+        if let Some(Json::Text(model)) = args.get("model")
+            && let Some(base) = self.api_base.api_base(model, &args)
+        {
+            metadata.base = Json::Text(base);
+        }
         let mut outcome = match request.call_type.as_str() {
             "vector_store_search" | "avector_store_search" => {
-                return vector::call(&self.calls.0, target, args, false).await;
+                return vector::call(&self.calls.0, convert(&args)?, args, false).await;
             }
             "vector_store_create" | "avector_store_create" => {
-                return vector::call(&self.calls.0, target, args, true).await;
+                return vector::call(&self.calls.0, convert(&args)?, args, true).await;
             }
             "image_generation" | "aimage_generation" => {
-                GenericOutcome::Json(self.media(target, Generate, args).await?)
+                GenericOutcome::Json(self.media(convert(&args)?, Generate, args).await?)
             }
             "embedding" | "aembedding" => {
                 self.resources
                     .embedding(&request.call_type, args, self.calls.0.drop_params)
                     .await?
             }
-            "moderation" => GenericOutcome::Json(self.media(target, Moderate, args).await?),
+            "moderation" => {
+                GenericOutcome::Json(self.media(convert(&args)?, Moderate, args).await?)
+            }
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);
@@ -194,11 +204,8 @@ impl Provider {
                     request: convert(&media::moderation_body(args)?)?,
                     calls: Arc::<Calls>::clone(calls),
                 };
-                let result = moderation::execute(request, &context)
-                    .await
-                    .map_err(failure)?;
-                let body = convert(&result.response)?;
-                Ok(media::stamp(body, &result.upstream_headers))
+                let send = moderation::execute(request, &context);
+                convert(&send.await.map_err(failure)?.response)
             }
         }
     }

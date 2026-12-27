@@ -90,10 +90,8 @@ pub(super) fn query_pairs(map: Option<RequestMap>) -> FieldsResult<Vec<(String, 
     Ok(pairs)
 }
 pub(super) fn reject_remaining(fields: &RequestMap) -> FieldsResult<()> {
-    for key in fields.keys() {
-        if !is_litellm_owned_kwarg(key) {
-            return Err(argument(key, "a supported provider parameter"));
-        }
+    if let Some(key) = fields.keys().find(|key| !is_litellm_owned_kwarg(key)) {
+        return Err(argument(key, "a supported provider parameter"));
     }
     Ok(())
 }

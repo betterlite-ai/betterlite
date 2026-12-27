@@ -70,13 +70,13 @@ pub(super) fn prepare(
         boundary: (state.executor.next_id)().to_string(),
         model: &model,
     };
-    let (method, url, query, body) = build(kind, context, extra_query)?;
+    let (method, url, outbound_query, body) = build(kind, context, extra_query)?;
     reject_remaining(&fields)?;
     Ok((
         OutboundRequest {
             method,
             url: url.parse().map_err(EndpointError::Invalid)?,
-            query,
+            query: outbound_query,
             headers: request_headers,
             body,
             deadline: timeout,
@@ -117,7 +117,7 @@ fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) ->
     let get = |url, query| (Method::GET, url, query, RequestBody::Empty);
     match kind {
         Kind::Generation => generation(context),
-        Kind::List => list(context, extra_query.unwrap_or_default()),
+        Kind::List => list(context, &extra_query.unwrap_or_default()),
         Kind::Status => {
             let id = require_text(context.fields, "video_id")?;
             let url = path_url(&id, context.base, "").map_err(internal)?;
@@ -182,8 +182,8 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
         parts,
     ))
 }
-fn list(context: Build<'_>, extra_query: RequestMap) -> WireResult<Built> {
-    let extra = convert(&extra_query)?;
+fn list(context: Build<'_>, extra_query: &RequestMap) -> WireResult<Built> {
+    let extra = convert(extra_query)?;
     let fields = context.fields;
     let after = opt_text(fields, "after")?;
     let limit = opt_i64(fields, "limit")?;

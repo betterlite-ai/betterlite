@@ -191,11 +191,8 @@ pub(super) async fn edit(
         },
         deadline: setup.timeout,
     };
-    let response = state
-        .client
-        .generate(outbound)
-        .await
-        .map_err(error::transport)?;
+    let send = state.client.generate(outbound);
+    let response = send.await.map_err(error::transport)?;
     if response.status >= 400 {
         return Err(error::upstream(&response, &model, &state.redactor, true));
     }

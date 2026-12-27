@@ -34,11 +34,10 @@ pub(super) fn moderation_body(args: RequestMap) -> Result<RequestMap, GenericErr
             "input" => {
                 fields.insert(key, value);
             }
-            "model" | "timeout" | "organization" | "base_url" | "deployment_id" | "api_type" => {}
-            name if !matches!(
-                name,
-                "extra_headers" | "default_headers" | "extra_query" | "headers"
-            ) && is_litellm_owned_kwarg(name) => {}
+            "model" | "timeout" | "organization" | "base_url" | "deployment_id" | "api_type"
+            | "user" | "extra_headers" | "extra_body" | "default_headers" | "extra_query"
+            | "headers" => {}
+            name if is_litellm_owned_kwarg(name) => {}
             name => return Err(argument(name, "a supported provider parameter")),
         }
     }

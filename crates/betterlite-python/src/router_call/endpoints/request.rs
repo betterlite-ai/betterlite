@@ -38,6 +38,17 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
         let mut values = object_text(body, REQUEST, OBJECT)?;
+        let destination = ["api_base", "base_url"]
+            .into_iter()
+            .find(|key| values.contains_key(*key));
+        if matches!(name, "acreate_batch" | "aretrieve_batch")
+            && let Some(field) = destination
+        {
+            return Err(Error::Convert(ConvertError::Field {
+                field,
+                expected: "set only on a deployment",
+            }));
+        }
         let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");
         let prompt = |fields: &mut RequestMap| text(fields, "prompt");

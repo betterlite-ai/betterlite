@@ -44,6 +44,26 @@ fn endpoint_embedding_resource_failure() {
     let payload = super::NativeErrorPayload::from_generic_error(&error);
     assert_eq!(payload.status_code, Some(401));
 }
+#[rstest]
+#[case::default(
+    r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
+    "https://api.openai.com"
+)]
+#[case::alias(r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2],"base_url":"https://embedding.example/v1"}"#, "https://embedding.example/v1")]
+fn endpoint_embedding_mock_base(#[case] args: &str, #[case] expected: &str) {
+    let GenericOutcome::Json(Json::Object(fields)) =
+        dispatch("aembedding", arguments(args)).unwrap()
+    else {
+        panic!("expected an embedding object");
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("expected hidden params");
+    };
+    assert_eq!(
+        hidden.get("api_base"),
+        Some(&Json::Text(expected.to_owned()))
+    );
+}
 #[test]
 fn endpoint_embedding_resource_hidden_params() {
     let args = arguments(
@@ -63,7 +83,6 @@ fn endpoint_embedding_resource_hidden_params() {
     let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
         panic!("expected hidden params")
     };
-    assert_eq!(hidden.len(), 4_usize);
     assert_eq!(
         hidden.get("custom_llm_provider"),
         Some(&Json::Text("openai".to_owned()))

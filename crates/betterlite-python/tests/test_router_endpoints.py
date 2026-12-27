@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FunctionType, MethodType
 from typing import Protocol
 
+import httpx
 import pytest
 from batch_server import (
     BATCH_ID,
@@ -47,10 +48,11 @@ from vector_server import (
 )
 
 from betterlite._completion.arguments import JSON, JSON_OBJECT, MESSAGES, SessionLike
+from betterlite._endpoints.payload import CallValue
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as ResponseStream
 from betterlite._router.calls import native_errors
-from betterlite._router.endpoint_table import BoundCall, answer_from, endpoint_request
+from betterlite._router.endpoint_table import Answer, BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
@@ -357,6 +359,7 @@ def test_calls_batch_operations() -> None:
         router = router_for(create.url, GOOD_MODEL)
         asyncio.run(router.acreate_batch(
             "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
+            timeout=httpx.Timeout(6, connect=2),
         ))
         assert [call["path"] for call in create.calls] == [BATCH_PATH]
         listing = router_for(pages.url, GOOD_MODEL)
@@ -369,6 +372,35 @@ def test_calls_batch_operations() -> None:
         assert [call["path"] for call in pages.calls] == [
             BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
         ]
+
+
+async def batch_call(router: RouterEndpoints, *, create: bool, **kwargs: CallValue) -> Answer:
+    if create:
+        return await router.acreate_batch(
+            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
+            **kwargs,
+        )
+    return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_calls_batch_destination(*, create: bool) -> None:
+    with BatchServer() as trusted, BatchServer() as alternate:
+        router = router_for(trusted.url, GOOD_MODEL)
+        with pytest.raises(ValueError, match="api_base"):
+            asyncio.run(batch_call(router, create=create, api_base=alternate.url))
+        assert trusted.calls == []
+        assert alternate.calls == []
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_calls_batch_header_limit(*, create: bool) -> None:
+    headers = {f"x-{index}": "x" for index in range(33000)}
+    with BatchServer() as server:
+        router = router_for(server.url, GOOD_MODEL)
+        with pytest.raises(Exception, match="256 header fields"):
+            asyncio.run(batch_call(router, create=create, extra_headers=headers))
+        assert server.calls == []
 
 
 def test_calls_create_resources() -> None:
@@ -411,12 +443,12 @@ class ProviderError(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def rejecting_provider(status: int) -> Iterator[RouterEndpoints]:
+def rejecting_provider(status: int, model: str = GOOD_MODEL) -> Iterator[RouterEndpoints]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
-            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}", GOOD_MODEL)
+            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}", model)
         finally:
             server.shutdown()
             worker.join()
@@ -441,6 +473,15 @@ def test_calls_provider_error(status: int) -> None:
         assert raised.value.code is None
 
 
+def test_calls_vector_limit() -> None:
+    with rejecting_provider(429) as router, pytest.raises(RateLimitError) as raised:
+        asyncio.run(router.avector_store_search(
+            model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+        ))
+    assert raised.value.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert not raised.value.headers
+
+
 def test_calls_moderation_error() -> None:
     with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
         asyncio.run(router.amoderation(model="public", input="hi"))
@@ -450,17 +491,19 @@ def test_calls_moderation_error() -> None:
     assert raised.value.param == "input"
 
 
+def test_calls_video_error() -> None:
+    with rejecting_provider(400, "sora-2") as router, pytest.raises(BadRequestError) as raised:
+        asyncio.run(router.avideo_generation(model="public", prompt="cat"))
+    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+    assert raised.value.type is None
+    assert raised.value.param is None
+    assert raised.value.code is None
+
+
 @pytest.mark.parametrize("create", [False, True])
 def test_calls_batch_error(*, create: bool) -> None:
-    with rejecting_provider(400) as router:
-        if create:
-            pending = router.acreate_batch(
-                "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
-            )
-        else:
-            pending = router.aretrieve_batch("public", batch_id=BATCH_ID)
-        with pytest.raises(BadRequestError) as raised:
-            asyncio.run(pending)
+    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
+        asyncio.run(batch_call(router, create=create))
     assert raised.value.status_code == HTTPStatus.BAD_REQUEST
     assert raised.value.type == "invalid_request_error"
     assert raised.value.code == "denied"

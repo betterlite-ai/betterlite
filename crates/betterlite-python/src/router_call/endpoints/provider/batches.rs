@@ -1,5 +1,6 @@
 mod transport;
 
+use super::fields::{opt_text, reject_remaining, take_text_map};
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, collect, convert,
     error::{EndpointError, internal, openai, provider as provider_error, status},
@@ -52,11 +53,8 @@ impl Batches {
         })
     }
     pub(super) async fn call(&self, name: &str, mut args: RequestMap) -> Answer {
-        let provider: String = convert(
-            &args
-                .shift_remove("custom_llm_provider")
-                .unwrap_or_else(|| Json::Text("openai".to_owned())),
-        )?;
+        let provider =
+            opt_text(&mut args, "custom_llm_provider")?.unwrap_or_else(|| "openai".to_owned());
         let text = payload(name, &provider, args)?;
         let result = self.send(name, &text, &provider).await?;
         let json = serde_json::from_str(&result).map_err(EndpointError::Invalid)?;
@@ -83,19 +81,13 @@ impl Batches {
             }
             "alist_batches" => {
                 let input = list_payload(text).map_err(EndpointError::Invalid)?;
-                return self
-                    .listing
-                    .list_with(input, ListMode::Async)
-                    .await
-                    .map_err(|error| listing_failure(error, provider));
+                let listed = self.listing.list_with(input, ListMode::Async).await;
+                return listed.map_err(|error| listing_failure(error, provider));
             }
             "acancel_batch" => {
                 let input = cancel_payload(text).map_err(EndpointError::Invalid)?;
-                return self
-                    .listing
-                    .cancel_with(input, ListMode::Async)
-                    .await
-                    .map_err(|error| listing_failure(error, provider));
+                let canceled = self.listing.cancel_with(input, ListMode::Async).await;
+                return canceled.map_err(|error| listing_failure(error, provider));
             }
             other => return Err(GenericError::UnknownCallType(other.to_owned())),
         };
@@ -150,12 +142,16 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
     };
     fields.insert(key.to_owned(), Json::Text(provider.to_owned()));
     let options = collect(&mut args, OPTIONS);
+    if matches!(name, "acreate_batch" | "aretrieve_batch") && args.contains_key("extra_headers") {
+        let headers = take_text_map(&mut args, "extra_headers")?;
+        fields.insert("extra_headers".to_owned(), convert(&headers)?);
+    }
     if name == "alist_batches" {
         fields.extend(options);
         fields.extend(collect(&mut args, "limit after"));
         // The OpenAI list client accepts these SDK options without forwarding them.
-        for key in ["model", "extra_headers", "extra_body"] {
-            args.shift_remove(key);
+        for option in ["model", "extra_headers", "extra_body"] {
+            args.shift_remove(option);
         }
     } else {
         fields.extend(collect(
@@ -175,6 +171,6 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
             fields.insert("optional_params".to_owned(), Json::Object(options));
         }
     }
-    super::fields::reject_remaining(&args)?;
+    reject_remaining(&args)?;
     Ok(serde_json::to_string(&fields).map_err(EndpointError::Invalid)?)
 }

@@ -11,9 +11,9 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -22,10 +22,10 @@ use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 
+use super::chat_messages;
 use super::request::{Call, Request, Routed};
 use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
-use super::{NativeRouter, NativeRouterEndpoints, chat_messages};
 use crate::completion::setup::outbound_client;
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 
@@ -70,6 +70,16 @@ fn endpoint_arguments(#[case] name: &str, #[case] text: &str, #[case] expected: 
 #[case::models("abatch_completion", r#"{"models":[1],"messages":[]}"#, "models")]
 #[case::messages("abatch_completion", r#"{"models":[],"messages":1}"#, "messages")]
 #[case::prompt("image_generation", r#"{"model":"m"}"#, "prompt")]
+#[case::create_base(
+    "acreate_batch",
+    r#"{"model":"m","api_base":"http://127.0.0.1"}"#,
+    "api_base"
+)]
+#[case::retrieve_base(
+    "aretrieve_batch",
+    r#"{"model":"m","base_url":"http://127.0.0.1"}"#,
+    "base_url"
+)]
 fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &str) {
     let error = Request::parse(name, text).unwrap_err();
     assert!(error.to_string().contains(field), "{error}");
@@ -184,7 +194,7 @@ const MODERATION: &str = r#"{"id":"mod-1","model":"omni-moderation-latest","resu
 )]
 #[case::moderation(
     "moderation",
-    r#"{"model":"openai/omni-moderation-latest","input":"hello"}"#,
+    r#"{"model":"openai/omni-moderation-latest","input":"hello","user":"viewer","extra_headers":{"x-sample":"beta"},"extra_body":{"note":"ignored"}}"#,
     MODERATION,
     "POST /v1/moderations",
     "input"
@@ -225,7 +235,7 @@ fn endpoint_transport(
     let GenericOutcome::Json(Json::Object(answer)) = dispatch(name, fields).unwrap() else {
         panic!("expected an object")
     };
-    check_hidden(&answer, &base);
+    check_hidden(&answer, &base, name);
     let request = server.finish().unwrap();
     assert!(request.line.starts_with(path), "{}", request.line);
     assert!(request.head.contains("Bearer sk-test"));
@@ -233,7 +243,13 @@ fn endpoint_transport(
     assert!(!request.body.contains("sk-test"));
     assert!(!request.body.contains("private"));
     assert!(!request.body.contains("extra_body"));
-    if args.contains("extra_headers") {
+    if name == "moderation" {
+        assert!(!request.head.contains("x-sample"));
+        assert_eq!(
+            arguments(&request.body),
+            arguments(r#"{"model":"omni-moderation-latest","input":"hello"}"#)
+        );
+    } else if args.contains("extra_headers") {
         assert!(request.head.contains("x-sample: beta"));
         assert_eq!(
             arguments(&request.body).get("note"),
@@ -241,7 +257,7 @@ fn endpoint_transport(
         );
     }
     if args.contains("input_type") {
-        assert!(request.head.contains("openai-organization: org-test"));
+        assert!(!request.head.contains("openai-organization"));
         check_embedding_fields(&request.body);
     }
 }
@@ -270,8 +286,6 @@ fn check_embedding_fields(body: &str) {
 }
 
 #[rstest]
-#[case::moderation_headers("moderation", "headers")]
-#[case::moderation("moderation", "extra_body")]
 #[case::unknown("moderation", "unhandled")]
 fn endpoint_unsupported_parameter(#[case] name: &str, #[case] key: &str) {
     let mut args: RequestMap =
@@ -281,7 +295,7 @@ fn endpoint_unsupported_parameter(#[case] name: &str, #[case] key: &str) {
     assert!(error.to_string().contains(key), "{error}");
 }
 
-fn check_hidden(answer: &RequestMap, base: &Json) {
+fn check_hidden(answer: &RequestMap, base: &Json, name: &str) {
     let Some(Json::Object(hidden)) = answer.get("_hidden_params") else {
         panic!("expected hidden params")
     };
@@ -290,10 +304,14 @@ fn check_hidden(answer: &RequestMap, base: &Json) {
     let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
         panic!("expected response headers")
     };
-    assert_eq!(
-        headers.get("llm_provider-x-trace"),
-        Some(&Json::Text("route".to_owned()))
-    );
+    if name == "moderation" {
+        assert!(headers.is_empty());
+    } else {
+        assert_eq!(
+            headers.get("llm_provider-x-trace"),
+            Some(&Json::Text("route".to_owned()))
+        );
+    }
 }
 
 #[rstest]
@@ -411,79 +429,6 @@ fn endpoint_invalid_target() {
     let args = serde_json::from_str(r#"{"model":true}"#).unwrap();
     let error = failure("embedding", args);
     assert!(error.to_string().contains("router endpoint request failed"));
-}
-
-#[rstest]
-#[case::embedding(
-    "embedding",
-    r#"{"model":"openai/small","input":"hi"}"#,
-    "400 Bad Request",
-    "BadRequestError",
-    400
-)]
-#[case::limited(
-    "aembedding",
-    r#"{"model":"openai/small","input":"hi"}"#,
-    "429 Too Many Requests",
-    "RateLimitError",
-    429
-)]
-#[case::vector(
-    "avector_store_search",
-    r#"{"vector_store_id":"vs-1","query":"trees"}"#,
-    "400 Bad Request",
-    "BadRequestError",
-    400
-)]
-#[case::edit(
-    "aimage_edit",
-    r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#,
-    "400 Bad Request",
-    "BadRequestError",
-    400
-)]
-fn endpoint_provider_failure(
-    #[case] name: &str,
-    #[case] request: &str,
-    #[case] status: &str,
-    #[case] kind: &str,
-    #[case] code: u16,
-) {
-    let body = r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#;
-    let server = serve(
-        reply(
-            status,
-            &[("content-type", "application/json"), ("x-vendor", "vendor")],
-            body,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let mut args = arguments(request);
-    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
-    args.insert(
-        "api_base".to_owned(),
-        Json::Text(format!("http://{}/v1", server.address)),
-    );
-    let error = failure(name, args);
-    let payload = super::NativeErrorPayload::from_generic_error(&error);
-    assert_eq!(payload.kind, kind);
-    assert_eq!(payload.status_code, Some(code));
-    assert!(payload.headers.is_empty());
-    if code == 429 {
-        let Some(Json::Object(fields)) = payload.body else {
-            panic!("expected rate limit fields")
-        };
-        assert_eq!(
-            fields.get("type"),
-            Some(&Json::Text("throttling_error".to_owned()))
-        );
-        assert_eq!(fields.get("code"), Some(&Json::Text("429".to_owned())));
-        assert!(!fields.contains_key("param"));
-    } else {
-        assert_eq!(payload.body, None);
-    }
-    server.finish().unwrap();
 }
 
 #[rstest]
@@ -978,6 +923,7 @@ fn endpoint_video_decode_error() {
     assert_eq!(payload.status_code, Some(500));
 }
 include!("tests/provider_cases.rs");
+include!("tests/failures.rs");
 include!("tests/fields_headers.rs");
 include!("tests/embedding_resources.rs");
 include!("tests/video_wiring.rs");
