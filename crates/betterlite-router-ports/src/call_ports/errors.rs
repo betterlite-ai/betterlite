@@ -1,19 +1,20 @@
-use super::fallbacks::{primary_order_fallback, restore_original, stamp_retries};
+use super::fallbacks::{RetryBudget, restore_original, set_retry_counts};
 use crate::completion_ports::error_classes::context;
-use crate::completion_ports::errors::{RETRY_SKIPPED, integer};
+use crate::completion_ports::errors::{RETRY_SKIPPED, text};
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
+use crate::completion_ports::routing::route_inputs::primary_order_fallback as has_orders;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::NoRouter;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, details::ApiDetails};
 use betterlite_models::decisions::Json;
+use betterlite_router::routing_retries::attempt::Observed;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use betterlite_sdk::router_completion::types::RouterError;
-
+use betterlite_sdk::router_completion::{ATTEMPTED_TARGETS, types::RouterError};
+use std::sync::Arc;
 pub(super) fn router_from_generic(error: GenericError) -> RouterError {
     match error {
         GenericError::UnknownCallType(call_type) => RouterError::from(format!(
@@ -44,7 +45,6 @@ pub(super) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
     router.response_headers = failure.response_headers.clone().or(router.response_headers);
     router
 }
-// a raw upstream status is a plain HTTP exception without a LiteLLM class, while its headers still feed retry-after
 fn passthrough_router(error: &PassthroughCallError) -> RouterError {
     let message = error.to_string();
     match error {
@@ -83,7 +83,6 @@ pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>
         response_headers: error.response_headers,
     }))
 }
-// the walk returns only a class, and the polyfill error it held for that class goes back as raised
 fn walked_cause(class: ErrorClass, context: Option<Box<ContextManagementError>>) -> FailureCause {
     match context {
         Some(raised) => FailureCause::Context {
@@ -107,105 +106,127 @@ pub(super) fn retry_skip_id(request: &RequestMap) -> Option<String> {
     };
     (!id.is_empty()).then(|| id.clone())
 }
-struct BridgeFailure {
-    original: Option<GenericError>,
-    mapped: RouterError,
+struct BridgeFailure(Option<GenericError>, RouterError);
+fn carry_retry_counts(target: &mut ErrorClass, engine: &ErrorClass) {
+    let retry = engine.metadata().retry;
+    set_retry_counts(target, (retry.max_retries, retry.num_retries));
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameMode {
-    SeededOrdinary,
-    SeededOrdered,
-    LiveOrdinary,
-    LiveOrdered,
-    LiveMultiSkipped,
+    Ordinary,
+    Ordered,
+    Skipped,
 }
-struct Frame {
-    depth: i64,
-    target: RequestMap,
-    attempts: u32,
+pub(super) struct Frame {
+    target: Option<RequestMap>,
     mode: FrameMode,
+    stamp: Option<Json>,
     failure: Option<BridgeFailure>,
+    pub(super) attempts: u32,
+    pub(super) model_group: String,
+    pub(super) request_num_retries: Option<i64>,
+    pub(super) first: Option<(Observed, Option<u32>)>,
 }
 pub(super) struct FallbackState {
     frames: Vec<Frame>,
+    router: Arc<ProxyRouter>,
+    budget: RetryBudget,
 }
-fn depth_of(request: &RequestMap) -> i64 {
-    request
-        .get("fallback_depth")
-        .and_then(integer)
-        .unwrap_or(0_i64)
+fn nested(parent: Option<&Json>, child: Option<&Json>) -> bool {
+    let (Some(Json::List(known)), Some(Json::List(target))) = (parent, child) else {
+        return matches!((parent, child), (None, Some(Json::List(_))));
+    };
+    known != target && known.iter().all(|item| target.contains(item))
+}
+fn begin_parent(frames: &mut Vec<Frame>, stamp: Option<&Json>) -> usize {
+    match frames
+        .iter()
+        .rposition(|frame| nested(frame.stamp.as_ref(), stamp))
+    {
+        Some(index) => {
+            frames.truncate(index.saturating_add(1));
+            if let Some(frame) = frames.get_mut(index) {
+                frame.target = None;
+                if matches!(frame.mode, FrameMode::Ordered) {
+                    frame.failure = None;
+                }
+            }
+        }
+        None => frames.clear(),
+    }
+    frames.len()
 }
 impl FallbackState {
     pub(super) fn new(
-        router: &ProxyRouter,
+        router: &Arc<ProxyRouter>,
         request: &RequestMap,
         failure: Option<&ErrorClass>,
+        budget: RetryBudget,
     ) -> Self {
         let mut frames = Vec::new();
         if let Some(class) = failure {
-            let multi_order = primary_order_fallback(router, request);
-            let skips_order = matches!(
-                class,
-                ErrorClass::ContextWindowExceeded(_) | ErrorClass::ContentPolicyViolation(_)
-            );
-            let mode = if multi_order && !skips_order {
-                FrameMode::SeededOrdered
+            let ordered = has_orders(router, request)
+                && !matches!(
+                    class,
+                    ErrorClass::ContextWindowExceeded(_) | ErrorClass::ContentPolicyViolation(_)
+                );
+            let mode = if ordered {
+                FrameMode::Ordered
             } else {
-                FrameMode::SeededOrdinary
+                FrameMode::Ordinary
             };
             frames.push(Frame {
-                depth: depth_of(request),
-                target: RequestMap::new(),
-                attempts: 0,
+                target: None,
                 mode,
-                failure: Some(BridgeFailure {
-                    original: None,
-                    mapped: RouterError::from(class.clone()),
-                }),
+                stamp: request.get(ATTEMPTED_TARGETS).cloned(),
+                failure: Some(BridgeFailure(None, RouterError::from(class.clone()))),
+                attempts: 0,
+                model_group: String::new(),
+                request_num_retries: None,
+                first: None,
             });
         }
-        Self { frames }
-    }
-    fn retry_frame(&mut self, depth: i64, target: &RequestMap) -> Option<usize> {
-        let last = self.frames.len().checked_sub(1)?;
-        let frame = self.frames.get_mut(last)?;
-        if frame.depth != depth || frame.target != *target {
-            return None;
+        Self {
+            frames,
+            router: Arc::clone(router),
+            budget,
         }
-        frame.attempts = frame.attempts.saturating_add(1);
-        frame.failure = None;
-        Some(last)
     }
-    pub(super) fn begin(&mut self, request: &RequestMap, router: &ProxyRouter) -> usize {
-        let depth = depth_of(request);
+    pub(super) fn begin(&mut self, request: &RequestMap, num_retries: Option<i64>) -> usize {
         let mut target = request.clone();
         target.shift_remove(RETRY_SKIPPED);
-        if let Some(id) = self.retry_frame(depth, &target) {
-            return id;
+        if let Some(last) = self.frames.len().checked_sub(1)
+            && let Some(frame) = self.frames.get_mut(last)
+            && frame.target.as_ref() == Some(&target)
+        {
+            frame.attempts = frame.attempts.saturating_add(1);
+            frame.failure = None;
+            return last;
         }
-        while self.frames.last().is_some_and(|frame| frame.depth >= depth) {
-            self.frames.pop();
-        }
-        let multi_order = primary_order_fallback(router, &target);
-        let mode = if multi_order {
-            FrameMode::LiveOrdered
+        let stamp = target.get(ATTEMPTED_TARGETS).cloned();
+        let id = begin_parent(&mut self.frames, stamp.as_ref());
+        let mode = if has_orders(&self.router, &target) {
+            FrameMode::Ordered
         } else {
-            FrameMode::LiveOrdinary
+            FrameMode::Ordinary
         };
-        let id = self.frames.len();
+        let model_group = text(&target, "model").unwrap_or_default().to_owned();
         self.frames.push(Frame {
-            depth,
-            target,
-            attempts: 1,
+            target: Some(target),
             mode,
+            stamp,
             failure: None,
+            attempts: 1,
+            model_group,
+            request_num_retries: num_retries,
+            first: None,
         });
         id
     }
     pub(super) fn record_failed(&mut self, frame: usize, error: GenericError) -> RouterError {
-        let mut mapped = match &error {
-            GenericError::UnknownCallType(call_type) => RouterError::from(format!(
-                "no executor is registered for the call type {call_type}"
+        let mapped = match &error {
+            GenericError::UnknownCallType(call) => RouterError::from(format!(
+                "no executor is registered for the call type {call}"
             )),
             GenericError::Failed(failure) => generic_failure_router(failure),
         };
@@ -213,71 +234,67 @@ impl FallbackState {
             &error,
             GenericError::Failed(failure) if matches!(&failure.cause, FailureCause::Passthrough(_))
         );
-        let skips_order = matches!(
+        let skips = matches!(
             &mapped.class,
             ErrorClass::ContextWindowExceeded(_) | ErrorClass::ContentPolicyViolation(_)
         );
         let Some(slot) = self.frames.get_mut(frame) else {
             return mapped;
         };
-        let mode = slot.mode;
-        if matches!(mode, FrameMode::LiveOrdered | FrameMode::LiveMultiSkipped) {
-            slot.mode = if skips_order {
-                FrameMode::LiveMultiSkipped
+        if matches!(slot.mode, FrameMode::Ordered | FrameMode::Skipped) {
+            slot.mode = if skips {
+                FrameMode::Skipped
             } else {
-                FrameMode::LiveOrdered
+                FrameMode::Ordered
             };
         }
-        if let Some(count) = slot.attempts.checked_sub(1).filter(|count| *count != 0) {
-            stamp_retries(&mut mapped.class, count);
+        if slot.first.is_none() {
+            slot.first = Some((
+                Observed::from(&mapped.class),
+                mapped.class.metadata().retry.num_retries,
+            ));
         }
-        slot.failure = Some(BridgeFailure {
-            original: passthrough.then_some(error),
-            mapped: mapped.clone(),
-        });
+        slot.failure = Some(BridgeFailure(passthrough.then_some(error), mapped.clone()));
         mapped
-    }
-    fn selected(&self) -> Option<usize> {
-        let leaf = self.frames.len().checked_sub(1)?;
-        Some(
-            self.frames
-                .iter()
-                .take(leaf)
-                .take_while(|frame| {
-                    matches!(
-                        frame.mode,
-                        FrameMode::SeededOrdered | FrameMode::LiveOrdered
-                    )
-                })
-                .count(),
-        )
     }
     pub(super) fn restore(
         &mut self,
         error: RouterError,
         retry_skip: Option<String>,
     ) -> GenericError {
-        let Some(index) = self.selected() else {
+        let Self {
+            frames,
+            router,
+            budget,
+        } = self;
+        let last = frames.len().checked_sub(1);
+        let found = frames
+            .iter()
+            .position(|frame| !matches!(frame.mode, FrameMode::Ordered))
+            .or(last)
+            .and_then(|index| {
+                let frame = frames.get_mut(index)?;
+                let failure = frame.failure.take()?;
+                Some((index, frame, failure))
+            });
+        let Some((index, frame, mut failure)) = found else {
             return generic_from_router(error, retry_skip);
         };
-        let Some(frame) = self.frames.get_mut(index) else {
-            return generic_from_router(error, retry_skip);
-        };
-        let Some(BridgeFailure {
-            original: failed_original,
-            mapped,
-        }) = frame.failure.take()
-        else {
-            return generic_from_router(error, retry_skip);
-        };
-        if let Some(original) = failed_original {
-            return restore_original(
+        if Some(index) == last {
+            carry_retry_counts(&mut failure.1.class, &error.class);
+        } else {
+            budget.finalize(router, frame, &mut failure.1);
+        }
+        let BridgeFailure(original, mapped) = failure;
+        if let Some(original) = original {
+            restore_original(
                 original,
                 mapped.failed_deployment_id,
                 retry_skip,
                 mapped.response_headers,
-            );
+            )
+        } else {
+            generic_from_router(mapped, retry_skip)
         }
-        generic_from_router(mapped, retry_skip)
     }
 }

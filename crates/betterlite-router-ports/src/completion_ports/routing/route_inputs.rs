@@ -1,31 +1,34 @@
-use std::mem::take;
-use std::sync::{Arc, Mutex};
-
+use super::RoutingAdapter;
+use super::eligibility::SyncRouteServices;
+use crate::completion_ports::errors::text;
+use crate::completion_ports::routing_helpers;
+use crate::proxy_router::router::ProxyRouter;
 use betterlite_config::sections::router_weights::Group;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::message_content::Message;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::pipeline::Resolved;
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_predicates::mock_testing::raise_mock_fallback_error;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::types::{RouterError, Selection};
-
-use super::RoutingAdapter;
-use super::eligibility::SyncRouteServices;
-use crate::completion_ports::routing_helpers;
-use crate::proxy_router::router::ProxyRouter;
-
+use betterlite_sdk::router_completion::types::{FallbackRun, RouterError, Selection};
+use std::mem::take;
+use std::sync::{Arc, Mutex};
 pub(super) struct RouteShape<'route> {
     pub(super) specific_deployment: bool,
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
@@ -33,7 +36,6 @@ pub(super) struct RouteShape<'route> {
     // get_available_deployment omits async_callback_filter_deployments, so a blocking pick reads no prompt inputs
     pub(super) synchronous: bool,
 }
-
 // What one route of a selection's group owns, so its RouteRequest can borrow it.
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
@@ -47,7 +49,6 @@ pub(super) struct RouteInputs<'route> {
     pub(super) shape: RouteShape<'route>,
     services: Option<SyncRouteServices>,
 }
-
 impl RouteInputs<'_> {
     pub(super) fn request(&self) -> RouteRequest<'_> {
         RouteRequest {
@@ -63,7 +64,6 @@ impl RouteInputs<'_> {
         }
     }
 }
-
 // the setup a pick and a health probe share: the catalog snapshot, the request facts and the pool prepare resolves
 pub(super) async fn prepared_route<'route>(
     adapter: &RoutingAdapter,
@@ -101,7 +101,6 @@ pub(super) async fn prepared_route<'route>(
     let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
     Ok((inputs, dispatch, resolved))
 }
-
 // a health probe's kind makes the health filter drop the all-unhealthy pool a route keeps as a last resort
 pub(super) fn route_context<'route>(
     adapter: &'route RoutingAdapter,
@@ -132,7 +131,6 @@ pub(super) fn route_context<'route>(
         catalog: Some(inputs.snapshot.as_ref()),
     }
 }
-
 pub(crate) fn typed_messages(
     messages: &Json,
     request: &RequestMap,
@@ -158,7 +156,6 @@ pub(crate) fn typed_messages(
     }
     Ok(Some(converted))
 }
-
 fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
     let Some(raw) = system_list_content(item) else {
         return deserialize_message(item, index);
@@ -194,13 +191,11 @@ fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
         .insert(String::from("content"), preserved);
     Ok(message)
 }
-
 fn deserialize_message(item: &Json, index: usize) -> Result<Message, RouterError> {
     serde_json::to_value(item)
         .and_then(serde_json::from_value)
         .map_err(|error| invalid_message(index, &error))
 }
-
 fn system_list_content(item: &Json) -> Option<&[Json]> {
     let Json::Object(fields) = item else {
         return None;
@@ -217,7 +212,6 @@ fn system_list_content(item: &Json) -> Option<&[Json]> {
     };
     Some(items.as_slice())
 }
-
 // system and developer messages declare str | list content, whose string and untyped entries the typed Message parts cannot hold
 fn normalized_system_content(raw: &[Json]) -> Json {
     let untyped = raw.iter().any(|item| match item {
@@ -256,4 +250,47 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
                 "the request could not be read as routing kwargs: {error}"
             ))
         })
+}
+
+pub(crate) fn mock_fallback_seed(request: &RequestMap, run: &FallbackRun) -> Option<ErrorClass> {
+    let Some(Json::Text(model)) = request.get("model") else {
+        return None;
+    };
+    let group = Some(model.as_str());
+    let chain = |key: &str, configured: &Json| {
+        request
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| match configured {
+                Json::Null => Json::List(Vec::new()),
+                other => other.clone(),
+            })
+    };
+    let fb = chain("fallbacks", &run.fallbacks);
+    let cw = chain("context_window_fallbacks", &run.context_window_fallbacks);
+    let cp = chain("content_policy_fallbacks", &run.content_policy_fallbacks);
+    let mut probe = request.clone();
+    raise_mock_fallback_error(&mut probe, group, Some(&fb), Some(&cw), Some(&cp)).err()
+}
+pub(crate) fn primary_order_fallback(router: &ProxyRouter, request: &RequestMap) -> bool {
+    let metadata = request_metadata(request);
+    let Some(group) = get_pre_routing_selection(&metadata).or_else(|| text(request, "model"))
+    else {
+        return false;
+    };
+    let team = match request.get("metadata") {
+        Some(Json::Object(metadata)) => text(metadata, "user_api_key_team_id"),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    };
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    let Ok(deployments) = queries.lookup.get_model_list(Some(group), team) else {
+        return false;
+    };
+    let mut orders = deployments.iter().filter_map(OrderedDeployment::order);
+    let Some(first) = orders.next() else {
+        return false;
+    };
+    orders.any(|order| order != first)
 }
