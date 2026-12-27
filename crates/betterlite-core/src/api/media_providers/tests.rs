@@ -372,7 +372,7 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::ascii("ascii", b"Request timed out", "Request timed out")]
 #[case::ascii_high_byte("ascii", b"R\xffq", "R\u{fffd}q")]
 #[case::unknown_codec("unknown-codec", b"Request timed out", "Request timed out")]
-fn artifact_codecs(#[case] label: &str, #[case] body: &[u8], #[case] expected: &str) {
+fn fal_codecs(#[case] label: &str, #[case] body: &[u8], #[case] expected: &str) {
     assert_eq!(decode_artifact(label, body).unwrap(), expected);
 }
 
