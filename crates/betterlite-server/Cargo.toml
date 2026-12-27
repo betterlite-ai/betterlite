@@ -125,12 +125,10 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
-# Keep these features in sync with tools/oracle so nextest can reuse the HTTP oracle's builds.
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
-betterlite-provider = { path = "../betterlite-provider", features = ["testing"] }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
@@ -139,25 +137,21 @@ betterlite-server-base = { path = "../betterlite-server-base", features = ["test
 betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
 betterlite-server-mcp = { path = "../betterlite-server-mcp", features = ["testing"] }
-betterlite-server-ops = { path = "../betterlite-server-ops", features = ["server-tests", "testing"] }
+betterlite-server-ops = { path = "../betterlite-server-ops", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
-betterlite-server-spend = { path = "../betterlite-server-spend", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
-clap = { version = "4.6.7", features = ["derive", "env", "string"] }
-cookie = { version = "0.18.3", features = ["percent-encode"] }
+clap = { version = "4.6.7", features = ["derive", "env"] }
 getrandom = "0.4.3"
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
-serde_with = { version = "3.24.0", default-features = false, features = ["indexmap_2"] }
-signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+signal-hook = { version = "0.4.6", default-features = false }
 temp-env = { version = "0.3.6", features = ["async_closure"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
-url = { version = "2.5.8", features = ["serde"] }
 zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
 
 [[test]]

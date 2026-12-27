@@ -5,10 +5,6 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-# The oracle gets this feature from the gateway's terminal support.
-server-tests = ["nix/term"]
-
 [dependencies]
 async-stream = "0.3.6"
 async-trait = "0.1.92"

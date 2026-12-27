@@ -7,7 +7,6 @@ publish.workspace = true
 default-run = "betterlite-oracle"
 
 [dependencies]
-# Match betterlite-server's dev features so nextest can reuse the HTTP oracle's builds.
 arc-swap = "1.9.2"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
@@ -22,7 +21,7 @@ betterlite-compression = { path = "../../crates/betterlite-compression" }
 betterlite-config = { path = "../../crates/betterlite-config" }
 betterlite-context = { path = "../../crates/betterlite-context" }
 betterlite-core = { path = "../../crates/betterlite-core" }
-betterlite-db = { path = "../../crates/betterlite-db", features = ["fixtures"] }
+betterlite-db = { path = "../../crates/betterlite-db" }
 betterlite-env = { path = "../../crates/betterlite-env" }
 betterlite-error = { path = "../../crates/betterlite-error" }
 betterlite-foundry = { path = "../../crates/betterlite-foundry" }
@@ -46,13 +45,13 @@ betterlite-redis = { path = "../../crates/betterlite-redis" }
 betterlite-router = { path = "../../crates/betterlite-router", features = ["testing"] }
 betterlite-router-ports = { path = "../../crates/betterlite-router-ports" }
 betterlite-sdk = { path = "../../crates/betterlite-sdk" }
-betterlite-secret-managers = { path = "../../crates/betterlite-secret-managers", features = ["testing"] }
+betterlite-secret-managers = { path = "../../crates/betterlite-secret-managers" }
 betterlite-server = { path = "../../crates/betterlite-server", features = ["testing"] }
 betterlite-server-base = { path = "../../crates/betterlite-server-base" }
 betterlite-server-guardrails = { path = "../../crates/betterlite-server-guardrails" }
 betterlite-server-inference = { path = "../../crates/betterlite-server-inference", features = ["testing"] }
 betterlite-server-management = { path = "../../crates/betterlite-server-management", features = ["testing"] }
-betterlite-server-ops = { path = "../../crates/betterlite-server-ops", features = ["server-tests"] }
+betterlite-server-ops = { path = "../../crates/betterlite-server-ops" }
 betterlite-streaming = { path = "../../crates/betterlite-streaming" }
 betterlite-test-ports = { path = "../../crates/betterlite-test-ports" }
 betterlite-tokenizer = { path = "../../crates/betterlite-tokenizer" }
@@ -76,8 +75,6 @@ rand = { version = "0.10.3", default-features = false, features = ["std", "std_r
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 redis.workspace = true
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking"] }
-# Build rstest with the oracle so server tests reuse the same proc-macro dependencies.
-rstest = "=0.27.0"
 rust_decimal.workspace = true
 rustls = { workspace = true, features = ["std", "tls12"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
@@ -104,6 +101,7 @@ betterlite-redis-fixture = { path = "../redis-fixture" }
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+rstest = "=0.27.0"
 tokio-postgres.workspace = true
 [[test]]
 name = "otlp_normalization"

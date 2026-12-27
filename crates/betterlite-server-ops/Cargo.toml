@@ -6,8 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Match the terminal features the CLI and gateway bring into the HTTP oracle.
-server-tests = ["betterlite-logging/server-tests", "rustix/stdio", "rustix/termios"]
 testing = ["dep:betterlite-postgres-fixture", "dep:clap"]
 
 [dependencies]
