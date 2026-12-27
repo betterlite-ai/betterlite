@@ -44,6 +44,36 @@ impl UserUrlPolicySource for Mutex<Settings> {
     }
 }
 
+// Revoke the grant between the initial request and its redirect.
+impl UserUrlPolicySource for Mutex<Vec<String>> {
+    fn validation(&self) -> bool {
+        true
+    }
+
+    fn allowed_hosts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lock().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn live_redirect_checks_the_allowlist_again() {
+    let servers = Servers::start(&["/ 302 Found|location: /next", "/next 200 OK"], &[]).await;
+    let url = servers.fill("http://<first>/");
+    let source = Arc::new(Mutex::new(vec!["127.0.0.1".to_owned()]));
+    let fetcher = UserUrlFetcher {
+        validator: UrlValidator::live(SystemResolver, source, &Verification::Enabled),
+        validation: false,
+    };
+    let debug = format!("{:?}", fetcher.validator);
+    assert!(debug.contains("SystemResolver"));
+    assert!(!debug.contains("127.0.0.1"));
+    assert!(matches!(
+        fetcher.fetch(&client(), &url, &HeaderMap::new()).await,
+        Err(UserUrlError::Ssrf(_))
+    ));
+    assert_eq!(servers.seen().len(), 1);
+}
+
 #[tokio::test]
 async fn live_allowlist_replaces_hosts_and_checks_the_effective_port() {
     let policy = Arc::new(Mutex::new(Settings::default()));
