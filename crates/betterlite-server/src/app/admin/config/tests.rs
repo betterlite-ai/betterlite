@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod live;
+mod manager;
 
 use std::collections::BTreeMap;
 use std::future::{Future, pending};

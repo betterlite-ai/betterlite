@@ -1,0 +1,88 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::{
+    Extension,
+    http::{Method, StatusCode},
+};
+use betterlite_secret_managers::{
+    secret_read_dispatch::http_transport::{
+        ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
+    },
+    secret_types::KeyManagementSystem,
+};
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
+use betterlite_server_ops::vault_config_routes::{self, PROBE_PATH};
+
+use super::{MASTER, config, send, settings, state_for};
+
+struct Probe;
+impl HttpExchange for Probe {
+    fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
+        assert_eq!(request.url, "https://vault.test/v1/auth/token/lookup-self");
+        Box::pin(async {
+            Ok(HttpResponse {
+                status: 200,
+                body: Vec::new(),
+            })
+        })
+    }
+    fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        panic!("probe should use the async transport")
+    }
+}
+
+#[tokio::test]
+async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
+    let state = state_for(&config(MASTER));
+    let startup = settings::build(&state);
+    let env = EnvironmentSnapshot {
+        values: BTreeMap::from([
+            ("HCP_VAULT_ADDR".to_owned(), "https://vault.test".to_owned()),
+            ("HCP_VAULT_TOKEN".to_owned(), "token".to_owned()),
+            ("CYBERARK_API_KEY".to_owned(), "secret".to_owned()),
+        ]),
+    };
+    let installed = {
+        let mut vault = startup.vault.runtime.lock().unwrap();
+        vault
+            .control
+            .initialize(KeyManagementSystem::HashicorpVault, &env)
+            .unwrap();
+        vault.control.vault_client().unwrap()
+    };
+    let mut mounted = settings::build(&state);
+    let active = mounted
+        .vault
+        .runtime
+        .lock()
+        .unwrap()
+        .control
+        .vault_client()
+        .unwrap();
+    assert!(Arc::ptr_eq(&installed, &active));
+    mounted.vault.exchange = Arc::new(Probe);
+    let app = vault_config_routes::router(mounted.vault).layer(Extension(master_caller()));
+    let (status, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let replaced = {
+        let mut cyber = startup.cyberark.runtime.lock().unwrap();
+        cyber
+            .control
+            .initialize(KeyManagementSystem::Cyberark, &env)
+            .unwrap();
+        cyber.control.cyberark_client().unwrap()
+    };
+    let current = mounted
+        .cyberark
+        .runtime
+        .lock()
+        .unwrap()
+        .control
+        .cyberark_client()
+        .unwrap();
+    assert!(Arc::ptr_eq(&replaced, &current));
+    let (again, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
+    assert_eq!(again, StatusCode::BAD_REQUEST);
+}

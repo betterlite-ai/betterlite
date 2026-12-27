@@ -1,5 +1,6 @@
+use std::any::Any;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
@@ -12,6 +13,7 @@ use betterlite_secret_managers::{
         SecretManagerClient,
         conjur_http::ConjurHttpTransport,
         http_transport::{HttpExchange, TlsVerification},
+        protocols::SyncSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
         vault_http::VaultHttpTransport,
@@ -79,7 +81,6 @@ pub(super) fn overrides(
     (vault, cyber)
 }
 
-#[derive(Clone)]
 enum Client {
     Vault(Arc<Vault>),
     Cyber(Arc<Cyber>),
@@ -92,8 +93,6 @@ struct Control {
     settings: Settings,
     exchange: Arc<dyn HttpExchange>,
     tls: TlsVerification,
-    selected: Weak<ManagerState>,
-    client: Option<Client>,
 }
 
 impl Control {
@@ -111,8 +110,6 @@ impl Control {
             settings: state.config.sections.key_management_settings.clone(),
             exchange: Arc::new(ReqwestExchange::default()),
             tls,
-            selected: Weak::new(),
-            client: None,
         }
     }
 
@@ -154,10 +151,16 @@ impl Control {
         }
     }
 
-    fn current(&self) -> Option<&Client> {
+    fn current(&self) -> Option<Client> {
         let active = self.manager.read().unwrap_or_else(PoisonError::into_inner);
-        if Arc::ptr_eq(active.as_ref()?, &self.selected.upgrade()?) {
-            return self.client.as_ref();
+        let selected = active.as_ref()?;
+        if let SecretManagerClient::Vault(reader) = &selected.client {
+            let client: Arc<dyn Any + Send + Sync> = Arc::<dyn SyncSecretReader>::clone(reader);
+            return client.downcast::<Vault>().ok().map(Client::Vault);
+        }
+        if let SecretManagerClient::CyberArk(reader) = &selected.client {
+            let client: Arc<dyn Any + Send + Sync> = Arc::<dyn SyncSecretReader>::clone(reader);
+            return client.downcast::<Cyber>().ok().map(Client::Cyber);
         }
         None
     }
@@ -171,7 +174,6 @@ impl SecretManagerSelection for Control {
 
     fn drop_active_manager(&mut self) {
         *self.manager.write().unwrap_or_else(PoisonError::into_inner) = None;
-        self.client = None;
     }
 
     fn initialize(
@@ -201,8 +203,6 @@ impl SecretManagerSelection for Control {
             hosted_keys: self.settings.hosted_keys.clone(),
             writer: Some(writer),
         });
-        self.selected = Arc::downgrade(&selected);
-        self.client = Some(typed);
         *self.manager.write().unwrap_or_else(PoisonError::into_inner) = Some(selected);
         Ok(())
     }
@@ -211,7 +211,7 @@ impl SecretManagerSelection for Control {
 impl VaultControl for Control {
     fn vault_client(&self) -> Option<Arc<Vault>> {
         match self.current()? {
-            Client::Vault(client) => Some(Arc::clone(client)),
+            Client::Vault(client) => Some(client),
             Client::Cyber(_) => None,
         }
     }
@@ -220,7 +220,7 @@ impl VaultControl for Control {
 impl CyberArkControl for Control {
     fn cyberark_client(&self) -> Option<Arc<Cyber>> {
         match self.current()? {
-            Client::Cyber(client) => Some(Arc::clone(client)),
+            Client::Cyber(client) => Some(client),
             Client::Vault(_) => None,
         }
     }

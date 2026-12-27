@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::io;
 
 use secrecy::SecretString;
@@ -60,7 +61,7 @@ pub trait GoogleSecretManagerClient: Send + Sync {
 }
 
 // Vault and CyberArk both swallow every read failure into None in LiteLLM
-pub trait SyncSecretReader: Send + Sync {
+pub trait SyncSecretReader: Any + Send + Sync {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString>;
 }
 
