@@ -132,28 +132,29 @@ impl OAuthTokenStore for UserStore {
                 .await
                 .map_err(|_unavailable| TokenStoreUnavailable)?;
             let Some(token) = result else { return Ok(None) };
-            if self.servers.contention.load(Ordering::Relaxed) != before {
-                let found = self
-                    .servers
+            let reloaded = if self.servers.contention.load(Ordering::Relaxed) == before {
+                None
+            } else {
+                self.servers
                     .registry
                     .read()
                     .await
                     .server_by_id(server_id, None)
-                    .cloned();
-                if let Some(server) = found
-                    && server
-                        .fields
-                        .oauth_identity_binding
-                        .as_ref()
-                        .is_some_and(|rule| rule.mode == BindingMode::Enforce)
-                    && !self
-                        .binding
-                        .proof_matches(&server, user_id, token.identity_binding_proof.as_deref())
-                        .await
-                {
-                    self.store.invalidate(user_id, server_id).await;
-                    return Ok(None);
-                }
+                    .cloned()
+            };
+            if let Some(server) = reloaded
+                && server
+                    .fields
+                    .oauth_identity_binding
+                    .as_ref()
+                    .is_some_and(|rule| rule.mode == BindingMode::Enforce)
+                && !self
+                    .binding
+                    .proof_matches(&server, user_id, token.identity_binding_proof.as_deref())
+                    .await
+            {
+                self.store.invalidate(user_id, server_id).await;
+                return Ok(None);
             }
             Ok(Some(bearer(token)))
         })
@@ -189,13 +190,16 @@ impl TokenCacheInvalidation for Caches {
     }
 }
 
-pub(super) fn build<Reader: CredentialReader + 'static>(
+pub(super) fn build<Reader>(
     core: &McpCore,
     binding: &Arc<Binding>,
     credentials: &Arc<Credentials>,
     redis: &Redis,
     reader: Arc<Reader>,
-) -> Arc<Caches> {
+) -> Arc<Caches>
+where
+    Reader: CredentialReader + 'static,
+{
     let servers = Arc::new(Servers {
         registry: Arc::clone(&core.registry.servers),
         contention: AtomicUsize::new(0),

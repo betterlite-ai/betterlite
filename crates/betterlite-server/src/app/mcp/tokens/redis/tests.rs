@@ -81,8 +81,8 @@ async fn both_tiers_must_be_present_on_each_build() {
     let (_executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let core = McpCore::build(&config, &shared);
     let identity = McpIdentity::build(&core, &config, &shared);
-    let ports = McpTokens::build(&core, &identity, &shared);
-    let runtime = &ports.assertions.factory;
+    let tokens = McpTokens::build(&core, &identity, &shared);
+    let runtime = &tokens.assertions.factory;
     assert!(!runtime.is_available());
     assert!(runtime.parts().is_none());
     assert!(runtime.coordinator().is_none());
@@ -120,9 +120,8 @@ async fn locks_use_the_shared_clients_namespace() {
         .cache
         .attach_redis_cache(shared.redis.usage.clone(), None);
     let identity = McpIdentity::build(&core, &config, &shared);
-    let ports = McpTokens::build(&core, &identity, &shared);
-    let runtime = &ports.assertions.factory;
-    let parts = runtime.parts().unwrap();
+    let tokens = McpTokens::build(&core, &identity, &shared);
+    let parts = tokens.assertions.factory.parts().unwrap();
     let key = TokenKey {
         user_id: "amy".to_owned(),
         server_id: "docs".to_owned(),

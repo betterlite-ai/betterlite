@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::oauth_token_resolution::UserTokenCaches as _;
 use betterlite_mcp::oauth_identity_binding::proof::binding_proof;
-use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
+use betterlite_mcp::outbound_credentials::collaborators::{
+    OAuthTokenStore as _, TokenStoreUnavailable as ResolverUnavailable,
+};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::{MCPOAuthIdentityBinding, MCPServer};
 use betterlite_models::decisions::Json;
@@ -42,8 +44,8 @@ struct Reader {
 impl CredentialReader for Reader {
     async fn read_credential(
         &self,
-        user: &str,
-        server: &str,
+        user_id: &str,
+        server_id: &str,
     ) -> Result<Option<CredentialPayload>, TokenStoreUnavailable> {
         let index = self.reads.fetch_add(1, Ordering::SeqCst);
         let identity_binding_proof = self
@@ -51,7 +53,7 @@ impl CredentialReader for Reader {
             .clone()
             .map_or(CredentialValue::Null, CredentialValue::Text);
         Ok(Some(CredentialPayload {
-            access_token: CredentialValue::Text(format!("{user}-{server}-{index}")),
+            access_token: CredentialValue::Text(format!("{user_id}-{server_id}-{index}")),
             scopes: CredentialValue::Array(vec![CredentialValue::Text("read".to_owned())]),
             expires_at: CredentialValue::Text("2099-01-01".to_owned()),
             refresh_token: CredentialValue::Null,
@@ -97,8 +99,8 @@ async fn invalidation_reloads_only_the_named_grant() {
     assert_eq!(first.scopes, ["read"]);
     assert_eq!(first.expires_at.unwrap().timestamp(), 4_070_908_800);
     caches.invalidate_oauth_store("ben", "docs").await.unwrap();
-    let cached = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
-    assert_eq!(cached.access_token.expose_secret(), "amy-docs-0");
+    let unchanged = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
+    assert_eq!(unchanged.access_token.expose_secret(), "amy-docs-0");
     caches.invalidate_oauth_store("amy", "docs").await.unwrap();
     let reloaded = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
     assert_eq!(reloaded.access_token.expose_secret(), "amy-docs-1");
@@ -180,12 +182,11 @@ async fn discovery_invalidation_is_scoped_to_the_server() {
         .await
         .unwrap();
     mcp.tokens.caches.invalidate("amy", "docs").await.unwrap();
-    assert!(
-        cache
-            .get(key, async { Err(DiscoveryError::InvalidEntry) })
-            .await
-            .is_err()
-    );
+    let error = cache
+        .get(key, async { Err(DiscoveryError::InvalidEntry) })
+        .await
+        .unwrap_err();
+    assert!(matches!(error.as_ref(), DiscoveryError::InvalidEntry));
 }
 
 #[tokio::test]
@@ -195,10 +196,13 @@ async fn redis_attached_after_first_read_supplies_the_resolver() {
     let state = state_for(&config);
     let mcp = McpState::shared(&state);
     let store = &mcp.tokens.resolver.collaborators.oauth_token_store;
-    assert!(store.fetch("amy", "docs").await.is_err());
+    assert_eq!(
+        store.fetch("amy", "docs").await.err(),
+        Some(ResolverUnavailable)
+    );
     let mut tasks = JoinSet::new();
-    let (cache, history) = fake_cache(&mut tasks).await;
-    let redis = Arc::new(cache);
+    let (backend, history) = fake_cache(&mut tasks).await;
+    let redis = Arc::new(backend);
     *state.shared.cache_reinit.usage.lock().unwrap() = Some(Arc::clone(&redis));
     state.shared.cache.attach_redis_cache(Some(redis), None);
     let grant = PerUserToken {
@@ -206,7 +210,8 @@ async fn redis_attached_after_first_read_supplies_the_resolver() {
         ttl_seconds: 300,
         identity_binding_proof: None,
     };
-    mcp.tokens.caches.legacy.set("amy", "docs", grant).await;
+    let caches = &mcp.tokens.caches;
+    caches.legacy.set("amy", "docs", grant).await;
     let key = "mcp:per_user_token:amy:docs";
     let Some(Json::Text(blob)) = state.shared.cache.get_cache(key, true) else {
         panic!("missing encrypted credential");
@@ -216,14 +221,13 @@ async fn redis_attached_after_first_read_supplies_the_resolver() {
     assert!(codec.decode("bad").is_none());
     let token = store.fetch("amy", "docs").await.unwrap().unwrap();
     assert_eq!(token.access_token.expose_secret(), "secret-bearer");
-    mcp.tokens
-        .caches
-        .delete_legacy("amy", "docs")
-        .await
-        .unwrap();
+    caches.delete_legacy("amy", "docs").await.unwrap();
     assert!(state.shared.cache.get_cache(key, true).is_none());
     assert!(history.lock().unwrap().iter().any(|args| args[0] == "DEL"));
-    assert!(store.fetch("amy", "docs").await.is_err());
+    assert_eq!(
+        store.fetch("amy", "docs").await.err(),
+        Some(ResolverUnavailable)
+    );
     assert!(history.lock().unwrap().iter().any(|args| args[0] == "GET"));
 }
 

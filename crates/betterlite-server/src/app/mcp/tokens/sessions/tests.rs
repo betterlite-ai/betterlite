@@ -10,6 +10,7 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::resolution::ServerAccessCheck as _;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::ui_session::{SessionReadError, UiSessionError};
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_server_guardrails::failure_hook::ports::Clock as _;
 use betterlite_server_management::management_effects::wrapper::SystemClock;
@@ -107,7 +108,14 @@ async fn saved_servers_use_live_access_and_missing_callers_fail_closed() {
     )));
     assert!(access.can_access(&admin, &id).await.unwrap());
     assert!(!access.can_access(&admin, "missing").await.unwrap());
-    assert!(SessionAccess(None).can_access(&admin, &id).await.is_err());
+    let error = SessionAccess(None)
+        .can_access(&admin, &id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        UiSessionError::Read(SessionReadError::Failed(_))
+    ));
 }
 
 #[tokio::test]
