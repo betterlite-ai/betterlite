@@ -1,5 +1,4 @@
-use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -7,7 +6,7 @@ use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::{Operation, chat::ChatFailure};
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::parse::extract_facts;
 use betterlite_logging::logging_failure::{FailureReport, FailureTiming};
 use betterlite_logging::logging_metadata::exception::failure_facts;
@@ -31,7 +30,8 @@ use betterlite_sdk::completion_call::request::{
 use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acompletion};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use chrono::Utc;
-use secrecy::SecretString;
+use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use crate::api::request_intake::apply_edge_overrides;
@@ -51,6 +51,7 @@ pub(super) struct Services {
 pub(super) struct Target {
     pub(super) state: Arc<ServerState>,
     pub(super) key: Option<SecretString>,
+    pub(super) headers: Option<IndexMap<String, SecretString>>,
     pub(super) intake: RequestIntakeResult,
 }
 
@@ -75,8 +76,7 @@ impl Target {
         request: &RequestMap,
         deployment: ChatDeployment,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let services = self.services()?;
-        let client = &services.client;
+        let client = &self.services()?.client;
         let deadline = Deadline(deployment.timeout);
         let bridge = client.bridge();
         let calls = Arc::clone(&client.calls);
@@ -86,16 +86,9 @@ impl Target {
         let args = serde_json::from_value(serde_json::to_value(request)?)?;
         let prepared =
             Box::pin(prepare_acompletion(&args, &target.settings, &target.ports)).await?;
-        let PreparedCompletion::Dispatch(mut call) = prepared else {
-            return target
-                .call(request.clone(), None)
-                .await
-                .map_err(CompletionCallError::from);
+        let PreparedCompletion::Dispatch(call) = prepared else {
+            return Ok(target.call(request.clone(), None).await?);
         };
-        for (name, value) in self.intake.backend.headers.iter().flatten() {
-            call.headers
-                .insert(name.clone(), Json::Text(value.expose().to_owned()));
-        }
         let mut operation =
             chat_operation(&call, &chat_body(&call)?, target.calls, target.ids.as_ref())?;
         if let Operation::Chat(chat) = &mut operation {
@@ -119,15 +112,22 @@ impl Target {
         }) = error
         {
             let status_code = Some(response.status);
+            let body = serde_json::from_slice::<RawExceptionBody>(&response.body).ok();
             let message = extract_facts(&response.body, status_code).message;
+            let mut error_str = message.unwrap_or_else(|| error.to_string());
+            if let Some(detail) = body.as_ref().and_then(|fields| fields.error.as_ref()) {
+                let kind = detail.kind.as_deref().unwrap_or_default();
+                let code = detail.code.as_deref().unwrap_or_default();
+                error_str = format!("{error_str} {kind} {code}");
+            }
             let raw = RawException {
                 model: model.to_owned(),
                 custom_llm_provider: provider,
-                error_str: message.clone().unwrap_or_else(|| error.to_string()),
-                message,
+                error_str,
+                message: None,
                 status_code,
                 status_code_is_synthesized: false,
-                body: serde_json::from_slice(&response.body).ok(),
+                body,
                 exception_type: String::new(),
             };
             mapped.class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
@@ -149,10 +149,7 @@ impl Target {
                 params.insert(name.to_owned(), value.clone());
             }
         }
-        let mut state = handle
-            .state
-            .lock()
-            .map_err(|error| plain_error(&error.to_string()))?;
+        let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((timing, timeout)) = failure {
             state.start_time = timing.start_time;
             let caller = self.intake.backend.client_side_timeout;
@@ -172,7 +169,9 @@ impl Target {
         timing: FailureTiming,
     ) -> Result<(), CallError> {
         let class = &error.class;
-        let facts = failure_facts(class_name(class), error.to_string(), class_status(class));
+        let mut facts = failure_facts(class_name(class), error.to_string(), class_status(class));
+        let headers = error.response_headers.as_deref();
+        facts.response_headers = headers.map(|values| values.0.clone());
         let report = FailureReport {
             exception: Arc::new(facts),
             traceback: String::new(),
@@ -192,10 +191,10 @@ impl Target {
         let upstream = mcp
             .upstream
             .as_ref()
-            .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
+            .map_err(|err| plain_error(&err.to_string()))?;
         let calls = state
             .chat_calls()
-            .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
+            .map_err(|err| plain_error(&err.to_string()))?;
         Ok(Arc::clone(upstream.transport.get_or_init(|| {
             Arc::new(Services {
                 client: Client::over_calls(state, calls),
@@ -224,6 +223,12 @@ impl CallTarget for Target {
         let deployment = self.pick(&request)?;
         let provider = Provider::slug(&deployment).to_owned();
         let timeout = deployment.timeout;
+        if let Some(headers) = &self.headers {
+            let forwarded = headers
+                .iter()
+                .map(|(name, value)| (name.clone(), Json::Text(value.expose_secret().to_owned())));
+            request.insert("headers".to_owned(), Json::Object(forwarded.collect()));
+        }
         let start_time = Utc::now().fixed_offset();
         let sent = Box::pin(self.send(&request, deployment)).await;
         let timing = FailureTiming {
@@ -234,12 +239,12 @@ impl CallTarget for Target {
         // A deployment may have supplied its own credentials while the router was choosing this row.
         request.retain(|name, _| !matches!(name.as_str(), "api_key" | "headers" | "extra_headers"));
         if let Err(failure) = &result {
-            let log_error = |cause: &dyn Display| CallError::from(plain_error(&cause.to_string()));
-            let routers = shadow_routers(&self.state).map_err(|error| log_error(&error))?;
+            let routers =
+                shadow_routers(&self.state).map_err(|err| plain_error(&err.to_string()))?;
             let failed = routers
                 .logging
                 .start(&request)
-                .map_err(|error| log_error(&error))?;
+                .map_err(|err| plain_error(&err.to_string()))?;
             self.update_log(&failed, model, &request, Some((timing, timeout)))?;
             self.log_failure(&failed, failure, timing).await?;
         } else if let Some(current) = logging {
@@ -262,11 +267,9 @@ impl Services {
             .map(|fields| field(fields, "model_group"))
             .transpose()?
             .flatten();
-        let seconds = |name: &str| {
-            let Json::Number(number) = request.get(name)? else {
-                return None;
-            };
-            number.as_f64()
+        let seconds = |name: &str| match request.get(name)? {
+            Json::Number(number) => number.as_f64(),
+            Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
         };
         let deployment = ModelDeployment {
             model_name: group.unwrap_or_else(|| model.clone()),

@@ -2,20 +2,31 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
+use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::upstream_auth::RawHeaders;
-use http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE};
+use http::{HeaderMap, HeaderValue, StatusCode, Uri, header::CONTENT_TYPE};
+use indexmap::IndexMap;
 use rmcp::model::{ErrorCode, ErrorData};
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::{Receiver, channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
@@ -24,12 +35,12 @@ use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::start;
-use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::{ServerState, logging_wiring};
 
 const ANSWER: &str = r#"{"id":"chatcmpl-sample","object":"chat.completion","created":7,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
 const CONTEXT: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}"#;
+const POLICY: &str = r#"{"error":{"message":"Request rejected","type":"invalid_request_error","code":"content_policy_violation"}}"#;
 const LIMIT: &str =
     r#"{"error":{"message":"slow down","type":"rate_limit_error","code":"rate_limit_exceeded"}}"#;
 const DENIED: &str =
@@ -47,11 +58,47 @@ struct Gateway {
     tasks: JoinSet<()>,
 }
 
+struct Failures(Sender<Arc<LoggerEvent>>);
+
+#[async_trait]
+impl CallbackLogger for Failures {
+    fn callback_name(&self) -> &'static str {
+        "sampling_failures"
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.0.try_send(event).unwrap();
+        Ok(())
+    }
+}
+
+fn observe_failures(state: &ServerState) -> Receiver<Arc<LoggerEvent>> {
+    let (sender, events) = channel(4);
+    let recorder = Failures(sender);
+    let identity = CallbackIdentity {
+        class_name: recorder.callback_name().to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let mut registry = state
+        .shared
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let sink = CallbackSink::Logger(Arc::new(recorder));
+    assert_eq!(
+        registry.register(identity, sink, CallbackList::Failure),
+        Registration::Registered
+    );
+    events
+}
+
 async fn provider_reply(path: &str) -> (StatusCode, &'static str) {
     if path.starts_with("/limited/") {
         (StatusCode::TOO_MANY_REQUESTS, LIMIT)
     } else if path.starts_with("/context/") {
         (StatusCode::BAD_REQUEST, CONTEXT)
+    } else if path.starts_with("/policy/") {
+        (StatusCode::BAD_REQUEST, POLICY)
     } else if path.starts_with("/v1/messages") {
         (StatusCode::FORBIDDEN, DENIED)
     } else if path.starts_with("/timeout/") {
@@ -79,8 +126,14 @@ async fn gateway(extra: &str) -> Gateway {
                 body,
             })
             .unwrap();
-            let reply = provider_reply(uri.path()).await;
-            (reply.0, [(CONTENT_TYPE, "application/json")], reply.1)
+            let (status, response) = provider_reply(uri.path()).await;
+            let mut fields = HeaderMap::new();
+            fields.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                fields.insert("retry-after", HeaderValue::from_static("120"));
+                fields.insert("x-request-id", HeaderValue::from_static("req-limited"));
+            }
+            (status, fields, response)
         },
     );
     let mut tasks = JoinSet::new();
@@ -112,6 +165,9 @@ fn settings(address: SocketAddr, extra: &str) -> String {
   - model_name: context
     model_info: {{id: context}}
     litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/context/v1'}}
+  - model_name: policy
+    model_info: {{id: policy}}
+    litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/policy/v1'}}
   - model_name: claude
     model_info: {{id: claude}}
     litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_key: sk-config, api_base: 'http://{address}'}}
@@ -170,12 +226,12 @@ litellm_settings:
 #[tokio::test]
 async fn fallback_logs_usage_once() {
     let mut server = Box::pin(gateway(
-        "litellm_settings: {default_mcp_sampling_model: limited}",
+        "  allowed_fails: 0\nlitellm_settings: {default_mcp_sampling_model: limited}",
     ))
     .await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&server.state, &seen);
-    let failures = record_failures(&server.state);
+    let mut failures = observe_failures(&server.state);
     let result = server.sample(&[]).await.unwrap();
     let SamplingResponse::Message(message) = result else {
         panic!("expected the fallback completion, got {result:?}");
@@ -191,10 +247,7 @@ async fn fallback_logs_usage_once() {
     );
     assert!(server.attempts.try_recv().is_err());
     drain_tasks(&server.state).await;
-    assert_eq!(failures.call_ids().len(), 1);
-    let counters = &server.state.token_limits.as_ref().unwrap().counters;
-    assert_eq!(counters.failures_for_minute("limited"), 1);
-    assert_eq!(counters.failures_for_minute("sample"), 0);
+    check_rate_limit(&server.state, &mut failures);
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     let response = serde_json::to_value(logged[0].response.as_ref().unwrap()).unwrap();
@@ -202,6 +255,29 @@ async fn fallback_logs_usage_once() {
     assert_eq!(response["model"], "gpt-4o-mini-2024-07-18");
     assert_eq!(response["usage"]["total_tokens"], 7);
     server.stop().await;
+}
+
+fn check_rate_limit(state: &ServerState, failures: &mut Receiver<Arc<LoggerEvent>>) {
+    let failure = failures.try_recv().unwrap();
+    assert!(failures.try_recv().is_err());
+    let information = failure.payload.error_information.as_ref().unwrap();
+    assert_eq!(
+        information
+            .error_provider_request_id
+            .as_ref()
+            .unwrap()
+            .as_deref(),
+        Some("req-limited")
+    );
+    let runtime = state.token_limits.as_ref().unwrap();
+    let cooldown = runtime
+        .cooldowns
+        .local_min_cooldown(&["limited".to_owned()])
+        .unwrap();
+    assert_eq!(cooldown.to_bits(), 120.0_f64.to_bits());
+    let counters = &runtime.counters;
+    assert_eq!(counters.failures_for_minute("limited"), 1);
+    assert_eq!(counters.failures_for_minute("sample"), 0);
 }
 
 #[tokio::test]
@@ -281,9 +357,12 @@ general_settings:
         ),
         ("x-api-key".to_owned(), SecretString::from("sk-sample")),
     ];
-    let failures = record_failures(&server.state);
+    let mut failures = observe_failures(&server.state);
     let result = server.sample(&headers).await.unwrap();
-    assert_eq!(failures.call_ids().len(), 1);
+    drain_tasks(&server.state).await;
+    let failure = failures.try_recv().unwrap();
+    assert!(failures.try_recv().is_err());
+    assert!(failure.payload.error_information.is_some());
     let SamplingResponse::Message(message) = result else {
         panic!("expected a sampled reply, got {result:?}");
     };
@@ -299,24 +378,24 @@ general_settings:
 }
 
 #[rstest]
-#[case::terminal(false)]
-#[case::fallback(true)]
+#[case::terminal("context", None)]
+#[case::fallback("context", Some("context_window_fallbacks"))]
+#[case::policy("policy", Some("content_policy_fallbacks"))]
 #[tokio::test]
-async fn context_limit(#[case] fallback: bool) {
-    let extra = if fallback {
-        "  context_window_fallbacks: [{context: [sample]}]\nlitellm_settings: {default_mcp_sampling_model: context}"
-    } else {
-        "litellm_settings: {default_mcp_sampling_model: context}"
-    };
-    let mut server = Box::pin(gateway(extra)).await;
+async fn context_limit(#[case] primary: &str, #[case] fallback: Option<&str>) {
+    let policy = fallback
+        .map(|key| format!("  {key}: [{{{primary}: [sample]}}]\n"))
+        .unwrap_or_default();
+    let extra = format!("{policy}litellm_settings: {{default_mcp_sampling_model: {primary}}}");
+    let mut server = Box::pin(gateway(&extra)).await;
     let result = server.sample(&[]).await;
     assert_eq!(
         server.attempts.try_recv().unwrap().path,
-        "/context/v1/chat/completions"
+        format!("/{primary}/v1/chat/completions")
     );
-    if fallback {
+    if fallback.is_some() {
         let SamplingResponse::Message(message) = result.unwrap() else {
-            panic!("expected the context-window fallback");
+            panic!("expected the configured fallback");
         };
         assert_eq!(message.model, "gpt-4o-mini-2024-07-18");
         assert_eq!(
@@ -332,8 +411,42 @@ async fn context_limit(#[case] fallback: bool) {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn deployment_headers_win() {
+    let mut server = Box::pin(gateway(
+        "litellm_settings: {default_mcp_sampling_model: sample}\ngeneral_settings: {forward_client_headers_to_llm_api: true}",
+    )).await;
+    {
+        let router = server.state.shared.router.get().unwrap();
+        let mut live = router
+            .catalog
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let deployment = Arc::make_mut(&mut live)
+            .models
+            .iter_mut()
+            .find(|row| row.model_name == "sample")
+            .unwrap();
+        let extra = serde_json::from_str::<Json>(r#"{"x-tenant":"configured"}"#).unwrap();
+        deployment
+            .litellm_params
+            .insert("extra_headers".to_owned(), extra);
+    }
+    let headers = [
+        ("x-tenant".to_owned(), SecretString::from("caller")),
+        ("x-trace-id".to_owned(), SecretString::from("forwarded")),
+    ];
+    let result = server.sample(&headers).await.unwrap();
+    assert!(matches!(result, SamplingResponse::Message(_)));
+    let sent = server.attempts.try_recv().unwrap();
+    assert_eq!(sent.headers["x-tenant"], "configured");
+    assert_eq!(sent.headers["x-trace-id"], "forwarded");
+    assert!(!sent.body.contains("x-tenant"));
+    server.stop().await;
+}
+
 #[rstest]
-#[case::global("true", "null", true)]
+#[case::forward("true", "null", true)]
 #[case::disabled("false", "null", false)]
 #[case::listed("false", "[limited]", true)]
 #[case::unlisted("false", "[sample]", false)]
@@ -341,6 +454,13 @@ async fn context_limit(#[case] fallback: bool) {
 #[case::wildcard("null", "['lim*']", true)]
 #[case::global_unlisted("true", "[sample]", true)]
 #[case::global_listed("true", "[limited]", true)]
+#[case::unset("null", "null", false)]
+#[case::only_listed("null", "[limited]", true)]
+#[case::only_unlisted("null", "[sample]", false)]
+#[case::off_empty("false", "[]", true)]
+#[case::off_pattern("false", "['lim*']", true)]
+#[case::on_empty("true", "[]", true)]
+#[case::on_pattern("true", "['lim*']", true)]
 #[tokio::test]
 async fn trace_header(#[case] global: &str, #[case] groups: &str, #[case] forward: bool) {
     let extra = format!(
@@ -401,7 +521,7 @@ fn check_headers(sent: &Attempt, forward: bool) {
 async fn sampling_timeout_failures(#[case] model: &str, #[case] seconds: &str, #[case] count: i64) {
     let settings = format!("litellm_settings: {{default_mcp_sampling_model: {model}}}");
     let mut server = Box::pin(gateway(&settings)).await;
-    let failures = record_failures(&server.state);
+    let mut failures = observe_failures(&server.state);
     let headers = [("x-litellm-timeout".to_owned(), SecretString::from(seconds))];
     let result = server.sample(&headers).await.unwrap();
     assert!(matches!(result, SamplingResponse::Error(_)), "{result:?}");
@@ -410,7 +530,21 @@ async fn sampling_timeout_failures(#[case] model: &str, #[case] seconds: &str, #
         format!("/{model}/v1/chat/completions")
     );
     drain_tasks(&server.state).await;
-    assert_eq!(failures.call_ids().len(), 1);
+    let event = failures.try_recv().unwrap();
+    assert!(failures.try_recv().is_err());
+    let info = event.payload.error_information.as_ref().unwrap();
+    assert_eq!(info.error_code.as_ref().unwrap().as_deref(), Some("408"));
+    if model == "slow" {
+        let elapsed = event
+            .payload
+            .end_time
+            .checked_sub(event.payload.start_time)
+            .unwrap();
+        assert!(
+            elapsed >= Decimal::new(1, 1),
+            "logged latency was {elapsed}"
+        );
+    }
     let counters = &server.state.token_limits.as_ref().unwrap().counters;
     assert_eq!(counters.failures_for_minute(model), count);
     server.stop().await;

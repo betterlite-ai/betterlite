@@ -7,12 +7,10 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts as _, OriginalUri};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::api::request_headers::{ForwardedHeaders, HeaderValue};
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
@@ -21,7 +19,6 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{SamplingCallError, SamplingPipeline};
 use chrono::Utc;
 use http::{Request, Uri};
-use secrecy::SecretString;
 
 use super::{Gateway, Target};
 use crate::api::request_intake::IntakeCaller;
@@ -69,26 +66,6 @@ pub(super) fn hook_error(error: ProxyHookError) -> SamplingCallError {
 
 type RequestStep = Result<RequestData, SamplingCallError>;
 
-// Intake resolves the model group after global forwarding. Only the transport needs the final values.
-fn take_headers(data: &mut RequestData) -> Result<Option<ForwardedHeaders>, SamplingCallError> {
-    let Some(value) = data.shift_remove("headers") else {
-        return Ok(None);
-    };
-    let Json::Object(headers) = value else {
-        return Err(SamplingCallError::Failed(
-            "Invalid sampling headers".to_owned(),
-        ));
-    };
-    let mut forwarded = ForwardedHeaders::new();
-    for (name, header) in headers {
-        let Json::Text(text) = header else {
-            return Err(SamplingCallError::Failed(format!("Invalid header {name}")));
-        };
-        forwarded.insert(name, HeaderValue::Credential(SecretString::from(text)));
-    }
-    Ok(Some(forwarded))
-}
-
 #[async_trait]
 impl SamplingPipeline for Gateway {
     async fn enrich(
@@ -106,16 +83,12 @@ impl SamplingPipeline for Gateway {
         })?;
         let mut enriched = mem::take(&mut output.data);
         enriched.shift_remove("secret_fields");
-        output.backend.headers = take_headers(&mut enriched)?;
         output.secret_fields.raw_headers.clear();
-        let key = if let Some(Json::Text(secret)) = enriched.shift_remove("api_key") {
-            Some(SecretString::from(secret))
-        } else {
-            None
-        };
+        // Intake applies model-group forwarding after global forwarding. Keep the final decision off the log.
         let target = Target {
             state: Arc::clone(&self.state),
-            key,
+            headers: convert(&enriched.shift_remove("headers")).map_err(hook_error)?,
+            key: convert(&enriched.shift_remove("api_key")).map_err(hook_error)?,
             intake: output,
         };
         self.target.set(Arc::new(target)).map_err(|_| {
@@ -148,13 +121,9 @@ impl SamplingPipeline for Gateway {
             .logging
             .start(&data)
             .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
-        let answer = Box::pin(routers.completion.acompletion(
-            data,
-            Some(&handle),
-            self.caller.as_ref(),
-        ))
-        .await
-        .map_err(|error| classify(&error))?;
+        let completion = &routers.completion;
+        let call = completion.acompletion(data, Some(&handle), self.caller.as_ref());
+        let answer = Box::pin(call).await.map_err(|error| classify(&error))?;
         let body = match answer {
             AsyncAnswer::Response(body) => *body,
             AsyncAnswer::Stream(mut stream) => {
