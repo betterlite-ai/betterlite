@@ -71,6 +71,15 @@ scope:
   - crates/betterlite-server/src/api/rerank_routes/tests/**
   - tools/oracle/cases/api/handler-hooks/moderation-rpm-limit-429.yaml
   - tools/oracle/cases/api/handler-hooks/rerank-pre-call-block.yaml
+  - crates/betterlite-rate-limit/src/model_descriptors.rs
+  - crates/betterlite-rate-limit/src/model_descriptors/**
+  - crates/betterlite-rate-limit/src/limiter_records.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/**
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/**
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/shared.rs
+  - docs/deviations/B3038.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12398-L12509
