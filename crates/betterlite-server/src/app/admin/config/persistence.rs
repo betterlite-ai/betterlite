@@ -60,24 +60,41 @@ pub(super) async fn persist(
     let (Some(db), true) = (&state.database, staged.store_model_in_db_enabled()) else {
         return save_config(&mut staged, &mut config, false, None).await;
     };
-    let general = staged.general_settings.clone();
-    let litellm = staged.litellm_settings.clone();
-    let router = staged.router_settings.clone();
+    let old = (
+        staged.general_settings.clone(),
+        staged.litellm_settings.clone(),
+        staged.router_settings.clone(),
+    );
     let baseline = config.baseline.clone().unwrap_or_else(|| staged.snapshot());
     save_config(&mut staged, &mut config, false, Some(db.store.as_ref())).await?;
-    let live = &mut *state.config.lock().await;
-    for (section, before, current) in [
-        (GeneralSettings, general, &mut live.general_settings),
-        (LitellmSettings, litellm, &mut live.litellm_settings),
-        (RouterSettings, router, &mut live.router_settings),
+    let mut live = state.config.lock().await;
+    apply_saved(&mut live, old, staged, &baseline);
+    policy.snapshot.publish(&live);
+    Ok(())
+}
+
+fn apply_saved(
+    live: &mut ProxyConfigState,
+    old: (SettingsStore, SettingsStore, SettingsStore),
+    staged: ProxyConfigState,
+    baseline: &ConfigMap,
+) {
+    let ProxyConfigState {
+        general_settings: general,
+        litellm_settings: litellm,
+        router_settings: router,
+        snapshot,
+        ..
+    } = staged;
+    for (section, before, after, current) in [
+        (GeneralSettings, old.0, general, &mut live.general_settings),
+        (LitellmSettings, old.1, litellm, &mut live.litellm_settings),
+        (RouterSettings, old.2, router, &mut live.router_settings),
     ] {
-        let Some(after) = staged.settings_store(section) else {
-            continue;
-        };
         if *current == before {
-            current.clone_from(after);
-        } else if before != *after {
-            let changes = changed_section_keys(&row(section, &before), &row(section, after));
+            *current = after;
+        } else if before != after {
+            let changes = changed_section_keys(&row(section, &before), &row(section, &after));
             if let Some(merged) =
                 merge_section_values(&row(section, current), &changes.changed, &changes.removed)
             {
@@ -85,9 +102,7 @@ pub(super) async fn persist(
             }
         }
     }
-    reconcile(&mut live.snapshot, &baseline, staged.snapshot);
-    policy.snapshot.publish(live);
-    Ok(())
+    reconcile(&mut live.snapshot, baseline, snapshot);
 }
 
 fn row(section: Section, store: &SettingsStore) -> ConfigMap {
