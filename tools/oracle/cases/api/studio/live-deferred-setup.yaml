@@ -14,7 +14,7 @@ config: |
     - model_name: live
       litellm_params:
         model: gemini/gemini-2.5-flash
-        api_base: __LIVE_PROVIDER__
+        api_base: __HTTPS_PROVIDER__
         api_key: sk-studio
 expected_upstream_query: key=sk-studio
 input:
