@@ -18,8 +18,7 @@ pub(super) enum WorkerError {
     Join(#[from] JoinError),
 }
 
-// Vault rejects even Tokio's blocking pool. Keep the join and the permit on the
-// spend runtime's tracker so cancelling a request cannot detach a lookup.
+// The spend tracker owns the thread join even if the request is cancelled.
 pub(super) async fn off_runtime<Work, Output>(
     tasks: &TaskTracker,
     slots: &Arc<Semaphore>,

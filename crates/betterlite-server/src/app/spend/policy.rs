@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError};
 use async_trait::async_trait;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::settings::coerce_bool::coerce_bool;
 use betterlite_config::spend_storage::{
     ENV_MAX_PROMPT_LENGTH, ENV_STORE_PROMPTS, runtime_max_prompt_length, runtime_store_prompts,
 };
@@ -47,7 +48,9 @@ impl LivePolicy {
         let config = self.config.lock().await;
         match config.general_settings.get("store_prompts_in_spend_logs") {
             Some(JsonValue::Bool(flag)) => *flag,
-            Some(JsonValue::String(text)) => text.eq_ignore_ascii_case("true"),
+            Some(value @ JsonValue::String(_)) => {
+                coerce_bool(value.clone()) == JsonValue::Bool(true)
+            }
             None
             | Some(
                 JsonValue::Null | JsonValue::Number(_) | JsonValue::Object(_) | JsonValue::Array(_),
@@ -61,8 +64,7 @@ impl LivePolicy {
         }
         let lookup = Arc::clone(&self.secrets.lookup);
         let environment = self.secrets.environment.lock().await;
-        // With no manager the configured parser is equivalent to get_secret_bool
-        // and avoids starting an OS thread for every spend event.
+        // Environment-only lookups need no blocking worker.
         let managed = lookup
             .manager
             .read()

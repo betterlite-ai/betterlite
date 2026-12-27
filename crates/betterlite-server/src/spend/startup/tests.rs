@@ -70,8 +70,7 @@ use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
 use crate::state::shared::Shared;
 
-// Offline server state starts with empty live settings. Seed the same sources
-// the lifespan populates from the file and process before registering callbacks.
+// Seed the offline server's live settings before registering callbacks.
 pub(crate) fn seed_storage(shared: &Shared, config: &Config) {
     shared
         .live_secrets
@@ -143,7 +142,7 @@ impl PromptSource {
                 let key = "store_prompts_in_spend_logs".to_owned();
                 let mut live = shared.config_sync.live_config.lock().await;
                 let database = if matches!(self, Self::Yaml) {
-                    let text = if enabled { "TRUE" } else { "False" };
+                    let text = if enabled { "TRUE" } else { " true " };
                     live.general_settings.load_yaml(BTreeMap::from([(
                         key.clone(),
                         JsonValue::String(text.to_owned()),

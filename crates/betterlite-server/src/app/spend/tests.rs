@@ -46,6 +46,7 @@ use tower::ServiceExt as _;
 use super::billing::capture_handle;
 use super::estimates::estimates;
 use super::reports::{handles, logs, report_users};
+use super::secrets::WorkerError;
 use super::{cli_writer_store, mount, mount_public, start, startup_inputs};
 use crate::alerting::budget_alerts::CustomerSpend;
 use crate::alerting::runtime::AlertRuntime;
@@ -63,6 +64,7 @@ use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{
@@ -221,6 +223,12 @@ fn reports_leave_unmounted_paths_unrecognized(#[case] path: &str) {
     admit(path, "GET").unwrap_err();
 }
 
+#[test]
+fn reports_failed_billing_worker_marks_credentials_unavailable() {
+    let error = BillingCredentialError::from(WorkerError::Panicked);
+    assert!(matches!(error, BillingCredentialError::Unavailable));
+}
+
 #[tokio::test]
 async fn reports_cancelled_billing_lookup_drains_with_spend() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
@@ -260,6 +268,7 @@ async fn reports_cancelled_billing_lookup_drains_with_spend() {
 async fn reports_capture_uses_the_shared_billing_secret() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let credentials = capture_handle(&state).credentials;
+    credentials.admin_key().unwrap_err();
     assert!(credentials.resolve().await.unwrap().is_none());
     install_vault(
         &state.shared,

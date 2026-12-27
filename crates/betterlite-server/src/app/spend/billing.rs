@@ -3,9 +3,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
+use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
-use super::secrets::off_runtime;
+use super::secrets::{WorkerError, off_runtime};
 use crate::spend::capture_rate::credentials::{
     BillingCredentialError, BillingCredentials, SecretBillingCredentials,
 };
@@ -21,9 +22,19 @@ struct LiveBilling {
     slots: Arc<Semaphore>,
 }
 
+impl From<WorkerError> for BillingCredentialError {
+    fn from(error: WorkerError) -> Self {
+        tracing::error!(%error, "billing credential lookup failed");
+        Self::Unavailable
+    }
+}
+
 #[async_trait]
 impl BillingCredentials for LiveBilling {
     fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+        if Handle::try_current().is_ok() {
+            return Err(BillingCredentialError::Unavailable);
+        }
         let environment = self.secrets.environment.blocking_lock().clone();
         SecretBillingCredentials {
             lookup: &self.secrets.lookup,
@@ -33,17 +44,11 @@ impl BillingCredentials for LiveBilling {
     }
 
     async fn resolve(&self) -> Result<Option<SecretString>, BillingCredentialError> {
-        let runtime = self
-            .runtime
-            .get()
-            .ok_or(BillingCredentialError::Unavailable)?;
+        let Some(runtime) = self.runtime.get() else {
+            return Err(BillingCredentialError::Unavailable);
+        };
         let billing = self.clone();
-        off_runtime(&runtime.tasks, &self.slots, move || billing.admin_key())
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "billing credential lookup failed");
-                BillingCredentialError::Unavailable
-            })?
+        off_runtime(&runtime.tasks, &self.slots, move || billing.admin_key()).await?
     }
 }
 
