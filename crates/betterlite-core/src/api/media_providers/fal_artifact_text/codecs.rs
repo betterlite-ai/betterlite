@@ -91,10 +91,9 @@ impl EscapeParser<'_> {
         if self.raw {
             return Some((kind_index, "\\".to_owned()));
         }
-        match self.mode {
-            Mode::Replace => Some((kind_index, "\u{fffd}".to_owned())),
-            Mode::Strict => None,
-        }
+        self.mode
+            .invalid()
+            .map(|decoded| (kind_index, decoded.to_string()))
     }
     fn digit_text(&self, start: usize, spec: Digits) -> Option<(usize, String)> {
         let (next, decoded) = digit_escape(self.body, start, spec, self.mode);
