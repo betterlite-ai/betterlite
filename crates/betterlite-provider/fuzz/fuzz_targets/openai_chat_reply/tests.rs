@@ -11,6 +11,7 @@ use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{Options, QuotedCost, completion};
+use betterlite_provider::prepared::deployment::{StreamContext, StreamPrices};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -316,8 +317,16 @@ async fn replays_the_priced_stream() {
 }
 
 async fn priced_usage(runtime: &Arc<AnthropicRuntime>, request: &[u8], source: &[u8]) -> String {
+    let context = StreamContext {
+        runtime: Arc::clone(runtime),
+        pricing: None,
+    };
+    stream_usage(context, request, source).await
+}
+
+async fn stream_usage(context: StreamContext, request: &[u8], source: &[u8]) -> String {
     let input = stream::iter([Ok(source.to_vec())]).boxed();
-    let frames = consolidate(input, request, Some(Arc::clone(runtime)))
+    let frames = consolidate(input, request, Some(context))
         .try_collect::<Vec<_>>()
         .await
         .unwrap();
@@ -333,6 +342,56 @@ async fn priced_usage(runtime: &Arc<AnthropicRuntime>, request: &[u8], source: &
     .unwrap()
     .unwrap();
     serde_json::to_string(&projected).unwrap()
+}
+
+#[tokio::test]
+async fn replays_the_deployment_prices() {
+    let settings = "model_list:
+  - model_name: plain
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: dated
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {base_model: gpt-4o-2024-05-13}
+  - model_name: custom
+    litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002}
+    model_info: {base_model: gpt-4o-2024-05-13}
+  - model_name: pinned
+    litellm_params: {model: openai/gpt-4o, base_model: openai/gpt-4o-2024-05-13, input_cost_per_token: 0.00001}
+    model_info: {base_model: gpt-4o}
+  - model_name: tiered
+    litellm_params:
+      model: openai/gpt-4o
+      input_cost_per_token: 0.00001
+      output_cost_per_token: 0.00002
+      tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00002, output_cost_per_token: 0.00003}]";
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(settings)
+    .unwrap();
+    let prices = StreamPrices::from_config(&config);
+    let ids = ["one", "two", "three", "four", "five"].map(String::from);
+    let runtime = pricing_runtime(settings);
+    let context = |name| StreamContext {
+        runtime: Arc::clone(&runtime),
+        pricing: prices.select(&ids, Some(name)),
+    };
+    let priority = include_str!("../../corpus/openai_chat_reply/stream-priority");
+    let plain = priority.replace("priority", "default");
+    let catalog = stream_usage(context("one"), UPLOAD, plain.as_bytes()).await;
+    assert!(catalog.contains(r#""cost":0.0000325"#), "{catalog}");
+    let dated = stream_usage(context("two"), UPLOAD, plain.as_bytes()).await;
+    assert!(dated.contains(r#""cost":0.000055"#), "{dated}");
+    let custom = stream_usage(context("three"), UPLOAD, plain.as_bytes()).await;
+    assert!(custom.contains(r#""cost":0.00009"#), "{custom}");
+    let pinned = stream_usage(context("four"), UPLOAD, plain.as_bytes()).await;
+    assert!(pinned.contains(r#""cost":0.000055"#), "{pinned}");
+    let tiered = stream_usage(context("five"), UPLOAD, plain.as_bytes()).await;
+    assert!(tiered.contains(r#""cost":0.00016"#), "{tiered}");
+    let ambiguous = ["one", "two", "two"].map(String::from);
+    assert!(prices.select(&ambiguous, Some("two")).is_none());
+    assert!(prices.select(&ids, Some("missing")).is_none());
+    assert!(prices.select(&ids, None).is_none());
 }
 
 #[tokio::test]

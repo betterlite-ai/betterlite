@@ -1,7 +1,7 @@
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
 use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
 use crate::openai_dispatch::{Image, Options, ReportedCost};
-use crate::prepared::body::convert;
+use crate::prepared::{body::convert, deployment::StreamContext};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::projections::service_tier::resolved_service_tier;
@@ -26,7 +26,7 @@ use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, R
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
-use chrono::Utc;
+use chrono::DateTime;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use jiff::tz;
 use rust_decimal::Decimal;
@@ -35,7 +35,6 @@ use serde_with::skip_serializing_none;
 use std::sync::{Mutex, PoisonError};
 use std::{collections::BTreeMap, fmt::Display, io};
 use uuid::Uuid;
-
 mod reasoning;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
@@ -141,7 +140,7 @@ pub(crate) struct UsageEvent {
     #[serde(flatten)]
     pub(crate) extra: JsonObject,
 }
-pub(crate) async fn add_images(mut sum: i64, urls: Vec<Image>, src: Option<&impl Fetch>) -> i64 {
+pub(crate) async fn add_images<F: Fetch>(mut sum: i64, urls: Vec<Image>, src: Option<&F>) -> i64 {
     let mut remaining = 0..MAX_REMOTE_URLS;
     let settings = Settings::default();
     let base = tokens::DEFAULT_BASE_TOKENS;
@@ -165,8 +164,9 @@ impl UsageEvent {
         mut options: Options,
         chunks: &mut [StreamRecord],
         reported: Option<ReportedCost>,
-        runtime: Option<&Runtime>,
+        context: Option<&StreamContext>,
     ) -> io::Result<()> {
+        let runtime = context.map(|source| source.runtime.as_ref());
         let fallback;
         let counter: &dyn UsageTokenCounter = if let Some(shared) = runtime {
             &shared.counter
@@ -198,7 +198,7 @@ impl UsageEvent {
         if let Some(served) = first.filter(|_| chat.model == options.model) {
             chat.model = served;
         }
-        let cost = match (runtime, reported) {
+        let cost = match (context, reported) {
             (None, value) | (_, value @ Some(ReportedCost::Number(_))) => value,
             (Some(shared), value) => price(shared, &options, &chat).or(value),
         };
@@ -207,7 +207,6 @@ impl UsageEvent {
         Ok(())
     }
 }
-
 struct Rates<'a>(&'a Runtime, &'a str);
 impl PriceLookup for Rates<'_> {
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
@@ -225,21 +224,22 @@ impl PriceLookup for Rates<'_> {
         })
     }
 }
-fn price(runtime: &Runtime, options: &Options, chat: &ChatResponse) -> Option<ReportedCost> {
+fn price(context: &StreamContext, options: &Options, chat: &ChatResponse) -> Option<ReportedCost> {
     let usage = request_usage(Some(&convert(&chat.usage).ok()?))?;
     let requested = options.service_tier.as_deref();
+    let rates = Rates(&context.runtime, &options.model);
+    let configured = context.resolve(&rates);
     let input = GenericCostRequest {
         model: &chat.model,
         custom_llm_provider: Some("openai"),
         usage: &cost_usage(&usage),
         prompt_extras: &prompt_extras(&usage),
-        supplied_pricing: None,
+        supplied_pricing: configured.as_ref(),
         service_tier: resolved_service_tier(chat.service_tier.as_deref(), None, requested),
         data_residency: None,
         vertex_location: None,
-        moment: Utc::now(),
+        moment: DateTime::from_timestamp(chat.created, 0)?,
     };
-    let rates = Rates(runtime, &options.model);
     let cost = generic_cost_per_token(&input, &rates, tz::db()).ok()?;
     let total = cost.prompt_cost.checked_add(cost.completion_cost)?;
     (total > Decimal::ZERO).then_some(ReportedCost::Number(total))

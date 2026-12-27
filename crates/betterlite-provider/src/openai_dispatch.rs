@@ -29,7 +29,7 @@ use crate::prepared::Upstream::{Anthropic, Buffered, Streaming};
 use crate::prepared::body::convert;
 use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
-use crate::prepared::deployment::Deployment;
+use crate::prepared::deployment::{Deployment, StreamContext};
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
@@ -93,10 +93,13 @@ impl Adapter for OpenAi {
         };
         let (mut head, lease, body) = response.into_parts();
         head.headers_mut().remove(CONTENT_LENGTH);
-        let frames = consolidate(body, &chat.http.body, deployment.anthropic.clone());
+        let context = deployment.anthropic.clone().map(|runtime| StreamContext {
+            runtime,
+            pricing: None,
+        });
+        let frames = consolidate(body, &chat.http.body, context);
         Ok(Streaming(StreamResponse::from_stream(head, lease, frames)))
     }
-
     fn decode(
         &self,
         prepared: &PreparedRequest,
@@ -169,10 +172,10 @@ pub(crate) struct Image {
     pub(crate) detail: Mode,
 }
 impl Options {
-    pub async fn prompt(
+    pub async fn prompt<F: RemoteMediaFetcher>(
         &mut self,
         counter: &dyn UsageTokenCounter,
-        fetcher: Option<&impl RemoteMediaFetcher>,
+        fetcher: Option<&F>,
     ) -> i64 {
         let mut images = Vec::new();
         for message in self.messages.iter_mut().flatten() {
@@ -234,14 +237,12 @@ pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCo
     }
     Ok(ChatCompletion::AiohttpOpenAi(Box::new(extended)))
 }
-
 fn unsupported() -> OperationError {
     OperationError::UnsupportedOperation {
         provider: String::from(OpenAi::NAME),
         operation: String::from("provider endpoint"),
     }
 }
-
 fn chat_request(
     chat: &ChatOperation,
     deployment: &Deployment,
@@ -280,7 +281,6 @@ fn chat_request(
         client_model: request.model.clone(),
     })))
 }
-
 fn embedding_request(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,

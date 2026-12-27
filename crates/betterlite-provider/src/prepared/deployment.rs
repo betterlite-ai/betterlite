@@ -2,11 +2,15 @@ use std::sync::Arc;
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
+use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::headers::affinity::AffinityError;
+use betterlite_models::price_lookup::{PriceLookup, PricedModel};
+use betterlite_models::token_rates::deployment::DeploymentPricing;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -18,6 +22,7 @@ use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
 use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::operation::OperationError;
+use crate::prepared::body::convert;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
@@ -27,6 +32,63 @@ const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const RESERVED_PARAMS: [&str; 3] = ["self", "params", "__class__"];
 
+pub struct StreamContext {
+    pub runtime: Arc<AnthropicRuntime>,
+    pub pricing: Option<StreamPrice>,
+}
+#[derive(Clone)]
+pub enum StreamPrice {
+    Base(String),
+    Custom(Arc<DeploymentPricing>),
+}
+impl StreamContext {
+    pub(crate) fn resolve(&self, catalog: &dyn PriceLookup) -> Option<PricedModel> {
+        let (record, tiered_pricing) = match self.pricing.as_ref()? {
+            StreamPrice::Base(name) => {
+                let key = name.strip_prefix("openai/").unwrap_or(name);
+                (catalog.raw_cost_map_entry(key)?, Vec::new())
+            }
+            StreamPrice::Custom(price) => {
+                let table = price.tiered_pricing.as_ref();
+                let tiers = table.map(convert).transpose().ok()?;
+                (convert(price.as_ref()).ok()?, tiers.unwrap_or_default())
+            }
+        };
+        Some(PricedModel {
+            record,
+            tiered_pricing,
+            off_peak_pricing: None,
+            off_peak_cache_read_present: false,
+        })
+    }
+}
+
+// Keep the same order as the server's deployment IDs, including unpriced rows.
+pub struct StreamPrices(Vec<Option<StreamPrice>>);
+impl StreamPrices {
+    #[must_use]
+    pub fn from_config(config: &Config) -> Self {
+        let info = &config.sections.model_info_v1.deployments;
+        let params = &config.sections.deployment_pricing_params.deployments;
+        let pins = &config.sections.vertex_embedding_dispatch.deployments;
+        let entries = info.iter().zip(params);
+        let rows = entries.zip(pins).map(|((model, rates), pin)| {
+            if rates.input_token.is_some() && rates.output_token.is_some() {
+                Some(StreamPrice::Custom(Arc::new(rates.clone())))
+            } else if let Some(Json::Text(name)) = pin.0.get("base_model") {
+                Some(StreamPrice::Base(name.clone()))
+            } else {
+                model.base_model.clone().map(StreamPrice::Base)
+            }
+        });
+        Self(rows.collect())
+    }
+    #[must_use]
+    pub fn select(&self, ids: &[String], id: Option<&str>) -> Option<StreamPrice> {
+        let index = identity(ids, id)?;
+        self.0.get(index)?.clone()
+    }
+}
 // The trusted values a deployment hands to its provider; none of them come from the request body.
 #[derive(Debug, Clone)]
 pub struct Deployment {
@@ -58,7 +120,6 @@ pub struct Deployment {
     // the process settings and configured flags main.py's legacy arms read; None keeps B044's deployment-only values
     pub legacy: Option<LegacyInputs>,
 }
-
 impl Deployment {
     pub(crate) fn bedrock(
         &self,
@@ -100,7 +161,6 @@ impl Deployment {
             legacy: None,
         }
     }
-
     pub fn from_params(mut params: IndexMap<String, JsonValue>) -> Result<Self, DeploymentError> {
         params.retain(|name, _| !RESERVED_PARAMS.contains(&name.as_str()));
         let model = parse::text(params.shift_remove("model"), "model")?
@@ -139,7 +199,6 @@ impl Deployment {
             legacy: None,
         })
     }
-
     // url userinfo becomes a Basic header that replaces the bearer, exactly like HTTPX's auth flow
     #[must_use]
     pub fn credential(&self) -> Option<SecretString> {
@@ -149,7 +208,6 @@ impl Deployment {
                 .map(|key| SecretString::from(format!("Bearer {}", key.expose_secret())))
         })
     }
-
     #[must_use]
     pub fn endpoint_for(&self, resource: &str) -> Url {
         let mut url = self.endpoint.clone();
@@ -162,7 +220,6 @@ impl Deployment {
         url
     }
 }
-
 // only a prefix that names a provider comes off; an org/model name keeps its slash
 fn stripped_model(litellm_model: &str) -> String {
     let composition = Arc::new(Composition::default());
@@ -171,7 +228,6 @@ fn stripped_model(litellm_model: &str) -> String {
         .filter(|(slug, _model)| Provider::from_slug(slug, &composition).is_ok())
         .map_or_else(|| litellm_model.to_owned(), |(_, model)| model.to_owned())
 }
-
 fn chat_endpoint(api_base: &str) -> Result<Url, DeploymentError> {
     let mut url = Url::parse(api_base).map_err(|source| DeploymentError::ApiBase {
         value: String::from(api_base),
@@ -212,7 +268,6 @@ pub enum DeploymentError {
         source: AffinityError,
     },
 }
-
 impl From<TransportError> for OperationError {
     fn from(source: TransportError) -> Self {
         match source {
@@ -242,5 +297,4 @@ impl From<TransportError> for OperationError {
         }
     }
 }
-
 mod parse;

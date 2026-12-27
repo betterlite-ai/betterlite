@@ -1,5 +1,5 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::prepared::deployment::StreamContext;
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -31,7 +31,7 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
 use futures_util::{Stream, TryStreamExt as _};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Number, from_slice, from_value, to_value, to_vec};
-use std::{io, sync::Arc};
+use std::io;
 
 use crate::openai_dispatch::Options;
 use crate::stream_frames::{ReportedUsage, StreamUsageState as State, UsageEvent as Event, reader};
@@ -200,7 +200,7 @@ fn shape(row: &mut Event, feed: &mut Reader, out: &mut Vec<Record>) -> Result<bo
 pub fn consolidate(
     body: BodyStream,
     request: &[u8],
-    runtime: Option<Arc<AnthropicRuntime>>,
+    context: Option<StreamContext>,
 ) -> impl Stream<Item = io::Result<Vec<u8>>> + Send + use<> {
     let mut input = events(body).map_err(io::Error::other);
     let mut options = from_slice::<Options>(request).unwrap_or_default();
@@ -248,7 +248,7 @@ pub fn consolidate(
             }
             if stream.decode.options.send_stream_usage {
                 last.choices.clear();
-                last.summarize(options, &mut chunks, cost, runtime.as_deref()).await?;
+                last.summarize(options, &mut chunks, cost, context.as_ref()).await?;
                 yield encode(&last).map_err(io::Error::other)?;
             }
         }
