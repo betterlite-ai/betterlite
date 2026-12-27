@@ -23,8 +23,12 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
+use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::{
+    state::ProxyConfigState, supported_db_objects::should_load_db_object,
+};
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::plugin_routes::claim::{SALT_VARIABLE, verify_plugin_session_claim};
@@ -33,6 +37,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -390,13 +395,34 @@ impl ConfigOverlayPort for SavedCallbacks {
     }
 }
 
-struct DeploymentRefresh(AtomicUsize);
+struct DeploymentRefresh {
+    calls: AtomicUsize,
+    live: Arc<AsyncMutex<ProxyConfigState>>,
+    overlay: Arc<dyn ConfigOverlayPort>,
+    applied: Mutex<RouterRuntimeSettings>,
+}
 
 impl DeploymentSyncPort for DeploymentRefresh {
     fn add_deployment(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if !should_load_db_object(&self.live.lock().await.general_settings, "models") {
+                return;
+            }
+            let config = self.overlay.reload_config().await.unwrap();
+            if let Some(row) = config.values.get("router_settings") {
+                let mut values: BTreeMap<String, JsonValue> =
+                    serde_json::from_value(row.clone()).unwrap();
+                *self.applied.lock().unwrap() = RouterRuntimeSettings {
+                    routing_groups_input: values.remove("routing_groups"),
+                    values,
+                };
+            }
         })
+    }
+
+    fn router_settings(&self) -> RouterRuntimeSettings {
+        self.applied.lock().unwrap().clone()
     }
 }
 
@@ -461,7 +487,7 @@ async fn oneshot_delete_persists_audits_and_refreshes_deployments() {
         saved.get("success_callback"),
         Some(&JsonValue::Array(vec![JsonValue::from("otel")]))
     );
-    assert_eq!(refresh.0.load(Ordering::SeqCst), 1);
+    assert_eq!(refresh.calls.load(Ordering::SeqCst), 1);
     started.service.shutdown().await;
     let delivered = started.logger.delivered.lock().unwrap().clone();
     assert_eq!(delivered.len(), 1);
@@ -534,7 +560,12 @@ async fn with_overlay(
     overlay: Arc<dyn ConfigOverlayPort>,
 ) -> (Arc<ServerState>, Arc<DeploymentRefresh>) {
     let store = cli_writer_store(&state_for(loaded)).unwrap();
-    let refresh = Arc::new(DeploymentRefresh(AtomicUsize::new(0)));
+    let refresh = Arc::new(DeploymentRefresh {
+        calls: AtomicUsize::new(0),
+        live: Arc::clone(&startup.config_sync.live_config),
+        overlay: Arc::clone(&overlay),
+        applied: Mutex::default(),
+    });
     startup.db = Some(Arc::clone(&store));
     startup.routed_db = Some(RoutedStores::writer_only(store));
     startup.model_sync.deployment_sync = Arc::<DeploymentRefresh>::clone(&refresh);

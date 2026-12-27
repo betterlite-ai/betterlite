@@ -23,7 +23,7 @@ pub(super) fn settings(state: &ServerState) -> CallbackConfigState {
     let registry = Registry(Arc::clone(&shared.callbacks));
     let live = Arc::new(router::LiveSettings::from(state));
     CallbackConfigState {
-        overlay: Arc::<router::LiveSettings>::clone(&live),
+        overlay: Arc::clone(&shared.config_sync.config_overlay),
         saver: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
         database_connected: shared.db.is_some(),
         store_model_in_db: Arc::<LivePolicy>::clone(&state.settings.policy),

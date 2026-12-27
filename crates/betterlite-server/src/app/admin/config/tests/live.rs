@@ -205,7 +205,7 @@ async fn oneshot_writes_see_storage_disabled_after_mount(
     );
     let error: ErrorDetail = serde_json::from_slice(&bytes).unwrap();
     assert!(error.detail.error.contains("STORE_MODEL_IN_DB"), "{path}");
-    assert_eq!(refresh.0.load(Ordering::SeqCst), 0);
+    assert_eq!(refresh.calls.load(Ordering::SeqCst), 0);
     started.service.shutdown().await;
     drop(app);
     drop(state);
@@ -417,6 +417,57 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
     started.service.shutdown().await;
     drop(app);
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn oneshot_callbacks_ignore_persisted_strategy_when_models_are_excluded() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let startup = outputs_with(&started.service);
+    restrict_sync(&startup, "mcp").await;
+    let state = with_stored_rows(&loaded, startup).await;
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    let store = update_state(&state.shared).database.unwrap();
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let initial = callback_reply(&app).await.router_settings;
+    let body = r#"{"router_settings":{"routing_strategy":"least-busy","model_group_alias":{"fast":"route-fast"},"routing_groups":[{"group_name":"g","models":["m"],"routing_strategy":"simple-shuffle"}]}}"#;
+    let (status, _) = send(&app, Method::POST, "/config/update", Some(MASTER_KEY), body).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = store.read_section(Section::RouterSettings).await.unwrap();
+    assert_eq!(
+        stored.get("routing_strategy"),
+        Some(&JsonValue::from("least-busy"))
+    );
+    assert_ne!(
+        initial.get("routing_strategy"),
+        stored.get("routing_strategy")
+    );
+    assert_eq!(callback_reply(&app).await.router_settings, initial);
+    started.service.shutdown().await;
+    drop(app);
+    drop(store);
+    fixture.close_async().await.unwrap();
+}
+
+async fn restrict_sync(startup: &StartupOutputs, kind: &str) {
+    let values = BTreeMap::from([(
+        "supported_db_objects".to_owned(),
+        JsonValue::Array(vec![JsonValue::from(kind)]),
+    )]);
+    startup
+        .config_sync
+        .live_config
+        .lock()
+        .await
+        .general_settings
+        .load_yaml(values);
 }
 
 async fn with_stored_rows(loaded: &Config, startup: StartupOutputs) -> Arc<ServerState> {

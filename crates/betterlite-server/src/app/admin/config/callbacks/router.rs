@@ -1,9 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
-
-use async_trait::async_trait;
-use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
-use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -12,6 +8,7 @@ use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::router_runtime_settings::{RouterRuntimeSettings, SettingsView};
 use betterlite_server_ops::callback_config::ports::RouterSettingsReader;
 use betterlite_server_ops::config_update::routing_group::RoutingGroupEntry;
+use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use serde::Serialize;
 
 use crate::router_settings::view::current_values;
@@ -21,51 +18,19 @@ use crate::state::ServerState;
 
 pub(super) struct LiveSettings {
     routers: Arc<RouterViews>,
-    overlay: Arc<dyn ConfigOverlayPort>,
+    deployments: Arc<dyn DeploymentSyncPort>,
     defaults: BTreeMap<String, JsonValue>,
     latency: BTreeMap<String, JsonValue>,
-    resolved: RwLock<BTreeMap<String, JsonValue>>,
 }
 
 impl From<&ServerState> for LiveSettings {
     fn from(state: &ServerState) -> Self {
         Self {
             routers: Arc::clone(&state.shared.router_views),
-            overlay: Arc::clone(&state.shared.config_sync.config_overlay),
+            deployments: Arc::clone(&state.shared.model_sync.deployment_sync),
             defaults: startup_values(&state.config),
             latency: latency_arguments(&state.config),
-            resolved: RwLock::default(),
         }
-    }
-}
-
-// The callback handler reloads the overlay immediately before its synchronous router read.
-#[async_trait]
-impl ConfigOverlayPort for LiveSettings {
-    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-        let config = self.overlay.reload_config().await?;
-        let mut settings = BTreeMap::new();
-        if let Some(JsonValue::Object(section)) = config.values.get("router_settings") {
-            settings.extend(
-                section
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-        }
-        *self
-            .resolved
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = settings;
-        Ok(config)
-    }
-
-    async fn serve_pass_through_endpoints(
-        &self,
-        db_endpoints: &[JsonValue],
-    ) -> Result<(), ConfigOverlayPortError> {
-        self.overlay
-            .serve_pass_through_endpoints(db_endpoints)
-            .await
     }
 }
 
@@ -75,13 +40,12 @@ impl RouterSettingsReader for LiveSettings {
             return BTreeMap::new();
         };
         let mut settings = self.defaults.clone();
-        settings.extend(
-            self.resolved
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        );
-        let routing_groups_input = settings.remove("routing_groups");
+        overlay(&mut settings, &current.router.applied_settings());
+        let published = self.deployments.router_settings();
+        settings.extend(published.values);
+        let routing_groups_input = published
+            .routing_groups_input
+            .or_else(|| settings.remove("routing_groups"));
         let mut latency = self.latency.clone();
         if let Some(JsonValue::Object(arguments)) = settings.get("routing_strategy_args") {
             for (name, value) in &mut latency {
@@ -98,9 +62,7 @@ impl RouterSettingsReader for LiveSettings {
             values: settings,
             routing_groups_input,
         };
-        let mut values = runtime.get_settings(&view);
-        overlay(&mut values, &current.router.applied_settings());
-        values
+        runtime.get_settings(&view)
     }
 }
 
