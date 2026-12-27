@@ -1,0 +1,135 @@
+name: upload-team-expiry-malformed-500
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-test}
+  files_settings:
+    - custom_llm_provider: openai
+      api_base: "{{upstream}}/v1"
+      api_key: sk-provider
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: owner}]
+    teams:
+      - team_id: team-anchor
+        metadata:
+          enforced_file_expires_after: {anchor: created_at}
+      - team_id: team-seconds
+        metadata:
+          enforced_file_expires_after: {seconds: 60}
+      - team_id: team-bad
+        metadata:
+          enforced_file_expires_after: {anchor: updated_at, seconds: 60}
+      - team_id: team-override
+        metadata:
+          enforced_file_expires_after: {anchor: created_at, seconds: "120"}
+      - team_id: team-null-expiry
+        metadata:
+          enforced_file_expires_after: null
+    memberships:
+      - {team_id: team-anchor, user_id: owner, budget_id: budget-anchor}
+      - {team_id: team-seconds, user_id: owner, budget_id: budget-seconds}
+      - {team_id: team-bad, user_id: owner, budget_id: budget-bad}
+      - {team_id: team-override, user_id: owner, budget_id: budget-override}
+      - {team_id: team-null-expiry, user_id: owner, budget_id: budget-null-expiry}
+    budgets:
+      - {budget_id: budget-anchor, user_id: owner}
+      - {budget_id: budget-seconds, user_id: owner}
+      - {budget_id: budget-bad, user_id: owner}
+      - {budget_id: budget-override, user_id: owner}
+      - {budget_id: budget-null-expiry, user_id: owner}
+    keys:
+      - {token: sk-upload-anchor, team_id: team-anchor, user_id: owner, role: internal_user}
+      - {token: sk-upload-seconds, team_id: team-seconds, user_id: owner, role: internal_user}
+      - {token: sk-upload-bad, team_id: team-bad, user_id: owner, role: internal_user}
+      - {token: sk-upload-override, team_id: team-override, user_id: owner, role: internal_user}
+      - {token: sk-upload-null-expiry, team_id: team-null-expiry, user_id: owner, role: internal_user}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
+steps:
+  - request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-upload-anchor}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "expires_after[anchor]", text: "created_at"}
+          - {name: "expires_after[seconds]", text: "60"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-upload-seconds}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "expires_after[anchor]", text: "created_at"}
+          - {name: "expires_after[seconds]", text: "60"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-upload-bad}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "expires_after[anchor]", text: "created_at"}
+          - {name: "expires_after[seconds]", text: "60"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-upload-override}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "expires_after[anchor]", text: "created_at"}
+          - {name: "expires_after[seconds]", text: "60"}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/files
+      headers: {authorization: Bearer sk-upload-null-expiry}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: "purpose", text: "assistants"}
+          - {name: "file", filename: note.txt, content_type: text/plain, text: "hello"}
+          - {name: "expires_after[anchor]", text: "created_at"}
+          - {name: "expires_after[seconds]", text: "60"}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
