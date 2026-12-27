@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,9 +22,13 @@ use betterlite_server_mcp::proxy_config_state::database::postgres::{
 };
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::config_fields::ports::{ConfigFieldRowError, ConfigFieldRows};
+use betterlite_server_ops::config_fields::rows::TableConfigFieldRows;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use futures_util::FutureExt as _;
 use tempfile::tempdir;
 use tokio::fs;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::ProxyConfig;
@@ -33,12 +39,19 @@ use crate::state::ServerState;
 
 const PUBLISH: &str = r#"{"mcp_server_ids":["docs","docs"]}"#;
 
-fn publication_state(store: Arc<PostgresStore>) -> Arc<ServerState> {
+fn publication_state(
+    store: Arc<PostgresStore>,
+    rows: Option<Arc<dyn ConfigFieldRows>>,
+) -> Arc<ServerState> {
     let stores = RoutedStores::writer_only(store);
     let loaded = config();
     let (executor, mut shared) =
         executor_and_shared(&loaded, BTreeMap::new(), Some(stores.clone()));
     shared.mcp_registry.attach_database(stores).unwrap();
+    if let Some(reader) = rows {
+        let settings = Arc::get_mut(&mut shared.general_settings).unwrap();
+        settings.state.database.as_mut().unwrap().rows = reader;
+    }
     let mut proxy = ProxyConfigState::new(PathBuf::new(), true);
     proxy.snapshot = serde_json::from_str(
         r#"{"environment_variables":{"KEEP":"changed"},"litellm_settings":null}"#,
@@ -62,7 +75,7 @@ async fn publication_persists_only_the_list_and_updates_the_shared_registry() {
     )
     .await;
     let store = Arc::new(db.store());
-    let state = publication_state(Arc::clone(&store));
+    let state = publication_state(Arc::clone(&store), None);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
     send(&app, "POST", PUBLIC, PUBLISH, StatusCode::ACCEPTED).await;
@@ -76,7 +89,7 @@ async fn publication_persists_only_the_list_and_updates_the_shared_registry() {
 async fn clearing_twice_overrides_an_intervening_database_publication() {
     let db = AgentDatabase::start().await;
     let store = Arc::new(db.store());
-    let state = publication_state(Arc::clone(&store));
+    let state = publication_state(Arc::clone(&store), None);
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let clear = r#"{"mcp_server_ids":[]}"#;
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
@@ -86,6 +99,70 @@ async fn clearing_twice_overrides_an_intervening_database_publication() {
     )
     .await;
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
+    assert_cleared(&store, &state).await;
+    db.close().await;
+}
+
+struct PausedRead {
+    rows: TableConfigFieldRows,
+    reads: AtomicUsize,
+    loaded: Notify,
+    resume: Notify,
+}
+
+#[async_trait]
+impl ConfigFieldRows for PausedRead {
+    async fn config_param(&self, name: &str) -> Result<Option<JsonValue>, ConfigFieldRowError> {
+        let position = self.reads.fetch_add(1, Ordering::SeqCst);
+        let row = self.rows.config_param(name).await?;
+        if position == 0 {
+            self.loaded.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(row)
+    }
+}
+
+#[tokio::test]
+async fn overlapping_clears_reload_after_an_intervening_publication() {
+    let db = AgentDatabase::start().await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+        ('litellm_settings', '{"public_mcp_servers":[]}')"#,
+    )
+    .await;
+    let store = Arc::new(db.store());
+    let gate = Arc::new(PausedRead {
+        rows: TableConfigFieldRows {
+            stores: RoutedStores::writer_only(Arc::clone(&store)),
+        },
+        reads: AtomicUsize::new(0),
+        loaded: Notify::new(),
+        resume: Notify::new(),
+    });
+    let state = publication_state(Arc::clone(&store), Some(Arc::<PausedRead>::clone(&gate)));
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    let first = send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED);
+    let overlap = async {
+        timeout(Duration::from_secs(10), gate.loaded.notified())
+            .await
+            .unwrap();
+        db.run(r#"UPDATE "LiteLLM_Config" SET param_value = '{"public_mcp_servers":["docs"],"drop_params":true}'
+            WHERE param_name = 'litellm_settings'"#).await;
+        let mut second = pin!(send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED));
+        assert!(second.as_mut().now_or_never().is_none());
+        assert_eq!(gate.reads.load(Ordering::SeqCst), 1);
+        gate.resume.notify_one();
+        second.await
+    };
+    tokio::join!(first, overlap);
+    assert_eq!(gate.reads.load(Ordering::SeqCst), 2);
+    assert_cleared(&store, &state).await;
+    db.close().await;
+}
+
+async fn assert_cleared(store: &PostgresStore, state: &ServerState) {
     let client = store.session().await.unwrap();
     let row = client
         .query_one(READ_CONFIG_SQL, &[&"litellm_settings"])
@@ -107,7 +184,16 @@ async fn clearing_twice_overrides_an_intervening_database_publication() {
         serde_json::to_value(expected).unwrap()
     );
     drop(live);
-    db.close().await;
+    assert!(
+        state
+            .shared
+            .mcp_registry
+            .servers
+            .read()
+            .await
+            .public_mcp_servers()
+            .is_empty()
+    );
 }
 
 enum Reload {

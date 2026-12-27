@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest as _, Request};
+use axum::extract::{FromRequest as _, Request, State};
+use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode};
-use axum::middleware::{Next, from_fn};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
@@ -22,6 +22,7 @@ use betterlite_server_mcp::mcp::server_admin::{ServerAdmin, routes as admin_rout
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use self::config::ProxyConfig;
@@ -78,7 +79,25 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
             registry: Arc::clone(&registry.servers),
         }),
     })
-    .route_layer(from_fn(check_update_fields))
+    .route_layer(from_fn_with_state(Arc::new(Semaphore::new(1)), guard_write))
+}
+
+async fn guard_write(
+    State(writer): State<Arc<Semaphore>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match (request.method().as_str(), request.uri().path()) {
+        ("POST", "/v1/mcp/make_public") => {
+            // ConfigStore returns a plain map, so keep the reload, save and registry update in one writer turn.
+            let Ok(_permit) = writer.acquire().await else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            next.run(request).await
+        }
+        ("PUT", "/v1/mcp/server") => check_update_fields(request, next).await,
+        _ => next.run(request).await,
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,9 +110,6 @@ struct UpdateFields {
 
 // The handler maps every store error to a generic 500, so name unsupported fields at the body boundary.
 async fn check_update_fields(request: Request, next: Next) -> Response {
-    if request.method() != Method::PUT || request.uri().path() != "/v1/mcp/server" {
-        return next.run(request).await;
-    }
     let (parts, bytes) = match <(Parts, Bytes)>::from_request(request, &()).await {
         Ok(buffered) => buffered,
         Err(response) => return response,
