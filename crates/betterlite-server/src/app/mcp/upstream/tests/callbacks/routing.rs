@@ -452,11 +452,19 @@ async fn deployment_headers_win() {
     server.stop().await;
 }
 
+const KEY_ALIAS: &str = r#"{"api_key":"sk-sampling","aliases":{"public":"sample"}}"#;
+const TEAM_THEN_KEY_ALIAS: &str = r#"{"api_key":"sk-sampling","team_model_aliases":{"public":"limited"},"aliases":{"limited":"sample"}}"#;
+
 #[rstest]
-#[case::target_only("sample", None)]
-#[case::source_only("public", Some("mcp-trace"))]
+#[case::target_only(KEY_ALIAS, "sample", None)]
+#[case::source_only(KEY_ALIAS, "public", Some("mcp-trace"))]
+#[case::team_then_key(TEAM_THEN_KEY_ALIAS, "public", Some("mcp-trace"))]
 #[tokio::test]
-async fn forwarding_before_key_alias(#[case] grant: &str, #[case] expected: Option<&str>) {
+async fn forwarding_before_key_alias(
+    #[case] key: &str,
+    #[case] grant: &str,
+    #[case] expected: Option<&str>,
+) {
     let extra = format!(
         "litellm_settings:
   default_mcp_sampling_model: public
@@ -466,8 +474,7 @@ general_settings:
   forward_client_headers_to_llm_api: false"
     );
     let mut server = Box::pin(gateway(&extra)).await;
-    let fields =
-        serde_json::from_str(r#"{"api_key":"sk-sampling","aliases":{"public":"sample"}}"#).unwrap();
+    let fields = serde_json::from_str(key).unwrap();
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
     let headers = [("x-trace-id".to_owned(), SecretString::from("mcp-trace"))];
     let callbacks = handlers(&server.state, Some(&caller), &headers).await;
@@ -485,6 +492,8 @@ general_settings:
         .get("x-trace-id")
         .map(|value| value.to_str().unwrap());
     assert_eq!(trace, expected);
+    assert!(!sent.body.contains("mcp-trace"));
+    assert!(server.attempts.try_recv().is_err());
     server.stop().await;
 }
 
