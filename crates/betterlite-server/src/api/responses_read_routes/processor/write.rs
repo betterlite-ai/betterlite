@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ServerProcessor, answered, extra_headers, new_redactor, provider_label, text,
+    ServerProcessor, answered, extra_headers, provider_label, text,
 };
 
 pub(super) async fn write(
@@ -30,8 +30,8 @@ async fn run_write(
     request: ProviderRequest,
     deployment: &ChatDeployment,
 ) -> Result<ProviderBody, Box<ProviderFailure>> {
-    let redactor = new_redactor()?;
-    let env = ServerProcessor::env(&redactor);
+    let redactor = processor.state.redactor.as_ref();
+    let env = ServerProcessor::env(redactor);
     let config = OpenAiResponsesConfig::new(
         &processor.credentials,
         LiteLlmGlobals::default(),
@@ -60,7 +60,7 @@ async fn run_write(
             .await
             .map(|reply| ProviderBody::Response(Box::new(reply.response))),
     };
-    body.map_err(|error| Box::new(ProviderFailure::from_class(&error.error_class(&redactor))))
+    body.map_err(|error| Box::new(ProviderFailure::from_class(&error.error_class(redactor))))
 }
 
 fn lifecycle_operation(

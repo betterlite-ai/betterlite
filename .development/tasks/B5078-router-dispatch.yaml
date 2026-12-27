@@ -16,6 +16,7 @@ description: >-
   Sync callers inside a running event loop: `completion` calls the blocking native method and never starts a loop.
 scope:
   paths:
+  - "crates/betterlite-python/src/router_call/convert.rs"
   - crates/betterlite-python/python/betterlite/_router/calls.py
   - crates/betterlite-python/tests/test_router_calls.py
   - crates/betterlite-python/tests/router_server.py
@@ -43,19 +44,19 @@ checks:
   commands:
   - id: router-calls
     why: A call returns the wrong type or loses the hidden params.
-    run: $U crates/betterlite-python/tests/test_router_calls.py -k calls
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k calls
   - id: router-streams
     why: A stream never ends or shows stale hidden params.
-    run: $U crates/betterlite-python/tests/test_router_calls.py -k streams
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k streams
   - id: router-messages
     why: Anthropic bytes are decoded, re-encoded or dropped.
-    run: $U crates/betterlite-python/tests/test_router_calls.py -k messages
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k messages
   - id: router-errors
     why: An error class or retry count is wrong, or a batch raises for one item.
-    run: $U crates/betterlite-python/tests/test_router_calls.py -k errors
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k errors
   - id: python-lint
     why: Type drift against the stubs.
-    run: $LINT
+    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
 oracle_cases: []
 deviations:
   - what: A native error carries `num_retries` and `max_retries` taken from the Rust call, and the Python side adds nothing.

@@ -1,0 +1,50 @@
+id: B10646
+title: Python router video list metadata and model-free moderation headers and retries match LiteLLM
+description: >-
+  Four parity gaps that B8355's last review found in the Python router endpoints, moved here so B8355 could land.
+  First, a blocking Router.video_list returns the provider dictionary as LiteLLM's synchronous wrapper does, with no
+  synthesized _hidden_params (litellm/router.py:6742-6747 and 5845-5856), while the async avideo_list keeps its routing
+  metadata. Second, the async video list metadata carries the rate limit and remaining request and token headers next
+  to the model group header and the retry and fallback counters (router.py:11353-11365 and 11392-11394), through the
+  existing model-group header helper. Third, model-free moderation sends OpenAI-Organization and OpenAI-Project from
+  their environment settings the way the AsyncOpenAI client does (litellm/main.py:7827-7831,
+  litellm/llms/openai/openai.py:415-422). Fourth, model-free moderation retries with DEFAULT_MAX_RETRIES
+  (litellm/constants.py:81, openai.py:381) and honors x-should-retry=false, instead of two hardcoded retries decided by
+  status alone. Each change gets a Python test next to B8355's in crates/betterlite-python/tests/test_router_endpoints.py.
+scope:
+  paths:
+    - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
+    - crates/betterlite-python/src/router_call/endpoints/provider/video/page.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/video.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/media.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/**
+    - crates/betterlite-python/tests/test_router_endpoints.py
+    - docs/deviations/B10646.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6742-L6747
+    why: The blocking video_list wrapper returns the provider dictionary.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L381-L422
+    why: The OpenAI client's retries and organization and project headers.
+dod:
+  - text: Blocking video_list returns the provider dictionary, async video list metadata carries the limit and remaining headers, and model-free moderation sends the organization and project headers and retries as the pinned client does.
+    proof: [endpoints-calls, endpoints-convert]
+checks:
+  optional: []
+  commands:
+    - id: endpoints-convert
+      why: A call type is lost or a bad request panics across the boundary.
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::/)'
+    - id: endpoints-calls
+      why: A video list or model-free moderation call answers differently from LiteLLM.
+      run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_endpoints.py -k calls
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The router endpoint methods themselves and their destination guard: B8355."
+pitfalls:
+  - The blocking and async video list paths differ in LiteLLM; keep the routing metadata on avideo_list while dropping it from the blocking call.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

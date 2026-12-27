@@ -14,7 +14,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenA
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseError;
 use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -42,8 +42,6 @@ pub(crate) enum SetupError {
     Transport(#[from] Box<ChatCallsError>),
     #[error("could not initialize the random source")]
     Random(#[from] SysError),
-    #[error("could not initialize redaction")]
-    Redaction(#[from] RedactionError),
 }
 
 #[derive(Debug, Error)]
@@ -107,14 +105,11 @@ impl Client {
     pub(crate) fn from_server(state: &ServerState) -> Result<Self, SetupError> {
         let executor = direct_executor(&state.executor)?;
         let calls = ChatCalls::new(&state.config, Arc::new(executor), state).map_err(Box::new)?;
-        Self::over_calls(state, Arc::new(calls))
+        Ok(Self::over_calls(state, Arc::new(calls)))
     }
 
     // the router's chat target dispatches through the process's one ChatCalls, which holds the startup deployments
-    pub(crate) fn over_calls(
-        state: &ServerState,
-        calls: Arc<ChatCalls>,
-    ) -> Result<Self, SetupError> {
+    pub(crate) fn over_calls(state: &ServerState, calls: Arc<ChatCalls>) -> Self {
         let credentials = state.config.sections.openai_credentials.clone();
         let settings = &state.config.sections.resource_sdk_settings;
         let defaults = OpenAiDefaults {
@@ -128,17 +123,17 @@ impl Client {
             state.shared.client.clone(),
             state.shared.environment.clone(),
         );
-        Ok(Self {
+        Self {
             calls,
             metadata,
-            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost.load().catalog)),
+            tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
             defaults,
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-        })
+            redactor: Redactor::clone(&state.redactor),
+        }
     }
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
@@ -180,11 +175,12 @@ impl Client {
             },
             litellm_params: params,
         };
+        let snapshot = self.tables.model_cost.load();
         Ok(ChatDeployment::resolve_with(
             &entry,
             &self.defaults,
             None,
-            &self.tables.context(),
+            &self.tables.context(&snapshot),
         )?)
     }
 
@@ -267,6 +263,6 @@ fn direct_executor(server: &ChatExecutor) -> Result<ChatExecutor, SetupError> {
         random: Mutex::new(StdRng::try_from_rng(&mut SysRng)?),
         clock: server.clock,
         next_id: server.next_id,
-        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        redactor: Redactor::clone(&server.redactor),
     })
 }

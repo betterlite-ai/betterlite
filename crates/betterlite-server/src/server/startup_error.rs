@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
@@ -10,6 +11,7 @@ use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use super::error::ChatCallsError;
+use super::listener::ListenerError;
 use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
@@ -46,9 +48,11 @@ pub enum ServerError {
         source: io::Error,
     },
     #[error(transparent)]
+    Listener(#[from] ListenerError),
+    #[error(transparent)]
     ChatCalls {
         #[from]
-        source: ChatCallsError,
+        source: Arc<ChatCallsError>,
     },
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),

@@ -292,7 +292,7 @@ async fn live_a_gemini_base_written_after_the_build_is_the_next_calls_base() {
 
 // a boolean where a text belongs and an unreadable manager document both stop the call before any upstream request
 #[rstest]
-#[case::boolean_project(&[("VERTEXAI_PROJECT", "true")], &[], "VERTEXAI_PROJECT", "true")]
+#[case::boolean_project(&[("VERTEXAI_PROJECT", "True")], &[], "VERTEXAI_PROJECT", "true")]
 #[case::unreadable_credentials(&[], &[("VERTEXAI_CREDENTIALS", r#"{"type": "authorized_user", "client_id": "leaked-client"}"#)], "VERTEXAI_CREDENTIALS", "leaked-client")]
 #[tokio::test]
 async fn live_a_failed_read_answers_500_naming_only_the_variable(
@@ -314,7 +314,7 @@ async fn live_a_failed_read_answers_500_naming_only_the_variable(
     };
     assert_eq!(status, 500);
     assert!(message.contains(named), "{message}");
-    assert!(!message.contains(hidden), "{message}");
+    assert!(!message.to_lowercase().contains(hidden), "{message}");
     assert!(matches!(serving.finish(), Err(FixtureError::NoRequest)));
 }
 

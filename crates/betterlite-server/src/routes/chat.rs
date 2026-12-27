@@ -24,7 +24,7 @@ use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
 use std::time::Instant;
@@ -52,8 +52,8 @@ pub(crate) fn chat_routes_with_call_id(
     calls: Arc<ChatCalls>,
     include_call_id: bool,
 ) -> Result<Router, EnvelopeError> {
-    let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
+    let errors = Arc::new(ErrorLayer::new(Redactor::clone(&executor.redactor))?);
     let counter = Arc::clone(&calls.counter);
     let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
@@ -82,9 +82,9 @@ pub(crate) struct ErrorLayer {
 }
 
 impl ErrorLayer {
-    pub(crate) fn new() -> Result<Self, EnvelopeError> {
+    pub(crate) fn new(redactor: Redactor) -> Result<Self, EnvelopeError> {
         Ok(Self {
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            redactor,
             normalizer: Normalizer::new()?,
         })
     }
@@ -235,6 +235,10 @@ async fn execute_chat(
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
+        logging: prepared
+            .stepped
+            .as_ref()
+            .map(|step| Arc::clone(&step.hooked.logging)),
     });
     if let Some(step) = &prepared.stepped {
         let streaming = prepared.request.stream;

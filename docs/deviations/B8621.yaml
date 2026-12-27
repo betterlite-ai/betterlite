@@ -1,0 +1,6 @@
+task: B8621
+deviations:
+  - what: OAuth discovery and JWKS requests use the shared HTTP pool's 10-second connection timeout. LiteLLM uses 5 seconds.
+    why: The shared transport fixes the connection timeout when building the pool. Individual requests can set only the overall deadline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L175
+kept_bugs: []

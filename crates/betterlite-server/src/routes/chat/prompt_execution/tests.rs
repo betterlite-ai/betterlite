@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,6 +15,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::prompt_contracts::PromptParams;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_tokenizer::count::error::CountError;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::time::Duration;
@@ -25,6 +27,7 @@ use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::tests::state_for;
+use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
 struct Complete {
@@ -97,6 +100,32 @@ async fn one_step_can_return_json() {
     assert_eq!(response.headers()["x-litellm-call-id"], "original");
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("hello"));
+}
+
+#[tokio::test]
+async fn the_prompt_execution_takes_the_server_chat_calls() {
+    let state = demo_server();
+    let execution = Execution::new(&state);
+    let chat = execution.chat.as_ref().unwrap();
+    let calls = state.chat_calls().unwrap();
+    assert!(ptr::addr_eq(Arc::as_ptr(&chat.calls), Arc::as_ptr(&calls)));
+}
+
+#[tokio::test]
+async fn the_prompt_execution_keeps_the_server_chat_calls_error() {
+    let state = demo_server();
+    let failure = Arc::new(ChatCallsError::Counter {
+        source: CountError::LimitsOverflow,
+    });
+    assert!(state.chat_calls.cell.set(Err(Arc::clone(&failure))).is_ok());
+    let execution = Execution::new(&state);
+    let Err(error) = &execution.chat else {
+        panic!("the prompt execution built a chat state over a failed chat calls build");
+    };
+    let ExecutionError::Calls(source) = error.as_ref() else {
+        panic!("the prompt execution failed for another reason: {error}");
+    };
+    assert!(Arc::ptr_eq(source, &failure));
 }
 
 #[tokio::test]

@@ -16,6 +16,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -31,6 +33,8 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+pub(crate) mod xai_failure;
+
 #[must_use]
 pub(crate) fn empty_config() -> Config {
     ConfigLoader {
@@ -38,6 +42,13 @@ pub(crate) fn empty_config() -> Config {
     }
     .load("")
     .unwrap()
+}
+
+// the snapshot a swap test stores, over a cost map given as JSON text
+#[must_use]
+pub(crate) fn snapshot_over(json: &str) -> Arc<CatalogSnapshot> {
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Warn).unwrap();
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
 }
 
 #[must_use]
@@ -281,4 +292,17 @@ async fn health_area_unknown_path_answers_not_found() {
     assert_eq!(health.status(), StatusCode::NOT_FOUND);
     let body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
+#[tokio::test]
+async fn the_state_builds_its_chat_calls_once() {
+    let state = state_for(&empty_config());
+    let first = state.chat_calls().unwrap();
+    let second = state.chat_calls().unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.executor, &state.executor));
+    assert!(Arc::ptr_eq(
+        &first.subscription,
+        &state.subscription_runtime
+    ));
 }

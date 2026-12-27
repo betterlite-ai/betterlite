@@ -1,4 +1,5 @@
 mod args;
+pub mod client;
 mod executor;
 mod keys;
 pub mod sdk;

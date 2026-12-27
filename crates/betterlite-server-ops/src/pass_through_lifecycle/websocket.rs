@@ -11,6 +11,7 @@ use betterlite_core::api::request_setup_options::{
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingQueue;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use chrono::Utc;
 use http::HeaderMap;
@@ -129,6 +130,7 @@ pub struct WebSocketDeps {
     pub completion: Arc<PassThroughSuccessCompletion>,
     pub binder: Arc<dyn ReservationBinder>,
     pub connector: Arc<dyn UpstreamConnector>,
+    pub redactor: Arc<Redactor>,
 }
 
 // the three errors LiteLLM lets escape; every other problem is handled inside the relay
