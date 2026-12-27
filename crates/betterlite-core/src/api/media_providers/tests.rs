@@ -216,7 +216,7 @@ use std::cell::Cell;
 
 use betterlite_http::proxy::limits::body_text::DecodeError;
 
-use super::fal_artifact_text::punycode::SLOT_STEPS;
+use super::fal_artifact_text::punycode::assemble;
 use super::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
 
 fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
@@ -721,14 +721,21 @@ fn punycode_large_zero_delta_body_uses_bounded_insertions(#[case] count: usize) 
     body.push(b'-');
     let after_delimiter = body.len();
     body.resize(after_delimiter.saturating_add(count), b'a');
-    SLOT_STEPS.with(|steps| steps.set(0_u64));
-    let decoded = decode_artifact("punycode", &body).unwrap();
-    let work = SLOT_STEPS.with(Cell::get);
+    let steps = Cell::new(0_u64);
+    let assembled = assemble(
+        vec!['x'; count],
+        (0..count).map(|rank| (rank, '\u{80}')).collect(),
+        || steps.set(steps.get().saturating_add(1_u64)),
+    )
+    .unwrap();
+    let work = steps.get();
     let minimum = u64::try_from(count).unwrap_or(0_u64);
     assert!(work >= minimum);
     assert!(work <= minimum.saturating_mul(24_u64));
     let mut expected = "\u{80}".repeat(count);
     expected.push_str(&"x".repeat(count));
+    assert_eq!(assembled, expected);
+    let decoded = decode_artifact("punycode", &body).unwrap();
     assert_eq!(decoded, expected);
     assert_eq!(
         decode_parameter("punycode", &body).as_deref(),

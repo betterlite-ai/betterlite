@@ -1,14 +1,6 @@
 use super::codecs::Mode;
-#[cfg(test)]
-use std::cell::Cell;
-#[cfg(test)]
-use std::thread_local;
 mod wide;
 use wide::{Sci35, overflow_bias};
-#[cfg(test)]
-thread_local! {
-    pub(crate) static SLOT_STEPS: Cell<u64> = const { Cell::new(0_u64) };
-}
 struct OverflowDelta {
     residue: u128,
     bias: u32,
@@ -37,9 +29,13 @@ pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
         codepoint: 0x80_u128,
     };
     decoder.run(extended, base.len())?;
-    assemble(base, decoder.insertions)
+    assemble(base, decoder.insertions, || {})
 }
-fn assemble(base: Vec<char>, insertions: Vec<(usize, char)>) -> Option<String> {
+pub(crate) fn assemble<F: FnMut()>(
+    base: Vec<char>,
+    insertions: Vec<(usize, char)>,
+    mut on_step: F,
+) -> Option<String> {
     if insertions.is_empty() {
         return Some(base.into_iter().collect());
     }
@@ -47,7 +43,7 @@ fn assemble(base: Vec<char>, insertions: Vec<(usize, char)>) -> Option<String> {
     let mut slots = vec![None; length];
     let mut free: Vec<_> = (0..=length).map(|end| end & end.wrapping_neg()).collect();
     for (rank, codepoint) in insertions.into_iter().rev() {
-        let slot = take_slot(&mut free, rank)?;
+        let slot = take_slot(&mut free, rank, &mut on_step)?;
         *slots.get_mut(slot)? = Some(codepoint);
     }
     let mut basic = base.into_iter();
@@ -56,12 +52,11 @@ fn assemble(base: Vec<char>, insertions: Vec<(usize, char)>) -> Option<String> {
         .map(|slot| slot.or_else(|| basic.next()))
         .collect()
 }
-fn take_slot(free: &mut [usize], mut rank: usize) -> Option<usize> {
+fn take_slot<F: FnMut()>(free: &mut [usize], mut rank: usize, on_step: &mut F) -> Option<usize> {
     let mut prefix = 0_usize;
     let mut step = 1_usize.checked_shl(free.len().checked_ilog2()?)?;
     while step > 0_usize {
-        #[cfg(test)]
-        SLOT_STEPS.with(|steps| steps.set(steps.get().saturating_add(1_u64)));
+        on_step();
         let end = prefix.checked_add(step)?;
         if let Some(count) = free.get_mut(end) {
             if let Some(remaining) = rank.checked_sub(*count) {
