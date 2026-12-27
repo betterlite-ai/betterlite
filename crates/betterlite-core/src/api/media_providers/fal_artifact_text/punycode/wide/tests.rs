@@ -7,10 +7,7 @@ use super::{Sci35, overflow_bias};
 #[rstest]
 #[case::exact(512_usize, 11_867_u32)]
 #[case::bounded(513_usize, 4_u32)]
-fn punycode_overflow_long_span_uses_bounded_bias_fallback(
-    #[case] length: usize,
-    #[case] expected: u32,
-) {
+fn punycode_bias_boundary(#[case] length: usize, #[case] expected: u32) {
     let mut digits = vec![b'9'; length.saturating_sub(1_usize)];
     digits.push(b'a');
     // Force a distinct fallback bias. Exact reconstruction gives 11867 and 11892.
