@@ -1,12 +1,12 @@
 name: ui-agent-discovery-well-known-form
-# The runner expands the mock address in config. Capture it for the form's JSON body.
+# A synthetic model exposes the mock URL to the form without catalog token limits.
 config: |
   general_settings:
     master_key: oracle-master
     user_url_allowed_hosts: [127.0.0.1]
   model_list:
     - model_name: "{{upstream}}"
-      litellm_params: {model: openai/gpt-4o}
+      litellm_params: {model: openai/oracle-chat}
 env: {ORACLE_CASE_GROUP: ui-agent-discovery-well-known}
 upstream:
   - status: 404

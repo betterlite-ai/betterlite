@@ -5,7 +5,7 @@ config: |
     user_url_allowed_hosts: [127.0.0.1]
   model_list:
     - model_name: "{{upstream}}"
-      litellm_params: {model: openai/gpt-4o}
+      litellm_params: {model: openai/oracle-chat}
 env: {ORACLE_CASE_GROUP: ui-agent-discovery-auth}
 database:
   seed:
