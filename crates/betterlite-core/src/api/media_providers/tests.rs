@@ -318,6 +318,7 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
 )]
 #[case::raw_unicode_escape_double_slash("raw_unicode_escape", b"\\\\u0041", "\\\\u0041")]
 #[case::punycode_phrase("punycode", b"Request timed out-", "Request timed out")]
+#[case::punycode_empty_base("punycode", b"a", "\u{80}")]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", "\u{e9}Request timed out")]
 #[case::punycode_two_encoded(
     "punycode",
@@ -524,6 +525,7 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 #[case::raw_escape_truncated("raw_unicode_escape", b"\\u12", None)]
 #[case::raw_escape_trailing("raw_unicode_escape", b"abc\\", Some("abc\\"))]
 #[case::punycode_valid("punycode", b"Request timed out-", Some("Request timed out"))]
+#[case::punycode_empty_base("punycode", b"a", Some("\u{80}"))]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", Some("\u{e9}Request timed out"))]
 #[case::punycode_max_codepoint(
     "punycode",
