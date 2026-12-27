@@ -18,6 +18,7 @@ use betterlite_server_mcp::mcp::server_admin::ports::{
 };
 use betterlite_server_mcp::mcp::server_writes::ServerWriteError;
 use rstest::rstest;
+use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::Store;
@@ -110,6 +111,78 @@ async fn metadata_round_trips_as_supplied(#[case] metadata: &str) {
     db.close().await;
 }
 
+#[derive(Deserialize)]
+struct MetadataReply {
+    mcp_info: Notes,
+}
+
+#[derive(Deserialize)]
+struct Notes {
+    first: String,
+    second: String,
+}
+
+#[tokio::test]
+async fn two_half_megabyte_values_survive_the_update_and_reload() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let first = "a".repeat(0x0008_0000);
+    let second = "b".repeat(0x0008_0000);
+    let metadata = format!(r#"{{"first":"{first}","second":"{second}"}}"#);
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{metadata}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::ACCEPTED).await;
+    let response: MetadataReply = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(response.mcp_info.first, first);
+    assert_eq!(response.mcp_info.second, second);
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(serde_json::to_string(&row.mcp_info).unwrap(), metadata);
+    assert_eq!(row.description.as_deref(), Some("before"));
+    db.close().await;
+}
+
+#[rstest]
+#[case::stored_auth(
+    "docs",
+    r#""dcr_bridge":true,"#,
+    StatusCode::BAD_REQUEST,
+    "stored auth_type: 'none'"
+)]
+#[case::missing(
+    "missing",
+    "",
+    StatusCode::NOT_FOUND,
+    "MCP Server not found, passed server_id=missing"
+)]
+#[tokio::test]
+async fn server_checks_precede_metadata_storage_limits(
+    #[case] id: &str,
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+    #[case] reason: &str,
+) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    let create = r#"{"server_id":"docs","server_name":"docs_search","transport":"http","url":"https://mcp.example.test/mcp","auth_type":"none"}"#;
+    send(&app, "POST", SERVER, create, StatusCode::CREATED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    let notes = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"{id}",{extra}"mcp_info":{{"notes":"{notes}"}}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.starts_with(r#"{"detail":{"error":""#));
+    assert!(message.contains(reason));
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(row.mcp_info, before.mcp_info);
+    assert_eq!(row.updated_at, before.updated_at);
+    assert!(store.get_server("missing").await.unwrap().is_none());
+    db.close().await;
+}
+
 #[tokio::test]
 async fn supplied_columns_survive_reload_without_nested_defaults() {
     let db = AgentDatabase::start().await;
@@ -165,12 +238,6 @@ async fn stored_variables(db: &AgentDatabase) -> String {
     StatusCode::UNPROCESSABLE_ENTITY
 )]
 #[case::storage("", "mcp_info", r#"{"notes":"X"}"#, StatusCode::UNPROCESSABLE_ENTITY)]
-#[case::aggregate(
-    "",
-    "mcp_info",
-    r#"{"a":"X","b":"X"}"#,
-    StatusCode::UNPROCESSABLE_ENTITY
-)]
 #[case::invalid_name(
     r#""server_name":"bad-name","#,
     "mcp_info",
