@@ -18,7 +18,7 @@ use betterlite_mcp::server_build::{BuildError, BuildOptions, ServerBuilder};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::ui_session::{SessionReadError, UiSessionError};
 use betterlite_redis::config_sync::publish::{PublishChange, redis_config_change_publisher};
-use betterlite_server_guardrails::failure_hook::ports::Clock;
+use betterlite_server_management::management_effects::wrapper::SystemClock;
 // ast-grep-ignore: no-long-names - B4718 exports the shared session lifetime under its wire name
 use betterlite_server_mcp::mcp::oauth_sessions::TEMPORARY_MCP_SERVER_TTL_SECONDS as SESSION_TTL;
 use betterlite_server_mcp::mcp::oauth_sessions::store::{
@@ -31,7 +31,6 @@ use betterlite_server_mcp::mcp::server_writes::{
     store::PostgresServerWrites,
 };
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
-use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 
 use super::per_user::{Caches, Credentials};
@@ -56,14 +55,6 @@ impl ServerAccessCheck for SessionAccess {
             SessionReadError::Failed("MCP caller authentication unavailable".to_owned())
         })?;
         access.can_access(auth, server_id).await
-    }
-}
-
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
     }
 }
 
