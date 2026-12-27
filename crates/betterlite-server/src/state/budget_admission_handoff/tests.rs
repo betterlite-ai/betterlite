@@ -15,6 +15,7 @@ use betterlite_auth::master_database_auth::ports::PresentedCredential;
 use betterlite_auth::master_database_auth::{MasterDatabaseRequest, MasterOutcome};
 use betterlite_auth::reservation_cost::EstimateRequest;
 use betterlite_auth::reservation_counters::CounterInput;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -40,7 +41,7 @@ use crate::auth::budget_admission_handoff::tests::token;
 use crate::auth::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve};
 use crate::auth::central_auth_checks::policy::tests::production_policy;
 use crate::auth::master_database_auth::resolve;
-use crate::budget_services::tests::support::{counter, redis_cache, seed_spend, services};
+use crate::budget_services::tests::support::{counter, redis_cache, services};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::state_for;
@@ -257,15 +258,15 @@ async fn reservation_disabled_strict_key_validation_requires_verified_spend() {
         .fail_closed_budget_enforcement = true;
     let state = reserving_state(&settings);
     let cache = &state.shared.spend_counter_cache;
-    seed_spend(cache, &format!("spend:key:{FIRST_KEY}"), 0.1_f64);
+    let key = format!("spend:key:{FIRST_KEY}");
+    cache.memory_set(&key, Decimal::new(1, 1)).await.unwrap();
     let denied = key_denial(&state).await;
     assert_eq!(denied.exception().code, "503");
     assert_eq!(denied.exception().message, BUDGET_UNVERIFIABLE_DETAIL);
-    seed_spend(
-        cache,
-        &format!("spend_db_floor:spend:key:{FIRST_KEY}"),
-        0.2_f64,
-    );
+    cache
+        .memory_set(&format!("spend_db_floor:{key}"), Decimal::new(2, 1))
+        .await
+        .unwrap();
     validate_key(&state).await.unwrap();
     assert_eq!(key_spend(&state, FIRST_KEY).await, Some(Decimal::new(2, 1)));
 }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use betterlite_auth::budget_counter::{BudgetCounter, CounterEntityType};
 use betterlite_auth::reservation_admission::engine::AdmissionRequest;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_redis::redis_cache_admin::info_parse::{InfoValue, parse_info};
@@ -13,9 +14,7 @@ use redis::aio::MultiplexedConnection;
 use rust_decimal::Decimal;
 
 use super::ReservationBackend;
-use crate::budget_services::tests::support::{
-    cache, counter, redis_cache, redis_number, seed_spend, services,
-};
+use crate::budget_services::tests::support::{cache, counter, redis_cache, redis_number, services};
 
 const KEY_COUNTER: &str = "spend:key:reservation-ports";
 const USER_COUNTER: &str = "spend:user:reservation-ports";
@@ -94,7 +93,10 @@ async fn redis_reads(connection: &mut MultiplexedConnection) -> (i64, i64) {
 #[tokio::test]
 async fn admit_charges_the_counters_through_the_engine() {
     let spend_cache = cache();
-    seed_spend(&spend_cache, KEY_COUNTER, 1.5_f64);
+    spend_cache
+        .memory_set(KEY_COUNTER, Decimal::new(15, 1))
+        .await
+        .unwrap();
     let request = reservations(&spend_cache).open();
     let charged = counters();
     let mut applied = Vec::new();
@@ -117,7 +119,10 @@ async fn admit_charges_the_counters_through_the_engine() {
 #[tokio::test]
 async fn release_entries_returns_what_admit_applied() {
     let spend_cache = cache();
-    seed_spend(&spend_cache, KEY_COUNTER, 1.5_f64);
+    spend_cache
+        .memory_set(KEY_COUNTER, Decimal::new(15, 1))
+        .await
+        .unwrap();
     let request = reservations(&spend_cache).open();
     let charged = counters();
     let mut applied = Vec::new();
