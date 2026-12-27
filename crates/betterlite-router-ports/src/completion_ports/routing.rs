@@ -40,6 +40,7 @@ use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
 use super::routing_helpers::{self, RoutingView};
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
@@ -79,13 +80,18 @@ impl RoutingAdapter {
         &self,
         router: &ProxyRouter,
         inputs: &RouteInputs<'_>,
+        indexes: &RouterIndexes,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
         let snapshot = inputs.snapshot.as_ref();
-        let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
+        let aliases = indexes.alias_targets();
         let model_alias = BTreeMap::new();
-        let view = RoutingView { router, snapshot };
+        let view = RoutingView {
+            router,
+            snapshot,
+            indexes,
+        };
         let catalog = CatalogResolver {
             catalog: snapshot,
             model_group_alias: &aliases,
@@ -95,7 +101,7 @@ impl RoutingAdapter {
         let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
             .map_err(|error| RouterError::from(error.to_string()))?;
         let (groups, shadowing) =
-            routing_helpers::routing_scope(router, snapshot, &mut dispatch, &aliases)?;
+            routing_helpers::routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,

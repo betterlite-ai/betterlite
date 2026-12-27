@@ -120,7 +120,8 @@ impl Successors {
     ) -> Result<Vec<Option<i64>>, FallbackError> {
         let metadata = object(request, "metadata");
         let team_id = text(&metadata, "user_api_key_team_id");
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&self.snapshot, &indexes);
         let deployments = queries
             .lookup
             .get_model_list(Some(group), team_id)

@@ -24,19 +24,21 @@ use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::errors::{RETRY_SKIPPED, integer, list, text};
 use super::routing::RoutingConfig;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 // the request field the proxy's pre-call step writes the key's or team's validated router weights into
 const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
+    pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
 }
 
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        let group = self.router.routing_groups.callable_group(model)?;
+        let group = self.indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
         let rows =
             members.flat_map(|member| get_all_deployments(self.snapshot, member, None, team_id));
@@ -109,13 +111,13 @@ pub(super) async fn pre_call_tokens(
 
 // _replace_routing_groups over the router's index; every alias and model name shadows a same-named group
 pub(super) fn routing_scope(
-    router: &ProxyRouter,
+    indexes: &RouterIndexes,
     snapshot: &DeploymentCatalog,
     dispatch: &mut StrategyDispatch,
     aliases: &BTreeMap<String, String>,
 ) -> Result<(RoutingGroups, BTreeSet<String>), RouterError> {
     // routing_strategy_args are not decoded per group yet, so each group selector runs on its strategy's defaults
-    let groups = router
+    let groups = indexes
         .routing_groups
         .dispatch_groups(dispatch, &|_group| None)
         .map_err(|error| RouterError::from(error.to_string()))?;
@@ -192,7 +194,7 @@ pub(super) fn first_choice(response: &Json) -> (bool, Option<&str>) {
 }
 
 // _scoped_weights: the request's weights for the group model_group_alias resolves the requested name to
-pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) -> Option<Group> {
+pub(super) fn scoped_weights(indexes: &RouterIndexes, selection: &Selection<'_>) -> Option<Group> {
     let stored = selection
         .3
         .get(ROUTER_WEIGHTS)
@@ -202,7 +204,7 @@ pub(super) fn scoped_weights(router: &ProxyRouter, selection: &Selection<'_>) ->
         .and_then(serde_json::from_value::<Weights>)
         .inspect_err(|error| tracing::warn!(%error, "ignoring undecodable _router_weights"))
         .ok()?;
-    let group = router
+    let group = indexes
         .aliases
         .get(selection.0)
         .and_then(AliasTarget::resolved)

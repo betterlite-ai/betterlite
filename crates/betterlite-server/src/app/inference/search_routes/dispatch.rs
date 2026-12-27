@@ -100,8 +100,13 @@ impl SearchSteps {
             .contains_key("search_tool_name")
             .then(|| group.clone());
         request.insert(MODEL.to_owned(), Json::Text(group.clone()));
-        update_kwargs_before_fallbacks(&mut request, &group, &router.aliases, "litellm_metadata")
-            .map_err(|error| RouterError::from(error.class()))?;
+        update_kwargs_before_fallbacks(
+            &mut request,
+            &group,
+            &router.indexes_snapshot().aliases,
+            "litellm_metadata",
+        )
+        .map_err(|error| RouterError::from(error.class()))?;
         let caller = Arc::new(key.clone());
         let run = self.fallback_run(request, Arc::clone(&caller));
         let attempt = ToolAttempt {

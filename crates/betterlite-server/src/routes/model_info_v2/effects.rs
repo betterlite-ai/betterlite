@@ -119,14 +119,15 @@ async fn scope(
         .iter()
         .map(spec_of_row)
         .collect::<Result<Vec<_>, _>>()?;
-    // the catalog lookup borrows a snapshot and its provider closure is not Send, so each arm reads it after its await
+    let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
+    // The provider closure is not Send, so each arm constructs its lookup after its await.
     let scoped = match pass {
         ScopePass::UserModels => {
             let stored = read_user_models(specs, &scope_caller, Some(&reads))
                 .await
                 .map_err(|error| management_scope_error(&error))?;
-            let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let queries = router.catalog_queries(&snapshot, &indexes);
             non_admin_all_models(stored, &queries.lookup)
                 .map_err(|error| management_scope_error(&error))?
         }
@@ -134,8 +135,7 @@ async fn scope(
             let rows = read_caller_rows(&scope_caller, &reads)
                 .await
                 .map_err(|error| management_scope_error(&error))?;
-            let snapshot = router.catalog_snapshot();
-            let queries = router.catalog_queries(&snapshot);
+            let queries = router.catalog_queries(&snapshot, &indexes);
             scope_caller
                 .accessible_models(specs, true, rows, (&queries.lookup, queries.access_groups))
                 .map_err(|error| management_scope_error(&error))?

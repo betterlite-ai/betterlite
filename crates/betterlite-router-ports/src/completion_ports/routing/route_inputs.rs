@@ -59,16 +59,17 @@ pub(super) async fn prepared_route<'route>(
     shape: RouteShape<'route>,
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
+    let indexes = router.indexes_snapshot();
     let facts = adapter.route_facts(&snapshot, selection).await;
     let inputs = RouteInputs {
         model: selection.0,
         snapshot,
         facts,
         skipped: routing_helpers::skipped_ids(selection.3),
-        scoped: routing_helpers::scoped_weights(router, selection),
+        scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
     };
-    let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
+    let (dispatch, resolved) = adapter.prepare_route(router, &inputs, &indexes)?;
     Ok((inputs, dispatch, resolved))
 }
 

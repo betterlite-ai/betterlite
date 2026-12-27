@@ -81,6 +81,7 @@ fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDi
     let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let model_alias = BTreeMap::new();
     let view = RoutingView {
+        indexes: &router.indexes_snapshot(),
         router,
         snapshot: &snapshot,
     };
@@ -453,7 +454,7 @@ fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
     let request = weighted_request(model, stored);
     let messages = request.get("messages")?;
     let selection = Selection(model, messages, None, &request, None, None);
-    scoped_weights(&aliased_router(), &selection)
+    scoped_weights(&aliased_router().indexes_snapshot(), &selection)
 }
 
 #[rstest]

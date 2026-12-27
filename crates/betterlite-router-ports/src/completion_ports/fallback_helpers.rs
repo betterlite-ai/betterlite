@@ -185,7 +185,7 @@ impl AttemptDispatch for Dispatch<'_> {
         let group = Some(self.hop.model_group.as_str());
         let all = source
             .router
-            .catalog_queries(&source.snapshot)
+            .catalog_queries(&source.snapshot, &source.router.indexes_snapshot())
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();

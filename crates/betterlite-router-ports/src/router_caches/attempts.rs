@@ -161,7 +161,8 @@ impl DeploymentCallbacks {
         // The retry must see the write, but the catalog lookup cannot cross the await.
         let pending = {
             let catalog = router.catalog_snapshot();
-            let lookup = router.catalog_queries(&catalog).lookup;
+            let indexes = router.indexes_snapshot();
+            let lookup = router.catalog_queries(&catalog, &indexes).lookup;
             self.cooldowns
                 .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
         };
@@ -191,7 +192,8 @@ impl DeploymentCallbacks {
             return;
         }
         let catalog = router.catalog_snapshot();
-        let lookup = router.catalog_queries(&catalog).lookup;
+        let indexes = router.indexes_snapshot();
+        let lookup = router.catalog_queries(&catalog, &indexes).lookup;
         let deployment = match lookup.get_deployment(id) {
             Ok(Some(found)) => usage_limits(router, found, group),
             Ok(None) => return,

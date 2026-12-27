@@ -54,6 +54,7 @@ fn provider_and_retry_candidates() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = RoutingView {
+        indexes: &router.indexes_snapshot(),
         router: &router,
         snapshot: &snapshot,
     };
@@ -155,7 +156,13 @@ fn group_scope_names_its_shadows(#[case] model: &str, #[case] routed: Option<&st
     let snapshot = router.catalog_snapshot();
     let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let (groups, shadowing) = routing_scope(&router, &snapshot, &mut dispatch, &aliases).unwrap();
+    let (groups, shadowing) = routing_scope(
+        &router.indexes_snapshot(),
+        &snapshot,
+        &mut dispatch,
+        &aliases,
+    )
+    .unwrap();
     let expected = BTreeSet::from([String::from("chat"), String::from("fast")]);
     assert_eq!(shadowing, expected);
     let route = groups.route(model, &shadowing);

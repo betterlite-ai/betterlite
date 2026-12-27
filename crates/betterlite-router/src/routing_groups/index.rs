@@ -59,6 +59,12 @@ impl RoutingGroupIndex {
         Ok(Built { index, warnings })
     }
 
+    // Alias-only updates change callability without revalidating the existing priority groups.
+    pub fn replace_aliases(&mut self, known: &BTreeSet<String>, aliases: BTreeMap<String, String>) {
+        self.shadowing = known.iter().chain(aliases.keys()).cloned().collect();
+        self.aliases = aliases;
+    }
+
     // get_routing_group: a deployment name or alias added after init shadows a same-named group.
     #[must_use]
     pub fn callable_group(&self, name: &str) -> Option<&RoutingGroup> {

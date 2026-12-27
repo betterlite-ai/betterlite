@@ -28,6 +28,7 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, CandidateView};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::prompt_affinity::service::{InjectionDefaults, TokenGate};
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
@@ -483,7 +484,8 @@ async fn cool_rate_limited(runtime: &Runtime, handle: &RouterHandle) -> bool {
     let cooling = {
         let router = handle.get().unwrap();
         let snapshot = router.catalog_snapshot();
-        let lookup = router.catalog_queries(&snapshot).lookup;
+        let indexes = router.indexes_snapshot();
+        let lookup = router.catalog_queries(&snapshot, &indexes).lookup;
         runtime
             .cooldowns
             .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
@@ -609,4 +611,41 @@ impl UsageWindows for AnyMinute {
     fn write(&self, _key: &str, _counts: &Counts, _ttl_seconds: i64) -> Result<(), WindowError> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn indexes_route_an_alias_added_to_the_running_router() {
+    let (_runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
+    let router = handle.get().unwrap();
+    let snapshot = router.catalog_snapshot();
+    assert!(router.model_group_aliases().is_empty());
+    let mut replacement = router.indexes_snapshot();
+    Arc::make_mut(&mut replacement)
+        .aliases
+        .insert(String::from("short"), AliasTarget::Name(String::from("g")));
+    *router.indexes.write().unwrap() = replacement;
+    let aliases = router.model_group_aliases().into_iter().collect();
+    let facts = RequestFacts::default();
+    let mut call = request(&facts);
+    call.model = "short";
+    let inputs = inputs(&call, &NoLimits, &NoParams);
+    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
+    let resolved = {
+        let catalog = CatalogResolver {
+            catalog: &snapshot,
+            model_group_alias: &aliases,
+            model_alias_map: &BTreeMap::new(),
+            view: &OpenView,
+        };
+        let groups = RoutingGroups::default();
+        let shadowing = BTreeSet::new();
+        let mut routing = strategy_route(&mut dispatch, &groups, &shadowing);
+        prepare_route(&services, inputs, &catalog, &mut routing).unwrap()
+    };
+    let mut random = StdRng::seed_from_u64(7);
+    let chosen = route(&services, inputs, &mut dispatch, resolved, &mut random)
+        .await
+        .unwrap();
+    assert_eq!(chosen.group, "g");
+    assert_eq!(chosen.deployment.model_name, "g");
 }

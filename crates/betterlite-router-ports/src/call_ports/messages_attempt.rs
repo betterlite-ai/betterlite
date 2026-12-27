@@ -5,6 +5,7 @@ use super::messages_stream::{LivePrimary, MessagesLauncher, NativeMessagesStream
 use super::support::{object_of, text_of};
 use super::timeouts::is_effective;
 use crate::completion_ports::fallbacks::FallbacksConfig;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -53,6 +54,7 @@ fn target_order_of(request: &RequestMap) -> Option<i64> {
 }
 fn can_fall_back(
     router: &ProxyRouter,
+    indexes: &RouterIndexes,
     config: &MessagesConfig,
     model_group: &str,
     request: &RequestMap,
@@ -80,7 +82,7 @@ fn can_fall_back(
     };
     let snapshot = router.catalog_snapshot();
     router
-        .catalog_queries(&snapshot)
+        .catalog_queries(&snapshot, indexes)
         .messages_can_fall_back(model_group, &query, &router_fallbacks)
         .unwrap_or(true)
 }
@@ -94,11 +96,12 @@ fn fallback_arguments(
     let names = tables.provider_names();
     let call = RefusalCall("anthropic_messages", RefusalWithStopDetails);
     let refusal = refusal_available(&hop, &model_group, &config.plans, &names, &call);
-    let can = can_fall_back(router, config, &model_group, &hop);
+    let indexes = router.indexes_snapshot();
+    let can = can_fall_back(router, &indexes, config, &model_group, &hop);
     Arguments {
         model_group,
         kwargs: hop,
-        aliases: router.aliases.clone(),
+        aliases: indexes.aliases.clone(),
         fallbacks: chain_json(&config.plans.fallbacks),
         context_window_fallbacks: chain_json(&config.plans.context_window_fallbacks),
         content_policy_fallbacks: chain_json(&config.plans.content_policy_fallbacks),

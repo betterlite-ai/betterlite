@@ -1,7 +1,6 @@
 mod catalog;
 mod picker;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -96,6 +95,7 @@ impl VertexDeploymentLookup for PassthroughLookup {
         };
         let snapshot = view.router.catalog_snapshot();
         let catalog = Catalog {
+            indexes: &view.router.indexes_snapshot(),
             router: &view.router,
             snapshot: &snapshot,
         };
@@ -154,7 +154,7 @@ impl PassthroughLookup {
         route: &RouteContext<'_>,
     ) -> Result<Deployment, PassthroughSelectionError> {
         let router = catalog.router;
-        let aliases: BTreeMap<_, _> = router.model_group_aliases().into_iter().collect();
+        let aliases = catalog.indexes.alias_targets();
         let resolver = CatalogResolver {
             catalog: catalog.snapshot,
             model_group_alias: &aliases,
