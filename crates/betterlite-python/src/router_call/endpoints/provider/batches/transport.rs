@@ -1,3 +1,7 @@
+use betterlite_core::api::batch_provider_cancel::{
+    BatchCancelDispatch, CancelTarget,
+    http::{DispatchFailure as CancelFailure, ProviderFailure, dispatch_failure, sdk_timeout},
+};
 use betterlite_core::api::batch_provider_create::{
     BatchProviderCreateCall,
     error::BatchProviderCreateError,
@@ -61,7 +65,7 @@ impl Transport<'_> {
             .get_openai_client(connection)?
             .ok_or(BatchesError::NotInitialized)?;
         let response = client.batch_response(operation).await?;
-        let headers = (!(200..300).contains(&response.status))
+        let response_headers = (!(200..300).contains(&response.status))
             .then(|| ResponseHeaders::from(&response.headers));
         let result = sdk_body(response);
         if let (
@@ -73,7 +77,7 @@ impl Transport<'_> {
                 message,
             }),
             Some(headers),
-        ) = (&result, headers)
+        ) = (&result, response_headers)
         {
             let mut saved = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
             *saved = Some(Rejection {
@@ -148,5 +152,32 @@ impl BatchReadDispatch for Transport<'_> {
             BatchOperation::Retrieve(&request)
         )
         .map_err(DispatchFailure::from)
+    }
+}
+
+impl BatchCancelDispatch for Transport<'_> {
+    type Error = CancelFailure;
+
+    async fn cancel(&self, target: CancelTarget<'_>) -> Result<BatchObject, CancelFailure> {
+        let CancelTarget::OpenAi(call) = target else {
+            return self.shared.cancel(target).await;
+        };
+        let values = call.values;
+        let request = BatchQuery {
+            batch_id: values.batch_id.to_owned(),
+            extra_headers: values.request.extra_headers.clone(),
+            extra_body: values.request.extra_body.clone(),
+            timeout: None,
+        };
+        let settings = ClientSettings {
+            api_key: call.api_key.cloned(),
+            api_base: Some(call.api_base),
+            timeout: Some(sdk_timeout(values.timeout)),
+            max_retries: values.max_retries,
+            organization: call.organization.map(str::to_owned),
+        };
+        self.openai(values.is_async, settings, BatchOperation::Cancel(&request))
+            .await
+            .map_err(|error| dispatch_failure(ProviderFailure::OpenAi(&error)))
     }
 }

@@ -10,16 +10,22 @@ use crate::images::{
     session::{ImageSession, call_setup},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::{
+    UpstreamResponse,
+    outbound::{OutboundRequest, RequestBody},
+};
 use betterlite_openai::files::{
-    ClientArgs, ClientKind, FilesApi, FilesClient,
-    error::FilesError,
+    ClientArgs, ClientKind, FilesClient,
+    error::StatusError,
     get_openai_client,
-    records::{CreatePurpose, ExpiresAfter, FileCreate, FileUpload},
+    records::{
+        CreatePurpose, ExpiresAfter, FileCreate, FileObject, FileUpload, decode_file_object,
+    },
 };
 use betterlite_openai::image_edits::environment::{complete_url, validate_environment};
 use betterlite_openai::image_generation::transport::ImageGenerationTransport as _;
 use betterlite_sdk::call_files::CallFile;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -105,21 +111,27 @@ pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
     let parsed_timeout = data.timeout.map(Duration::try_from_secs_f64).transpose();
     let timeout = parsed_timeout.map_err(EndpointError::Invalid)?;
     let client = upload_client(&data, state, timeout)?;
-    let api = FilesApi {
-        transport: state.client.clone(),
-        boundaries: state.executor.next_id,
-    };
     let request = data.request(timeout)?;
-    let result = api
-        .create_file(&client, &request)
+    let boundary = (state.executor.next_id)().simple().to_string();
+    let outbound = client
+        .create_request(&request, boundary)
+        .map_err(internal)?;
+    let reply = state
+        .client
+        .send_buffered(outbound)
         .await
-        .map_err(|failure| {
-            if let FilesError::Status(details) = failure {
-                error::provider_status(*details, "", &state.redactor, None)
-            } else {
-                internal(failure)
-            }
-        })?;
+        .map_err(internal)?;
+    if !(200..300).contains(&reply.status) {
+        let details = StatusError::from_response(reply.status, &reply.body);
+        let headers = ResponseHeaders::from(&reply.headers);
+        return Err(error::provider_status(
+            details,
+            "",
+            &state.redactor,
+            Some(headers),
+        ));
+    }
+    let result: FileObject = decode_file_object(reply.status, &reply.body).map_err(internal)?;
     Ok(GenericOutcome::Json(convert(&result)?))
 }
 impl Upload {
@@ -191,14 +203,30 @@ pub(super) async fn edit(
         },
         deadline: setup.timeout,
     };
-    let send = state.client.generate(outbound);
-    let response = send.await.map_err(error::transport)?;
-    if response.status >= 400 {
-        return Err(error::upstream(&response, &model, &state.redactor, true));
-    }
+    let response = send_edit(state, outbound, &model).await?;
     let image = reply(&response, &model, &provider, &state.redactor).map_err(failure)?;
     Ok(GenericOutcome::Json(media::stamp(
         convert(&image)?,
         &response.headers,
     )))
+}
+async fn send_edit(
+    state: &SessionState,
+    outbound: OutboundRequest,
+    model: &str,
+) -> Result<UpstreamResponse, GenericError> {
+    let response = state
+        .client
+        .generate(outbound)
+        .await
+        .map_err(error::transport)?;
+    if response.status >= 400 {
+        return Err(error::upstream(
+            &response,
+            model,
+            &state.redactor,
+            error::UpstreamMode::Wrapped,
+        ));
+    }
+    Ok(response)
 }

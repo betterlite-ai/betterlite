@@ -108,7 +108,7 @@ async fn send(
             &response,
             &deployment.litellm_model,
             &state.redactor,
-            true,
+            error::UpstreamMode::Vector,
         ));
     }
     let json: Json = serde_json::from_slice(&response.body).map_err(EndpointError::Invalid)?;

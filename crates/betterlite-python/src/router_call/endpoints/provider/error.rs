@@ -63,12 +63,10 @@ pub(super) fn provider_status(
             error: None,
         }),
     };
-    match sdk_headers {
-        Some(headers) => {
-            GenericError::from(map_openai_sdk_status(&input)).with_response_headers(headers)
-        }
-        None => GenericError::from(map_openai_exception(&input)),
-    }
+    sdk_headers.map_or_else(
+        || GenericError::from(map_openai_exception(&input)),
+        |headers| GenericError::from(map_openai_sdk_status(&input)).with_response_headers(headers),
+    )
 }
 pub(super) fn openai(
     model: &str,
@@ -87,20 +85,32 @@ pub(super) fn openai(
         body,
     })
 }
+#[derive(Clone, Copy)]
+pub(super) enum UpstreamMode {
+    Raw,
+    Wrapped,
+    Vector,
+}
+
 pub(super) fn upstream(
     response: &UpstreamResponse,
     model: &str,
     redactor: &Redactor,
-    wraps_body: bool,
+    mode: UpstreamMode,
 ) -> GenericError {
     let mut details = StatusError::from_response(response.status, &response.body);
-    if wraps_body {
+    if matches!(mode, UpstreamMode::Wrapped | UpstreamMode::Vector) {
+        details.message = String::from_utf8_lossy(&response.body).into_owned();
         details.error_type = None;
         details.param = None;
         details.code = None;
     }
-    let headers = ResponseHeaders::from(&response.headers);
-    provider_status(details, model, redactor, None).with_response_headers(headers)
+    let error = provider_status(details, model, redactor, None);
+    if matches!(mode, UpstreamMode::Vector) {
+        error
+    } else {
+        error.with_response_headers(ResponseHeaders::from(&response.headers))
+    }
 }
 pub(super) fn transport(error: TransportError) -> GenericError {
     if matches!(

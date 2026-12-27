@@ -62,12 +62,12 @@ impl Video {
         let sent = self.0.client.send_buffered(outbound);
         let response = sent.await.map_err(internal)?;
         if response.status >= 400 {
-            return Err(error::upstream(
-                &response,
-                &model,
-                &self.0.redactor,
-                self.1 == Kind::Generation,
-            ));
+            let mode = if matches!(self.1, Kind::Generation | Kind::Edit | Kind::Remix) {
+                error::UpstreamMode::Wrapped
+            } else {
+                error::UpstreamMode::Raw
+            };
+            return Err(error::upstream(&response, &model, &self.0.redactor, mode));
         }
         answer(self.1, &provider, &model, response.body)
     }

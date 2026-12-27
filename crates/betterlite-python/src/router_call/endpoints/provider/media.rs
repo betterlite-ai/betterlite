@@ -1,7 +1,7 @@
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
     error::{provider_status, status},
-    fields::reject_remaining,
+    fields::{opt_text, reject_remaining},
 };
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
@@ -28,6 +28,7 @@ use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
+use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
@@ -49,8 +50,10 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
 }
 pub(super) async fn moderate(state: &SessionState, target: Target, mut args: RequestMap) -> Answer {
     let deployment = target.resolve(state)?;
+    let call_id = opt_text(&mut args, "litellm_call_id")?
+        .unwrap_or_else(|| (state.executor.next_id)().to_string());
     let fields = collect(&mut args, "input");
-    let ignored = "model timeout organization base_url deployment_id api_type user \
+    let ignored = "model timeout request_timeout drop_params organization base_url deployment_id api_type user \
                    extra_headers extra_body default_headers extra_query headers";
     for key in ignored.split_whitespace() {
         args.shift_remove(key);
@@ -58,28 +61,41 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     reject_remaining(&args)?;
     let request = convert(&fields)?;
     let send = moderation_execution::send(&state.executor, &deployment, &request);
-    let result = send.await.map_err(|error| {
-        let model = &deployment.litellm_model;
-        if let ModerationError::Provider { response } = error {
-            let details = StatusError::from_response(response.status, &response.body);
-            return provider_status(
-                details,
-                model,
-                &state.redactor,
-                Some(ResponseHeaders::from(&response.headers)),
-            );
-        }
-        let failure = route_error(&error, &state.redactor);
-        let details = StatusError {
-            status: failure.status,
-            error_type: failure.error_type,
-            param: failure.param,
-            code: Some(failure.code.unwrap_or_else(|| failure.status.to_string())),
-            message: failure.message,
-        };
-        provider_status(details, model, &state.redactor, None)
-    })?;
-    Ok(GenericOutcome::Json(convert(&result.response)?))
+    let result = send
+        .await
+        .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?;
+    // Moderation has no billable usage.
+    let hidden = RequestMap::from([
+        (
+            "litellm_model_name".to_owned(),
+            Json::Text(deployment.litellm_model),
+        ),
+        ("litellm_call_id".to_owned(), Json::Text(call_id)),
+        ("response_cost".to_owned(), Json::Number(Number::from(0_u8))),
+        (
+            "additional_headers".to_owned(),
+            Json::Object(RequestMap::new()),
+        ),
+    ]);
+    let mut body: RequestMap = convert(&result.response)?;
+    body.insert("_hidden_params".to_owned(), Json::Object(hidden));
+    Ok(GenericOutcome::Json(Json::Object(body)))
+}
+fn moderation_failure(error: ModerationError, model: &str, state: &SessionState) -> GenericError {
+    if let ModerationError::Provider { response } = error {
+        let details = StatusError::from_response(response.status, &response.body);
+        let headers = ResponseHeaders::from(&response.headers);
+        return provider_status(details, model, &state.redactor, Some(headers));
+    }
+    let failure = route_error(&error, &state.redactor);
+    let details = StatusError {
+        status: failure.status,
+        error_type: failure.error_type,
+        param: failure.param,
+        code: Some(failure.code.unwrap_or_else(|| failure.status.to_string())),
+        message: failure.message,
+    };
+    provider_status(details, model, &state.redactor, None)
 }
 #[async_trait]
 impl ImageGenerationCall for Calls {

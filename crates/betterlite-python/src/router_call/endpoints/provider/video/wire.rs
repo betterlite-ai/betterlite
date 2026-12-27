@@ -117,7 +117,11 @@ fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) ->
     let get = |url, query| (Method::GET, url, query, RequestBody::Empty);
     match kind {
         Kind::Generation => generation(context),
-        Kind::List => list(context, &extra_query.unwrap_or_default()),
+        Kind::List => list(
+            context.fields,
+            context.base,
+            &extra_query.unwrap_or_default(),
+        ),
         Kind::Status => {
             let id = require_text(context.fields, "video_id")?;
             let url = path_url(&id, context.base, "").map_err(internal)?;
@@ -179,20 +183,13 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
         parts,
     ))
 }
-fn list(context: Build<'_>, extra_query: &RequestMap) -> WireResult<Built> {
+fn list(fields: &mut RequestMap, base: &str, extra_query: &RequestMap) -> WireResult<Built> {
     let extra = convert(extra_query)?;
-    let fields = context.fields;
     let after = opt_text(fields, "after")?;
     let limit = opt_i64(fields, "limit")?;
     let order = opt_text(fields, "order")?;
     let _user = opt_text(fields, "user")?;
-    let (url, params) = list_request(
-        context.base,
-        after.as_deref(),
-        limit,
-        order.as_deref(),
-        &extra,
-    );
+    let (url, params) = list_request(base, after.as_deref(), limit, order.as_deref(), &extra);
     let request_map: RequestMap = convert(&params)?;
     let query = query_pairs(Some(request_map))?;
     Ok((Method::GET, url, query, RequestBody::Empty))

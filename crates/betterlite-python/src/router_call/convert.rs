@@ -15,6 +15,8 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use indexmap::IndexMap;
 use serde::Serialize;
 
+use super::endpoints::request::prepare_args;
+
 mod tests;
 
 pub(crate) const REQUEST: &str = "request";
@@ -79,24 +81,14 @@ pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError
             expected: STRING,
         });
     };
-    let args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
-    reject_batch_base(&call_type, &args)?;
+    let mut args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
+    prepare_args(&call_type, &mut args)?;
     Ok(GenericRequest {
         call_type,
         args,
         logging: None,
         caller: None,
     })
-}
-
-pub(super) fn reject_batch_base(name: &str, args: &JsonObject) -> Result<(), ConvertError> {
-    for field in ["api_base", "base_url"] {
-        if matches!(name, "acreate_batch" | "aretrieve_batch") && args.contains_key(field) {
-            let expected = "set only on a deployment";
-            return Err(ConvertError::Field { field, expected });
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn batch_answer(
@@ -188,6 +180,14 @@ pub(crate) struct NativeErrorPayload {
 }
 
 impl NativeErrorPayload {
+    pub(super) fn from_endpoint_error(error: &GenericError, direct_sdk: bool) -> Self {
+        if direct_sdk {
+            Self::from_sdk_error(error)
+        } else {
+            Self::from_generic_error(error)
+        }
+    }
+
     #[must_use]
     pub(crate) fn plain(kind: &str, message: String) -> Self {
         Self {

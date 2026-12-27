@@ -15,10 +15,10 @@ deviations:
   - what: extra_query reaches the query string on video and vector store calls, while LiteLLM forwards it only for some handlers such as video_list.
     why: extra_query is a declared option on every video call, so betterlite sends it rather than silently ignoring it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L255
-  - what: Video, vector store, embedding, batch creation, and batch retrieval reject caller header maps above 256 fields or 64 KiB of combined names and values.
+  - what: Video, vector store, embedding, batch creation, batch retrieval, and batch cancellation reject caller header maps above 256 fields or 64 KiB of combined names and values.
     why: A bounded caller header map avoids exhausting the HTTP header map's capacity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L185-L188
-  - what: Batch creation and retrieval reject request-level destination overrides.
+  - what: Batch creation, retrieval, cancellation, and listing reject caller destination overrides in request arguments and parameterized fallbacks.
     why: The provider receives deployment credentials only at the destination selected by trusted configuration.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6369-L6374
   - what: OpenAI batch retrieval accepts a timeout object and applies its read phase as the total deadline.

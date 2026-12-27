@@ -27,6 +27,13 @@
     "RateLimitError",
     429
 )]
+#[case::vector_invalid(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs-1","query":"trees"}"#,
+    "429 Too Many Requests",
+    "BadRequestError",
+    429
+)]
 #[case::edit(
     "aimage_edit",
     r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#,
@@ -48,7 +55,11 @@ fn endpoint_provider_failure(
     #[case] kind: &str,
     #[case] code: u16,
 ) {
-    let body = r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#;
+    let body = if kind == "RateLimitError" && name == "avector_store_search" {
+        r#"{"error":{"message":"rate limit exceeded","type":"rate_limit_error","code":"denied","param":"input"}}"#
+    } else {
+        r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#
+    };
     let server = serve(
         reply(
             status,
@@ -69,18 +80,18 @@ fn endpoint_provider_failure(
         Json::Text(format!("http://{}/v1", server.address)),
     );
     let error = failure(name, args);
-    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    let payload = super::NativeErrorPayload::from_endpoint_error(&error, false);
     assert_eq!(payload.kind, kind);
     assert_eq!(payload.status_code, Some(code));
     assert!(payload.headers.is_empty());
+    assert!(payload.sdk_body.is_none());
     if name == "avector_store_search" {
         let GenericError::Failed(details) = &error else {
             panic!("expected a provider failure");
         };
-        let headers = details.response_headers.as_ref().unwrap();
-        assert_eq!(headers.get("x-vendor"), Some("vendor, second"));
+        assert!(details.response_headers.is_none());
     }
-    if code == 429 {
+    if kind == "RateLimitError" {
         let Some(Json::Object(fields)) = payload.body else {
             panic!("expected rate limit fields")
         };

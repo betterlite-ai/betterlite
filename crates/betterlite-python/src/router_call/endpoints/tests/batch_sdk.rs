@@ -22,6 +22,43 @@ fn endpoint_batch_phase_timeout() {
     assert_eq!(fields.get("id"), Some(&Json::Text("batch-1".to_owned())));
 }
 
+#[test]
+fn endpoint_batch_read_deadline() {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            BATCH_REPLY,
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let args = arguments(&format!(
+        r#"{{"batch_id":"batch-1","api_key":"sk-test","api_base":"http://{}/v1","timeout":{{"read":1,"connect":6}}}}"#,
+        server.address,
+    ));
+    let Err(_timeout) = dispatch("aretrieve_batch", args) else {
+        panic!("the provider replied after the read deadline");
+    };
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("GET /v1/batches/batch-1 ")
+    );
+}
+
+#[rstest]
+#[case::read(r#"{"read":6,"connect":2}"#, "6.0")]
+#[case::default_read(r#"{"read":null,"connect":2}"#, "600.0")]
+fn endpoint_batch_creation_timeout(#[case] phases: &str, #[case] seconds: &str) {
+    let text = format!(r#"{{"model":"m","timeout":{phases}}}"#);
+    let request = Request::parse("acreate_batch", &text).unwrap();
+    let expected: Json = serde_json::from_str(seconds).unwrap();
+    assert_eq!(request.args.get("timeout"), Some(&expected));
+}
+
 #[rstest]
 #[case::connect(r#"{"read":6,"connect":-2}"#)]
 #[case::write(r#"{"read":6,"write":-2}"#)]
@@ -92,7 +129,7 @@ fn endpoint_batch_sdk_status(
     #[case] status: &str,
     #[case] class: &str,
     #[case] code: u16,
-    #[values("acreate_batch", "aretrieve_batch")] name: &str,
+    #[values("acreate_batch", "aretrieve_batch", "acancel_batch", "acreate_file")] name: &str,
 ) {
     let body =
         r#"{"error":{"message":"denied","type":"bad_input","param":"input","code":"denied"}}"#;
@@ -105,19 +142,24 @@ fn endpoint_batch_sdk_status(
         Duration::ZERO,
     )
     .unwrap();
-    let create = name == "acreate_batch";
-    let mut args = arguments(if create {
-        BATCH_CREATE_ARGS
-    } else {
-        BATCH_READ_ARGS
-    });
+    let (text, path) = match name {
+        "acreate_batch" => (BATCH_CREATE_ARGS, "POST /v1/batches "),
+        "aretrieve_batch" => (BATCH_READ_ARGS, "GET /v1/batches/batch-1 "),
+        "acancel_batch" => (BATCH_READ_ARGS, "POST /v1/batches/batch-1/cancel "),
+        "acreate_file" => (
+            r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"batch"}"#,
+            "POST /v1/files ",
+        ),
+        other => panic!("unexpected batch endpoint {other}"),
+    };
+    let mut args = arguments(text);
     args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
     args.insert(
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", server.address)),
     );
     let error = failure(name, args);
-    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    let payload = super::NativeErrorPayload::from_endpoint_error(&error, true);
     assert_eq!(payload.kind, class);
     assert_eq!(payload.status_code, Some(code));
     let sdk = payload.sdk_body.unwrap();
@@ -131,10 +173,5 @@ fn endpoint_batch_sdk_status(
         Some("vendor")
     );
     let request = server.finish().unwrap();
-    let path = if create {
-        "POST /v1/batches "
-    } else {
-        "GET /v1/batches/batch-1 "
-    };
     assert!(request.line.starts_with(path), "{}", request.line);
 }

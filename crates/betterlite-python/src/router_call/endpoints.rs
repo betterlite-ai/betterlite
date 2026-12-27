@@ -1,5 +1,5 @@
 pub(super) mod provider;
-mod request;
+pub(super) mod request;
 mod tests;
 mod wiring;
 use self::provider::relay::Relay;
@@ -54,11 +54,7 @@ impl Error {
         let payload = match self {
             Self::Convert(conversion) => return PyErr::from(conversion),
             Self::Call(call) | Self::Retrieve(Retrieve::Attempt(call)) => {
-                if direct_sdk {
-                    NativeErrorPayload::from_sdk_error(&call)
-                } else {
-                    NativeErrorPayload::from_generic_error(&call)
-                }
+                NativeErrorPayload::from_endpoint_error(&call, direct_sdk)
             }
             Self::Retrieve(Retrieve::Models(models)) => {
                 NativeErrorPayload::from_router_error(&models.0)
@@ -210,7 +206,7 @@ impl Endpoints {
         );
         let direct_sdk = matches!(
             call,
-            Routed::Batch(BatchCall::Create, _)
+            Routed::Batch(BatchCall::Create | BatchCall::Cancel | BatchCall::File, _)
                 | Routed::Retrieve(_)
                 | Routed::Factory(RouterCallType::Moderation)
         );

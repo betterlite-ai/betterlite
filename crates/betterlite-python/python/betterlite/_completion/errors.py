@@ -24,6 +24,11 @@ class ErrorPayload(TypedDict):
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
 
+
+class SdkAPIError(exceptions.APIError):
+    response: Response
+
+
 # B5659's NativeError JSON carries the exception class name as `type`, so the table maps that name
 EXCEPTION_TYPES: Final[dict[str, type[BaseException]]] = {
     error.__name__: error
@@ -101,8 +106,10 @@ def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, Js
     match error:
         case APIStatusError():
             APIStatusError.__init__(error, error.message, response=response, body=body)
-        case APIError():
+        case exceptions.Timeout() | SdkAPIError():
             APIError.__init__(error, error.message, response.request, body=body)
+            error.status_code = response.status_code
+            error.response = response
         case object():
             pass
 
@@ -165,7 +172,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
                 message=message, llm_provider=provider, model=model, body=body
             )
         case "APIError":
-            error = exceptions.APIError(
+            error_class = SdkAPIError if "sdk_body" in payload else exceptions.APIError
+            error = error_class(
                 status_code=_status_value(payload.get("status_code")),
                 message=message,
                 llm_provider=provider,

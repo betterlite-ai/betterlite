@@ -9,7 +9,7 @@ use super::{
     files,
     relay::Relay,
 };
-use super::{RouteMetadata, media};
+use super::{RouteMetadata, RuntimeApiBase, media};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -85,25 +85,10 @@ impl Resources {
     pub(super) async fn embedding(
         &self,
         name: &str,
-        mut args: RequestMap,
+        args: RequestMap,
         state: &SessionState,
     ) -> Answer {
-        let mut headers = take_text_map(&mut args, "headers")?;
-        headers.extend(take_text_map(&mut args, "extra_headers")?);
-        let mut arguments: EmbeddingArguments = convert(&args)?;
-        arguments.headers = Some(headers);
-        arguments
-            .litellm_call_id
-            .get_or_insert_with(|| (state.executor.next_id)().to_string());
-        let wire = EmbeddingCallWire {
-            arguments,
-            settings: EmbeddingSettingsWire {
-                api_base: None,
-                api_key: None,
-                openai_key: None,
-                drop_params: Some(state.drop_params),
-            },
-        };
+        let wire = embedding_wire(args, state)?;
         let answer = routed_answer(&self.embeddings, wire, name == "aembedding")
             .await
             .map_err(media::embedding_error)?;
@@ -143,6 +128,27 @@ impl Resources {
         }
     }
 }
+fn embedding_wire(
+    mut args: RequestMap,
+    state: &SessionState,
+) -> Result<EmbeddingCallWire, GenericError> {
+    let mut headers = take_text_map(&mut args, "headers")?;
+    headers.extend(take_text_map(&mut args, "extra_headers")?);
+    let mut arguments: EmbeddingArguments = convert(&args)?;
+    arguments.headers = Some(headers);
+    arguments
+        .litellm_call_id
+        .get_or_insert_with(|| (state.executor.next_id)().to_string());
+    Ok(EmbeddingCallWire {
+        arguments,
+        settings: EmbeddingSettingsWire {
+            api_base: None,
+            api_key: None,
+            openai_key: None,
+            drop_params: Some(state.drop_params),
+        },
+    })
+}
 async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
     let request = RequestMap::from([("request".to_owned(), Json::Object(args))]);
     let text = serde_json::to_string(&request).map_err(EndpointError::Invalid)?;
@@ -178,7 +184,10 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
         )),
     }
 }
-pub(super) fn containers(state: &SessionState) -> Result<Vec<(String, Executor)>, GenericError> {
+pub(super) fn containers(
+    state: &SessionState,
+    lookup: &Arc<RuntimeApiBase>,
+) -> Result<Vec<(String, Executor)>, GenericError> {
     let settings = openai_credentials::Raw::default()
         .convert(&state.environment)
         .map_err(internal)?;
@@ -207,18 +216,24 @@ pub(super) fn containers(state: &SessionState) -> Result<Vec<(String, Executor)>
     Ok(container_executors(&sdk)
         .into_iter()
         .map(|(name, executor)| {
-            let stamped: Executor = Arc::new(ContainerMetadata(executor));
+            let stamped: Executor = Arc::new(ContainerMetadata {
+                executor,
+                lookup: Arc::clone(lookup),
+            });
             (name, stamped)
         })
         .collect())
 }
-struct ContainerMetadata(Executor);
+struct ContainerMetadata {
+    executor: Executor,
+    lookup: Arc<RuntimeApiBase>,
+}
 
 #[async_trait]
 impl GenericCallExecutor for ContainerMetadata {
     async fn call(&self, request: GenericRequest) -> Answer {
-        let metadata = RouteMetadata::from_args(&request.args);
-        let mut outcome = self.0.call(request).await?;
+        let metadata = RouteMetadata::from_args(&request.args, &self.lookup);
+        let mut outcome = self.executor.call(request).await?;
         metadata.stamp(&mut outcome);
         Ok(outcome)
     }

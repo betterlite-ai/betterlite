@@ -1,3 +1,4 @@
+mod cancel;
 mod transport;
 
 use super::fields::{opt_text, reject_remaining, take_text_map};
@@ -22,11 +23,13 @@ use betterlite_core::api::{
 use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_redact::secret::Redactor;
+use cancel::Cancellation;
 use std::sync::{Mutex, PoisonError};
 use transport::{Rejection, Transport};
 pub(super) struct Batches {
     batch: BatchCore,
     listing: ListingCore,
+    cancellation: Cancellation,
     transport: BatchTransport,
     redactor: Redactor,
 }
@@ -47,6 +50,7 @@ impl Batches {
             },
             batch: BatchCore::build(settings).map_err(internal)?,
             listing: ListingCore::build(settings).map_err(internal)?,
+            cancellation: Cancellation::build(state, limits)?,
             redactor: state.redactor.clone(),
         })
     }
@@ -59,54 +63,67 @@ impl Batches {
         Ok(GenericOutcome::Json(json))
     }
     async fn send(&self, name: &str, text: &str, provider: &str) -> Result<String, GenericError> {
+        if name == "alist_batches" {
+            let input = list_payload(text).map_err(EndpointError::Invalid)?;
+            return self
+                .listing
+                .list_with(input, ListMode::Async)
+                .await
+                .map_err(|error| listing_failure(error, provider));
+        }
         let rejected = Mutex::new(None);
         let transport = Transport {
             shared: &self.transport,
             rejected: &rejected,
         };
-        let result = match name {
+        let result = self.send_record(name, text, provider, transport).await;
+        let observed = rejected
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(Rejection { details, headers }) = observed
+            && result.is_err()
+        {
+            return Err(provider_status(details, "", &self.redactor, Some(headers)));
+        }
+        result
+    }
+    async fn send_record(
+        &self,
+        name: &str,
+        text: &str,
+        provider: &str,
+        transport: Transport<'_>,
+    ) -> Result<String, GenericError> {
+        match name {
             "acreate_batch" => {
                 let input = create_payload(text).map_err(EndpointError::Invalid)?;
                 self.batch
                     .create_with(input, CallMode::Async, transport)
                     .await
+                    .map_err(|error| batch_failure(error, provider))
             }
             "aretrieve_batch" => {
                 let input = read_payload(text).map_err(EndpointError::Invalid)?;
                 self.batch
                     .retrieve_with(input, CallMode::Async, transport)
                     .await
-            }
-            "alist_batches" => {
-                let input = list_payload(text).map_err(EndpointError::Invalid)?;
-                let listed = self.listing.list_with(input, ListMode::Async).await;
-                return listed.map_err(|error| listing_failure(error, provider));
+                    .map_err(|error| batch_failure(error, provider))
             }
             "acancel_batch" => {
                 let input = cancel_payload(text).map_err(EndpointError::Invalid)?;
-                let canceled = self.listing.cancel_with(input, ListMode::Async).await;
-                return canceled.map_err(|error| listing_failure(error, provider));
+                self.cancellation
+                    .send(input, transport)
+                    .await
+                    .map_err(|error| listing_failure(error, provider))
             }
-            other => return Err(GenericError::UnknownCallType(other.to_owned())),
-        };
-        let details = rejected
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        result.map_err(|error| self.batch_failure(error, provider, details))
+            other => Err(GenericError::UnknownCallType(other.to_owned())),
+        }
     }
-    fn batch_failure(
-        &self,
-        error: batch::BatchError,
-        provider: &str,
-        rejected: Option<Rejection>,
-    ) -> GenericError {
-        if let Some(Rejection { details, headers }) = rejected {
-            return provider_status(details, "", &self.redactor, Some(headers));
-        }
-        match batch::payload_for(&error, provider, None) {
-            Some(details) => status(details.status_code, details.message),
-            None => internal(error),
-        }
+}
+fn batch_failure(error: batch::BatchError, provider: &str) -> GenericError {
+    match batch::payload_for(&error, provider, None) {
+        Some(details) => status(details.status_code, details.message),
+        None => internal(error),
     }
 }
 fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError {
@@ -132,14 +149,14 @@ const OPTIONS: &str = "api_base api_key api_version organization timeout \
 request_timeout max_retries vertex_project vertex_location vertex_credentials";
 fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, GenericError> {
     let create = name == "acreate_batch";
-    let key = if create {
+    let provider_key = if create {
         "custom_llm_provider"
     } else {
         "provider"
     };
-    let mut fields = RequestMap::from([(key.to_owned(), Json::Text(provider.to_owned()))]);
+    let mut fields = RequestMap::from([(provider_key.to_owned(), Json::Text(provider.to_owned()))]);
     let options = collect(&mut args, OPTIONS);
-    if matches!(name, "acreate_batch" | "aretrieve_batch") && args.contains_key("extra_headers") {
+    if name != "alist_batches" && args.contains_key("extra_headers") {
         let headers = take_text_map(&mut args, "extra_headers")?;
         fields.insert("extra_headers".to_owned(), convert(&headers)?);
     }

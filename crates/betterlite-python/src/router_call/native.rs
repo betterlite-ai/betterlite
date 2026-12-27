@@ -135,17 +135,12 @@ impl NativeRouter {
         let call = generic_request(request)?;
         let direct_sdk = matches!(
             call.call_type.as_str(),
-            "acreate_batch" | "aretrieve_batch" | "moderation"
+            "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "acreate_file" | "moderation"
         );
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
             let outcome = generic.generic_call(call).await.map_err(|error| {
-                let payload = if direct_sdk {
-                    NativeErrorPayload::from_sdk_error(&error)
-                } else {
-                    NativeErrorPayload::from_generic_error(&error)
-                };
-                native(payload)
+                native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk))
             })?;
             Python::attach(|attached| generic_answer(attached, outcome))
         })

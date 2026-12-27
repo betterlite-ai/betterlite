@@ -81,6 +81,18 @@ fn endpoint_arguments(#[case] name: &str, #[case] text: &str, #[case] expected: 
     r#"{"model":"m","base_url":"http://127.0.0.1"}"#,
     "base_url"
 )]
+#[case::cancel_base("acancel_batch", r#"{"model":"m","api_base":null}"#, "api_base")]
+#[case::list_base("alist_batches", r#"{"model":"m","base_url":null}"#, "base_url")]
+#[case::fallback_base(
+    "acreate_batch",
+    r#"{"model":"m","fallbacks":[{"model":"m","api_base":"https://unused.invalid"}]}"#,
+    "api_base"
+)]
+#[case::group_fallback_base(
+    "acreate_batch",
+    r#"{"model":"m","fallbacks":[{"m":[{"model":"m","base_url":"https://unused.invalid"}]}]}"#,
+    "base_url"
+)]
 fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &str) {
     let error = Request::parse(name, text).unwrap_err();
     assert!(error.to_string().contains(field), "{error}");
@@ -89,6 +101,8 @@ fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &s
 #[rstest]
 #[case::create("acreate_batch", "api_base")]
 #[case::retrieve("aretrieve_batch", "base_url")]
+#[case::cancel("acancel_batch", "api_base")]
+#[case::list("alist_batches", "base_url")]
 fn endpoint_generic_batch_base(#[case] name: &str, #[case] field: &str) {
     let text = format!(r#"{{"call_type":"{name}","args":{{"{field}":null}}}}"#);
     let Err(error) = generic_request(&text) else {
@@ -261,7 +275,8 @@ fn endpoint_transport(
             arguments(&request.body),
             arguments(r#"{"model":"omni-moderation-latest","input":"hello"}"#)
         );
-    } else if args.contains("extra_headers") {
+    }
+    if name != "moderation" && args.contains("extra_headers") {
         assert!(request.head.contains("x-sample: beta"));
         assert_eq!(
             arguments(&request.body).get("note"),

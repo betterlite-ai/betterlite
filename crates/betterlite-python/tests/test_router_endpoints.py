@@ -26,7 +26,7 @@ from endpoint_server import GOOD_KEY, EndpointServer
 from pydantic import JsonValue
 from responses_server import DELTAS, GOOD_MODEL, RESPONSES_PATH, ResponsesServer
 from test_batch_list_cancel import ListServer
-from test_containers_crud import CONTAINER_NAME, CONTAINERS_PATH, ContainerServer
+from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, ContainerServer
 from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
@@ -48,6 +48,7 @@ from vector_server import (
 )
 
 from betterlite._completion.arguments import JSON, JSON_OBJECT, MESSAGES, SessionLike
+from betterlite._completion.errors import SdkAPIError
 from betterlite._endpoints.payload import CallValue
 from betterlite._native import NativeRouter, NativeRouterEndpoints
 from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as ResponseStream
@@ -58,11 +59,14 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import (
+    APIError,
     AuthenticationError,
     BadRequestError,
     NotFoundError,
     RateLimitError,
+    Timeout,
 )
+from betterlite.exceptions._openai_base import APIStatusError
 from betterlite.types.containers.main import (
     ContainerFileObject,
     ContainerObject,
@@ -88,10 +92,12 @@ class Reference(Protocol):
 LITELLM: Reference = importlib.import_module("litellm")
 
 
-def router_for(base: str, model: str, key: str = GOOD_KEY) -> RouterEndpoints:
+def router_for(base: str | None, model: str, key: str = GOOD_KEY) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
-        "model": f"openai/{model}", "api_base": base, "api_key": key,
+        "model": f"openai/{model}", "api_key": key,
     }
+    if base is not None:
+        params["api_base"] = base
     entry: dict[str, JsonValue] = {
         "model_name": "public", "litellm_params": params, "model_info": {"id": "east"},
     }
@@ -168,7 +174,6 @@ def test_calls_media() -> None:
     with closing(EndpointServer()) as server:
         base = f"{server.url}/v1"
         embeddings = router_for(base, "text-embedding-3-small")
-        moderation = router_for(base, "omni-moderation-latest")
         pending = embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})
         match asyncio.run(pending):
             case EmbeddingResponse() as embedding:
@@ -184,18 +189,31 @@ def test_calls_media() -> None:
                 assert "additional_headers" in hidden
             case object():
                 pytest.fail("expected an embedding response")
-        match asyncio.run(moderation.amoderation(model="public", input="hello")):
-            case OpenAIModerationResponse() as decision:
-                assert decision.results[0].flagged is False
-            case object():
-                pytest.fail("expected a moderation response")
-        embed, moderate = server.calls
+        (embed,) = server.calls
         assert embed["path"] == "/v1/embeddings"
         payload = JSON_OBJECT.validate_json(embed["body"])
         assert payload["input"] == ["hello"]
         assert payload["foo"] == "bar"
+
+
+@pytest.mark.parametrize("options", [{"drop_params": True}, {"timeout": httpx.Timeout(6, connect=2)}])
+def test_calls_moderation(options: dict[str, CallValue]) -> None:
+    with closing(EndpointServer()) as server:
+        model = "omni-moderation-latest"
+        router = router_for(f"{server.url}/v1", model)
+        match asyncio.run(router.amoderation(model="public", input="hello", **options)):
+            case OpenAIModerationResponse() as decision:
+                assert decision.results[0].flagged is False
+                hidden = decision._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L124
+                assert hidden["litellm_model_name"] == f"openai/{model}"
+                assert hidden["litellm_call_id"]
+                assert hidden["response_cost"] == 0.0
+                assert hidden["additional_headers"] == {}
+            case object():
+                pytest.fail("expected a moderation response")
+        (moderate,) = server.calls
         assert moderate["path"] == "/v1/moderations"
-        assert JSON_OBJECT.validate_json(moderate["body"])["model"] == "omni-moderation-latest"
+        assert JSON_OBJECT.validate_json(moderate["body"]) == {"input": "hello", "model": model}
 
 
 def test_calls_mock_embedding() -> None:
@@ -386,32 +404,55 @@ def test_calls_batch_operations() -> None:
         ]
 
 
-async def batch_call(router: RouterEndpoints, *, create: bool, **kwargs: CallValue) -> Answer:
-    if create:
-        return await router.acreate_batch(
-            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
-            **kwargs,
-        )
-    return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
+async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue) -> Answer:
+    match operation:
+        case "create":
+            return await router.acreate_batch(
+                "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
+                **kwargs,
+            )
+        case "cancel":
+            return await router.acancel_batch("public", batch_id=BATCH_ID, **kwargs)
+        case "list":
+            return await router.alist_batches("public", **kwargs)
+        case "file":
+            return await router.acreate_file(
+                "public", file=("rows.jsonl", b"row1"), purpose="batch", passthrough=True,
+            )
+        case "moderation":
+            return await router.amoderation(model="public", input="hi")
+        case str():
+            return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
 
 
-@pytest.mark.parametrize("create", [False, True])
-def test_calls_batch_destination(*, create: bool) -> None:
+@pytest.mark.parametrize("operation", ["create", "retrieve", "cancel", "list"])
+def test_calls_batch_destination(operation: str) -> None:
     with BatchServer() as trusted, BatchServer() as alternate:
         router = router_for(trusted.url, GOOD_MODEL)
         with pytest.raises(ValueError, match="api_base"):
-            asyncio.run(batch_call(router, create=create, api_base=alternate.url))
+            asyncio.run(sdk_call(router, operation, api_base=alternate.url))
         assert trusted.calls == []
         assert alternate.calls == []
 
 
-@pytest.mark.parametrize("create", [False, True])
-def test_calls_batch_header_limit(*, create: bool) -> None:
+def test_calls_fallback_base() -> None:
+    with BatchServer() as trusted, BatchServer() as alternate:
+        router = router_for(trusted.url, GOOD_MODEL)
+        with pytest.raises(ValueError, match="api_base"):
+            asyncio.run(sdk_call(
+                router, "create", fallbacks=[{"model": "public", "api_base": alternate.url}],
+            ))
+        assert not trusted.calls
+        assert not alternate.calls
+
+
+@pytest.mark.parametrize("operation", ["create", "retrieve", "cancel"])
+def test_calls_batch_header_limit(operation: str) -> None:
     headers = {f"x-{index}": "x" for index in range(33000)}
     with BatchServer() as server:
         router = router_for(server.url, GOOD_MODEL)
         with pytest.raises(Exception, match="256 header fields"):
-            asyncio.run(batch_call(router, create=create, extra_headers=headers))
+            asyncio.run(sdk_call(router, operation, extra_headers=headers))
         assert server.calls == []
 
 
@@ -441,7 +482,7 @@ class ProviderError(BaseHTTPRequestHandler):
         parts = self.path.split("/")
         status = int(parts[1])
         error = {
-            "message": "rejected", "type": "invalid_request_error", "param": "input",
+            "message": "rejected", "type": parts[2], "param": "input",
         }
         if "no-code" not in parts:
             error["code"] = "denied"
@@ -457,14 +498,16 @@ class ProviderError(BaseHTTPRequestHandler):
 
 @contextmanager
 def rejecting_provider(
-    status: int, model: str = GOOD_MODEL, *, with_code: bool = True,
+    status: int, model: str = GOOD_MODEL, *,
+    with_code: bool = True, kind: str = "invalid_request_error",
 ) -> Iterator[RouterEndpoints]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
             suffix = "" if with_code else "/no-code"
-            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}{suffix}", model)
+            base = f"http://127.0.0.1:{server.server_port}/{status}/{kind}{suffix}"
+            yield router_for(base, model)
         finally:
             server.shutdown()
             worker.join()
@@ -491,7 +534,7 @@ def test_calls_provider_error(status: int) -> None:
 
 @pytest.mark.parametrize("moderation", [False, True])
 def test_calls_rate_limit_headers(*, moderation: bool) -> None:
-    with rejecting_provider(429) as router:
+    with rejecting_provider(429, kind="rate_limit_error") as router:
         if moderation:
             pending = router.amoderation(model="public", input="hi")
         else:
@@ -504,50 +547,76 @@ def test_calls_rate_limit_headers(*, moderation: bool) -> None:
     assert not raised.value.headers
     response = raised.value.response
     assert response is not None
-    assert response.headers["x-vendor"] == "vendor"
+    if moderation:
+        assert response.headers["x-vendor"] == "vendor"
+    else:
+        assert not response.headers
 
 
-def test_calls_video_error() -> None:
-    with rejecting_provider(400, "sora-2") as router, pytest.raises(BadRequestError) as raised:
-        asyncio.run(router.avideo_generation(model="public", prompt="cat"))
+def test_calls_vector_bad_request() -> None:
+    with rejecting_provider(429) as router, pytest.raises(BadRequestError) as raised:
+        asyncio.run(router.avector_store_search(
+            model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+        ))
+    assert raised.value.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert raised.value.type is None
+    assert raised.value.param is None
+    assert raised.value.code is None
+
+
+@pytest.mark.parametrize("operation", ["avideo_generation", "avideo_edit", "avideo_remix"])
+def test_calls_video_error(operation: str) -> None:
+    with rejecting_provider(400, "sora-2", kind="bad_input") as router:
+        match operation:
+            case "avideo_edit":
+                pending = router.avideo_edit(model="public", video_id="vid-1", prompt="cat")
+            case "avideo_remix":
+                pending = router.avideo_remix(model="public", video_id="vid-1", prompt="cat")
+            case str():
+                pending = router.avideo_generation(model="public", prompt="cat")
+        with pytest.raises(BadRequestError) as raised:
+            asyncio.run(pending)
     assert raised.value.status_code == HTTPStatus.BAD_REQUEST
     assert raised.value.type is None
     assert raised.value.param is None
     assert raised.value.code is None
 
 
-@pytest.mark.parametrize("operation", ["create", "retrieve", "moderation"])
+@pytest.mark.parametrize("operation", ["create", "retrieve", "moderation", "cancel", "file"])
 @pytest.mark.parametrize(
     ("status", "expected", "with_code"),
     [
         (400, BadRequestError, False),
         (400, BadRequestError, True),
         (404, NotFoundError, True),
+        (408, Timeout, True),
+        (409, APIError, True),
         (429, RateLimitError, True),
+        (504, Timeout, True),
     ],
 )
 def test_calls_sdk_status(
     operation: str,
     status: int,
-    expected: type[BadRequestError] | type[NotFoundError] | type[RateLimitError],
+    expected: type[BadRequestError | NotFoundError | RateLimitError | Timeout | APIError],
     *,
     with_code: bool,
 ) -> None:
-    with rejecting_provider(status, with_code=with_code) as router:
-        if operation == "moderation":
-            pending = router.amoderation(model="public", input="hi")
-        else:
-            pending = batch_call(router, create=operation == "create")
-        with pytest.raises(expected) as raised:
-            asyncio.run(pending)
+    with rejecting_provider(status, with_code=with_code) as router, pytest.raises(expected) as raised:
+        asyncio.run(sdk_call(router, operation))
     error = raised.value
     assert error.status_code == status
     assert error.type == "invalid_request_error"
     assert error.param == "input"
     assert error.code == ("denied" if with_code else None)
-    response = error.response
-    assert response is not None
-    assert response.headers["x-vendor"] == "vendor"
+    match error:
+        case APIStatusError() | Timeout() | SdkAPIError():
+            response = error.response
+            assert response is not None
+            assert response.status_code == status
+            assert response.headers["x-vendor"] == "vendor"
+        case object():
+            pytest.fail("expected an SDK exception with an HTTP response")
     match error:
         case RateLimitError():
             assert not error.headers
@@ -600,19 +669,26 @@ def test_calls_plain_json(wire: str, expected: str) -> None:
     assert answer == JSON.validate_json(expected)
 
 
-def test_calls_container() -> None:
+@pytest.mark.parametrize("configured", [False, True])
+def test_calls_container(*, configured: bool) -> None:
     with closing(ContainerServer()) as server:
-        router = router_for(f"{server.url}/v1", GOOD_MODEL)
-        result = asyncio.run(router.acreate_container(model="public", name=CONTAINER_NAME))
-        (call,) = server.calls
-        assert call["path"] == CONTAINERS_PATH
-        sent = JSON_OBJECT.validate_json(call["body"])
-        assert sent["name"] == CONTAINER_NAME
+        base = f"{server.url}/v1" if configured else None
+        router = router_for(base, GOOD_MODEL)
+        if configured:
+            result = asyncio.run(router.acreate_container(model="public", name=CONTAINER_NAME))
+            (call,) = server.calls
+            assert call["path"] == CONTAINERS_PATH
+            assert JSON_OBJECT.validate_json(call["body"])["name"] == CONTAINER_NAME
+        else:
+            result = asyncio.run(router.acreate_container(
+                model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
+            ))
+            assert not server.calls
         match result:
             case ContainerObject():
-                assert result.name == sent["name"]
+                assert result.name == CONTAINER_NAME
                 hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
-                assert hidden["api_base"] == f"{server.url}/v1"
+                assert hidden["api_base"] == (base if configured else "https://api.openai.com")
                 assert hidden["model_id"] == "east"
             case object():
                 pytest.fail("expected a container")

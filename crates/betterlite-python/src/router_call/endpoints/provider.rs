@@ -17,6 +17,7 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::dispatch::{Dispatch, NoRules, image_generation, log::TracingCallLog};
 use betterlite_core::operation::image_generation::ImageGenerationRequest;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
@@ -33,7 +34,7 @@ use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
     resources: Resources,
-    api_base: RuntimeApiBase,
+    api_base: Arc<RuntimeApiBase>,
 }
 struct Calls(Arc<SessionState>, Arc<dyn WrapperClock>);
 pub(in crate::router_call) struct Registry {
@@ -62,14 +63,15 @@ pub(in crate::router_call) fn entries(
     let state = Arc::new(session);
     let calls = Calls(Arc::clone(&state), Arc::clone(&clock));
     let resources = Resources::build(&settings, &state)?;
+    let api_base = Arc::new(RuntimeApiBase::bundled());
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         resources,
-        api_base: RuntimeApiBase::bundled(),
+        api_base: Arc::clone(&api_base),
     });
     let mut entries = relay::routes(client, clock, env)?;
     let mut videos = video::routes(&state);
-    videos.extend(resources::containers(&state)?);
+    videos.extend(resources::containers(&state, &api_base)?);
     for (name, adapter) in &videos {
         if let Some(blocking) = name.strip_prefix('a') {
             entries.push((blocking.to_owned(), Arc::clone(adapter)));
@@ -125,12 +127,7 @@ impl GenericCallExecutor for Provider {
         args.retain(|_key, value| *value != Json::Null);
         args.shift_remove("client");
         args.shift_remove("_file_encoding");
-        let mut metadata = RouteMetadata::from_args(&args);
-        if let Some(Json::Text(model)) = args.get("model")
-            && let Some(base) = self.api_base.api_base(model, &args)
-        {
-            metadata.base = Json::Text(base);
-        }
+        let metadata = RouteMetadata::from_args(&args, &self.api_base);
         let mut outcome = match request.call_type.as_str() {
             "vector_store_search" | "avector_store_search" => {
                 return vector::call(&self.calls.0, convert(&args)?, args, false).await;
@@ -198,13 +195,20 @@ struct RouteMetadata {
     id: Json,
 }
 impl RouteMetadata {
-    fn from_args(args: &RequestMap) -> Self {
+    fn from_args(args: &RequestMap, lookup: &RuntimeApiBase) -> Self {
         let id = if let Some(Json::Object(info)) = args.get("model_info") {
             info.get("id").cloned().unwrap_or(Json::Null)
         } else {
             Json::Null
         };
-        let base = args.get("api_base").cloned().unwrap_or(Json::Null);
+        let resolved = args
+            .get("model")
+            .and_then(as_text)
+            .and_then(|model| lookup.api_base(model, args));
+        let base = resolved.map_or_else(
+            || args.get("api_base").cloned().unwrap_or(Json::Null),
+            Json::Text,
+        );
         Self { base, id }
     }
 

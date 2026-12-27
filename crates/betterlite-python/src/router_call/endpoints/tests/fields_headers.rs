@@ -2,7 +2,7 @@
 fn endpoint_authorization_header_is_sensitive() {
     let headers = provider::fields::http_headers(BTreeMap::from([(
         "authorization".to_owned(),
-        secrecy::SecretString::from("secret"),
+        SecretString::from("secret"),
     )]))
     .unwrap();
     assert!(
@@ -39,8 +39,9 @@ fn endpoint_header_limits(
 }
 
 #[rstest]
-#[case::create_count("acreate_batch", 33_000, 1, "256 header fields")]
-#[case::retrieve_count("aretrieve_batch", 33_000, 1, "256 header fields")]
+#[case::create_count("acreate_batch", 0x80E8, 1, "256 header fields")]
+#[case::retrieve_count("aretrieve_batch", 0x80E8, 1, "256 header fields")]
+#[case::cancel_count("acancel_batch", 0x80E8, 1, "256 header fields")]
 #[case::create_bytes("acreate_batch", 1, 0xFFFF, "64 KiB")]
 #[case::retrieve_bytes("aretrieve_batch", 1, 0xFFFF, "64 KiB")]
 fn endpoint_batch_header_limits(

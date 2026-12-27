@@ -2,12 +2,13 @@ use self::Call::{
     Adapter, Aembedding, Aimage, Atext, Embedding, Image, Rerank, Speech, Text, Transcribe,
 };
 use super::{Error, provider::convert};
-use crate::router_call::convert::reject_batch_base;
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_models::decisions::Json;
+use betterlite_openai::batches::sdk::Timeout;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_types::RouterCallType;
+use serde_json::Number;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Embedding(String, Json),
@@ -39,7 +40,7 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
         let mut values = object_text(body, REQUEST, OBJECT)?;
-        reject_batch_base(name, &values)?;
+        prepare_args(name, &mut values)?;
         let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");
         let prompt = |fields: &mut RequestMap| text(fields, "prompt");
@@ -64,6 +65,76 @@ impl Request {
             other => Call::Routed(Routed::Factory(RouterCallType::from_name(other)?)),
         };
         Ok(Self { call, args: values })
+    }
+}
+pub(in crate::router_call) fn prepare_args(
+    name: &str,
+    args: &mut RequestMap,
+) -> Result<(), ConvertError> {
+    if matches!(
+        name,
+        "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches"
+    ) {
+        check_destination(args)?;
+    }
+    if name == "moderation" {
+        args.retain(|field, value| {
+            !matches!(
+                (field.as_str(), value),
+                ("timeout" | "request_timeout", Json::Object(_))
+            )
+        });
+    }
+    if name == "acreate_batch" {
+        for field in ["timeout", "request_timeout"] {
+            let Some(Json::Object(phases)) = args.get(field) else {
+                continue;
+            };
+            let timeout = create_timeout(phases, field)?;
+            args.insert(field.to_owned(), Json::Number(timeout));
+        }
+    }
+    Ok(())
+}
+fn create_timeout(phases: &RequestMap, field: &'static str) -> Result<Number, ConvertError> {
+    let invalid = || ConvertError::Field {
+        field,
+        expected: "a timeout with a finite, non-negative read phase",
+    };
+    let body = serde_json::to_vec(phases).map_err(|_encoding| invalid())?;
+    let timeout: Timeout = serde_json::from_slice(&body).map_err(|_decoding| invalid())?;
+    let deadline = timeout.duration().map_err(|_duration| invalid())?;
+    Number::from_f64(deadline.as_secs_f64()).ok_or_else(invalid)
+}
+fn check_destination(args: &RequestMap) -> Result<(), ConvertError> {
+    for field in ["api_base", "base_url"] {
+        let fallback = [
+            "fallbacks",
+            "context_window_fallbacks",
+            "content_policy_fallbacks",
+        ]
+        .into_iter()
+        .filter_map(|key| args.get(key))
+        .any(|value| fallback_has_base(value, field));
+        if args.contains_key(field) || fallback {
+            return Err(ConvertError::Field {
+                field,
+                expected: "set only on a deployment",
+            });
+        }
+    }
+    Ok(())
+}
+fn fallback_has_base(value: &Json, field: &str) -> bool {
+    match value {
+        Json::List(entries) => entries.iter().any(|entry| fallback_has_base(entry, field)),
+        Json::Object(fields) => {
+            fields.contains_key(field)
+                || fields
+                    .values()
+                    .any(|entry| matches!(entry, Json::List(_)) && fallback_has_base(entry, field))
+        }
+        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Null => false,
     }
 }
 fn optional(args: &mut RequestMap, key: &'static str) -> Result<Option<String>, ConvertError> {
