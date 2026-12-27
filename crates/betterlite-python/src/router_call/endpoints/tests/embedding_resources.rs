@@ -177,6 +177,53 @@ fn endpoint_gemini_bad_params(#[case] args: &str, #[case] field: &str) {
     assert_eq!(payload.kind, "UnsupportedParamsError");
     assert!(payload.message.contains(field), "{}", payload.message);
 }
+
+const GEMINI_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
+
+#[rstest]
+#[case::count("headers", 257, 1, "256 header fields")]
+#[case::bytes("extra_headers", 1, 0xFFFF, "64 KiB")]
+fn endpoint_gemini_headers(
+    #[case] key: &str,
+    #[case] count: usize,
+    #[case] length: usize,
+    #[case] limit: &str,
+) {
+    let mut args = arguments(r#"{"model":"gemini/gemini-embedding-001","input":"hi"}"#);
+    let nested = (0..count)
+        .map(|index| (format!("x-nested-{index}"), Json::Text("x".repeat(length))))
+        .collect();
+    let body = RequestMap::from([(key.to_owned(), Json::Object(nested))]);
+    let mut invalid = args.clone();
+    invalid.extend(body.clone());
+    assert!(failure("aembedding", invalid).to_string().contains(limit));
+
+    args.insert("extra_body".to_owned(), Json::Object(body));
+    let (result, line, head, sent) = call_server("aembedding", args, GEMINI_REPLY);
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    assert!(line.contains(":batchEmbedContents"));
+    assert!(!head.contains("x-nested-"));
+    assert!(!sent.contains("x-nested-"));
+}
+
+#[test]
+fn endpoint_gemini_header_merge() {
+    let args = arguments(
+        r#"{"model":"gemini/gemini-embedding-001","input":"hi","headers":{"x-kept":"yes","x-scope":"base"},"extra_headers":{"x-scope":"extra"},"extra_body":{"extra_headers":{"x-kept":"nested"}}}"#,
+    );
+    let (result, _line, head, _body) = call_server("embedding", args, GEMINI_REPLY);
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    assert!(head.contains("x-kept: yes"));
+    assert!(head.contains("x-scope: extra"));
+    assert!(!head.contains("x-kept: nested"));
+}
+
 #[test]
 fn endpoint_embedding_resource_hidden_params() {
     let args = arguments(

@@ -41,7 +41,7 @@ pub(crate) fn build(
     // the mapping keeps or drops the caller's own value, so its presence decides and the typed argument fills it
     let dimensions = params.remove("dimensions").and(arguments.dimensions);
     let user = params.remove("user").and_then(|_| arguments.user.clone());
-    let mut fields = body_fields(&mut params)?;
+    let mut fields = body_fields(&mut params, provider, arguments)?;
     let encoding_format = encoding_field(requested, &mut fields);
     let value =
         serde_json::to_value(fields).map_err(|error| CallFailure::Invalid(error.to_string()))?;
@@ -215,10 +215,18 @@ fn encoding_field(
         None => None,
     }
 }
-// the OpenAI handler's raw post spreads extra_body into the body; every other optional param is a body field
-fn body_fields(params: &mut Params) -> Result<BTreeMap<String, Json>, CallFailure> {
+fn body_fields(
+    params: &mut Params,
+    provider: &str,
+    arguments: &EmbeddingArguments,
+) -> Result<BTreeMap<String, Json>, CallFailure> {
     let mut fields: BTreeMap<String, Json> = BTreeMap::new();
-    if let Some(JsonValue::Object(body)) = params.remove("extra_body") {
+    // Flattening extra_body would turn nested fields into Gemini transport headers.
+    if provider == "gemini" {
+        if let Some(headers) = arguments.extra.get("headers") {
+            fields.insert("headers".to_owned(), headers.clone());
+        }
+    } else if let Some(JsonValue::Object(body)) = params.remove("extra_body") {
         for (name, value) in body {
             fields.insert(name, json_from_value(&value)?);
         }

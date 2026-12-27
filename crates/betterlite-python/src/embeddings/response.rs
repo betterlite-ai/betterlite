@@ -30,29 +30,41 @@ pub(crate) struct EmbeddingAnswer {
 }
 pub(crate) async fn routed_answer(
     session: &EmbeddingSession,
-    wire: EmbeddingCallWire,
+    mut wire: EmbeddingCallWire,
     asynchronous: bool,
 ) -> Result<EmbeddingAnswer, CallFailure> {
-    let Some(mock) = wire
-        .arguments
-        .mock_response
-        .as_ref()
-        .filter(|_| asynchronous)
-    else {
-        return call(session, wire, Entry::Sync).await;
-    };
-    if matches!(mock, Json::Text(text) if text == "error") {
+    let arguments = &mut wire.arguments;
+    let mock = arguments.mock_response.as_ref().filter(|_| asynchronous);
+    if matches!(mock, Some(Json::Text(text)) if text == "error") {
         return call(session, wire, Entry::Async).await;
     }
-    let key = secret_text(wire.arguments.api_key.as_ref());
+    let stamp_provider = mock.is_some();
+    if !stamp_provider && arguments.headers.as_ref().is_none_or(BTreeMap::is_empty) {
+        return call(session, wire, Entry::Sync).await;
+    }
+    let key = secret_text(arguments.api_key.as_ref());
     let globals = global_credentials(&wire.settings);
-    let resolved = session.resolve(&wire.arguments, key.as_ref(), &globals)?;
-    let provider = Json::Text(resolved.provider.slug().to_owned());
+    let resolved = session.resolve(arguments, key.as_ref(), &globals)?;
+    // Gemini reads the router's validated headers during preparation, before the OpenAI header hook.
+    if resolved.provider.slug() == "gemini"
+        && let Some(headers) = arguments.headers.take()
+    {
+        let fields = headers
+            .into_iter()
+            .map(|(name, value)| (name, Json::Text(value)))
+            .collect();
+        arguments
+            .extra
+            .insert("headers".to_owned(), Json::Object(fields));
+    }
     // Routed mocks need the wrapped metadata and the async provider stamp.
     let mut answer = call(session, wire, Entry::Sync).await?;
-    answer
-        .hidden_params
-        .insert("custom_llm_provider".to_owned(), provider);
+    if stamp_provider {
+        let provider = Json::Text(resolved.provider.slug().to_owned());
+        answer
+            .hidden_params
+            .insert("custom_llm_provider".to_owned(), provider);
+    }
     Ok(answer)
 }
 // The values the logging object keeps beside a response.
