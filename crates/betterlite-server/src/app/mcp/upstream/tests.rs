@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::tls::{TlsPolicyError, Verification};
-use betterlite_http::proxy::pool::PoolError;
 use betterlite_http::tls::TlsError;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
-use rand::{SeedableRng as _, rngs::StdRng};
+use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
@@ -21,8 +20,11 @@ use tokio_util::task::TaskTracker;
 
 use super::UpstreamBuildError;
 use crate::app::mcp::state::McpState;
+use crate::app::start;
+use crate::app::tests::started_state;
 use crate::routes::tests::{empty_config, state_for, state_in};
-use crate::server::chat_setup::{ChatSetupError, chat_executor};
+use crate::server::ServerError;
+use crate::state::logging_wiring;
 
 #[tokio::test]
 async fn one_shared_runtime_and_listing() {
@@ -169,31 +171,41 @@ async fn loads_custom_trust_roots() {
 }
 
 #[tokio::test]
+async fn startup_reuses_mounted_runtime() {
+    let state = Box::pin(started_state(&empty_config())).await;
+    let mounted = state.shared.mcp_area.get().unwrap();
+    let upstream = mounted.upstream.as_ref().unwrap();
+    Box::pin(start(&state)).await.unwrap();
+    let started = McpState::shared(&state);
+    assert!(Arc::ptr_eq(upstream, started.upstream.as_ref().unwrap()));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+#[tokio::test]
 async fn invalid_timeout_stops_runtime_build() {
     let mut config = empty_config();
     config.sections.mcp_tool_helpers.client_timeout = -1.0;
     let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    assert!(matches!(
-        mcp.upstream.as_ref().map_err(Arc::as_ref),
-        Err(UpstreamBuildError::Timeout(_))
-    ));
+    let ServerError::McpUpstream(error) = Box::pin(start(&state)).await.unwrap_err() else {
+        panic!("expected an MCP startup failure");
+    };
+    assert!(matches!(error.as_ref(), UpstreamBuildError::Timeout(_)));
 }
 
 #[tokio::test]
 async fn rejects_bad_tls_policy() {
     let env = BTreeMap::from([("SSL_SECURITY_LEVEL".to_owned(), "2".to_owned())]);
-    assert!(matches!(
-        chat_executor(&empty_config(), &env, StdRng::seed_from_u64(1)),
-        Err(ChatSetupError::Tls {
-            source: TlsPolicyError::SecurityLevel
-        })
-    ));
     let state = state_in(&empty_config(), env);
-    let mcp = McpState::shared(&state);
+    let ServerError::McpUpstream(error) = Box::pin(start(&state)).await.unwrap_err() else {
+        panic!("expected an MCP TLS policy failure");
+    };
     assert!(matches!(
-        mcp.upstream.as_ref().map_err(Arc::as_ref),
-        Err(UpstreamBuildError::Policy(TlsPolicyError::SecurityLevel))
+        error.as_ref(),
+        UpstreamBuildError::Policy(TlsPolicyError::SecurityLevel)
     ));
 }
 
@@ -205,17 +217,22 @@ async fn validates_ca_before_connecting() {
         "SSL_CERT_FILE".to_owned(),
         missing.to_str().unwrap().to_owned(),
     )]);
-    assert!(matches!(
-        chat_executor(&empty_config(), &env, StdRng::seed_from_u64(1)),
-        Err(ChatSetupError::Client {
-            source: PoolError::Client(TlsError::ReadCa(_))
-        })
-    ));
     let state = state_in(&empty_config(), env);
     let mcp = McpState::shared(&state);
+    let Err(cached) = &mcp.upstream else {
+        panic!("the missing CA must prevent client construction");
+    };
+    // MCP startup reads this registry before priming discovery. A late check would block here.
+    let registry = mcp.core.registry.servers.write().await;
+    let result = Box::pin(start(&state)).now_or_never().unwrap();
+    drop(registry);
+    let ServerError::McpUpstream(error) = result.unwrap_err() else {
+        panic!("expected the cached MCP startup failure");
+    };
+    assert!(Arc::ptr_eq(cached, &error));
     assert!(matches!(
-        mcp.upstream.as_ref().map_err(Arc::as_ref),
-        Err(UpstreamBuildError::Tls(TlsError::ReadCa(_)))
+        error.as_ref(),
+        UpstreamBuildError::Tls(TlsError::ReadCa(_))
     ));
 }
 

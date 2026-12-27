@@ -18,6 +18,7 @@ use std::sync::Arc;
 use axum::Router;
 
 use crate::app::inference::router_calls::RouterCalls;
+use crate::app::mcp::state::McpState;
 use crate::server::ServerError;
 use crate::state::ServerState;
 
@@ -53,6 +54,10 @@ pub fn mount_public(application: Router, state: &Arc<ServerState>) -> Router {
 
 #[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    McpState::shared(state)
+        .upstream
+        .as_ref()
+        .map_err(Arc::clone)?;
     mcp::start(state).await;
     inference::start(state).await?;
     pass_through::start(state).await;

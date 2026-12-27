@@ -45,9 +45,6 @@ impl McpState {
         let upstream = McpUpstream::build(&core, &tokens, &state.shared, &state.config)
             .map(Arc::new)
             .map_err(Arc::new);
-        if let Err(error) = &upstream {
-            tracing::error!(%error, "MCP upstream initialization failed");
-        }
         Self {
             core,
             identity,
