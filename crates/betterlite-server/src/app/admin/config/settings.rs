@@ -6,7 +6,7 @@ mod redis;
 mod ui;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
 use axum::{Extension, Router, body::Body, http::Request};
@@ -18,7 +18,14 @@ use betterlite_server_management::{
 };
 use betterlite_server_ops::{
     config_overlay_port::{ConfigOverlayPort, runtime_overrides::RuntimeOverrides},
-    db_settings_reload::SettingsReloadError,
+    db_settings_reload::{
+        SettingsReloadError,
+        ports::{SemanticFilterConfig, SemanticFilterReload as _},
+    },
+    hooks::{
+        mcp_semantic_filter::{SemanticFilterRuntime, SemanticToolFilterConfig},
+        semantic_filter_proxy::SemanticFilterSlot,
+    },
     search_settings_routes::{decode::SearchKind, reload::SearchReload, state::SearchState},
     settings_api::{self, ParentRoutes, SettingsRouters, SettingsState},
     signup_defaults_routes::{budgets::TeamBudgets, references::References, state::SignupState},
@@ -114,6 +121,8 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
         reinitialize: Arc::new(SearchUpdates {
             overlay: Arc::clone(&shared.config_sync.config_overlay),
             overrides: Arc::clone(&shared.config_sync.runtime_overrides),
+            filter: Arc::clone(&shared.semantic_filter),
+            runtime: Mutex::default(),
         }),
     };
     (signup, search)
@@ -122,6 +131,8 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
 struct SearchUpdates {
     overlay: Arc<dyn ConfigOverlayPort>,
     overrides: Arc<RuntimeOverrides>,
+    filter: Arc<SemanticFilterSlot>,
+    runtime: Mutex<Option<Arc<dyn SemanticFilterRuntime>>>,
 }
 
 #[async_trait]
@@ -132,12 +143,34 @@ impl SearchReload for SearchUpdates {
             SettingsReloadError::LitellmSettingsNotAnObject
         })?;
         let key = kind.setting().as_str();
-        if let Some(value) = config
+        let Some(value) = config
             .values
             .get("litellm_settings")
             .and_then(|section| section.get(key))
-        {
-            self.overrides.set(key, value.clone());
+        else {
+            return Ok(());
+        };
+        match kind {
+            SearchKind::Semantic => {
+                let block: SemanticToolFilterConfig = serde_json::from_value(value.clone())?;
+                let settings = SemanticFilterConfig {
+                    enabled: block.enabled.unwrap_or(false),
+                    embedding_model: block.embedding_model,
+                    top_k: block.top_k,
+                    similarity_threshold: block.similarity_threshold,
+                };
+                // Disabling drops the hook. Keep its runtime for the next enable.
+                let runtime = {
+                    let mut cached = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(current) = self.filter.current() {
+                        *cached = Some(Arc::clone(&current.runtime));
+                    }
+                    cached.clone()
+                };
+                let _installed = self.filter.rebuild(&settings, runtime.as_ref()).await;
+            }
+            SearchKind::ToolSearch => self.overrides.set(key, value.clone()),
+            SearchKind::WebSearch => tracing::warn!("web search reload is unavailable on this pod"),
         }
         Ok(())
     }

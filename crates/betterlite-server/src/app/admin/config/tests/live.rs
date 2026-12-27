@@ -1,5 +1,11 @@
 use super::super::update_state;
+use super::{Config, ServerState, StartupOutputs};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_ops::config_update::store::ConfigUpdateStore;
+use betterlite_server_ops::hooks::mcp_semantic_filter::{
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterHook, SemanticToolFilterSettings,
+    SemanticToolIndex,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -233,22 +239,19 @@ async fn oneshot_ui_flags_wait_for_a_busy_store_before_caching() {
 }
 
 #[derive(Default)]
-struct RouterRows(OnceLock<Arc<dyn ConfigUpdateStore>>);
+struct StoredRows(OnceLock<Arc<dyn ConfigUpdateStore>>);
 
 #[async_trait]
-impl ConfigOverlayPort for RouterRows {
+impl ConfigOverlayPort for StoredRows {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-        let row = self
-            .0
-            .get()
-            .unwrap()
-            .read_section(Section::RouterSettings)
-            .await
-            .unwrap();
-        let data = BTreeMap::from([(
-            "router_settings".to_owned(),
-            serde_json::to_value(row).unwrap(),
-        )]);
+        let mut data = BTreeMap::new();
+        for section in [Section::RouterSettings, Section::LitellmSettings] {
+            let row = self.0.get().unwrap().read_section(section).await.unwrap();
+            data.insert(
+                section.name().to_owned(),
+                serde_json::to_value(row).unwrap(),
+            );
+        }
         Ok(ConfigWithBaseline::from_values(data))
     }
 
@@ -266,15 +269,7 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let overlay = Arc::new(RouterRows::default());
-    let (state, _) = with_overlay(
-        &loaded,
-        outputs_with(&started.service),
-        Arc::<RouterRows>::clone(&overlay),
-    )
-    .await;
-    let store = update_state(&state.shared).database.unwrap();
-    let _store = overlay.0.get_or_init(|| store);
+    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
     assert!(
         state
             .shared
@@ -308,6 +303,102 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
     );
     started.service.shutdown().await;
     drop(app);
-    drop(overlay);
+    fixture.close_async().await.unwrap();
+}
+
+async fn with_stored_rows(loaded: &Config, startup: StartupOutputs) -> Arc<ServerState> {
+    let overlay = Arc::new(StoredRows::default());
+    let (state, _) = with_overlay(loaded, startup, Arc::<StoredRows>::clone(&overlay)).await;
+    let store = update_state(&state.shared).database.unwrap();
+    let _store = overlay.0.get_or_init(|| store);
+    state
+}
+
+struct SearchIndex;
+
+#[async_trait]
+impl SemanticToolIndex for SearchIndex {
+    fn extract_user_query(&self, _messages: &[JsonValue]) -> String {
+        panic!("no query")
+    }
+
+    async fn filter_tool_names(
+        &self,
+        _query: &str,
+        _available: &[JsonValue],
+    ) -> Result<Vec<String>, SemanticFilterError> {
+        panic!("no tool call")
+    }
+
+    async fn indexes_tool(&self, _name: &str) -> bool {
+        panic!("no tools")
+    }
+
+    async fn is_ready(&self) -> bool {
+        true
+    }
+}
+
+#[async_trait]
+impl SemanticFilterRuntime for SearchIndex {
+    async fn build_index(
+        &self,
+        settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        assert_eq!(settings.top_k, 5);
+        Ok(Arc::new(Self))
+    }
+
+    async fn expand_mcp_tools(
+        &self,
+        _tools: &[JsonValue],
+        _user_api_key_dict: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonValue>, SemanticFilterError> {
+        panic!("no expansion")
+    }
+
+    async fn served_mcp_names(&self, _names: BTreeSet<String>) -> BTreeSet<String> {
+        panic!("no listing")
+    }
+}
+
+#[tokio::test]
+async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
+    let slot = Arc::clone(&state.shared.semantic_filter);
+    let hook = SemanticToolFilterHook {
+        settings: SemanticToolFilterSettings {
+            enabled: true,
+            embedding_model: "old-model".to_owned(),
+            top_k: 2,
+            similarity_threshold: 0.4,
+        },
+        runtime: Arc::new(SearchIndex),
+        index: Arc::new(SearchIndex),
+    };
+    assert!(slot.add(Arc::new(hook)));
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let path = "/update/mcp_semantic_filter_settings";
+    patch(&app, path, r#"{"enabled":false}"#).await;
+    assert!(slot.current().is_none());
+    patch(
+        &app,
+        path,
+        r#"{"enabled":true,"embedding_model":"new-model","top_k":5,"similarity_threshold":0.5}"#,
+    )
+    .await;
+    let filter = slot.current().unwrap();
+    assert_eq!(filter.settings.top_k, 5);
+    assert_eq!(filter.settings.embedding_model, "new-model");
+    assert_eq!(
+        filter.settings.similarity_threshold.to_bits(),
+        0.5_f64.to_bits()
+    );
+    started.service.shutdown().await;
+    drop(app);
     fixture.close_async().await.unwrap();
 }
