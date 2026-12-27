@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_auth::admitted_user::{ReadFault, UserReads};
+use betterlite_auth::admitted_user::UserReads;
 use betterlite_auth::auth_cache::keys::USER_NO_MCP_PERMISSION;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_mcp::auth::object_permission_hydration::reads::{
@@ -12,6 +12,7 @@ use rstest::rstest;
 
 use super::super::Grants;
 use super::super::tests::FIXTURES;
+use super::LookupError;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 
 #[tokio::test]
@@ -21,8 +22,8 @@ async fn session_ports_report_the_absent_database() {
     let models = input.models();
     let reads = &input.policy(&models);
     assert!(!ObjectPermissionReads::has_database(&reads));
-    assert!(!UiSessionTeams::has_database(&reads));
-    assert!(!UserReads::has_database(&reads));
+    assert!(!UiSessionTeams::has_database(&input.callers.users));
+    assert!(!UserReads::has_database(&input.callers.users));
     assert!(reads.server_rows().is_none());
     assert_eq!(
         reads.agent_object_permission_link("bot").await.unwrap(),
@@ -90,11 +91,12 @@ async fn session_lookup_reads_the_named_user_and_team() {
     let models = input.models();
     let reads = &input.policy(&models);
     assert!(ObjectPermissionReads::has_database(&reads));
-    assert!(UiSessionTeams::has_database(&reads));
-    assert!(UserReads::has_database(&reads));
-    let row = reads.user_by_id("alice", true).await.unwrap().unwrap();
+    assert!(UiSessionTeams::has_database(&input.callers.users));
+    assert!(UserReads::has_database(&input.callers.users));
+    let users = &input.callers.users;
+    let row = users.user_by_id("alice", true).await.unwrap().unwrap();
     assert_eq!(
-        reads.user_teams("alice", true).await.unwrap(),
+        users.user_teams("alice", true).await.unwrap(),
         Some(row.teams)
     );
     let linked = reads
@@ -102,10 +104,10 @@ async fn session_lookup_reads_the_named_user_and_team() {
         .await
         .unwrap();
     assert_eq!(linked.as_deref(), Some("own"));
-    let own = reads.object_permission("own", true).await.unwrap().unwrap();
+    let own = reads.permission("own", true).await.unwrap().unwrap();
     assert_eq!(own.object_permission_id, "own");
-    let fault = reads.object_permission("missing", true).await.unwrap_err();
-    assert!(matches!(fault, ReadFault::Other(_)));
+    let fault = reads.permission("missing", true).await.unwrap_err();
+    assert!(matches!(fault, LookupError::Permission(_)));
     let team = reads
         .team_permission("current", true)
         .await

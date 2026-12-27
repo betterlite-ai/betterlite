@@ -1,14 +1,9 @@
 mod tests;
 
-use std::time::Duration;
-
-use betterlite_auth::auth_cache::{WriteOptions, WriteTtl};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::access::ServerAccess;
 use betterlite_mcp::allowed_union::toolsets::ToolsetPermissions as _;
-use betterlite_mcp::allowed_union::{
-    CacheValue, GrantSource, ServerUnion, ToolsetCache, UnionError, UnionSettings,
-};
+use betterlite_mcp::allowed_union::{GrantSource, ServerUnion, UnionError, UnionSettings};
 use betterlite_mcp::ceilings::user::UserCeilings as _;
 use betterlite_mcp::server_grants::ToolGrants;
 use betterlite_server_mcp::mcp::union_reads::LiveUnionReads;
@@ -37,7 +32,7 @@ pub(super) async fn resolve(
             toolsets: tools.client.as_ref().map(|_| &tools),
         },
         grants: policy,
-        cache: policy,
+        cache: grants.cache.clone(),
     };
     union.resolve_toolset_permissions(ids, fresh).await
 }
@@ -47,7 +42,10 @@ impl GrantSource for &Policy<'_> {
         &self,
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<Vec<String>, UnionError> {
-        Box::pin(self.access_checks().allowed_servers(auth, false))
+        let Some(caller) = auth else {
+            return Ok(Vec::new());
+        };
+        Box::pin(self.access_checks().managed_agent_servers(caller))
             .await
             .map_err(|error| UnionError::Failed(error.to_string()))
     }
@@ -64,38 +62,5 @@ impl GrantSource for &Policy<'_> {
             .ceilings
             .admin_view_unscoped(auth)
             .await)
-    }
-}
-
-impl ToolsetCache for &Policy<'_> {
-    async fn get(&self, key: &str) -> Result<Option<CacheValue>, UnionError> {
-        let cache = &self.input.grants.state.shared.auth_cache;
-        cache
-            .async_get_typed(key, false)
-            .await
-            .map_err(|error| UnionError::Failed(error.to_string()))
-    }
-
-    async fn set(&self, key: &str, value: CacheValue, ttl_secs: u64) -> Result<(), UnionError> {
-        let cache = &self.input.grants.state.shared.auth_cache;
-        let options = WriteOptions {
-            ttl: Some(WriteTtl {
-                seconds: Duration::from_secs(ttl_secs).as_secs_f64(),
-            }),
-            local_only: false,
-            refresh_ttl: false,
-        };
-        cache
-            .async_set(Some(key), &value, options)
-            .await
-            .map_err(|error| UnionError::Failed(error.to_string()))
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), UnionError> {
-        let cache = &self.input.grants.state.shared.auth_cache;
-        cache
-            .async_delete_keys(&[key.to_owned()])
-            .await
-            .map_err(|error| UnionError::Failed(error.to_string()))
     }
 }

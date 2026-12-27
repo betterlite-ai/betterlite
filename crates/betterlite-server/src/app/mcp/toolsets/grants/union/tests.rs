@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
+use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
 use betterlite_mcp::access::RegistryReads as _;
 use betterlite_mcp::allowed_union::{CacheValue, GrantSource as _, ToolsetCache as _};
 use betterlite_mcp::auth::object_permission_hydration::reads::ObjectPermissionReads as _;
@@ -36,21 +37,21 @@ async fn permission_reads_share_the_write_invalidator() {
     );
     let cache_key = "toolset_perms:personal";
     assert_eq!(
-        reads.get(cache_key).await.unwrap(),
+        grants.cache.get(cache_key).await.unwrap(),
         Some(CacheValue::Permissions(first))
     );
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let patch = r#"{"toolset_id":"personal","tools":[{"server_id":"doc","tool_name":"write"}]}"#;
     let updated = send(&app, "PUT", TOOLSET_PATH, patch, StatusCode::OK).await;
     assert!(!updated.is_empty());
-    assert_eq!(reads.get(cache_key).await.unwrap(), None);
+    assert_eq!(grants.cache.get(cache_key).await.unwrap(), None);
     let second = ToolGrants::from([("doc".to_owned(), vec!["write".to_owned()])]);
     assert_eq!(
         reads.resolve_toolset_scope(&ids, false).await.unwrap(),
         second
     );
-    reads.delete(cache_key).await.unwrap();
-    assert_eq!(reads.get(cache_key).await.unwrap(), None);
+    grants.cache.delete(cache_key).await.unwrap();
+    assert_eq!(grants.cache.get(cache_key).await.unwrap(), None);
     pair.close().await;
 }
 
@@ -73,10 +74,39 @@ async fn union_uses_scoped_and_admin_access() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(
-        Box::pin(reads.managed_servers(Some(&scoped)))
+    assert!(
+        reads
+            .managed_servers(Some(&scoped))
             .await
-            .unwrap(),
-        ["docs"]
+            .unwrap()
+            .is_empty()
     );
+}
+
+#[tokio::test]
+async fn managed_servers_use_the_agent_permission() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(r#"
+        INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, mcp_servers)
+            VALUES ('bot-grant', ARRAY['docs']);
+        INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,created_by,updated_by,object_permission_id)
+            VALUES ('bot','bot','{}','test','test','bot-grant');
+    "#).await;
+    let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    let mut agent = key(r#"{"agent_id":"bot"}"#);
+    let policy =
+        serde_json::from_str(r#"{"agent_id":"bot","agent_name":"bot","agent_card_params":{}}"#)
+            .unwrap();
+    agent.attach_server_only_fields(ServerOnlyFields {
+        invoked_agent_id: None,
+        invoked_agent_policy: None,
+        source_team_rpm_limits: None,
+        managed_agent_policy: Some(policy),
+    });
+    let allowed = Box::pin(reads.managed_servers(Some(&agent))).await.unwrap();
+    assert_eq!(allowed, ["docs"]);
+    pair.close().await;
 }

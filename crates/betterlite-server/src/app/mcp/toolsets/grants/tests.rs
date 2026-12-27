@@ -138,7 +138,12 @@ async fn reload_reads_rpm_for_the_granting_team() {
         false,
     )
     .unwrap();
-    let limits = policy.team_rpm_limits(&subject).await.unwrap();
+    let limits = input
+        .callers
+        .sources
+        .team_rpm_limits(&subject)
+        .await
+        .unwrap();
     assert_eq!(
         limits,
         BTreeMap::from([(

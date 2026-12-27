@@ -34,11 +34,10 @@ impl RegistryReads for &Policy<'_> {
     fn server_id_for_tool(&self, name: &str) -> Result<Option<String>, AccessReadError> {
         let live = &self.input.grants.state.shared.mcp_registry;
         let owners = live.owners.read().unwrap_or_else(PoisonError::into_inner);
-        Ok(self
-            .input
-            .registry
-            .server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio)
-            .map(|server| server.fields.server_id.clone()))
+        let registry = &self.input.registry;
+        let server =
+            registry.server_for_tool_name(name, &owners, &live.prefixes, &live.parts.stdio);
+        Ok(server.map(|item| item.fields.server_id.clone()))
     }
 }
 
@@ -61,14 +60,8 @@ impl RegistryGrantReads for &Policy<'_> {
     }
 
     fn registry_server_ids(&self) -> impl Future<Output = Vec<String>> + Send {
-        let ids: Vec<String> = self
-            .input
-            .registry
-            .get_registry()
-            .into_iter()
-            .map(|server| server.fields.server_id.clone())
-            .collect();
-        ready(ids)
+        let ids = self.input.registry.get_all_mcp_server_ids();
+        ready(ids.into_iter().collect::<Vec<_>>())
     }
 }
 
