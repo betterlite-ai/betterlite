@@ -308,7 +308,7 @@ impl UserStore for FakeStore {
 pub(crate) struct FakeCache {
     pub(crate) reads: Mutex<Vec<String>>,
     pub(crate) writes: Mutex<Vec<(String, LiteLLMUserTable, f64)>>,
-    pub(crate) cached: Mutex<Option<LiteLLMUserTable>>,
+    pub(crate) cached: Mutex<BTreeMap<String, LiteLLMUserTable>>,
     pub(crate) read_fails: AtomicBool,
     pub(crate) write_fails: AtomicBool,
     pub(crate) ttl: f64,
@@ -319,7 +319,7 @@ impl FakeCache {
         Self {
             reads: Mutex::new(Vec::new()),
             writes: Mutex::new(Vec::new()),
-            cached: Mutex::new(None),
+            cached: Mutex::new(BTreeMap::new()),
             read_fails: AtomicBool::new(false),
             write_fails: AtomicBool::new(false),
             ttl,
@@ -343,7 +343,7 @@ impl UserCache for FakeCache {
         if self.read_fails.load(Ordering::SeqCst) {
             return Err(UserCacheError::Read(payload_failure()));
         }
-        Ok(self.cached.lock().unwrap().clone())
+        Ok(self.cached.lock().unwrap().get(key).cloned())
     }
 
     async fn write(
@@ -361,7 +361,10 @@ impl UserCache for FakeCache {
                 payload_failure(),
             )));
         }
-        *self.cached.lock().unwrap() = Some(user.clone());
+        self.cached
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), user.clone());
         Ok(())
     }
 

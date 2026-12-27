@@ -6,6 +6,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::failures::fail;
@@ -16,6 +19,8 @@ use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::success_logging::FullReply;
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
@@ -120,20 +125,42 @@ pub(super) async fn message_answer(
     }
 }
 
+fn logged_reply(body: &JsonMap, inputs: &AnswerInputs) -> FullReply {
+    let mut logged = decision_object(body);
+    if let Some(JsonValue::Bool(hit)) = inputs.hidden.get("cache_hit") {
+        let hidden = JsonObject::from([("cache_hit".to_owned(), Json::Bool(*hit))]);
+        logged.insert("_hidden_params".to_owned(), Json::Object(hidden));
+    }
+    FullReply {
+        result: SuccessResult::Other(Json::Object(logged)),
+        answered_at: inputs.answered_at,
+    }
+}
+
 async fn prepare_message(
     pipeline: &MessagesPipeline,
     key: &MessagesKey,
     body: JsonMap,
     inputs: &mut AnswerInputs,
 ) -> Result<MessageAnswer, HookError> {
+    let reply = logged_reply(&body, inputs);
+    let post_call = async {
+        let before = metadata_snapshot(&inputs.data);
+        let result = pipeline
+            .hooks
+            .post_call_success_hook(SuccessfulCall {
+                key,
+                data: &mut inputs.data,
+                route_type: ROUTE_TYPE,
+                body,
+            })
+            .await;
+        write_back_edits(&inputs.logging, &before, &inputs.data);
+        result
+    };
     let mut updated = pipeline
-        .hooks
-        .post_call_success_hook(SuccessfulCall {
-            key,
-            data: &mut inputs.data,
-            route_type: ROUTE_TYPE,
-            body,
-        })
+        .success
+        .log_around_hook(&inputs.logging, reply, post_call)
         .await?;
     restamp::override_model(
         &mut updated,

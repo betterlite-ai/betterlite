@@ -19,6 +19,15 @@ const DEFAULT_SERVER_DESCRIPTION: &str = "MCP Server for LiteLLM";
 pub struct Raw {
     #[serde(default, rename = "mcp_servers")]
     _servers: BTreeMap<String, Box<Server>>,
+    #[serde(default, rename = "litellm_settings")]
+    _settings: RawLiteLlm,
+}
+
+// Boot passes the original alias map to the registry so the first alias for a server wins.
+#[derive(Debug, Default, Deserialize)]
+struct RawLiteLlm {
+    #[serde(rename = "mcp_aliases")]
+    _aliases: Option<BTreeMap<String, String>>,
 }
 
 // The registry and ID-JAG check read the original server settings from the loaded document.

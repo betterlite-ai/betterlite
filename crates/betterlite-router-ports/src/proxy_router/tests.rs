@@ -395,6 +395,39 @@ fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
 }
 
 #[test]
+fn build_keeps_each_deployments_keepalive_interval() {
+    let router = router_of(
+        "model_list:
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o-mini, keepalive_seconds: 0}
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4.1, keepalive_seconds: 1.5}
+  - model_name: other
+    litellm_params: {model: openai/gpt-4o, keepalive_seconds: '2'}
+litellm_settings:
+  sse_keepalive_ping_interval_seconds: 7",
+    );
+    let snapshot = router.catalog_snapshot();
+    let key = "keepalive_seconds";
+    assert_eq!(snapshot.models.len(), 4);
+    assert!(!snapshot.models[0].litellm_params.contains_key(key));
+    assert_eq!(
+        numeric_param(&snapshot.models[1].litellm_params, key),
+        Some(0.0_f64)
+    );
+    assert_eq!(
+        numeric_param(&snapshot.models[2].litellm_params, key),
+        Some(1.5_f64)
+    );
+    assert_eq!(
+        snapshot.models[3].litellm_params.get(key),
+        Some(&Json::Text("2".to_owned()))
+    );
+}
+
+#[test]
 fn build_keeps_every_numeric_litellm_param() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),

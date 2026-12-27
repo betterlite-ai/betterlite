@@ -1,0 +1,52 @@
+id: B10643
+title: "Three more tests red on main since 12-26: GigaChat token cache, chat self-hosted stream, routing value store password"
+description: >-
+  main's scheduled run 52009943686 (https://github.com/betterlite-ai/betterlite/actions/runs/52009943686) at
+  4c3e0afa1cd fails these tests, which no other R2 task (B10637 to B10642) owns. The chat self_hosted hosted_vllm
+  stream case likely shares its cause with the completions self_hosted case B10641 fixes; the routing_value_store case
+  is a live secret read like B10638's; the GigaChat token cache case is a concurrency test, so if it fails only
+  sometimes, find the race and make it deterministic rather than retrying it. The last green run was 51657116136 at
+  ca3db2dd1 (2026-12-24 19:57 UTC). Find each cause in ca3db2dd1..origin/main and fix it where it was introduced.
+
+
+  The failing tests: `gigachat_tokens::tests::token_cache::token_cache_concurrent_misses_each_fetch_their_own_token` (betterlite-http); `routes::chat::tests::self_hosted::self_hosted_route_cases::case_2_hosted_vllm_stream` (betterlite-server); `routing::routing_value_store::tests::store_environment_drops_a_password_the_consulted_reader_lacks` (betterlite-server).
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10643.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-http/src/gigachat_tokens/tests/token_cache.rs
+    - crates/betterlite-server/src/routes/chat/tests/self_hosted.rs
+    - crates/betterlite-server/src/routing/routing_value_store/**
+    - crates/betterlite-server/src/routing/routing_value_store.rs
+    - docs/deviations/B10643.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/51966913627
+    why: The red scheduled run at 88d53afcce3 with these failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-http, red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-http
+      why: a test of betterlite-http that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^gigachat_tokens::tests::token_cache(::|$)/)'
+    - id: red-betterlite-server
+      why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::self_hosted(::|$)/) | test(/^routing::routing_value_store::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
+pitfalls:
+  - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0
