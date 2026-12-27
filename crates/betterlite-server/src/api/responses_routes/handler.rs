@@ -18,7 +18,6 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
-use betterlite_models::decisions::Json;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use betterlite_router::deployment_catalog::scope::litellm_model;
@@ -27,12 +26,11 @@ use futures_util::stream::BoxStream;
 
 use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
 use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
-use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::{call_hooks::RouteHooks, streaming::ChatCalls};
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::{auth::auth_identity::AuthContext, routing::simple_shuffle::pick_deployment};
 use crate::{server::error::ChatCallsError, state::ServerState};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_tokenizer::count::Counter;
@@ -166,6 +164,9 @@ async fn complete(
 
 // The router also registers model_info prices and inherited cache, tier and output rates.
 fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> Option<JsonObject> {
+    let service = server.cost_service.service.as_ref().ok()?;
+    let builtin = server.shared.model_cost.load();
+    let key = |name: &str| processing::registration_key(&service.lookup, &builtin.cost_map, name);
     let router = server.shared.router_views.handle.get();
     let snapshot = router.as_ref().map(|active| active.catalog_snapshot());
     if let (Some(active), Some(catalog)) = (router, snapshot)
@@ -178,27 +179,26 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
         && litellm_model(spec) == picked.litellm_model
         && (takes_custom_pricing(&spec.litellm_params)
             || takes_custom_pricing(&spec.model_info)
-            || spec
-                .model_info
-                .get("off_peak_pricing")
-                .is_some_and(|price| *price != Json::Null))
-        && let Ok(service) = &server.cost_service.service
+            || spec.model_info.contains_key("off_peak_pricing"))
+        && let Some(raw) = active.cost_map_snapshot().entries.get(&key(id))
     {
-        let builtin = server.shared.model_cost.load();
-        let key = processing::registration_key(&service.lookup, &builtin.cost_map, id);
-        if let Some(raw) = active.cost_map_snapshot().entries.get(&key) {
-            return serde_json::from_str(raw.get()).ok();
-        }
+        return serde_json::from_str(raw.get()).ok();
     }
     let sections = &server.config.sections;
-    let prices = &sections.deployment_pricing_params.deployments;
-    let mut row = prices.get(index)?.clone();
-    let declared = sections.quality_router.deployments.get(index);
-    row.input_token = row.input_token.or_else(|| declared?.input_cost_per_token);
-    transcode(&row)
+    let prices = &sections.deployment_pricing_params;
+    let info = sections.quality_router.deployments.get(index);
+    let row = prices.configured_prices(index, info.and_then(|entry| entry.input_cost_per_token))?;
+    let rates: JsonObject = transcode(&row)
         .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
-        .ok()
-        .filter(takes_custom_pricing)
+        .ok()?;
+    if row.inherits_base_rates()
+        && let Some(raw) = builtin.cost_map.entries.get(&key(&picked.litellm_model))
+    {
+        let mut backend: JsonObject = serde_json::from_str(raw.get()).ok()?;
+        backend.extend(rates);
+        return Some(backend);
+    }
+    (!rates.is_empty()).then_some(rates)
 }
 
 fn plan<'state>(
