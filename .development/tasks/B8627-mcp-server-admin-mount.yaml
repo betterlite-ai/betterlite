@@ -103,5 +103,5 @@ pitfalls:
   - ConfigStore saves with include_env_vars false; true would rewrite the environment_variables section on every make_public.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
