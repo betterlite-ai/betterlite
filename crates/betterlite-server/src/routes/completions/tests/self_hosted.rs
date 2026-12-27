@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use rstest::rstest;
 use tokio::net::TcpListener;
 
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -60,14 +64,6 @@ fn experimental_openai_state(base: &str) -> Arc<ServerState> {
         String::from("true"),
     )]);
     state_for(&config_with_lookup(&source, lookup))
-}
-
-// the same deployment with general_settings.always_include_stream_usage on, which asks every stream for usage
-fn included_state(base: &str) -> Arc<ServerState> {
-    let source = format!(
-        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\ngeneral_settings:\n  always_include_stream_usage: true\n"
-    );
-    state_for(&config(&source))
 }
 
 // the native member the text route reaches through its own ollama_chat request transform
@@ -242,22 +238,20 @@ const ALWAYS_KEEPS_FALSE: StreamInputs = StreamInputs {
 
 // A text stream keeps the caller's usage choice, the setting fills an absent one, and the route's own marker never reaches the member.
 async fn text_stream(given: StreamInputs) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let address = listener.local_addr().expect("address");
-    let base = format!("http://{address}/v1");
-    let state = if given.always_include {
-        included_state(&base)
+    let headers = [("content-type", "text/event-stream")];
+    let upstream = serve(reply("200 OK", &headers, given.reply), Duration::ZERO).unwrap();
+    let settings = if given.always_include {
+        "general_settings:\n  always_include_stream_usage: true\n"
     } else {
-        state(&base)
+        ""
     };
-    let answered = answered(
-        state,
-        listener,
+    let (app, _state, _hooks) =
+        hooked_app("hosted_vllm/local-model", upstream.address, settings).await;
+    let request = posted(
         "/v1/completions",
-        given.request,
-        (200, given.reply),
-    )
-    .await;
+        &given.request.replace("text-model", "routed"),
+    );
+    let answered = exchanged(app, request, upstream).await;
     assert_eq!(answered.status.as_u16(), 200);
     assert!(answered.sent.contains(r#""stream":true"#), "no stream key");
     assert!(answered.sent.contains(given.options), "{}", answered.sent);
@@ -273,10 +267,10 @@ async fn text_stream(given: StreamInputs) {
         answered.sent
     );
     assert_eq!(
-        answered.raw.contains(r#""total_tokens":5"#),
+        answered.body.contains(r#""total_tokens":5"#),
         given.usage,
         "{}",
-        answered.raw
+        answered.body
     );
 }
 

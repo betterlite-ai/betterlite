@@ -1,12 +1,12 @@
-use std::slice;
 use std::sync::Arc;
 
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_selection::default_preferences;
+use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
 use betterlite_router::adaptive_selection::{SnapshotCell, StateSnapshot};
-use betterlite_router::bandit_math::initial_cell;
+use betterlite_router::bandit_math::{BanditCell, initial_cell};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::AdaptiveEntry;
 use clap::Parser;
@@ -183,20 +183,21 @@ async fn live_start_loads_the_persisted_state_into_the_adaptive_router() {
     let yaml = format!("{}model_list:{BANDIT}{MODELS}", database.settings());
     let state = started(&yaml).await;
     let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
-    let loaded = general_small(&snapshots(&state)[0][0]).clone();
+    let initial = snapshots(&state);
+    let loaded = general_small(&initial[0][0]);
     assert_eq!(loaded.alpha.to_bits(), (prior.alpha + 9.0_f64).to_bits());
     assert_eq!(loaded.beta.to_bits(), (prior.beta + 3.0_f64).to_bits());
     // the router learns past the loaded state, and a second load keeps what it learned
-    let learned = SnapshotCell {
-        alpha: loaded.alpha + 1.0_f64,
-        ..loaded
-    };
+    let posterior = BanditCell::new(loaded.alpha + 1.0_f64, loaded.beta).unwrap();
+    let learned = snapshot_cells([(loaded.request_type, loaded.model.as_str(), &posterior)]);
+    assert_eq!(learned[0].samples, 13);
     let published = live(&state).registration.published.load_full();
     published.adaptive.entries["bandit"][0]
         .strategy
-        .adopt_cells(slice::from_ref(&learned));
+        .adopt_cells(&learned);
+    assert_eq!(general_small(&snapshots(&state)[0][0]), &learned[0]);
     live(&state).load_persisted().await.unwrap();
-    assert_eq!(general_small(&snapshots(&state)[0][0]), &learned);
+    assert_eq!(general_small(&snapshots(&state)[0][0]), &learned[0]);
     drop(published);
     drop(state);
     database.close().await;
