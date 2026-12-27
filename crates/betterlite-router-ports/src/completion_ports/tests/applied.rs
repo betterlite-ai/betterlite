@@ -226,6 +226,10 @@ async fn applied_flags_weighted_failover_excludes_the_failed_deployment() {
     assert_eq!(retry.get("_excluded_deployment_ids"), Some(&excluded));
     let metadata = object(retry, "metadata");
     assert_eq!(metadata.get("_failover_excluded_ids"), Some(&excluded));
+    assert_eq!(
+        metadata.get("attempted_fallbacks"),
+        Some(&Json::Number(Number::from(1_i64)))
+    );
     let cooled = cooled_walk(router, Arc::new(Cooling(Vec::new())));
     assert_eq!(weighted_attempts(&cooled, bare_run()).await.len(), 1);
 }
