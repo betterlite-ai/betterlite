@@ -74,7 +74,7 @@ pub(super) fn mount_keyed(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(with_request_timeout(keyed))
 }
 
-pub(super) fn routes(state: &Arc<ServerState>) -> Arc<SettingsRouters> {
+pub(in crate::app::admin) fn routes(state: &Arc<ServerState>) -> Arc<SettingsRouters> {
     let mut slot = state
         .settings
         .routers

@@ -620,8 +620,9 @@ async fn oneshot_plugin_token_uses_the_live_registry_and_default_audience() {
 #[tokio::test]
 async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary(#[case] public: &str) {
     let state = state_for(&config(MASTER));
-    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let pair = settings::routes(&state);
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    assert!(Arc::ptr_eq(&pair, &settings::routes(&state)));
     let keyed = "/get/internal_user_settings";
     let (missing, _) = send(&app, Method::GET, keyed, None, "").await;
     assert_eq!(missing, StatusCode::UNAUTHORIZED);
