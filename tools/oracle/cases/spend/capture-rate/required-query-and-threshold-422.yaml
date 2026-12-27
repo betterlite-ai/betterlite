@@ -32,6 +32,12 @@ steps:
     compare: *exact
   - request:
       method: GET
+      path: /spend/capture_rate?start_date=2026-09-17T01:00:00Z&end_date=2026-09-18
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
       path: /spend/capture_rate?start_date=2026-02-29&end_date=2026-13-01
       headers: *admin
       body: null

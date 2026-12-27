@@ -4,7 +4,7 @@ use betterlite_models::capture_rate::settings::SpendCaptureProvider;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
-use speedate::Date;
+use speedate::{Date, DateTime, DateTimeConfig, TimeConfig};
 use strum::EnumMessage as _;
 
 pub const DEFAULT_THRESHOLD: &str = "0.9";
@@ -75,17 +75,10 @@ fn date_parameter(
         issues.push(missing(name));
         return None;
     };
-    let date = match Date::parse_str_rfc3339(value) {
-        Ok(date) => date,
-        Err(error) => {
-            let reason = error.get_documentation().unwrap_or("invalid date");
-            issues.push(ValidationIssue {
-                kind: "date_from_datetime_parsing",
-                loc: ["query", name],
-                msg: format!("Input should be a valid date or datetime, {reason}"),
-            });
-            return None;
-        }
+    let date = if let Ok(calendar) = Date::parse_str_rfc3339(value) {
+        calendar
+    } else {
+        date_from_datetime(value, name, issues)?
     };
     // Both speedate and chrono allow year zero, but Python's date starts at year one.
     if date.year == 0 {
@@ -102,6 +95,40 @@ fn date_parameter(
         u32::from(date.month),
         u32::from(date.day),
     )
+}
+
+fn date_from_datetime(
+    value: &str,
+    name: &'static str,
+    issues: &mut Vec<ValidationIssue>,
+) -> Option<Date> {
+    let time = TimeConfig::builder()
+        .microseconds_precision_overflow_behavior("truncate".parse().ok()?)
+        .build();
+    let config = DateTimeConfig::builder().time_config(time).build();
+    let parsed = match DateTime::parse_str_with_config(value, &config) {
+        Ok(datetime) => datetime,
+        Err(error) => {
+            let reason = error.get_documentation().unwrap_or("invalid date");
+            issues.push(ValidationIssue {
+                kind: "date_from_datetime_parsing",
+                loc: ["query", name],
+                msg: format!("Input should be a valid date or datetime, {reason}"),
+            });
+            return None;
+        }
+    };
+    // Pydantic checks the local clock before discarding the offset.
+    if parsed.time.total_seconds() != 0 || parsed.time.microsecond != 0 {
+        issues.push(ValidationIssue {
+            kind: "date_from_datetime_inexact",
+            loc: ["query", name],
+            msg: "Datetimes provided to dates should have zero time - e.g. be exact dates"
+                .to_owned(),
+        });
+        return None;
+    }
+    Some(parsed.date)
 }
 
 fn provider_parameter(

@@ -348,6 +348,51 @@ fn first_calendar_year_and_leap_day_are_valid() {
     );
 }
 
+#[tokio::test]
+async fn midnight_datetimes_keep_their_calendar_dates() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let query = window(
+        "2026-09-17T00:00:00Z",
+        "2026-09-18T00:00:00.0000001%2B05:30",
+    );
+    let reply = call(&harness, Some(admin()), &query).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_spend_request(&harness);
+}
+
+#[tokio::test]
+async fn nonzero_hours_and_microseconds_are_inexact_dates() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let query = window("2026-09-17T01:00:00Z", "2026-09-18T00:00:00.000001Z");
+    let reply = call(&harness, Some(admin()), &query).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let message = "Datetimes provided to dates should have zero time - e.g. be exact dates";
+    let start = issue("date_from_datetime_inexact", "start_date", message);
+    let end = issue("date_from_datetime_inexact", "end_date", message);
+    assert_eq!(reply.body, format!(r#"{{"detail":[{start},{end}]}}"#));
+    assert!(harness.billing.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn malformed_datetimes_report_the_time_parser_reason() {
+    let errors =
+        decode_capture_query(b"start_date=2026-09-17T24:00:00Z&end_date=2026-09-18").unwrap_err();
+    assert_eq!(errors.issues.len(), 1);
+    let error = errors.issues.first().unwrap();
+    assert_eq!(error.kind, "date_from_datetime_parsing");
+    assert_eq!(error.loc, ["query", "start_date"]);
+    assert_eq!(
+        error.msg,
+        "Input should be a valid date or datetime, hour value is outside expected range of 0-23"
+    );
+}
+
 async fn threshold_reply(harness: &Harness, threshold: &str) -> Reply {
     call(
         harness,
