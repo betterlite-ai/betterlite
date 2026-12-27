@@ -24,6 +24,7 @@ use super::{Gateway, Target};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::request_setup;
 use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::app::inference::success_logging::FullReply;
 use crate::auth::master_database_auth::{master_context, project};
@@ -84,9 +85,12 @@ impl SamplingPipeline for Gateway {
         let mut enriched = mem::take(&mut output.data);
         enriched.shift_remove("secret_fields");
         output.secret_fields.raw_headers.clear();
+        let router = router_completion(&self.state)
+            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
         // Intake applies model-group forwarding after global forwarding. Keep the final decision off the log.
         let target = Target {
             state: Arc::clone(&self.state),
+            clock: Arc::clone(&router.completion.parts.clock),
             headers: convert(&enriched.shift_remove("headers")).map_err(hook_error)?,
             key: convert(&enriched.shift_remove("api_key")).map_err(hook_error)?,
             intake: output,

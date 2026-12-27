@@ -21,6 +21,7 @@ use betterlite_sdk::call_wrapper::error::{
     CallError, class_name, class_status, field_error, plain_error,
 };
 use betterlite_sdk::call_wrapper::fields::{field, object_field};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
@@ -29,7 +30,6 @@ use betterlite_sdk::completion_call::request::{
 };
 use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acompletion};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
-use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
@@ -50,6 +50,7 @@ pub(super) struct Services {
 
 pub(super) struct Target {
     pub(super) state: Arc<ServerState>,
+    pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) key: Option<SecretString>,
     pub(super) headers: Option<IndexMap<String, SecretString>>,
     pub(super) intake: RequestIntakeResult,
@@ -229,11 +230,11 @@ impl CallTarget for Target {
                 .map(|(name, value)| (name.clone(), Json::Text(value.expose_secret().to_owned())));
             request.insert("headers".to_owned(), Json::Object(forwarded.collect()));
         }
-        let start_time = Utc::now().fixed_offset();
+        let start_time = self.clock.now();
         let sent = Box::pin(self.send(&request, deployment)).await;
         let timing = FailureTiming {
             start_time,
-            end_time: Utc::now().fixed_offset(),
+            end_time: self.clock.now(),
         };
         let result = sent.map_err(|error| self.classify(&error, &model, provider));
         // A deployment may have supplied its own credentials while the router was choosing this row.

@@ -47,7 +47,10 @@ async fn sampling_keeps_header_tags() {
         build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
     let input = serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs"]}}"#).unwrap();
     let enriched = gateway.enrich(input, &request, &token).await.unwrap();
-    assert_eq!(gateway.target.get().unwrap().name(), "acompletion");
+    let target = gateway.target.get().unwrap();
+    assert_eq!(target.name(), "acompletion");
+    let router = gateway.state.shared.router_completion.get().unwrap();
+    assert!(Arc::ptr_eq(&target.clock, &router.completion.parts.clock));
     let guarded = gateway.guardrails(enriched, &token).await.unwrap();
     let data = serde_json::to_value(guarded).unwrap();
     let expected = serde_json::to_value(["docs", "tools"]).unwrap();
