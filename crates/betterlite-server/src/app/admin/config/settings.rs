@@ -5,6 +5,7 @@ mod prompts;
 mod redis;
 mod ui;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
@@ -35,8 +36,7 @@ pub(crate) struct SettingsSlot {
     teams: Arc<Teams>,
 }
 
-// The team update handler already belongs to the authenticated application.
-// Keep it alive on this mount, with only a weak link from the cached settings state.
+// The mount owns the team handler so the cached settings state can hold a weak reference.
 pub(super) fn mount_keyed(router: Router, state: &Arc<ServerState>) -> Router {
     let app = Arc::new(router.clone());
     *state
@@ -61,7 +61,7 @@ pub(super) fn build(state: &Arc<ServerState>) -> SettingsState {
     let shared = &state.shared;
     let environment = RuntimeEnvironment {
         boot: shared.environment.clone(),
-        ..RuntimeEnvironment::default()
+        overlay: BTreeMap::new(),
     };
     let (vault, cyberark) = managers::overrides(state, &environment);
     let log = Arc::new(ConfigAuditLog {

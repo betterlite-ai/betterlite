@@ -142,10 +142,9 @@ impl PredictionHost for Host {
     }
 
     fn deployment(&self, record: &DeploymentRecord) -> Option<PredictionDeployment<'_>> {
-        let spec = self
-            .catalog
-            .as_ref()?
-            .spec(record.deployment_id.as_ref()?)?;
+        let catalog = &self.catalog.as_ref()?.0;
+        let index = catalog.id_index.get(record.deployment_id.as_ref()?)?;
+        let spec = catalog.models.get(*index)?;
         Some(PredictionDeployment::read(
             &spec.litellm_params,
             &spec.model_info,
@@ -163,9 +162,14 @@ impl PredictionHost for Host {
     }
 
     fn access_dependencies(&self) -> ResolvedDeps<'_> {
+        let (teams, projects) = self
+            .ports
+            .as_ref()
+            .map(|ports| (ports.team_lookup.as_ref(), ports.org.as_ref()))
+            .unzip();
         ResolvedDeps {
-            teams: self.ports.as_ref().map(|ports| ports.team_lookup.as_ref()),
-            projects: self.ports.as_ref().map(|ports| ports.org.as_ref()),
+            teams,
+            projects,
             admission: None,
             now: (self.clock)(),
         }
@@ -215,13 +219,6 @@ impl PredictionHost for Host {
 #[derive(Debug)]
 struct Catalog(Arc<DeploymentCatalog>);
 
-impl Catalog {
-    fn spec(&self, id: &str) -> Option<&DeploymentSpec> {
-        let index = self.0.id_index.get(id)?;
-        self.0.models.get(*index)
-    }
-}
-
 fn record(spec: &DeploymentSpec) -> DeploymentRecord {
     let text = |value: &Json| {
         if let Json::Text(string) = value {
@@ -244,10 +241,11 @@ fn record(spec: &DeploymentSpec) -> DeploymentRecord {
 
 impl ModelCatalog for Catalog {
     fn resolve_model_name(&self, model_id: &str) -> Result<Option<String>, CatalogError> {
-        Ok(self.spec(model_id).map(|spec| spec.model_name.clone()))
+        Ok(self.deployment(model_id)?.map(|row| row.model_name))
     }
     fn deployment(&self, deployment_id: &str) -> Result<Option<DeploymentRecord>, CatalogError> {
-        Ok(self.spec(deployment_id).map(record))
+        let index = self.0.id_index.get(deployment_id);
+        Ok(index.and_then(|row| self.0.models.get(*row)).map(record))
     }
     fn model_names(&self) -> Result<BTreeSet<String>, CatalogError> {
         Ok(self.0.model_names.clone())

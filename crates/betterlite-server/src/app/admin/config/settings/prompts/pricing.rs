@@ -6,9 +6,8 @@ use betterlite_anthropic::cache_aware_routing::{
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_core::{
     cost::prompt_cache_scenarios::{
-        PriceEnvironment, cache_cost_scenario::cache_cost_scenario,
-        price_cache_tokens::price_cache_tokens, service::PromptCacheMinimum,
-        token_buckets::token_buckets,
+        PriceEnvironment,
+        service::{CatalogCacheCostService, PromptCacheMinimum},
     },
     message_utilities::prompt_cache_checks::PromptCacheSettings,
 };
@@ -64,33 +63,30 @@ impl SavingsPricingContext for Prices {
     }
 }
 
+impl<'prices> From<&'prices Prices> for CatalogCacheCostService<'prices> {
+    fn from(prices: &'prices Prices) -> Self {
+        Self {
+            environment: PriceEnvironment {
+                lookup: &prices.0.lookup,
+                database: &prices.0.database,
+            },
+        }
+    }
+}
+
 impl CacheCostService for Prices {
     fn buckets(&self, prefix: i64, suffix: i64, read: i64, ttl: u32) -> CacheTokenBuckets {
-        token_buckets(prefix, suffix, read, ttl)
+        CatalogCacheCostService::from(self).buckets(prefix, suffix, read, ttl)
     }
     fn scenario(
         &self,
         request: &ScenarioRequest<'_>,
         moment: DateTime<Utc>,
     ) -> Option<CacheCostScenario> {
-        cache_cost_scenario(
-            &PriceEnvironment {
-                lookup: &self.0.lookup,
-                database: &self.0.database,
-            },
-            moment,
-            request,
-        )
+        CatalogCacheCostService::from(self).scenario(request, moment)
     }
     fn price(&self, request: &PriceRequest<'_>, moment: DateTime<Utc>) -> Option<Decimal> {
-        price_cache_tokens(
-            &PriceEnvironment {
-                lookup: &self.0.lookup,
-                database: &self.0.database,
-            },
-            moment,
-            request,
-        )
+        CatalogCacheCostService::from(self).price(request, moment)
     }
 }
 

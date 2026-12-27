@@ -571,24 +571,24 @@ async fn oneshot_plugin_token_uses_the_live_registry_and_default_audience() {
     }).await;
 }
 
+#[rstest]
+#[case::theme("/get/ui_theme_settings")]
+#[case::flags("/get/ui_settings")]
 #[tokio::test]
-async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary() {
+async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary(#[case] public: &str) {
     let state = state_for(&config(MASTER));
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let pair = state.settings.routers.get().unwrap();
     let keyed = "/get/internal_user_settings";
-    let public = "/get/ui_theme_settings";
     let (missing, _) = send(&app, Method::GET, keyed, None, "").await;
     assert_eq!(missing, StatusCode::UNAUTHORIZED);
     let (admin, _) = send(&app, Method::GET, keyed, Some(MASTER_KEY), "").await;
     assert_ne!(admin, StatusCode::NOT_FOUND);
     assert_ne!(admin, StatusCode::UNAUTHORIZED);
-    for path in [public, "/get/ui_settings"] {
-        let (status, _) = send(&app, Method::GET, path, None, "").await;
-        assert_eq!(status, StatusCode::OK);
-        let (wrong_side, _) = send(&pair.keyed, Method::GET, path, None, "").await;
-        assert_eq!(wrong_side, StatusCode::NOT_FOUND);
-    }
+    let (status, _) = send(&app, Method::GET, public, None, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let (wrong_side, _) = send(&pair.keyed, Method::GET, public, None, "").await;
+    assert_eq!(wrong_side, StatusCode::NOT_FOUND);
     let (exposed, _) = send(&pair.public, Method::GET, keyed, None, "").await;
     assert_eq!(exposed, StatusCode::NOT_FOUND);
 }
@@ -695,6 +695,7 @@ async fn oneshot_settings_select_the_shared_secret_manager() {
     let mut runtime = ports.vault.runtime.lock().unwrap();
     let mut other = ports.cyberark.runtime.lock().unwrap();
     assert_eq!(runtime.environment.boot, env.values);
+    assert!(runtime.environment.overlay.is_empty());
     let vault = &mut runtime.control;
     let cyber = &mut other.control;
     vault
@@ -709,6 +710,7 @@ async fn oneshot_settings_select_the_shared_secret_manager() {
     let active = shared.read().unwrap().clone().unwrap();
     let keys = active.settings.as_ref().unwrap();
     assert_eq!(keys.primary_secret_name.as_deref(), Some("primary"));
+    assert!(keys.optional_params.is_empty());
     cyber
         .initialize(KeyManagementSystem::Cyberark, &env)
         .unwrap();

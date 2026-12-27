@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_secret_managers::{
+    custom_interface::CustomParams,
     cyberark::CyberArkSecretManager,
     secret_contracts::stored_keys::StoredKeyWriter,
     secret_lookup::manager::{ManagerState, SharedManager},
@@ -19,7 +20,7 @@ use betterlite_secret_managers::{
     vault::HashicorpSecretManager,
 };
 use betterlite_server_management::config_override_support::{
-    environment::EnvironmentSnapshot,
+    environment::{EnvironmentSnapshot, RuntimeEnvironment},
     persist::DatabaseConfigOverrideStore,
     state::{OverrideRuntimeState, SecretManagerInitError},
 };
@@ -38,7 +39,6 @@ use tokio::time::Instant;
 
 use crate::state::ServerState;
 use crate::state::audit_sink::Parts;
-use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 
 type Vault = HashicorpSecretManager<VaultHttpTransport>;
 type Cyber = CyberArkSecretManager<ConjurHttpTransport>;
@@ -85,8 +85,7 @@ enum Client {
     Cyber(Arc<Cyber>),
 }
 
-// The secret dispatch traits erase the client type. Keep a typed handle for probes
-// only while the same selection remains installed in the process-wide cell.
+// A probe needs the typed client only while its manager remains selected.
 #[derive(Clone)]
 struct Control {
     manager: SharedManager,
@@ -101,7 +100,7 @@ impl Control {
     fn new(state: &ServerState) -> Self {
         let shared = &state.shared;
         let tls = match TlsPolicy::resolve(&state.config, &shared.environment, None)
-            .map(|p| p.verification)
+            .map(|policy| policy.verification)
         {
             Ok(Verification::CaFile(path)) => TlsVerification::CaFile(PathBuf::from(path)),
             Ok(Verification::Disabled) => TlsVerification::Disabled,
@@ -195,7 +194,7 @@ impl SecretManagerSelection for Control {
             client,
             settings: Some(SecretManagerSettings {
                 primary_secret_name: self.settings.primary_secret_name.clone(),
-                ..SecretManagerSettings::default()
+                optional_params: CustomParams::new(),
             }),
             system: Some(kind),
             access_mode: self.settings.access_mode,

@@ -17,8 +17,7 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::state::audit_sink::Parts;
 
-// In-memory servers can start without an audit worker. Keep the pipeline's IDs and clock
-// available in that case, and let the normal service make its own admission decision.
+// In-memory servers without an audit worker still need the pipeline's IDs and clock.
 impl ConfigOverrideAudit for Parts {
     fn new_record_id(&self) -> String {
         self.service

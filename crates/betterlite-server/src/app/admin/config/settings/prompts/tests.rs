@@ -36,12 +36,17 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
     assert_eq!(host.transforms().len(), 1);
     assert!(host.limiter().is_some());
     assert!(host.access_context().view.is_some());
-    assert!(host.access_dependencies().now > 0.0);
+    let deps = host.access_dependencies();
+    assert!(deps.now > 0.0);
+    assert_eq!(deps.teams.is_some(), host.ports.is_some());
+    assert_eq!(deps.projects.is_some(), host.ports.is_some());
     assert_eq!(
         host.counter().request_timeout,
         state.shared.client.limits.read_timeout
     );
     let view = host.catalog().unwrap();
+    assert_eq!(view.resolve_model_name("absent").unwrap(), None);
+    assert_eq!(view.deployment("absent").unwrap(), None);
     assert!(view.model_names().unwrap().contains("chat"));
     let records = view.model_list().unwrap();
     let chat = records.iter().find(|row| row.model_name == "chat").unwrap();
