@@ -243,6 +243,76 @@ async fn failed_snapshot_is_not_an_absent_server() {
     db.close().await;
 }
 
+#[rstest]
+#[case::headers("static_headers", r#"{"REGION":"VALUE"}"#)]
+#[case::environment("env", r#"{"REGION":"VALUE"}"#)]
+#[case::global("env_vars", r#"[{"name":"REGION","scope":"global","value":"VALUE"}]"#)]
+#[case::default_global("env_vars", r#"[{"name":"REGION","value":"VALUE"}]"#)]
+#[tokio::test]
+async fn encrypted_settings_stay_readable_after_oversized_updates(
+    #[case] field: &str,
+    #[case] template: &str,
+) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = format!(r#"{{"server_id":"docs","{field}":{template}}}"#);
+    let retained = "a".repeat(0x000b_0000);
+    let valid = body.replace("VALUE", &retained);
+    let accepted = send(&app, "PUT", SERVER, &valid, StatusCode::ACCEPTED).await;
+    assert!(str::from_utf8(&accepted).unwrap().contains(&retained));
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    assert!(serde_json::to_string(&before).unwrap().contains(&retained));
+    let large = body.replace("VALUE", &"b".repeat(0x000c_8000));
+    let reply = send(
+        &app,
+        "PUT",
+        SERVER,
+        &large,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(&format!(r#""loc":["body","{field}"]"#)));
+    assert!(message.contains("storage limit"));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(before.updated_at, after.updated_at);
+    let rows = store.get_all_servers().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(serde_json::to_string(&rows[0]).unwrap().contains(&retained));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn global_value_limits_apply_individually_and_exclude_user_scope() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let first = "a".repeat(0x0008_0000);
+    let second = "b".repeat(0x0008_0000);
+    let user = "c".repeat(0x000c_8000);
+    let body = format!(
+        r#"{{"server_id":"docs","env_vars":[{{"name":"FIRST","value":"{first}"}},
+        {{"name":"SECOND","scope":"global","value":"{second}"}},
+        {{"name":"THIRD","scope":"user","value":"{user}"}}]}}"#
+    );
+    send(&app, "PUT", SERVER, &body, StatusCode::ACCEPTED).await;
+    let encrypted = stored_variables(&db).await;
+    assert!(!encrypted.contains(&first));
+    assert!(!encrypted.contains(&second));
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    let values = row.env_vars.unwrap();
+    assert_eq!(values.len(), 3);
+    assert_eq!(values[0].value, first);
+    assert_eq!(values[1].value, second);
+    assert_eq!(values[2].value, user);
+    db.close().await;
+}
+
 #[tokio::test]
 async fn supplied_columns_survive_reload_without_nested_defaults() {
     let db = AgentDatabase::start().await;
