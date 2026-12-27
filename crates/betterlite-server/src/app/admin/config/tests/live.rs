@@ -396,7 +396,7 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
         initial.router_settings.get("routing_groups"),
         Some(&JsonValue::Array(Vec::new()))
     );
-    let body = r#"{"router_settings":{"routing_strategy":"least-busy","model_group_alias":{"fast":"route-fast"},"routing_groups":[{"group_name":"g","models":["m"],"routing_strategy":"simple-shuffle"}]}}"#;
+    let body = r#"{"router_settings":{"routing_strategy":"least-busy","model_group_alias":{"fast":"route-fast"},"routing_groups":[{"group_name":"g","models":["m"],"routing_strategy":"simple-shuffle"},{"group_name":"p","models":["n"],"routing_strategy":"priority","model_priorities":{"n":1}},{"group_name":"h","models":["o"],"routing_strategy":"simple-shuffle","routing_strategy_args":{}}]}}"#;
     let (status, _) = send(&app, Method::POST, "/config/update", Some(MASTER_KEY), body).await;
     assert_eq!(status, StatusCode::OK);
     let saved = callback_reply(&app).await.router_settings;
@@ -408,13 +408,12 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
         saved.get("model_group_alias").unwrap().get("fast"),
         Some(&JsonValue::from("route-fast"))
     );
-    assert_eq!(
-        saved
-            .get("routing_groups")
-            .unwrap()
-            .pointer("/0/group_name"),
-        Some(&JsonValue::from("g"))
-    );
+    let groups: JsonValue = serde_json::from_str(r#"[
+        {"group_name":"g","models":["m"],"routing_strategy":"simple-shuffle","routing_strategy_args":null},
+        {"group_name":"p","models":["n"],"routing_strategy":"priority","model_priorities":{"n":1},"routing_strategy_args":null},
+        {"group_name":"h","models":["o"],"routing_strategy":"simple-shuffle","routing_strategy_args":{}}
+    ]"#).unwrap();
+    assert_eq!(saved.get("routing_groups"), Some(&groups));
     started.service.shutdown().await;
     drop(app);
     fixture.close_async().await.unwrap();

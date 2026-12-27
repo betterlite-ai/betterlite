@@ -11,6 +11,7 @@ use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::router_runtime_settings::{RouterRuntimeSettings, SettingsView};
 use betterlite_server_ops::callback_config::ports::RouterSettingsReader;
+use betterlite_server_ops::config_update::routing_group::RoutingGroupEntry;
 use serde::Serialize;
 
 use crate::router_settings::view::current_values;
@@ -90,11 +91,7 @@ impl RouterSettingsReader for LiveSettings {
             }
         }
         let view = SettingsView {
-            routing_groups: routing_groups_input
-                .as_ref()
-                .and_then(JsonValue::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            routing_groups: group_view(routing_groups_input.as_ref()),
             latency_routing_args: Some(encoded(&latency).to_string()),
         };
         let runtime = RouterRuntimeSettings {
@@ -105,6 +102,31 @@ impl RouterSettingsReader for LiveSettings {
         overlay(&mut values, &current.router.applied_settings());
         values
     }
+}
+
+// Router.get_settings keeps null strategy arguments and omits only unset model priorities.
+fn group_view(input: Option<&JsonValue>) -> Vec<JsonValue> {
+    let Some(JsonValue::Array(groups)) = input else {
+        return Vec::new();
+    };
+    let mut view = Vec::with_capacity(groups.len());
+    for group in groups {
+        let entry = match serde_json::from_value::<RoutingGroupEntry>(group.clone()) {
+            Ok(valid) => valid,
+            Err(error) => {
+                tracing::warn!(%error, "could not read router groups");
+                return Vec::new();
+            }
+        };
+        let mut value = encoded(&entry);
+        if let JsonValue::Object(fields) = &mut value {
+            fields
+                .entry("routing_strategy_args")
+                .or_insert(JsonValue::Null);
+        }
+        view.push(value);
+    }
+    view
 }
 
 fn overlay(values: &mut BTreeMap<String, JsonValue>, current: &AppliedSettings) {
