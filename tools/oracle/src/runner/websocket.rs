@@ -28,7 +28,9 @@ use crate::websocket_driver::{
     provider::{ProviderHandle, ProviderObservation, start},
     service::{ServiceInput, ServiceTag},
 };
-use crate::websocket_oracle::{WebSocketBounds, WebSocketCase, output_matches, upstream_matches};
+use crate::websocket_oracle::{
+    Direction, WebSocketBounds, WebSocketCase, output_matches, upstream_matches,
+};
 use crate::{OracleError, cli::Options, helpers, paths::safe_name};
 use betterlite_oracle_runner::compare::compare_helper;
 use betterlite_oracle_runner::helpers::{HelperCall, run_pair};
@@ -136,6 +138,9 @@ struct Providers {
 impl Providers {
     async fn prepare(case: &WebSocketCase, bounds: &WebSocketBounds) -> Result<Self, OracleError> {
         let mut script = case.clone();
+        script.config = case
+            .config
+            .replace("__HTTPS_PROVIDER__", "__LIVE_PROVIDER__");
         // Both frame lists have gone through B901's byte and count checks.
         if !script.input.frames.is_empty() {
             script.frames = mem::take(&mut script.input.frames);
@@ -147,6 +152,13 @@ impl Providers {
         } else {
             None
         };
+        if let Some(text) = script.expected_upstream_first_text.take() {
+            let mut frames = script.frames.iter_mut();
+            let first_frame = frames
+                .find(|frame| frame.direction == Direction::ClientToProvider)
+                .ok_or_else(|| scenario_invalid(case, "upstream text needs a client frame"))?;
+            first_frame.text = Some(text);
+        }
         let http = MockProvider::start(MockScript::try_from(case.http.as_slice())?)?;
         Ok(Self {
             first,
@@ -169,8 +181,10 @@ fn config_path(
     } else {
         &case.config
     };
+    let plain = format!("http://{}", providers.first.address);
     let mut config = template
-        .replace("__WEBSOCKET_PROVIDER__", base)
+        .replace("__WEBSOCKET_PROVIDER__", &plain)
+        .replace("__HTTP_PROVIDER__", &plain)
         .replace("__LIVE_PROVIDER__", base)
         .replace("{{upstream}}", &providers.http.base_url);
     if let Some(next) = &providers.next {
@@ -206,7 +220,7 @@ fn attempt(
     }
     let bounds = WebSocketBounds::default();
     let providers = runtime.block_on(Providers::prepare(case, &bounds))?;
-    let (base, front) = runtime.block_on(live::bind(case, providers.first.address))?;
+    let (base, front) = runtime.block_on(live::bind(&providers.script, providers.first.address))?;
     let path = config_path(root, &providers, &base, db)?;
     let input = GatewayInput {
         options,

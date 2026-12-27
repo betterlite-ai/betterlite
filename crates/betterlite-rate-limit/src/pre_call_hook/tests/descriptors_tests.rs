@@ -1,12 +1,18 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_auth::auth_limit_inputs::deployment::{
+    DeploymentLimitCatalog, DeploymentLimitValue, DeploymentLimits,
+};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
 
 use super::support::{self, Fixture, Parts};
-use crate::limiter_records::{RateLimitDescriptor, RateLimitDescriptorRateLimit};
+use crate::limiter_records::{
+    ModelGroupResolver, RateLimitDescriptor, RateLimitDescriptorRateLimit,
+};
 
 fn parts() -> Parts {
     let mut parts = Parts::new(Vec::new(), Vec::new(), None);
@@ -151,4 +157,55 @@ async fn descriptors_skip_the_health_policy_without_a_text_model() {
 
     assert_eq!(keys(&descriptors), ["api_key"]);
     assert!(fixture.health.models().is_empty());
+}
+
+struct DeploymentGroups;
+
+impl ModelGroupResolver for DeploymentGroups {
+    fn resolve(&self, model: &str) -> Option<String> {
+        (model == "alias").then(|| String::from("group"))
+    }
+
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        Some(self)
+    }
+}
+
+impl DeploymentLimitCatalog for DeploymentGroups {
+    fn model_list(&self, model_name: &str) -> Option<Vec<DeploymentLimits>> {
+        assert_eq!(model_name, "group");
+        Some(vec![
+            DeploymentLimits {
+                default_api_key_rpm_limit: Some(DeploymentLimitValue::Integer(3)),
+                default_api_key_tpm_limit: Some(DeploymentLimitValue::Integer(100)),
+            },
+            DeploymentLimits {
+                default_api_key_rpm_limit: Some(DeploymentLimitValue::Integer(0)),
+                default_api_key_tpm_limit: Some(DeploymentLimitValue::Integer(200)),
+            },
+        ])
+    }
+}
+
+#[rstest::rstest]
+#[case::defaults("{}", 0, 100)]
+#[case::key_rpm(r#"{"metadata":{"model_rpm_limit":{"group":7}}}"#, 7, 100)]
+#[case::team_tpm(r#"{"team_metadata":{"model_tpm_limit":{"group":50}}}"#, 0, 50)]
+#[case::budget(
+    r#"{"model_max_budget":{"group":{"rpm_limit":4,"tpm_limit":90}}}"#,
+    4,
+    90
+)]
+#[tokio::test]
+async fn per_key_deployment_limits(#[case] fields: &str, #[case] rpm: i64, #[case] tpm: i64) {
+    let mut fixture = Fixture::plain();
+    fixture.hook.model_groups = Arc::new(DeploymentGroups);
+    let auth = support::auth(fields);
+    let data = support::data(r#"{"model":"alias"}"#);
+    let built = descriptors(&fixture, &auth, &data).await;
+    let per_key = at(&built, 0);
+    assert_eq!(per_key.key, "model_per_key");
+    assert_eq!(per_key.value, "None:group");
+    assert_eq!(limits(per_key).requests_per_unit, Some(rpm));
+    assert_eq!(limits(per_key).tokens_per_unit, Some(tpm));
 }

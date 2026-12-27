@@ -1,0 +1,19 @@
+kind: websocket
+name: responses-ws-auth-auth-missing
+path: /v1/responses
+headers: {}
+requested_subprotocols: []
+expected_http_status: 403
+negotiated_subprotocol: null
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+    master_key: sk-fixed
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: __HTTP_PROVIDER__/v1
+        api_key: sk-provider
+frames: []
+execution_seconds: 15

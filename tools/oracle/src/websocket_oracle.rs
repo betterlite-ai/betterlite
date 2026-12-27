@@ -81,6 +81,7 @@ pub struct WebSocketCase {
     pub additional_paths: Vec<String>,
     pub followup_path: Option<String>,
     pub expected_upstream_query: Option<String>,
+    pub expected_upstream_first_text: Option<String>,
     pub service: Option<ServiceTag>,
     #[serde(default)]
     pub driver: Driver,
@@ -127,10 +128,8 @@ pub(crate) fn upstream_matches(
     case: &WebSocketCase,
     record: &ProviderObservation,
 ) -> Result<(), String> {
-    let query = record
-        .request_uri
-        .split_once('?')
-        .map_or("", |(_, query)| query);
+    let uri = &record.request_uri;
+    let query = uri.split_once('?').map_or("", |(_, query)| query);
     let authorized = authorization::matches(case, record.authorization.as_deref());
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),

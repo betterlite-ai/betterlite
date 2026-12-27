@@ -96,13 +96,13 @@ jobs:
       TOOLS_KEY: tools-layout2-nextest-0.9.140-deny-0.20.2-llvm-cov-0.8.7-mutants-27.1.0-typos-1.48.0-prek-0.4.9-zizmor-1.26.1-shellcheck-0.11.0-shfmt-3.14.1-actionlint-1.7.12-uv-0.11.14-shear-1.13.1-ast-grep-0.45.3-similarity-rs-0.5.0-similarity-py-0.5.0
       POSTGRES_TEST_URL: postgresql://betterlite:betterlite@postgres:5432/betterlite
     steps:
-      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 60 GiB free
+      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 76 GiB free (60 for the build and 16 for the larger swap file below)
       - name: Free the runner's disk
         if: matrix.part != 'lint'
         run: |
           df -h /
           free=$(df --output=avail -B 1G / | tail -n 1 | tr -d ' G')
-          if (( free >= 60 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
+          if (( free >= 76 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
           rm -rf /runner-android/*
           df -h /
 
@@ -110,11 +110,11 @@ jobs:
       - name: Install system packages
         run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq mount procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
 
-      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt
+      # betterlite-server's lib test build took 14.6 GB of RAM and all 3.2 GB of swap on the 16 GB runner before the kernel killed it (run 51174681584, 12-22); with the extra swap on the OS disk three runners lost contact while paging (runs 51197020868, 51241837299), so it goes on the local temporary disk at /mnt; 12 GB ran out on 12-27 (peak 15.7 GB RAM and 12.5 GB swap in run 52127197307) and five server jobs lost their runner at 128 to 140 minutes, so it is 28 GB
       - name: Add swap
         run: |
           df -h /runner-mnt
-          fallocate -l 12G /runner-mnt/gate-swapfile
+          fallocate -l 28G /runner-mnt/gate-swapfile
           chmod 600 /runner-mnt/gate-swapfile
           mkswap /runner-mnt/gate-swapfile
           swapon /runner-mnt/gate-swapfile

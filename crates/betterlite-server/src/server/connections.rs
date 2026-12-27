@@ -8,6 +8,7 @@ use axum::extract::ConnectInfo;
 use axum::http::Request;
 use axum::middleware::from_fn_with_state;
 use betterlite_http::proxy::ProxiedClient;
+use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::{GracefulShutdown, Watcher};
@@ -39,6 +40,14 @@ async fn accept_connection(listener: &TcpListener) -> Option<(TcpStream, SocketA
     }
 }
 
+fn reap_connections(connections: &mut JoinSet<()>) {
+    while let Some(result) = connections.try_join_next() {
+        if let Err(error) = result {
+            tracing::error!(error = ?error, "HTTP connection task stopped");
+        }
+    }
+}
+
 async fn drain_connections(connections: &mut JoinSet<()>, graceful: GracefulShutdown) {
     if timeout(CONNECTION_DRAIN_TIMEOUT, async {
         graceful.shutdown().await;
@@ -66,11 +75,7 @@ pub(super) async fn serve_until_stopped(
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
     while !stopping.load(Ordering::Acquire) {
-        while let Some(result) = connections.try_join_next() {
-            if let Err(error) = result {
-                tracing::error!(error = ?error, "HTTP connection task stopped");
-            }
-        }
+        reap_connections(&mut connections);
         if let Some(limit) = listening.limit_reached() {
             tracing::info!("Maximum request limit of {limit} exceeded. Terminating process.");
             stopping.store(true, Ordering::Release);
@@ -149,7 +154,7 @@ pub(super) async fn serve_connection(
     };
     let peer = Extension(ConnectInfo(remote)).layer(application);
     let gated = from_fn_with_state(listening.gate, admit).layer(peer);
-    let service = gated.map_request(|request: Request<_>| request.map(Body::new));
+    let service = gated.map_request(|request: Request<Incoming>| request.map(Body::new));
     // boxed so hyper does not build its HTTP/1 and HTTP/2 machinery for the whole middleware type
     let handler = TowerToHyperService::new(Extension(scheme).layer(service).boxed_clone());
     let connection = listening
