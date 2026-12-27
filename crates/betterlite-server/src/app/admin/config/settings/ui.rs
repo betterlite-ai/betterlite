@@ -40,23 +40,20 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::shared_ports::audit::ConfigAuditLog;
-use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::ServerState;
 use crate::state::audit_sink::Parts;
+use crate::state::auth_request_policy::LivePolicy;
 use crate::state::shared::Shared;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 
 pub(super) fn flags(state: &ServerState, audit: Arc<dyn UiSettingsAudit>) -> UiSettingsRoutesState {
     let shared = &state.shared;
     let flags = Arc::new(LiveFlags {
-        store: Arc::clone(&shared.general_settings),
+        policy: Arc::clone(&state.settings.policy),
         cache: DualUiSettingsCache {
             cache: Arc::clone(&shared.cache),
         },
-        reads: SyncMutex::new(FlagReads {
-            snapshot: shared.proxy_config.general_settings.clone(),
-            pending: None,
-        }),
+        pending: SyncMutex::default(),
     });
     let store = shared
         .routed_db
@@ -113,20 +110,20 @@ pub(super) fn banner(shared: &Shared) -> BannerState {
 }
 
 pub(super) fn theme(
-    shared: &Shared,
+    state: &ServerState,
     audit: Arc<ConfigAuditLog>,
     environment: RuntimeEnvironment,
 ) -> UiThemeState {
     UiThemeState {
         environment: Arc::new(Mutex::new(environment)),
-        storage: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
+        storage: Arc::<LivePolicy>::clone(&state.settings.policy),
         audit,
         uploads: uploads_directory(),
     }
 }
 
 #[async_trait]
-impl ThemeStorage for ProxySettingsStore {
+impl ThemeStorage for LivePolicy {
     fn store_model_in_db(&self) -> bool {
         StoreModelInDbSettings::store_model_in_db(self)
     }
@@ -136,7 +133,7 @@ impl ThemeStorage for ProxySettingsStore {
             values: config.values,
             baseline: config.baseline,
         };
-        ConfigSaver::save_config(self, snapshot)
+        ConfigSaver::save_config(self.store.as_ref(), snapshot)
             .await
             .map_err(|_error| ThemeStorageError::Save)
     }
@@ -145,7 +142,7 @@ impl ThemeStorage for ProxySettingsStore {
         &self,
         changes: BTreeMap<String, Option<String>>,
     ) -> Result<(), ThemeStorageError> {
-        let fields = &self.state;
+        let fields = &self.store.state;
         let writer = fields.database.as_ref().map(|db| db.store.as_ref());
         let enabled = fields.config.lock().await.store_model_in_db_enabled();
         let staged = ProxyConfigState::new(PathBuf::new(), enabled);
@@ -156,14 +153,9 @@ impl ThemeStorage for ProxySettingsStore {
 }
 
 struct LiveFlags {
-    store: Arc<ProxySettingsStore>,
+    policy: Arc<LivePolicy>,
     cache: DualUiSettingsCache<LocalMemoryOps>,
-    reads: SyncMutex<FlagReads>,
-}
-
-struct FlagReads {
-    snapshot: SettingsStore,
-    pending: Option<UiSettingsDict>,
+    pending: SyncMutex<Option<UiSettingsDict>>,
 }
 
 impl LiveFlags {
@@ -171,17 +163,19 @@ impl LiveFlags {
     where
         Project: FnOnce(&SettingsStore) -> T,
     {
-        if let Ok(current) = self.store.state.config.try_lock() {
-            return project(&current.general_settings);
-        }
-        let reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
-        project(&reads.snapshot)
+        self.policy.sync_available();
+        let snapshot = self
+            .policy
+            .committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        project(&snapshot)
     }
 }
 
 impl UiSettingsConfig for LiveFlags {
     fn store_model_in_db(&self) -> bool {
-        StoreModelInDbSettings::store_model_in_db(self.store.as_ref())
+        StoreModelInDbSettings::store_model_in_db(self.policy.as_ref())
     }
 
     fn allowlisted_settings(&self) -> UiSettingsDict {
@@ -197,16 +191,16 @@ impl UiSettingsConfig for LiveFlags {
     }
 
     fn apply_runtime(&self, settings: &UiSettingsDict) {
-        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(mut live) = self.store.state.config.try_lock() {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(mut live) = self.policy.store.state.config.try_lock() {
             drop(apply_runtime_ui_flags(
                 settings,
                 GeneralSettingsTarget::Store(&mut live.general_settings),
             ));
-            reads.snapshot.clone_from(&live.general_settings);
-            reads.pending = None;
+            self.policy.publish(&live);
+            *pending = None;
         } else {
-            reads.pending = Some(settings.clone());
+            *pending = Some(settings.clone());
         }
     }
 }
@@ -216,20 +210,19 @@ impl UiSettingsCache for LiveFlags {
     async fn store(&self, settings: &UiSettingsDict, ttl: f64) {
         // Both UI handlers await this cache write immediately after the synchronous apply_runtime.
         let waiting = self
-            .reads
+            .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pending
             .is_some();
         if waiting {
-            let mut live = self.store.state.config.lock().await;
-            let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(flags) = reads.pending.take() {
+            let mut live = self.policy.store.state.config.lock().await;
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(flags) = pending.take() {
                 drop(apply_runtime_ui_flags(
                     &flags,
                     GeneralSettingsTarget::Store(&mut live.general_settings),
                 ));
-                reads.snapshot.clone_from(&live.general_settings);
+                self.policy.publish(&live);
             }
         }
         self.cache.store(settings, ttl).await;

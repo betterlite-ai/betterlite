@@ -24,7 +24,7 @@ use betterlite_config::sections::request_body::Settings as BodySettings;
 use betterlite_core::api::{api_boundaries::ApiLimits, request_body::RequestBodyInput};
 use betterlite_models::model_registration::JsonObject;
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
+
 mod tests;
 
 pub struct LiveAdmissionGates<'deps> {
@@ -38,13 +38,13 @@ pub struct LiveAdmissionGates<'deps> {
 }
 impl AdmissionGates for LiveAdmissionGates<'_> {
     type Rejection = GateRejection;
-    fn pre_db_read_checks(
+    async fn pre_db_read_checks(
         &self,
         request: &AdmissionRequest,
-    ) -> impl Future<Output = Result<(), GateFailure<GateRejection>>> + Send {
-        let result = read_body(request, self.body_settings, self.limits)
-            .and_then(|body| pre_db_checks(self.pre_db, request, &body));
-        ready(result)
+    ) -> Result<(), GateFailure<GateRejection>> {
+        let body = read_body(request, self.body_settings, self.limits)?;
+        self.pre_db.settings.refresh().await;
+        pre_db_checks(self.pre_db, request, &body)
     }
     fn route_allowed(
         &self,

@@ -16,7 +16,7 @@ use betterlite_server_ops::callback_config::ports::{
 
 use crate::proxy_logging::state::ProxyLogging;
 use crate::shared_ports::settings::ProxySettingsStore;
-use crate::state::ServerState;
+use crate::state::{ServerState, auth_request_policy::LivePolicy};
 
 pub(super) fn settings(state: &ServerState) -> CallbackConfigState {
     let shared = &state.shared;
@@ -26,7 +26,7 @@ pub(super) fn settings(state: &ServerState) -> CallbackConfigState {
         overlay: Arc::<router::LiveSettings>::clone(&live),
         saver: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
         database_connected: shared.db.is_some(),
-        store_model_in_db: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
+        store_model_in_db: Arc::<LivePolicy>::clone(&state.settings.policy),
         callbacks: Arc::new(registry),
         alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
         router: Some(live),

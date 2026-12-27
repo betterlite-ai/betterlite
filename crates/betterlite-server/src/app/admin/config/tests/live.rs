@@ -14,6 +14,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticToolIndex,
 };
 use betterlite_server_ops::search_settings_routes::reload::LiveWebsearch;
+use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, ready};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex as SyncMutex;
@@ -49,6 +50,7 @@ use super::{
     patch, router_from_config, routes, send, settings, started_service, state_for, with_overlay,
 };
 use crate::shared_ports::settings::ProxySettingsStore;
+use crate::state::auth_request_policy::LivePolicy;
 
 #[derive(Deserialize)]
 struct Flag {
@@ -116,6 +118,13 @@ async fn disable_storage(state: &Arc<ServerState>) {
     );
     assert!(ports.ui.config.store_model_in_db());
     assert!(ports.theme.storage.store_model_in_db());
+    let callback = callbacks::settings(state);
+    let reading = live.lock().await;
+    assert!(callback.store_model_in_db.store_model_in_db());
+    assert!(ports.sso.store_model_in_db.enabled());
+    assert!(ports.ui.config.store_model_in_db());
+    assert!(ports.theme.storage.store_model_in_db());
+    drop(reading);
     live.lock()
         .await
         .general_settings
@@ -123,6 +132,9 @@ async fn disable_storage(state: &Arc<ServerState>) {
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
     assert!(!ports.theme.storage.store_model_in_db());
+    let reading = live.lock().await;
+    assert!(!callback.store_model_in_db.store_model_in_db());
+    drop(reading);
 }
 
 #[rstest]
@@ -305,8 +317,10 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
     }
     let updates = BTreeMap::from([("UI_LOGO_URL".to_owned(), Some("logo".to_owned()))]);
-    store.save_environment_variables(updates).await.unwrap();
-    drop(store);
+    let mut policy = LivePolicy::new(&loaded, &state.shared);
+    policy.store = Arc::new(store);
+    policy.save_environment_variables(updates).await.unwrap();
+    drop(policy);
     started.service.shutdown().await;
     drop(state);
     fixture.close_async().await.unwrap();
@@ -528,6 +542,40 @@ async fn ip_request(
 }
 
 #[tokio::test]
+async fn oneshot_authentication_waits_for_the_current_ip_policy() {
+    let state = state_for(&config(&format!("{MASTER}  use_x_forwarded_for: true\n")));
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let live = &state.shared.config_sync.live_config;
+    let reading = live.lock().await;
+    let request = ip_request(&app, "10.0.0.1", GET_ALLOWED_IPS_PATH, None, StatusCode::OK);
+    let mut pending = Box::pin(request);
+    assert!(pending.as_mut().now_or_never().is_none());
+    drop(reading);
+    let _unrestricted = pending.await;
+    let mut updating = live.lock().await;
+    let denied = ip_request(
+        &app,
+        "10.0.0.2",
+        GET_ALLOWED_IPS_PATH,
+        None,
+        StatusCode::FORBIDDEN,
+    );
+    let mut second = Box::pin(denied);
+    assert!(second.as_mut().now_or_never().is_none());
+    let ips = serde_json::from_str(r#"{"allowed_ips":["10.0.0.1"]}"#).unwrap();
+    updating
+        .general_settings
+        .apply_db_row(DbRow::GeneralSettings, ips);
+    drop(updating);
+    let _restricted = second.await;
+    let locked = live.lock().await;
+    let policy = state.auth_request_policy.settings.current();
+    assert_eq!(policy.allowed_ips.unwrap(), ["10.0.0.1"]);
+    assert!(policy.use_x_forwarded_for);
+    drop(locked);
+}
+
+#[tokio::test]
 async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     let fixture = database().await;
     let url = fixture.options.url.expose_secret();
@@ -569,7 +617,9 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, row);
     ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
-    ip_request(&app, first, get, None, StatusCode::OK).await;
+    let fresh = ip_request(&app, first, get, None, StatusCode::OK).await;
+    let stored: BTreeMap<String, Vec<String>> = serde_json::from_slice(&fresh).unwrap();
+    assert_eq!(stored.get("data").unwrap(), &[first]);
     let stage = AuthRequestPolicyStageInput {
         context: master_caller(),
         content_length: None,

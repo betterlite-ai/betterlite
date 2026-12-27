@@ -1,16 +1,15 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
-use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
+use betterlite_config::sections::settings::SettingsStore;
 use betterlite_db::table_ops::ConfigParamInvalidator as _;
 use betterlite_server_management::{
     allowed_ip_routes::{
-        ALLOWED_IPS,
         error::AllowedIpError,
         overlay::{ConfigOverlayPort, ConfigOverlayPortError, ConfigValues},
         service::{RuntimeEdit, edit_runtime},
-        state::AllowedIpState,
+        state::{AllowedIpSettings, AllowedIpState},
     },
     sso_settings_routes::{
         state::{
@@ -27,45 +26,42 @@ use super::super::ConfigCacheInvalidator;
 use super::super::persistence::persist;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::audit_sink::Parts;
-use crate::state::shared::Shared;
+use crate::state::{ServerState, auth_request_policy::LivePolicy};
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 
-pub(super) fn allowed_ips(shared: &Shared) -> AllowedIpState {
+pub(super) fn allowed_ips(state: &ServerState) -> AllowedIpState {
+    let shared = &state.shared;
     AllowedIpState {
         overlay: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
-        general_settings: Arc::new(Mutex::new(SettingsStore::from(Section::GeneralSettings))),
+        general_settings: Arc::<LivePolicy>::clone(&state.settings.policy),
         audit: Arc::<Parts>::clone(&shared.audit),
         database_connected: shared.db.is_some(),
-        store_model_in_db: false,
+        store_model_in_db: shared.proxy_config.store_model_in_db_enabled(),
+    }
+}
+
+#[async_trait]
+impl AllowedIpSettings for LivePolicy {
+    fn lock(&self) -> LockResult<MutexGuard<'_, SettingsStore>> {
+        self.sync_available();
+        self.committed.lock()
+    }
+
+    async fn edit_ips(
+        &self,
+        ip: &str,
+        edit: RuntimeEdit,
+        _storage: bool,
+    ) -> Result<bool, AllowedIpError> {
+        let mut config = self.store.state.config.lock().await;
+        edit_runtime(&mut config.general_settings, ip, edit)?;
+        self.publish(&config);
+        Ok(config.store_model_in_db_enabled())
     }
 }
 
 #[async_trait]
 impl ConfigOverlayPort for ProxySettingsStore {
-    fn allowed_ips(&self, _state: &AllowedIpState) -> Result<JsonValue, AllowedIpError> {
-        let config = self
-            .state
-            .config
-            .try_lock()
-            .map_err(|_busy| AllowedIpError::Internal)?;
-        Ok(config
-            .general_settings
-            .get(ALLOWED_IPS)
-            .cloned()
-            .unwrap_or(JsonValue::Null))
-    }
-
-    async fn edit_ips(
-        &self,
-        _state: &AllowedIpState,
-        ip: &str,
-        edit: RuntimeEdit,
-    ) -> Result<bool, AllowedIpError> {
-        let mut config = self.state.config.lock().await;
-        edit_runtime(&mut config.general_settings, ip, edit)?;
-        Ok(config.store_model_in_db_enabled())
-    }
-
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
         self.overlay
             .reload_config()
@@ -81,7 +77,8 @@ impl ConfigOverlayPort for ProxySettingsStore {
     }
 }
 
-pub(super) fn sso(shared: &Shared, environment: &RuntimeEnvironment) -> SsoSettingsState {
+pub(super) fn sso(state: &ServerState, environment: &RuntimeEnvironment) -> SsoSettingsState {
+    let shared = &state.shared;
     let database = shared.routed_db.as_ref().map(|stores| SsoSettingsDatabase {
         rows: Arc::new(DatabaseSsoSettings {
             stores: stores.clone(),
@@ -103,11 +100,11 @@ pub(super) fn sso(shared: &Shared, environment: &RuntimeEnvironment) -> SsoSetti
         cipher: Arc::clone(&shared.config_sync.cipher),
         environment: runtime,
         audit: Arc::<Parts>::clone(&shared.audit),
-        store_model_in_db: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
+        store_model_in_db: Arc::<LivePolicy>::clone(&state.settings.policy),
     }
 }
 
-impl StoreModelInDb for ProxySettingsStore {
+impl StoreModelInDb for LivePolicy {
     fn enabled(&self) -> bool {
         self.store_model_in_db()
     }

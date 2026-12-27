@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::audit_events::enums::AuditAction;
@@ -16,6 +18,16 @@ pub enum RuntimeEdit {
     Delete,
 }
 
+// proxy_server.py's get_allowed_ips: general_settings.get("allowed_ips"), null when it is unset
+#[must_use]
+pub fn allowed_ips(state: &AllowedIpState) -> JsonValue {
+    let store = state
+        .general_settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    store.get(ALLOWED_IPS).cloned().unwrap_or(JsonValue::Null)
+}
+
 // add's guards are the source's: a DB before the duplicate check, and storage after the runtime append; delete has neither
 pub(super) async fn edit_allowed_ip(
     state: &AllowedIpState,
@@ -26,7 +38,10 @@ pub(super) async fn edit_allowed_ip(
     if edit == RuntimeEdit::Add && !state.database_connected {
         return Err(AllowedIpError::Internal);
     }
-    let enabled = state.overlay.edit_ips(state, ip, edit).await?;
+    let enabled = state
+        .general_settings
+        .edit_ips(ip, edit, state.store_model_in_db)
+        .await?;
     if edit == RuntimeEdit::Add && !enabled {
         return Err(AllowedIpError::StorageDisabled);
     }

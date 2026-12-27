@@ -1,5 +1,6 @@
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::{
@@ -15,14 +16,12 @@ use betterlite_server_ops::{
 };
 
 use crate::shared_ports::settings::ProxySettingsStore;
+use crate::state::auth_request_policy::LivePolicy;
 
-impl StoreModelInDbSettings for ProxySettingsStore {
+impl StoreModelInDbSettings for LivePolicy {
     fn store_model_in_db(&self) -> bool {
-        // The guard is synchronous. A busy config cannot authorize an edit.
-        self.state
-            .config
-            .try_lock()
-            .is_ok_and(|config| config.store_model_in_db_enabled())
+        self.sync_available();
+        self.storage.load(Ordering::Acquire)
     }
 }
 

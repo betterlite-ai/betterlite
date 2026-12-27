@@ -39,12 +39,23 @@ use self::audit::SettingsAudit;
 use crate::proxy_logging::state::{ProxyLogging, callbacks::callbacks};
 use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
-use crate::state::ServerState;
+use crate::state::{ServerState, auth_request_policy::LivePolicy, shared::Shared};
+use betterlite_config::types::Config;
 
-#[derive(Default)]
 pub(crate) struct SettingsSlot {
+    pub(crate) policy: Arc<LivePolicy>,
     pub(super) routers: OnceLock<SettingsRouters>,
     teams: Arc<Teams>,
+}
+
+impl SettingsSlot {
+    pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
+        Self {
+            policy: Arc::new(LivePolicy::new(config, shared)),
+            routers: OnceLock::new(),
+            teams: Arc::default(),
+        }
+    }
 }
 
 // The mount owns the team handler so the cached settings state can hold a weak reference.
@@ -92,10 +103,10 @@ pub(super) fn build(state: &Arc<ServerState>) -> SettingsState {
         coordination: redis::coordination(shared, Arc::<SettingsAudit>::clone(&audit)),
         signup,
         search,
-        allowed_ips: access::allowed_ips(shared),
+        allowed_ips: access::allowed_ips(state),
         ui: ui::flags(state, audit),
-        sso: access::sso(shared, &environment),
-        theme: ui::theme(shared, log, environment),
+        sso: access::sso(state, &environment),
+        theme: ui::theme(state, log, environment),
         callbacks: Arc::clone(&shared.callbacks),
         banner: ui::banner(shared),
         vault,

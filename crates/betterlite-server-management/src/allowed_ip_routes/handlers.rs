@@ -37,10 +37,7 @@ pub(super) fn get_response(
         return unauthenticated();
     };
     let body = DataBody {
-        data: match state.overlay.allowed_ips(state) {
-            Ok(data) => data,
-            Err(error) => return error.into_response(),
-        },
+        data: service::allowed_ips(state),
     };
     (StatusCode::OK, Json(body)).into_response()
 }
