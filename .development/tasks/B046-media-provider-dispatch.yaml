@@ -162,5 +162,5 @@ pitfalls:
   - Runway cancellation is callable natively but must not create a new DELETE videos route.
 review_level: standard
 budget:
-  max_changed_lines: 2250
+  max_changed_lines: 3375
   max_new_expects: 0
