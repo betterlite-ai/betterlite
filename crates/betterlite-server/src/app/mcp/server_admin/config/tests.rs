@@ -365,6 +365,40 @@ async fn assert_saved_rows(store: &PostgresStore) {
 }
 
 #[tokio::test]
+async fn publication_keeps_unresolved_secrets_in_the_file() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    let yaml = "general_settings: {master_key: os.environ/PROXY_KEY}\nlitellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n";
+    fs::write(&path, yaml).await.unwrap();
+    let loaded = config();
+    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
+    let mut proxy = ProxyConfigState::new(path.clone(), false);
+    proxy.snapshot = serde_json::from_str(
+        r#"{"general_settings":{"master_key":"sk-mcp-master"},"litellm_settings":{"public_mcp_servers":["docs"]}}"#,
+    )
+    .unwrap();
+    shared.proxy_config = Arc::new(proxy);
+    let state = Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(shared),
+    ));
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
+    let text = fs::read_to_string(path).await.unwrap();
+    assert!(!text.contains("sk-mcp-master"));
+    let saved: StoredConfig = serde_saphyr::from_str(&text).unwrap();
+    let expected: StoredConfig = serde_saphyr::from_str(&yaml.replace("[docs]", "[]")).unwrap();
+    assert_eq!(saved, expected);
+    let live = state.shared.config_sync.live_config.lock().await;
+    assert_eq!(
+        live.snapshot["general_settings"]["master_key"].as_str(),
+        Some("sk-mcp-master")
+    );
+}
+
+#[tokio::test]
 async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
@@ -393,6 +427,12 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
         "public_mcp_servers".to_owned(),
         JsonValue::Array(Vec::new()),
     );
+    let absent = port.save_config(snapshot.clone()).await.unwrap_err();
+    assert!(matches!(absent, ConfigStateError::WriteConfigFile { .. }));
+    assert!(!fs::try_exists(&path).await.unwrap());
+    fs::write(&path, serde_saphyr::to_string(&original).unwrap())
+        .await
+        .unwrap();
     port.save_config(snapshot.clone()).await.unwrap();
     assert_eq!(port.get_config().await.unwrap(), snapshot);
     assert_eq!(
