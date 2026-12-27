@@ -27,6 +27,8 @@ pub(super) struct RouteShape<'route> {
     pub(super) specific_deployment: bool,
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
     pub(super) kind: RouteKind,
+    // get_available_deployment omits async_callback_filter_deployments, so a blocking pick reads no prompt inputs
+    pub(super) synchronous: bool,
 }
 
 // What one route of a selection's group owns, so its RouteRequest can borrow it.
@@ -37,7 +39,7 @@ pub(super) struct RouteInputs<'route> {
     pub(super) skipped: Vec<String>,
     // the messages and request kwargs the prompt affinity and routing plugin stages read
     pub(super) prompt_messages: Option<Vec<Message>>,
-    pub(super) prompt_kwargs: Object,
+    pub(super) prompt_kwargs: Option<Object>,
     pub(super) scoped: Option<Group>,
     pub(super) shape: RouteShape<'route>,
 }
@@ -67,13 +69,17 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let facts = adapter.route_facts(&snapshot, selection).await;
-    let parsed_messages = typed_messages(selection.1)?;
-    let prompt_messages = if router.routing_groups.is_priority_group(selection.0) {
-        None
+    let (prompt_messages, prompt_kwargs) = if shape.synchronous {
+        (None, None)
     } else {
-        parsed_messages
+        let parsed_messages = typed_messages(selection.1)?;
+        let messages = if router.routing_groups.is_priority_group(selection.0) {
+            None
+        } else {
+            parsed_messages
+        };
+        (messages, Some(request_kwargs(selection.3)?))
     };
-    let prompt_kwargs = request_kwargs(selection.3)?;
     let inputs = RouteInputs {
         model: selection.0,
         snapshot,
@@ -106,7 +112,7 @@ pub(super) fn route_context<'route>(
             drop_params: adapter.config.drop_params,
             prompt: PromptInputs {
                 messages: inputs.prompt_messages.as_deref(),
-                request_kwargs: Some(&inputs.prompt_kwargs),
+                request_kwargs: inputs.prompt_kwargs.as_ref(),
             },
             kind: inputs.shape.kind,
         },

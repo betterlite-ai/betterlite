@@ -132,6 +132,7 @@ impl RoutingAdapter {
         &self,
         selection: &Selection<'_>,
         affinity: Option<&Mutex<AffinityRequest>>,
+        synchronous: bool,
     ) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
         if let Some(handle) = selection.5 {
@@ -143,6 +144,7 @@ impl RoutingAdapter {
             specific_deployment: selection.2.is_some(),
             affinity,
             kind: RouteKind::Selection,
+            synchronous,
         };
         let (inputs, dispatch, resolved) = prepared_route(self, &router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
@@ -169,9 +171,9 @@ impl Routing for RoutingAdapter {
         Ok(self.select_editing(selection).await?.deployment)
     }
 
-    // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
+    // get_available_deployment never runs the callback filters, so the sync pick lends no request parts and reads no prompt inputs
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.pick(selection, None).await
+        self.pick(selection, None, true).await
     }
 
     // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
@@ -180,7 +182,7 @@ impl Routing for RoutingAdapter {
         self.source.current()?;
         let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
         let deployment = self
-            .pick(selection, parts.as_ref().map(|held| &held.lent))
+            .pick(selection, parts.as_ref().map(|held| &held.lent), false)
             .await?;
         Ok(Picked {
             deployment,

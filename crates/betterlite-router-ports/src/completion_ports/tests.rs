@@ -624,24 +624,39 @@ async fn pinned_service(pinned_id: &str, listed: &[Json]) -> Pinned {
     Pinned { affinity }
 }
 
-#[tokio::test]
-async fn prompt_messages_pin_deployment() {
+async fn pinned_chat(pinned_id: &str) -> (RoutingAdapter, Json, RequestMap) {
     let listed: Vec<Json> = serde_json::from_str(
         r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#,
     )
     .unwrap();
     let messages = Json::List(listed.clone());
     let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.services = Arc::new(pinned_service("dep-b", &listed).await);
+    config.services = Arc::new(pinned_service(pinned_id, &listed).await);
     let routing = RoutingAdapter {
         source: Arc::new(two_deployments()),
         config: Arc::new(config),
     };
     let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
     request.insert(String::from("messages"), messages.clone());
+    (routing, messages, request)
+}
+
+#[tokio::test]
+async fn prompt_messages_pin_deployment() {
+    let (routing, messages, request) = pinned_chat("dep-b").await;
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+}
+
+#[tokio::test]
+async fn prompt_pin_cannot_override_weighted_blocking_selection() {
+    let (routing, messages, request) = pinned_chat("dep-b").await;
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let blocking = routing.select_sync(&selection).await.unwrap();
+    assert_eq!(blocking.model_info.get("id"), Some(&text("dep-a")));
+    let asynchronous = routing.select(&selection).await.unwrap();
+    assert_eq!(asynchronous.model_info.get("id"), Some(&text("dep-b")));
 }
 
 fn tiered_router() -> Arc<ProxyRouter> {

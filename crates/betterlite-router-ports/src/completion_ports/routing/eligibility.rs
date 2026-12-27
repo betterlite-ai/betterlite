@@ -53,6 +53,7 @@ async fn healthy_deployments(
         specific_deployment: false,
         affinity: None,
         kind,
+        synchronous: false,
     };
     let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape).await?;
     let request = route.request();
