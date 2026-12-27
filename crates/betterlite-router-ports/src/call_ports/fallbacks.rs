@@ -46,6 +46,7 @@ struct BridgeAttempt {
     failed: Arc<Mutex<Option<BridgeFailure>>>,
     primary: Arc<Mutex<Option<BridgeFailure>>>,
     primary_depth: i64,
+    primary_model: Option<Json>,
     ordered: AtomicBool,
 }
 impl BridgeAttempt {
@@ -115,7 +116,9 @@ impl AsyncAttempt for BridgeAttempt {
         if depth <= self.primary_depth {
             *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
-        if request.contains_key("_target_order") {
+        let primary_ordered = request.contains_key("_target_order")
+            && request.get("model") == self.primary_model.as_ref();
+        if primary_ordered {
             self.ordered.store(true, Ordering::SeqCst);
         }
         let called = self.attempt.call(request);
@@ -212,19 +215,21 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let _router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
+        let primary_model = run.request.get("model").cloned();
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Arc::new(Mutex::new(None)),
             failed: Arc::new(Mutex::new(None)),
             primary: Arc::new(Mutex::new(None)),
             primary_depth: request_depth(&run.request),
+            primary_model,
             ordered: AtomicBool::new(false),
         });
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),
             config: Arc::clone(&self.config),
         };
-        let target: Arc<dyn AsyncAttempt> = Arc::clone(&bridge);
+        let target = Arc::clone(&bridge);
         let walked = match failure {
             None => adapter.run(run, target).await,
             Some(class) => adapter.run_after_failure(run, target, class).await,

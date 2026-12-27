@@ -143,28 +143,43 @@ fn typed_messages(
 }
 
 fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
-    let mut shaped = item.clone();
-    let preserved = match &mut shaped {
-        Json::Object(fields) => normalize_system_content(fields),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+    let Some(raw) = system_list_content(item) else {
+        return deserialize_message(item, index);
     };
-    let mut message: Message = serde_json::to_value(&shaped)
+    let typed_parts = raw.iter().all(|part| {
+        matches!(
+            part,
+            Json::Object(object) if matches!(object.get("type"), Some(Json::Text(_)))
+        )
+    });
+    if typed_parts {
+        return deserialize_message(item, index);
+    }
+    let mut shaped = item.clone();
+    if let Json::Object(fields) = &mut shaped {
+        normalize_system_content(fields);
+    }
+    let mut message = deserialize_message(&shaped, index)?;
+    // prompt affinity reads provider fields after content, so the raw list content survives its JSON conversion
+    let preserved: PromptJson = serde_json::to_value(raw)
         .and_then(serde_json::from_value)
         .map_err(|error| invalid_message(index, &error))?;
-    if let Some(content) = preserved {
-        // prompt affinity reads provider fields after content, so the raw string-list content survives its JSON conversion
-        let raw: PromptJson = serde_json::to_value(content)
-            .and_then(serde_json::from_value)
-            .map_err(|error| invalid_message(index, &error))?;
-        message
-            .provider_specific_fields
-            .insert(String::from("content"), raw);
-    }
+    message
+        .provider_specific_fields
+        .insert(String::from("content"), preserved);
     Ok(message)
 }
 
-// system and developer messages declare str | list content, whose string entries the typed Message parts cannot hold
-fn normalize_system_content(fields: &mut JsonObject) -> Option<Json> {
+fn deserialize_message(item: &Json, index: usize) -> Result<Message, RouterError> {
+    serde_json::to_value(item)
+        .and_then(serde_json::from_value)
+        .map_err(|error| invalid_message(index, &error))
+}
+
+fn system_list_content(item: &Json) -> Option<&[Json]> {
+    let Json::Object(fields) = item else {
+        return None;
+    };
     let system_role = matches!(
         fields.get("role"),
         Some(Json::Text(role)) if role == "system" || role == "developer"
@@ -172,25 +187,35 @@ fn normalize_system_content(fields: &mut JsonObject) -> Option<Json> {
     if !system_role {
         return None;
     }
-    let Json::List(items) = fields.get_mut("content")? else {
+    let Some(Json::List(items)) = fields.get("content") else {
         return None;
     };
-    let raw = Json::List(items.to_vec());
-    let mut changed = false;
+    Some(items.as_slice())
+}
+
+// system and developer messages declare str | list content, whose string and untyped entries the typed Message parts cannot hold
+fn normalize_system_content(fields: &mut JsonObject) {
+    let Some(Json::List(items)) = fields.get_mut("content") else {
+        return;
+    };
+    let untyped = items.iter().any(|item| match item {
+        Json::Text(_) => false,
+        Json::Object(part) => !matches!(part.get("type"), Some(Json::Text(_))),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => true,
+    });
+    if untyped {
+        items.clear();
+        return;
+    }
     for item in items.iter_mut() {
-        let Json::Text(part_text) = item else {
+        let Json::Text(text) = item else {
             continue;
         };
         let mut part = JsonObject::new();
         part.insert(String::from("type"), Json::Text(String::from("text")));
-        part.insert(String::from("text"), Json::Text(part_text.clone()));
+        part.insert(String::from("text"), Json::Text(text.clone()));
         *item = Json::Object(part);
-        changed = true;
     }
-    if !changed {
-        return None;
-    }
-    Some(raw)
 }
 
 fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {

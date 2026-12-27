@@ -654,6 +654,11 @@ async fn prompt_pin_cannot_displace_a_priority_group_member(#[case] model: &str)
 #[rstest]
 #[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]
 #[case::content_type(r#"[{"role":"user","content":17}]"#, 0_usize, "untagged enum Content")]
+#[case::user_untyped_block(
+    r#"[{"role":"user","content":[{"text":"policy"}]}]"#,
+    0_usize,
+    "untagged enum Content"
+)]
 #[case::only_non_objects(r#"[7,8]"#, 0_usize, "expected struct Message")]
 #[case::second_not_object(
     r#"[{"role":"user","content":"hi"},7]"#,
@@ -689,6 +694,9 @@ async fn malformed_messages_are_reported_with_their_field(
 )]
 #[case::developer_string_list(
     r#"[{"role":"developer","content":["policy",{"type":"text","text":"rules"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
+)]
+#[case::system_object_without_type(
+    r#"[{"role":"system","content":[{"text":"policy"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
 )]
 #[case::user_parts(
     r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]"#
@@ -810,7 +818,7 @@ fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
 }
 #[derive(Clone, Copy)]
 enum AttemptMode {
-    RetryAfter400,
+    Retry400,
     Exhausted,
     Ordered,
     TimeoutRetry,
@@ -830,12 +838,11 @@ impl GenericAttempt for ScriptedAttempt {
             seen.len()
         };
         match self.0 {
-            AttemptMode::RetryAfter400 if count == 1_usize => {
-                Err(upstream_status(400, b"bad request"))
-            }
-            AttemptMode::RetryAfter400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from(
-                [(String::from("ok"), text("yes"))],
-            )))),
+            AttemptMode::Retry400 if count == 1_usize => Err(upstream_status(400, b"bad request")),
+            AttemptMode::Retry400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from([(
+                String::from("ok"),
+                text("yes"),
+            )])))),
             AttemptMode::Exhausted if backup => Err(upstream_status(503, b"backup down")),
             AttemptMode::Exhausted => Err(upstream_status(429, b"primary busy")),
             AttemptMode::Ordered if ordered_target => Err(upstream_status(503, b"next order down")),
@@ -850,10 +857,7 @@ impl GenericAttempt for ScriptedAttempt {
 #[tokio::test]
 async fn upstream_status_400_retries_to_next_attempt() {
     let adapter = generic_adapter(two_deployments());
-    let attempt = Arc::new(ScriptedAttempt(
-        AttemptMode::RetryAfter400,
-        Mutex::new(Vec::new()),
-    ));
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Retry400, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
     let answer = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
@@ -901,10 +905,7 @@ async fn resumed_walk_failure(
 #[tokio::test]
 async fn exhausted_fallback_restores_primary_upstream_status() {
     let adapter = generic_adapter(with_backup());
-    let attempt = Arc::new(ScriptedAttempt(
-        AttemptMode::Exhausted,
-        Mutex::new(Vec::new()),
-    ));
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
     let chain = Json::Object(JsonObject::from([(
         String::from("chat"),
         Json::List(vec![text("backup")]),
@@ -934,10 +935,7 @@ async fn exhausted_order_fallback_keeps_the_latest_failure() {
         .insert(String::from("order"), Json::Number(Number::from(2_u8)));
     let router = ProxyRouter::build(parts(vec![first, second])).unwrap();
     let adapter = generic_adapter(Arc::new(router));
-    let attempt = Arc::new(ScriptedAttempt(
-        AttemptMode::Ordered,
-        Mutex::new(Vec::new()),
-    ));
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
@@ -951,12 +949,38 @@ async fn exhausted_order_fallback_keeps_the_latest_failure() {
     assert_upstream_failure(error, 503, b"next order down");
 }
 #[tokio::test]
+async fn nested_order_fallback_restores_the_primary_upstream_status() {
+    let mut first = entry("backup", "dep-c", "openai/gpt-4.1");
+    first
+        .litellm_params
+        .insert(String::from("order"), Json::Number(Number::from(1_u8)));
+    let mut second = entry("backup", "dep-d", "openai/gpt-4.1-mini");
+    second
+        .litellm_params
+        .insert(String::from("order"), Json::Number(Number::from(2_u8)));
+    let mut entries = vec![entry("chat", "dep-a", "openai/gpt-4o")];
+    entries.extend([first, second]);
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let adapter = generic_adapter(router);
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
+    let chain = Json::Object(JsonObject::from([(
+        String::from("chat"),
+        Json::List(vec![text("backup")]),
+    )]));
+    let run = fallback_run(chat_request("chat"), Json::List(vec![chain]));
+    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
+        .await
+        .err()
+        .unwrap();
+    assert!(lock(&attempt.1).iter().any(|request| {
+        request.get("model") == Some(&text("backup")) && request.contains_key("_target_order")
+    }));
+    assert_upstream_failure(error, 429, b"primary busy");
+}
+#[tokio::test]
 async fn retry_timeout_supersedes_a_primary_upstream_failure() {
     let adapter = timed_adapter(two_deployments());
-    let attempt = Arc::new(ScriptedAttempt(
-        AttemptMode::TimeoutRetry,
-        Mutex::new(Vec::new()),
-    ));
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::TimeoutRetry, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
