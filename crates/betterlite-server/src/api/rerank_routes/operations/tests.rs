@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +19,9 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
+use super::together::decode_reply;
 use crate::api::rerank_routes::routes;
 use crate::api::rerank_routes::tests::{error_body, error_text, indices, request};
 use crate::server::chat_setup::chat_executor;
@@ -101,7 +105,7 @@ async fn together_route_uses_its_wire_contract() {
     let serving = serve(answer, Duration::ZERO).unwrap();
     let base = format!("http://{}", serving.address);
     let body = format!(
-        r#"{{"model":"together_ai/Salesforce/Llama-Rank-V1","api_base":"{base}/v1///","api_key":"sk-together","query":"q","documents":["a","b"],"top_n":0,"rank_fields":["title"],"return_documents":false,"max_tokens_per_doc":16}}"#
+        r#"{{"model":"together_ai/Salesforce/Llama-Rank-V1","api_base":"{base}/v1///","api_key":"sk-together","query":"q","documents":["a","b"],"top_n":0,"rank_fields":["title"],"return_documents":false,"max_tokens_per_doc":16,"instruction":"rank by title"}}"#
     );
     let response = routes(&server(), None)
         .layer(Extension(master_caller()))
@@ -173,4 +177,18 @@ async fn together_route_rejects_max_chunks_before_transport() {
     assert_eq!(error_text(&error, "code"), "400");
     assert!(error_text(&error, "message").contains("max_chunks_per_doc"));
     assert!(matches!(serving.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+fn replays_the_together_rerank_reply_corpus(
+    #[files("fuzz/corpus/together_rerank_reply/*")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).unwrap();
+    let outcome = decode_reply(&bytes, &Uuid::nil);
+    let name = path.file_name().unwrap().as_encoded_bytes();
+    if name.starts_with(b"valid-") {
+        assert!(outcome.unwrap().results.is_some());
+    } else if name.starts_with(b"invalid-") {
+        outcome.unwrap_err();
+    }
 }

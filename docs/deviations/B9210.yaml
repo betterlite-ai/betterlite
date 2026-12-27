@@ -29,4 +29,9 @@ deviations:
     why: >-
       The provider cannot handle this request field. It is rejected before the gateway opens an upstream connection.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/rerank/handler.py#L50-L51
-kept_bugs: []
+kept_bugs:
+  - what: >-
+      Together rerank silently ignores max_tokens_per_doc and instruction on otherwise valid requests.
+    why: >-
+      Existing LiteLLM callers can supply either field and still get a rerank response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L287-L307

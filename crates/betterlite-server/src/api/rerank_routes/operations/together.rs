@@ -76,11 +76,19 @@ pub(super) async fn send(
             }
         })?;
     }
-    let body = serde_json::from_slice(&reply.body)?;
-    Ok(together_ai_rerank::transform_response(
-        &body,
-        &Uuid::new_v4,
-    )?)
+    decode_reply(&reply.body, &Uuid::new_v4)
+}
+
+pub(super) fn decode_reply(
+    bytes: &[u8],
+    next_id: &dyn Fn() -> Uuid,
+) -> Result<RerankResponse, TogetherRouteError> {
+    serde_json::from_slice(bytes)
+        .map_err(TogetherRouteError::Json)
+        .and_then(|body| {
+            together_ai_rerank::transform_response(&body, next_id)
+                .map_err(TogetherRouteError::Transform)
+        })
 }
 
 fn prepare(
