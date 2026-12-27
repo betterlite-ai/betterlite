@@ -1,4 +1,5 @@
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_cache::configuration::cache::Cache;
@@ -11,12 +12,15 @@ use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use tokio::sync::{Mutex, Semaphore};
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::secrets::off_runtime;
 use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::spend::callbacks::ports::EventPolicy;
 use crate::state::ServerState;
+
+const PROMPT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct LivePolicy {
     max_string_length: i64,
@@ -99,7 +103,12 @@ impl LivePolicy {
 #[async_trait]
 impl EventPolicy for LivePolicy {
     async fn snapshot(&self) -> (SpendSanitizePolicy, Option<Arc<Cache>>) {
-        let store_bodies = self.store_prompts().await;
+        let store_bodies = timeout(PROMPT_LOOKUP_TIMEOUT, self.store_prompts())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "prompt storage lookup timed out");
+                false
+            });
         let environment = self.secrets.environment.lock().await;
         let max_string_length = runtime_max_prompt_length(
             self.max_string_length,

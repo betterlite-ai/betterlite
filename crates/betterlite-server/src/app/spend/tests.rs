@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
-use std::sync::{Arc, Mutex};
+use std::error::Error as _;
+use std::sync::Arc;
 use std::time::Duration;
+use std::{env, io};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -31,15 +32,14 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::runtime::Builder;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -68,7 +68,8 @@ use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{
-    ColdVault, PromptSource, WaitingVault, install_vault, seed_storage,
+    ColdVault, PromptSource, cancel_lookup, dispatch_prompt, install_vault, seed_storage,
+    stalled_prompts,
 };
 use crate::spend_cache_update::cache::SpendCache;
 use crate::state::ServerState;
@@ -223,45 +224,45 @@ fn reports_leave_unmounted_paths_unrecognized(#[case] path: &str) {
     admit(path, "GET").unwrap_err();
 }
 
-#[test]
-fn reports_failed_billing_worker_marks_credentials_unavailable() {
-    let error = BillingCredentialError::from(WorkerError::Panicked);
-    assert!(matches!(error, BillingCredentialError::Unavailable));
+#[tokio::test]
+async fn reports_failed_billing_worker_marks_credentials_unavailable() {
+    let cause = io::Error::other("no thread resources");
+    let error = BillingCredentialError::from(WorkerError::Start(cause));
+    let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(source.to_string(), "no thread resources");
+    let slots = Semaphore::new(0);
+    slots.close();
+    let closed = WorkerError::Closed(slots.acquire().await.unwrap_err());
+    assert!(BillingCredentialError::from(closed).source().is_some());
+    let (sender, receiver) = oneshot::channel::<()>();
+    drop(sender);
+    let missing = WorkerError::MissingResult(receiver.await.unwrap_err());
+    assert!(BillingCredentialError::from(missing).source().is_some());
 }
 
 #[tokio::test]
 async fn reports_cancelled_billing_lookup_drains_with_spend() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
-    let runtime = state.shared.spend_runtime.get().unwrap();
     let credentials = capture_handle(&state).credentials;
-    let (release, receiver) = oneshot::channel();
-    let reader = Arc::new(WaitingVault {
-        started: Notify::new(),
-        release: Mutex::new(Some(receiver)),
-    });
-    install_vault(&state.shared, Arc::<WaitingVault>::clone(&reader));
-    let accounting = runtime.tasks.len();
-    let mut requests = JoinSet::new();
-    let request = requests.spawn(async move { credentials.resolve().await });
-    timeout(Duration::from_secs(5), reader.started.notified())
-        .await
+    cancel_lookup(&state.shared, credentials).await;
+}
+
+#[test]
+fn reports_success_dispatch_with_one_blocking_thread() {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
         .unwrap();
-    request.abort();
-    assert!(
-        requests
-            .join_next()
-            .await
-            .unwrap()
-            .unwrap_err()
-            .is_cancelled()
-    );
-    assert!(runtime.tasks.len() > accounting);
-    runtime.sender.lock().unwrap().take();
-    runtime.shutdown_signal.cancel();
-    runtime.tasks.close();
-    assert!(runtime.tasks.wait().now_or_never().is_none());
-    release.send(()).unwrap();
-    runtime.tasks.wait().await;
+    let stored = runtime.block_on(dispatch_prompt());
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    assert!(stored);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_stalled_prompt_reads_and_exhausted_slots_fail_closed() {
+    let state = state_for(&empty_config());
+    stalled_prompts(&state).await;
 }
 
 #[tokio::test]

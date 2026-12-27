@@ -24,8 +24,11 @@ struct LiveBilling {
 
 impl From<WorkerError> for BillingCredentialError {
     fn from(error: WorkerError) -> Self {
-        tracing::error!(%error, "billing credential lookup failed");
-        Self::Unavailable
+        match error {
+            WorkerError::Closed(source) => Self::Closed(source),
+            WorkerError::Start(source) => Self::Start(source),
+            WorkerError::MissingResult(source) => Self::MissingResult(source),
+        }
     }
 }
 

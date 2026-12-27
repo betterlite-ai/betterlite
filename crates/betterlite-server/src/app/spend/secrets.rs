@@ -2,8 +2,8 @@ use std::io;
 use std::sync::Arc;
 use std::thread;
 
-use tokio::sync::{AcquireError, Semaphore};
-use tokio::task::JoinError;
+use tokio::sync::oneshot::error::RecvError;
+use tokio::sync::{AcquireError, Semaphore, oneshot};
 use tokio_util::task::TaskTracker;
 
 #[derive(Debug, thiserror::Error)]
@@ -12,13 +12,11 @@ pub(super) enum WorkerError {
     Closed(#[from] AcquireError),
     #[error("the spend secret worker could not start")]
     Start(#[from] io::Error),
-    #[error("the spend secret worker panicked")]
-    Panicked,
-    #[error("the spend secret task did not finish")]
-    Join(#[from] JoinError),
+    #[error("the spend secret worker exited without a result")]
+    MissingResult(#[from] RecvError),
 }
 
-// The spend tracker owns the thread join even if the request is cancelled.
+// Success dispatch can occupy the entire Tokio blocking pool while awaiting this read.
 pub(super) async fn off_runtime<Work, Output>(
     tasks: &TaskTracker,
     slots: &Arc<Semaphore>,
@@ -28,15 +26,15 @@ where
     Work: FnOnce() -> Output + Send + 'static,
     Output: Send + 'static,
 {
+    let tracked = tasks.token();
     let permit = Arc::clone(slots).acquire_owned().await?;
-    tasks
-        .spawn_blocking(move || {
-            let worker = thread::Builder::new()
-                .name("spend-secret".to_owned())
-                .spawn(work)?;
-            let result = worker.join().map_err(|_panic| WorkerError::Panicked);
-            drop(permit);
-            result
-        })
-        .await?
+    let (reply, result) = oneshot::channel();
+    let _worker = thread::Builder::new()
+        .name("spend-secret".to_owned())
+        .spawn(move || {
+            let _tracked = tracked;
+            let _slot = permit;
+            let _delivered = reply.send(work());
+        })?;
+    Ok(result.await?)
 }
