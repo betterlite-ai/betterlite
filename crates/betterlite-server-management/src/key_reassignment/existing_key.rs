@@ -1,5 +1,6 @@
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::availability::ReadTarget;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::database_replica::routing::RoutingDatabase;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
@@ -70,8 +71,13 @@ async fn find_token_rows(
     routing: &RoutingDatabase<StoreTableClient<'_>>,
     lookup: TokenLookup<'_>,
 ) -> Result<Vec<RawTokenRow>, KeyReassignmentError> {
+    // Both lookups are reads, so a missing writer pool must not prevent opening the reader's table.
+    let target = match routing.read_target() {
+        ReadTarget::Reader => &routing.reader,
+        ReadTarget::Writer => &routing.writer,
+    };
     let repository = VerificationTokenRepository {
-        database: Some(WriterPinnedClient::Routed(routing)),
+        database: Some(WriterPinnedClient::Writer(target)),
     };
     let table = repository.table()?;
     match lookup {
