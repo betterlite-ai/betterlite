@@ -3,18 +3,22 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_server_encoding::request::FieldsSet;
+use betterlite_db::mcp_stored_contracts::MAX_STORED_BYTES;
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_mcp::server_payload::request::{NewMCPServerRequest, UpdateMCPServerRequest};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_mcp::mcp::server_admin::ports::{
     McpServerStore as _, McpTokenMaintenance as _,
 };
 use betterlite_server_mcp::mcp::server_writes::ServerWriteError;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::Store;
 use crate::app::mcp::server_admin::tests::{CREATE, SERVER, config, database_state, send};
@@ -55,6 +59,47 @@ async fn coerced_fields_are_persisted_without_defaults() {
     assert!(!row.allow_all_keys.0);
     assert_eq!(row.max_concurrent_requests, Some(2));
     assert_eq!(row.description.as_deref(), Some("before"));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn large_metadata_reaches_the_non_admin_role_check() {
+    let db = AgentDatabase::start().await;
+    let app = router(database_state(&db), Router::new(), Router::new());
+    let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
+    let blob = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}}}}"#);
+    let request = Request::put(SERVER)
+        .extension(caller)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let reply = to_bytes(response.into_body(), 0x1000).await.unwrap();
+    assert_eq!(
+        &*reply,
+        br#"{"detail":{"error":"Call not allowed to update MCP server. User is not a proxy admin. route=PUT /v1/mcp/server"}}"#
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn admin_writes_never_omit_oversized_metadata() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let blob = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(
+        r#"{{"server_id":"docs","description":"changed","mcp_info":{{"notes":"{blob}"}}}}"#
+    );
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(str::from_utf8(&reply).unwrap().contains("mcp_info"));
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(row.description.as_deref(), Some("before"));
+    assert!(row.mcp_info.is_none());
     db.close().await;
 }
 

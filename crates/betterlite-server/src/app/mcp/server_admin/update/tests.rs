@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use axum::Router;
 use axum::http::StatusCode;
 use betterlite_config::sections::mcp_env_values::PayloadRules;
-use betterlite_db::mcp_stored_contracts::MAX_STORED_DEPTH;
+use betterlite_db::mcp_stored_contracts::{MAX_STORED_BYTES, MAX_STORED_DEPTH};
 use rstest::rstest;
 
 use super::validate_update_fields;
@@ -417,6 +417,35 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
 }
 
 #[test]
+fn metadata_size_does_not_change_the_validated_request() {
+    let blob = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}}}}"#);
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    assert_eq!(validated.body, body.as_bytes());
+}
+
+#[rstest]
+#[case::database("", StatusCode::INTERNAL_SERVER_ERROR, "Database not connected")]
+#[case::protocol(
+    r#""protocol_version":"wrong","#,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "literal_error"
+)]
+#[tokio::test]
+async fn large_metadata_preserves_validation_and_database_errors(
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+    #[case] reason: &str,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let blob = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{{{extra}"notes":"{blob}"}}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    assert!(str::from_utf8(&reply).unwrap().contains(reason));
+}
+
+#[test]
 fn nested_maps_obey_the_mcp_depth_limit() {
     let depth = MAX_STORED_DEPTH - 2;
     let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
@@ -523,9 +552,10 @@ fn coercion_preserves_partial_updates(
     #[case] expected: &str,
 ) {
     let body = format!(r#"{{"server_id":"docs","{field}":{raw}}}"#);
-    let bytes = validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
     let normalized = format!(r#"{{"server_id":"docs","{field}":{expected}}}"#);
-    assert_eq!(str::from_utf8(&bytes).unwrap(), normalized);
+    assert_eq!(str::from_utf8(&validated.body).unwrap(), normalized);
 }
 
 #[rstest]
