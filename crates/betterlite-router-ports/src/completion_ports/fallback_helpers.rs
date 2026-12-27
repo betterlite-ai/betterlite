@@ -100,6 +100,7 @@ pub(super) struct Source {
 pub(super) struct Dispatch<'hop> {
     source: &'hop Source,
     hop: &'hop HopRequest,
+    retain_facts: bool,
 }
 
 impl Source {
@@ -148,7 +149,11 @@ impl HopSource for Source {
     type Dispatch<'hop> = Dispatch<'hop>;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
-        Dispatch { source: self, hop }
+        Dispatch {
+            source: self,
+            hop,
+            retain_facts: true,
+        }
     }
 
     fn model_group_size(&self, model_group: &str) -> usize {
@@ -156,6 +161,29 @@ impl HopSource for Source {
             .name_index
             .get(model_group)
             .map_or(0, Vec::len)
+    }
+}
+
+// Generic walks keep the selected upstream facts in their own error store.
+pub(super) struct WalkSource<'source> {
+    pub(super) source: &'source mut Source,
+    pub(super) retain_facts: bool,
+}
+
+impl HopSource for WalkSource<'_> {
+    type Dispatch<'hop>
+        = Dispatch<'hop>
+    where
+        Self: 'hop;
+
+    fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
+        let mut dispatch = self.source.dispatch(hop);
+        dispatch.retain_facts = self.retain_facts;
+        dispatch
+    }
+
+    fn model_group_size(&self, model_group: &str) -> usize {
+        self.source.model_group_size(model_group)
     }
 }
 
@@ -213,7 +241,9 @@ impl AttemptDispatch for Dispatch<'_> {
             AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
         }
         .map_err(|error| {
-            self.source.remember(&error);
+            if self.retain_facts {
+                self.source.remember(&error);
+            }
             AttemptFailure::Provider(Box::new(provider_failure(error)))
         })?;
         Ok(self.finish(answer))

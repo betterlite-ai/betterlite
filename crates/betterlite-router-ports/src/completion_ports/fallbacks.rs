@@ -32,7 +32,7 @@ use rand::rngs::{StdRng, SysRng};
 use super::chains::ParsedChains;
 use super::error_classes::timeout_error;
 use super::errors::text;
-use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source};
+use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source, WalkSource};
 use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync,
 };
@@ -223,6 +223,10 @@ async fn walk_hops(
     engine_run: &EngineRun<'_>,
     resumed: Option<Resumed>,
 ) -> Result<Response, RouterError> {
+    let mut dispatch = WalkSource {
+        source,
+        retain_facts: successors.errors.is_none(),
+    };
     let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
@@ -234,9 +238,15 @@ async fn walk_hops(
         ))
     })?;
     let Some(known) = resumed else {
-        return async_function_with_fallbacks(source, successors, request, &mut walk, &mut random)
-            .await
-            .map_err(fallback_error);
+        return async_function_with_fallbacks(
+            &mut dispatch,
+            successors,
+            request,
+            &mut walk,
+            &mut random,
+        )
+        .await
+        .map_err(fallback_error);
     };
     let failed = FailedHop {
         request,
@@ -247,7 +257,7 @@ async fn walk_hops(
         include_fallback_errors: known.include_fallback_errors,
     };
     successors
-        .fallback_after_failure(source, &mut walk, failed, &mut random)
+        .fallback_after_failure(&mut dispatch, &mut walk, failed, &mut random)
         .await
         .map_err(fallback_error)
 }
