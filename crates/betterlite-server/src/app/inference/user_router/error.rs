@@ -73,6 +73,12 @@ impl From<UserRouterError> for UserConfigRefusal {
                 message,
                 param: None,
             },
+            UserRouterError::Admission(InvalidDeployment::ProviderUnresolved { .. }) => {
+                Self::Invalid {
+                    message,
+                    param: None,
+                }
+            }
             UserRouterError::Encode(_)
             | UserRouterError::Cache(_)
             | UserRouterError::Random(_)

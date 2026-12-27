@@ -13,8 +13,10 @@ use betterlite_models::source::CatalogStore;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::error::InvalidDeployment;
+use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use fancy_regex::Regex;
 use indexmap::IndexMap;
 use serde::Serialize;
 
@@ -57,6 +59,7 @@ pub(super) fn router_parts(
 ) -> RouterParts {
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     restore_declared_providers(&mut parts, config);
+    restore_declared_tag_regex(&mut parts, config);
     apply_limit_defaults(&mut parts, config);
     parts
 }
@@ -86,9 +89,13 @@ fn admitted_deployments(
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
+    let declared_tags = &config.sections.tag_matchers.deployments;
     let mut admitted = Vec::with_capacity(parts.entries.len());
-    for entry in parts.entries.drain(..) {
-        match admit_entry(entry, &resolution) {
+    for (index, entry) in parts.entries.drain(..).enumerate() {
+        let tag_regex = declared_tags
+            .get(index)
+            .and_then(|tags| tags.tag_regex.as_deref());
+        match admit_entry(entry, &resolution, tag_regex) {
             Ok(()) => admitted.push(true),
             Err(_error) if ignore => admitted.push(false),
             Err(error) => return Err(UserRouterError::Admission(error)),
@@ -100,16 +107,32 @@ fn admitted_deployments(
 fn admit_entry(
     entry: ModelEntry,
     resolution: &ResolutionContext<'_>,
+    tag_regex: Option<&[String]>,
 ) -> Result<(), InvalidDeployment> {
+    let params = litellm_params(&entry.litellm_params)?;
     // admission reads the model, provider and base only, so its placeholder id never reaches the catalog
     let spec = DeploymentSpec::new(
         entry.model_name,
-        entry.litellm_params,
+        params,
         entry.model_info,
         entry.extra,
         String::new,
     )?;
+    check_tag_regex(&spec.model_name, tag_regex)?;
     admit_provider(&spec, resolution)
+}
+fn check_tag_regex(model_name: &str, patterns: Option<&[String]>) -> Result<(), InvalidDeployment> {
+    let Some(patterns) = patterns else {
+        return Ok(());
+    };
+    for pattern in patterns {
+        Regex::new(pattern).map_err(|source| InvalidDeployment::TagRegex {
+            model_name: model_name.to_owned(),
+            pattern: pattern.clone(),
+            source: Box::new(source),
+        })?;
+    }
+    Ok(())
 }
 
 fn retain_admitted_rows(document: &mut UserDocument, admitted: &[bool]) {
@@ -130,6 +153,20 @@ fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
                 Json::Text(provider.clone()),
             );
         }
+    }
+}
+
+fn restore_declared_tag_regex(parts: &mut RouterParts, config: &Config) {
+    // RouterParts::from_config keeps the typed params only, so the declared patterns come from the tag section
+    let declared = &config.sections.tag_matchers.deployments;
+    for (entry, tags) in parts.entries.iter_mut().zip(declared) {
+        let Some(patterns) = &tags.tag_regex else {
+            continue;
+        };
+        let values = patterns.iter().cloned().map(Json::Text).collect();
+        entry
+            .litellm_params
+            .insert("tag_regex".to_owned(), Json::List(values));
     }
 }
 

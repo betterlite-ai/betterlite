@@ -89,6 +89,12 @@ fn user_row(address: &str, id: &str) -> String {
     )
 }
 
+fn regex_row(address: &str, id: &str, patterns: &str) -> String {
+    format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"{id}"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{address}/v1","api_key":"user-key","tag_regex":{patterns}}}}}"#
+    )
+}
+
 fn user_config(text: &str) -> Json {
     serde_json::from_str::<Json>(text).unwrap()
 }
@@ -477,6 +483,67 @@ async fn ignore_invalid_deployments_skips_a_recognizable_model_with_unsupported_
         .await
         .unwrap();
     assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
+#[tokio::test]
+async fn reject_an_unresolvable_model_with_a_bad_request() {
+    let config = format!(
+        r#"{{"model_list":[{}]}}"#,
+        user_row(UNREACHABLE, "user-one")
+    )
+    .replace("openai/gpt-4o", "mystery-model");
+    let refused = source().build(user_config(&config)).await.err().unwrap();
+    assert_eq!(refused.status(), 400_u16);
+    match refused {
+        UserConfigRefusal::Invalid { message, param } => {
+            assert_eq!(param, None);
+            assert!(message.contains("litellm.BadRequestError"), "{message}");
+        }
+        UserConfigRefusal::Build(message) => panic!("not a 400: {message}"),
+    }
+}
+
+#[tokio::test]
+async fn reject_a_mixed_config_with_an_invalid_tag_regex() {
+    let bad = regex_row(UNREACHABLE, "user-bad", r#"["["]"#);
+    let config = format!(
+        r#"{{"model_list":[{},{}]}}"#,
+        regex_row(UNREACHABLE, "user-one", r#"["^ok$"]"#),
+        bad
+    );
+    let refused = source().build(user_config(&config)).await.err().unwrap();
+    assert_eq!(refused.status(), 500_u16);
+    let UserConfigRefusal::Build(message) = refused else {
+        panic!("not a build refusal");
+    };
+    assert!(
+        message.contains("Invalid regex in tag_regex for model 'user-model'"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn ignore_invalid_deployments_skips_an_invalid_tag_regex() {
+    let bad = regex_row(UNREACHABLE, "user-bad", r#"["["]"#);
+    let config = format!(
+        r#"{{"model_list":[{},{}],"ignore_invalid_deployments":true}}"#,
+        regex_row(UNREACHABLE, "user-one", r#"["^ok$"]"#),
+        bad
+    );
+    let built = source().build(user_config(&config)).await.unwrap();
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1_usize);
+    assert_eq!(
+        snapshot.models.first().and_then(|spec| spec.id()),
+        Some("user-one")
+    );
+    assert_eq!(
+        snapshot
+            .models
+            .first()
+            .and_then(|spec| spec.litellm_params.get("tag_regex")),
+        Some(&Json::List(vec![Json::Text(String::from("^ok$"))]))
+    );
 }
 
 #[tokio::test]
