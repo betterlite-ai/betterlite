@@ -1,29 +1,24 @@
-use super::failure::Failure;
-use super::usage::UsageRecord;
+use super::{failure::Failure, usage::UsageRecord};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
     invoke_events::DecoderClock,
 };
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
     wire::{StreamDelta, StreamReply},
 };
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
-use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue, Usage};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
-    records::{ChunkResponseObject, StreamChunk},
+    records::{ChunkResponseObject, GenericChunk, JsonValue, StreamChunk, Usage},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 
 use crate::stream_frames::StreamUsageState;
@@ -150,39 +145,33 @@ const CACHE_READ: &str = "cache_read_input_tokens";
 
 // LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
+    let reported = |usage: &Usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    };
     let earlier = shaper
         .chunks
         .first()
         .and_then(|summary| summary.usage.as_ref());
-    let previous = earlier.map(|usage| UsageCounts {
-        prompt: Some(usage.prompt_tokens),
-        completion: Some(usage.completion_tokens),
-        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
-        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
-    });
-    let incoming = chunk.usage.as_ref().map(|usage| UsageCounts {
-        prompt: Some(usage.prompt_tokens),
-        completion: Some(usage.completion_tokens),
-        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
-        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
-    });
-    let counts = absorb_usage_counts(previous.unwrap_or_default(), incoming.unwrap_or_default());
+    let counts = absorb_usage_counts(
+        earlier.map(reported).unwrap_or_default(),
+        chunk.usage.as_ref().map(reported).unwrap_or_default(),
+    );
     record_usage_only_chunk(shaper, chunk);
     let mut total = calculate_total_usage(&shaper.chunks);
     total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
     total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
     total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
-    if let Some(count) = counts.cache_creation {
-        total.extra.insert(
-            String::from(CACHE_CREATION),
-            JsonValue::Number(Number::from(count)),
-        );
-    }
-    if let Some(count) = counts.cache_read {
-        total.extra.insert(
-            String::from(CACHE_READ),
-            JsonValue::Number(Number::from(count)),
-        );
+    for (name, count) in [
+        (CACHE_CREATION, counts.cache_creation),
+        (CACHE_READ, counts.cache_read),
+    ] {
+        if let Some(value) = count {
+            let counter = JsonValue::Number(Number::from(value));
+            total.extra.insert(name.to_owned(), counter);
+        }
     }
     shaper.chunks.truncate(1);
     if let Some(summary) = shaper.chunks.first_mut() {
@@ -201,7 +190,8 @@ pub(super) fn usage(
     Ok(reply)
 }
 
-// The typed delta rejects every key outside its seven, so a provider's other ones leave the relayed chunk.
+// The strict OpenAI delta rejects LiteLLM's provider fields, so they bypass the typed parse.
+const PROVIDER_FIELDS: &str = "provider_specific_fields";
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
@@ -219,9 +209,10 @@ pub fn frame(
     mode: UsageMode,
 ) -> Result<Option<Json>, ChunkError> {
     let mut state = StreamUsageState::default();
+    let fill_bedrock = UsageRecord::fill_completion_details;
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project::<UsageRecord>(event, model, include_usage, &state),
+        UsageMode::Grafted => project(event, model, include_usage, fill_bedrock),
     }
 }
 
@@ -233,63 +224,75 @@ pub fn typed_frame(
 ) -> Result<Option<Json>, ChunkError> {
     let observed: StreamRecord = serde_json::from_slice(event)?;
     state.observe(&observed);
-    project::<ChatUsage>(event, model, include_usage, state)
+    project(event, model, include_usage, |usage| state.apply(usage))
 }
 
-trait UsageDetails {
-    fn fill_details(&mut self, state: &StreamUsageState);
-}
-
-impl UsageDetails for ChatUsage {
-    fn fill_details(&mut self, state: &StreamUsageState) {
-        state.apply(self);
-    }
-}
-
-impl UsageDetails for UsageRecord {
-    fn fill_details(&mut self, _state: &StreamUsageState) {
-        self.fill_completion_details();
-    }
-}
-
-fn project<U>(
+fn project<Tokens, Fill>(
     event: &[u8],
     model: &str,
     include_usage: bool,
-    state: &StreamUsageState,
+    fill_details: Fill,
 ) -> Result<Option<Json>, ChunkError>
 where
-    U: DeserializeOwned + UsageDetails + Serialize,
+    Tokens: DeserializeOwned + Serialize,
+    Fill: FnOnce(&mut Tokens),
 {
     let mut body: JsonObject = serde_json::from_slice(event)?;
-    let usage = body.shift_remove("usage");
-    let Some(chunk) = parse_body(body, model, include_usage)? else {
+    let usage = body.shift_remove("usage").filter(|_| include_usage);
+    let Some(mut reply) = parse_body(body, model, include_usage)? else {
         return Ok(None);
     };
-    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
-    if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut parsed: U = serde_json::from_value(serde_json::to_value(raw)?)?;
-        parsed.fill_details(state);
-        let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
-        reply.insert(String::from("usage"), projected);
+    if let Some(Json::Object(mut raw)) = usage {
+        let cost = raw.shift_remove_entry("cost");
+        let mut parsed: Tokens = serde_json::from_value(serde_json::to_value(raw)?)?;
+        fill_details(&mut parsed);
+        let mut projected: JsonObject = serde_json::from_value(serde_json::to_value(parsed)?)?;
+        if let Some((name, value @ (Json::Number(_) | Json::Object(_) | Json::Text(_)))) = cost {
+            projected.insert(name, value);
+        }
+        reply.insert(String::from("usage"), Json::Object(projected));
     }
     Ok(Some(Json::Object(reply)))
+}
+
+fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
+    let Json::Object(fields) = choice else {
+        return None;
+    };
+    let Json::Object(delta) = fields.get_mut("delta")? else {
+        return None;
+    };
+    Some(delta)
 }
 
 fn parse_body(
     mut body: JsonObject,
     model: &str,
     include_usage: bool,
-) -> Result<Option<Chunk>, ChunkError> {
+) -> Result<Option<JsonObject>, ChunkError> {
+    let mut provider_fields = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
-        for choice in choices {
-            let Json::Object(fields) = choice else {
+        for (position, choice) in choices.iter_mut().enumerate() {
+            let Some(delta) = delta_fields(choice) else {
                 continue;
             };
-            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
-                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
+            let extra = delta.shift_remove_entry(PROVIDER_FIELDS);
+            if let Some((name, value @ Json::Object(_))) = extra {
+                provider_fields.push((position, name, value));
+            }
+            delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
+        }
+    }
+    let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
+        return Ok(None);
+    };
+    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
+    if let Some(Json::List(choices)) = reply.get_mut("choices") {
+        for (position, name, value) in provider_fields {
+            if let Some(delta) = choices.get_mut(position).and_then(delta_fields) {
+                delta.insert(name, value);
             }
         }
     }
-    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
+    Ok(Some(reply))
 }
