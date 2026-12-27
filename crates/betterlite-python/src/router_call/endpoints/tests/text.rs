@@ -317,6 +317,10 @@ fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
 #[case::force_timeout(r#"{"force_timeout":1}"#, 600)]
 fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
     let wire = text_options::prepare(arguments(options)).unwrap();
+    assert_eq!(
+        wire.arguments.custom_llm_provider.as_deref(),
+        Some("openai")
+    );
     let duration = Duration::try_from_secs_f64(wire.arguments.timeout.unwrap()).unwrap();
     assert_eq!(duration, Duration::from_secs(seconds));
     assert!(wire.arguments.extra.is_empty());
