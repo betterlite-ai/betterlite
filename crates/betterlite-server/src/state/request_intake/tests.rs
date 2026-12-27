@@ -1,64 +1,43 @@
 #![cfg(test)]
 
+mod tenant;
+
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_core::api::request_principal_metadata::PrincipalFacts;
-use indexmap::IndexMap;
+use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use serde_json::json;
 
-use super::Slot;
 use crate::routes::tests::state_in;
+use crate::state::ServerState;
 
-fn tenant_endpoint(slot: &Slot, host: &str) -> Option<String> {
-    let principal: PrincipalFacts = serde_json::from_value(json!({
-        "metadata": {"logging": [{
-            "callback_name": "langfuse_otel",
-            "callback_vars": {
-                "langfuse_public_key": "pk",
-                "langfuse_secret_key": "sk",
-                "langfuse_host": host
-            }
-        }]}
-    }))
-    .unwrap();
-    let resolved = slot
-        .request_setup()
-        .tenant_destinations(&principal, &IndexMap::new());
-    assert!(resolved.diagnostics.is_empty());
-    resolved
-        .destinations
-        .first()
-        .map(|destination| destination.as_ref().endpoint.clone())
-}
-
-#[tokio::test]
-async fn db_override_provider_url_destination_allowed_hosts() {
+fn state_with_tenant_host() -> Arc<ServerState> {
     let environment = BTreeMap::from([("LITELLM_OTEL_V2".to_owned(), "true".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("general_settings:\n  provider_url_destination_allowed_hosts: [old.test]")
+    .load("general_settings: {provider_url_destination_allowed_hosts: [old.test]}")
     .unwrap();
-    let state = state_in(&config, environment);
+    state_in(&config, environment)
+}
+
+#[tokio::test]
+async fn db_override_provider_url_destination_allowed_hosts() {
+    let state = state_with_tenant_host();
     let slot = &state.request_intake;
     assert_eq!(
-        tenant_endpoint(slot, "old.test").as_deref(),
-        Some("https://old.test/api/public/otel")
+        slot.request_setup().settings.allowed_hosts,
+        [AllowedDestination::parse("old.test").unwrap()]
     );
-    assert_eq!(tenant_endpoint(slot, "new.test"), None);
     let overrides = &state.shared.config_sync.runtime_overrides;
     overrides
         .set_provider_url_allowed_hosts(json!(["https://NEW.test."]))
         .unwrap();
     assert_eq!(
-        tenant_endpoint(slot, "new.test").as_deref(),
-        Some("https://new.test/api/public/otel")
+        slot.request_setup().settings.allowed_hosts,
+        [AllowedDestination::parse("https://new.test:443").unwrap()]
     );
-    assert_eq!(tenant_endpoint(slot, "old.test"), None);
-    assert_eq!(tenant_endpoint(slot, "http://new.test"), None);
-    assert_eq!(tenant_endpoint(slot, "new.test:8443"), None);
     overrides.set_provider_url_allowed_hosts(json!([])).unwrap();
-    assert_eq!(tenant_endpoint(slot, "new.test"), None);
-    assert_eq!(tenant_endpoint(slot, "old.test"), None);
+    assert!(slot.request_setup().settings.allowed_hosts.is_empty());
 }

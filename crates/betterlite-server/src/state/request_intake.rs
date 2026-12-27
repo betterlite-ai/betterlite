@@ -22,6 +22,7 @@ use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverri
 use crate::app::callbacks::telemetry::otel_v2_enabled;
 use crate::state::shared::Shared;
 
+pub mod tenant;
 mod tests;
 
 pub struct Slot {
@@ -36,26 +37,30 @@ pub struct Slot {
     runtime_overrides: Arc<RuntimeOverrides>,
 }
 
+fn setup_settings(config: &Config, shared: &Shared) -> RequestSetupSettings {
+    RequestSetupSettings {
+        callback_disabling: config.sections.request_setup_options.callback_disabling,
+        missing_session_id: config
+            .sections
+            .request_metadata_safety
+            .missing_session_id
+            .clone(),
+        otel_v2_enabled: otel_v2_enabled(&shared.environment),
+        default_team_settings: Vec::new(),
+        allowed_hosts: config
+            .sections
+            .provider_url_destination
+            .allowed_hosts
+            .clone(),
+    }
+}
+
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let settings = intake_settings(config);
         let setup = RequestSetupOptions {
-            settings: RequestSetupSettings {
-                callback_disabling: config.sections.request_setup_options.callback_disabling,
-                missing_session_id: config
-                    .sections
-                    .request_metadata_safety
-                    .missing_session_id
-                    .clone(),
-                otel_v2_enabled: otel_v2_enabled(&shared.environment),
-                default_team_settings: Vec::new(),
-                allowed_hosts: config
-                    .sections
-                    .provider_url_destination
-                    .allowed_hosts
-                    .clone(),
-            },
+            settings: setup_settings(config, shared),
             session_ids: RandomSessionIds,
             decryption: PlaintextDecryption,
             environment: shared.environment.clone(),
