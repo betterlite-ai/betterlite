@@ -121,15 +121,22 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
-        if let Some(group) = view.tag_group {
-            inputs.tags = Some(TagInputs::from_request(
-                group.into_inner(),
-                kwargs,
-                self.config.services.tag_policy(),
-                &router.applied_settings(),
-            )?);
-        }
+        inputs.tags = self.resolved_tags(view, kwargs)?;
         Ok((dispatch, resolved))
+    }
+
+    fn resolved_tags(
+        &self,
+        view: RoutingView<'_>,
+        kwargs: &RequestMap,
+    ) -> Result<Option<TagInputs>, RouterError> {
+        let Some(group) = view.tag_group else {
+            return Ok(None);
+        };
+        let startup = self.config.services.tag_policy();
+        let applied = view.router.applied_settings();
+        let tags = TagInputs::from_request(group.into_inner(), kwargs, startup, &applied)?;
+        Ok(Some(tags))
     }
 
     async fn route_with(
