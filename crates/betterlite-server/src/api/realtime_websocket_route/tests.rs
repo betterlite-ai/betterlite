@@ -200,7 +200,8 @@ impl Gateway {
         protocol: Option<&str>,
         query: &str,
     ) {
-        let (mut client, mut upstream) = self.handshake(path, headers, protocol, query).await;
+        let (mut client, mut upstream) =
+            Box::pin(self.handshake(path, headers, protocol, query)).await;
         upstream.send(Message::text(CREATED)).await.unwrap();
         assert_eq!(
             client.next().await.unwrap().unwrap(),
