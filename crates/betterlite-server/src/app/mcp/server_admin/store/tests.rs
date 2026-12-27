@@ -84,8 +84,15 @@ async fn large_metadata_reaches_the_non_admin_role_check() {
     db.close().await;
 }
 
+#[rstest]
+#[case::storage("", StatusCode::UNPROCESSABLE_ENTITY, "mcp_info")]
+#[case::invalid_name(r#""server_name":"bad-name","#, StatusCode::BAD_REQUEST, "error")]
 #[tokio::test]
-async fn admin_writes_never_omit_oversized_metadata() {
+async fn admin_writes_never_omit_oversized_metadata(
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+    #[case] reason: &str,
+) {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
     let store = store_for(&state);
@@ -93,10 +100,10 @@ async fn admin_writes_never_omit_oversized_metadata() {
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
     let blob = "x".repeat(MAX_STORED_BYTES);
     let body = format!(
-        r#"{{"server_id":"docs","description":"changed","mcp_info":{{"notes":"{blob}"}}}}"#
+        r#"{{"server_id":"docs","description":"changed",{extra}"mcp_info":{{"notes":"{blob}"}}}}"#
     );
-    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert!(str::from_utf8(&reply).unwrap().contains("mcp_info"));
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    assert!(str::from_utf8(&reply).unwrap().contains(reason));
     let row = store.get_server("docs").await.unwrap().unwrap();
     assert_eq!(row.description.as_deref(), Some("before"));
     assert!(row.mcp_info.is_none());

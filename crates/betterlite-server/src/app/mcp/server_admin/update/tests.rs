@@ -429,6 +429,7 @@ fn metadata_size_does_not_change_the_validated_request(
     let validated =
         validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
     assert_eq!(validated.body, body.as_bytes());
+    assert_eq!(format!("{validated:?}"), "ValidatedUpdate { .. }");
     assert_eq!(validated.preflight.is_some(), exceeds_storage);
 }
 
