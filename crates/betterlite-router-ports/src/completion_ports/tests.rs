@@ -76,7 +76,6 @@ use serde_json::Number;
 use self::support::{
     Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
     fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
-    with_backup,
 };
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
@@ -895,9 +894,18 @@ fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_b
 }
 #[tokio::test]
 async fn exhausted_fallback_restores_primary_upstream_status() {
-    let adapter = generic_adapter(with_backup());
+    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
+    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
+    let backup = entry("backup", "dep-c", "openai/gpt-4.1");
+    let router = ProxyRouter::build(parts(vec![first, second, backup])).unwrap();
+    let adapter = generic_adapter(Arc::new(router));
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
-    let run = fallback_run(chat_request("chat"), backup_chain());
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("_target_order"),
+        Json::Number(Number::from(2_u8)),
+    );
+    let run = fallback_run(request, backup_chain());
     let resumed = run.clone();
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await

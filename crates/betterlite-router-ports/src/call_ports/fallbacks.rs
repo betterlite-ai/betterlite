@@ -48,7 +48,6 @@ struct BridgeAttempt {
     primary: Arc<Mutex<Option<BridgeFailure>>>,
     primary_depth: i64,
     order_fallback: bool,
-    skip_order: AtomicBool,
     ordered: AtomicBool,
 }
 impl BridgeAttempt {
@@ -74,8 +73,6 @@ impl BridgeAttempt {
         if depth > self.primary_depth {
             *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = held;
         } else {
-            self.skip_order
-                .store(skips_order(&mapped.class), Ordering::SeqCst);
             *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
             *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = held;
         }
@@ -107,12 +104,6 @@ fn request_depth(request: &RequestMap) -> i64 {
         | None => 0_i64,
     }
 }
-const fn skips_order(class: &ErrorClass) -> bool {
-    matches!(
-        class,
-        ErrorClass::ContextWindowExceeded(_) | ErrorClass::ContentPolicyViolation(_)
-    )
-}
 #[async_trait]
 impl AsyncAttempt for BridgeAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
@@ -125,7 +116,6 @@ impl AsyncAttempt for BridgeAttempt {
         }
         if depth > self.primary_depth
             && self.order_fallback
-            && !self.skip_order.load(Ordering::SeqCst)
             && request.contains_key("_target_order")
         {
             self.ordered.store(true, Ordering::SeqCst);
@@ -214,7 +204,6 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let order_fallback = primary_order_fallback(&router, &run.request, failure.is_some());
-        let skip_order = failure.as_ref().is_some_and(skips_order);
         let retry_skip = retry_skip_id(&run.request);
         let bridge = Arc::new(BridgeAttempt {
             attempt,
@@ -223,7 +212,6 @@ impl GenericFallbacksAdapter {
             primary: Arc::new(Mutex::new(None)),
             primary_depth: request_depth(&run.request),
             order_fallback,
-            skip_order: AtomicBool::new(skip_order),
             ordered: AtomicBool::new(false),
         });
         let adapter = FallbacksAdapter {
