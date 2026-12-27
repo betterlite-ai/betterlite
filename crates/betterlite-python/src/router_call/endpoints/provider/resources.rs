@@ -143,16 +143,7 @@ impl Resources {
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            TextAnswer::Chunks { chunks } => {
-                let items = chunks
-                    .into_iter()
-                    .map(|text| Ok(text.into_bytes()))
-                    .collect();
-                let source = PrefetchedSource::new(items);
-                Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(
-                    source,
-                )))))
-            }
+            buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Chat { messages } => {
                 let fields =
                     RequestMap::from([("router_chat_messages".to_owned(), Json::List(messages))]);
@@ -163,7 +154,7 @@ impl Resources {
 }
 async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
     let request = RequestMap::from([("request".to_owned(), Json::Object(args))]);
-    let text = serde_json::to_string(&request).map_err(EndpointError::from)?;
+    let text = serde_json::to_string(&request).map_err(EndpointError::Invalid)?;
     let call = CallPayload::read(&text).map_err(|error| status(Some(400), error.to_string()))?;
     let created = dispatch::run(state, &call)
         .await
@@ -181,7 +172,9 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
                 build_unstamped_events(&mut answer.response, CHUNK_SIZE).map_err(internal)?;
             let mut items = Vec::with_capacity(events.len());
             for event in events {
-                items.push(Ok(serde_json::to_vec(&event).map_err(EndpointError::from)?));
+                items.push(Ok(
+                    serde_json::to_vec(&event).map_err(EndpointError::Invalid)?
+                ));
             }
             let source = PrefetchedSource::new(items);
             Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(

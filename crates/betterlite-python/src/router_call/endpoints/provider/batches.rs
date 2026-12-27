@@ -1,6 +1,8 @@
+mod transport;
+
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, collect, convert,
-    error::{EndpointError, internal, status},
+    error::{EndpointError, internal, openai, provider as provider_error, status},
 };
 use crate::batch_calls::{
     convert::{CallMode, create_payload, read_payload},
@@ -16,12 +18,17 @@ use betterlite_config::sections::{Section as _, xai_identity};
 use betterlite_core::api::{
     api_boundaries::ApiLimits, batch_provider_create::http::BatchTransport,
 };
-use betterlite_error::openai::{OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception};
+use betterlite_error::openai::body::OpenaiErrorBody;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::files::error::StatusError;
+use betterlite_redact::secret::Redactor;
+use std::sync::{Mutex, PoisonError};
+use transport::Transport;
 pub(super) struct Batches {
     batch: BatchCore,
     listing: ListingCore,
     transport: BatchTransport,
+    redactor: Redactor,
 }
 impl Batches {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
@@ -41,6 +48,7 @@ impl Batches {
             batch: BatchCore::build(settings).map_err(internal)?,
             listing: ListingCore::build(settings).map_err(internal)?,
             transport,
+            redactor: state.redactor.clone(),
         })
     }
     pub(super) async fn call(&self, name: &str, mut args: RequestMap) -> Answer {
@@ -51,47 +59,64 @@ impl Batches {
         )?;
         let text = payload(name, &provider, args)?;
         let result = self.send(name, &text, &provider).await?;
-        let json = serde_json::from_str(&result).map_err(EndpointError::from)?;
+        let json = serde_json::from_str(&result).map_err(EndpointError::Invalid)?;
         Ok(GenericOutcome::Json(json))
     }
     async fn send(&self, name: &str, text: &str, provider: &str) -> Result<String, GenericError> {
-        match name {
+        let rejected = Mutex::new(None);
+        let transport = Transport {
+            shared: &self.transport,
+            rejected: &rejected,
+        };
+        let result = match name {
             "acreate_batch" => {
-                let input = create_payload(text).map_err(EndpointError::from)?;
+                let input = create_payload(text).map_err(EndpointError::Invalid)?;
                 self.batch
-                    .create_with(input, CallMode::Async, self.transport.clone())
+                    .create_with(input, CallMode::Async, transport)
                     .await
-                    .map_err(|error| batch_failure(error, provider))
             }
             "aretrieve_batch" => {
-                let input = read_payload(text).map_err(EndpointError::from)?;
+                let input = read_payload(text).map_err(EndpointError::Invalid)?;
                 self.batch
-                    .retrieve_with(input, CallMode::Async, self.transport.clone())
+                    .retrieve_with(input, CallMode::Async, transport)
                     .await
-                    .map_err(|error| batch_failure(error, provider))
             }
             "alist_batches" => {
-                let input = list_payload(text).map_err(EndpointError::from)?;
-                self.listing
+                let input = list_payload(text).map_err(EndpointError::Invalid)?;
+                return self
+                    .listing
                     .list_with(input, ListMode::Async)
                     .await
-                    .map_err(|error| listing_failure(error, provider))
+                    .map_err(|error| listing_failure(error, provider));
             }
             "acancel_batch" => {
-                let input = cancel_payload(text).map_err(EndpointError::from)?;
-                self.listing
+                let input = cancel_payload(text).map_err(EndpointError::Invalid)?;
+                return self
+                    .listing
                     .cancel_with(input, ListMode::Async)
                     .await
-                    .map_err(|error| listing_failure(error, provider))
+                    .map_err(|error| listing_failure(error, provider));
             }
-            other => Err(GenericError::UnknownCallType(other.to_owned())),
-        }
+            other => return Err(GenericError::UnknownCallType(other.to_owned())),
+        };
+        let details = rejected
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        result.map_err(|error| self.batch_failure(error, provider, details))
     }
-}
-fn batch_failure(error: batch::BatchError, provider: &str) -> GenericError {
-    match batch::payload_for(&error, provider, None) {
-        Some(details) => status(details.status_code, details.message),
-        None => internal(error),
+    fn batch_failure(
+        &self,
+        error: batch::BatchError,
+        provider: &str,
+        rejected: Option<StatusError>,
+    ) -> GenericError {
+        if let Some(details) = rejected {
+            return GenericError::from(provider_error(details, "", &self.redactor));
+        }
+        match batch::payload_for(&error, provider, None) {
+            Some(details) => status(details.status_code, details.message),
+            None => internal(error),
+        }
     }
 }
 fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError {
@@ -105,16 +130,13 @@ fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError
         message: None,
         error: None,
     });
-    let input = OpenaiExceptionInput {
-        model: details.model.unwrap_or_default(),
-        custom_llm_provider: details.llm_provider,
-        error_str: details.message,
-        status_code: details.status_code,
-        status_code_is_synthesized: false,
-        message: None,
+    GenericError::from(openai(
+        details.model.as_deref().unwrap_or_default(),
+        &details.llm_provider,
+        details.status_code,
+        details.message,
         body,
-    };
-    GenericError::from(map_openai_exception(&input))
+    ))
 }
 const OPTIONS: &str = "api_base api_key api_version organization timeout \
 request_timeout max_retries vertex_project vertex_location vertex_credentials";
@@ -154,5 +176,5 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
         }
     }
     super::fields::reject_remaining(&args)?;
-    Ok(serde_json::to_string(&fields).map_err(EndpointError::from)?)
+    Ok(serde_json::to_string(&fields).map_err(EndpointError::Invalid)?)
 }

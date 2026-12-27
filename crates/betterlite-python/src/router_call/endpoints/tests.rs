@@ -13,9 +13,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
-};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -29,10 +27,7 @@ use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
 use super::{NativeRouter, NativeRouterEndpoints, chat_messages};
 use crate::completion::setup::outbound_client;
-use async_trait::async_trait;
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
-use betterlite_sdk::router_completion::types::{AttemptScope, SyncAnswer};
-use betterlite_sdk::router_single_calls::{AsyncCall, BlockingCall, RouterSingleCalls};
 
 #[rstest]
 #[case::embedding("embedding", r#"{"model":"m","input":[]}"#, Call::Embedding("m".to_owned(), Json::List(Vec::new())))]
@@ -773,90 +768,44 @@ fn endpoint_direct() {
     ));
 }
 
-struct StreamCall;
-#[async_trait]
-impl GenericCallExecutor for StreamCall {
-    async fn call(&self, _request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        Ok(GenericOutcome::Stream(Box::new(SampleStream(2))))
-    }
-}
-struct SampleStream(u8);
-#[async_trait]
-impl GenericStream for SampleStream {
-    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        if self.0 == 0 {
-            return Ok(None);
-        }
-        self.0 = self.0.saturating_sub(1);
-        Ok(Some(b"true".to_vec()))
-    }
-    async fn close(&mut self) {
-        self.0 = 0;
-    }
-    fn hidden_params(&self) -> RequestMap {
-        RequestMap::from([("tag".to_owned(), Json::Bool(true))])
-    }
-    fn has_buffered_provider_output(&self) -> bool {
-        false
-    }
-    fn messages(&self) -> Option<Vec<Json>> {
-        None
-    }
-    fn model(&self) -> Option<String> {
-        None
-    }
-    fn chunks(&self) -> Option<Vec<Json>> {
-        None
-    }
-}
-
-fn text_router() -> Arc<RouterSingleCalls> {
-    Python::initialize();
-    Python::attach(|py| {
-        let config = r#"{"model_list":[{"model_name":"public","litellm_params":{"model":"openai/gpt-3.5-turbo-instruct","api_key":"sk-test"}}],"num_retries":0}"#;
-        let tools = Py::new(py, NativeToolCalls::new().unwrap()).unwrap();
-        let router = py
-            .get_type::<NativeRouter>()
-            .call1((config, tools))
-            .unwrap();
-        let mut native = router.extract::<PyRefMut<'_, NativeRouter>>().unwrap();
-        for (name, executor) in &mut native.endpoints.entries {
-            if name.ends_with("text_completion") {
-                *executor = Arc::new(StreamCall);
-            }
-        }
-        let endpoints = NativeRouterEndpoints::new(&native).unwrap();
-        endpoints.0.single
-    })
-}
-
-#[test]
-fn endpoint_text_streams() {
-    let calls = text_router();
-    let args = RequestMap::from([("stream".to_owned(), Json::Bool(true))]);
-    let runtime = get_runtime();
-    let sync = calls.blocking_call("public", BlockingCall::TextCompletion("hi"), args.clone());
-    let SyncAnswer::Stream(mut chunks) = runtime.block_on(sync).unwrap() else {
-        panic!("expected blocking stream")
-    };
-    assert_eq!(chunks.model(), "public");
-    assert_eq!(chunks.hidden_params().get("tag"), Some(&Json::Bool(true)));
-    assert_eq!(chunks.provider(), None);
-    assert_eq!(chunks.next_chunk().unwrap().unwrap(), Json::Bool(true));
-    chunks.close();
-    assert!(chunks.next_chunk().is_none());
-    let scope = AttemptScope::default();
-    let send = calls.async_call("public", AsyncCall::TextCompletion("hi"), args, &scope);
-    let AsyncAnswer::Stream(mut source) = runtime.block_on(send).unwrap() else {
-        panic!("expected async stream")
-    };
-    assert_eq!(source.hidden_params().get("tag"), Some(&Json::Bool(true)));
-    assert_eq!(
-        runtime.block_on(source.next_chunk()).unwrap(),
-        Some(Json::Bool(true))
+#[rstest]
+#[case::blocking("text_completion")]
+#[case::asynchronous("atext_completion")]
+fn endpoint_text_streams(#[case] name: &str) {
+    let body = concat!(
+        "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,",
+        "\"choices\":[{\"text\":\"trees\",\"index\":0,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
     );
-    runtime.block_on(source.close());
-    assert!(runtime.block_on(source.next_chunk()).unwrap().is_none());
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut args = arguments(
+        r#"{"model":"openai/gpt-3.5-turbo-instruct","api_key":"sk-test","prompt":"cat","stream":true}"#,
+    );
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let GenericOutcome::Json(Json::Object(fields)) = dispatch(name, args).unwrap() else {
+        panic!("expected a buffered text stream")
+    };
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/completions ")
+    );
+    assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
+    let Some(Json::List(chunks)) = fields.get("chunks") else {
+        panic!("expected text chunks")
+    };
+    let Some(Json::Text(chunk)) = chunks.first() else {
+        panic!("missing the first text chunk")
+    };
+    assert!(chunk.contains("trees"), "{chunk}");
 }
 
 #[test]

@@ -14,7 +14,7 @@ from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
 from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
-from betterlite._text.text import text_from_chat, text_stream
+from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
@@ -134,6 +134,10 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
                 return text_stream(stream, arguments)
             return stream
         case str():
+            if kind in {"text_completion", "atext_completion"} and arguments is not None:
+                fields = JSON_OBJECT.validate_json(value)
+                if fields.get("kind") == "chunks":
+                    return sync_answer(fields, arguments)
             return json_answer(kind, value)
 
 

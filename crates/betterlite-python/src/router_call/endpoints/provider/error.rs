@@ -1,47 +1,22 @@
-use crate::batch_calls::convert::ConvertError as BatchConvertError;
-use crate::batch_listing::convert::ConvertError as ListingConvertError;
 use crate::embeddings::session::header_map;
-use crate::images::convert::ConvertError as ImageConvertError;
+use crate::images::error::context;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::error::ErrorClass;
 use betterlite_error::openai::{OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_openai::chat::deployment::DeploymentError;
-use betterlite_openai::files::error::{FilesError, StatusError};
-use betterlite_openai::image_edits::error::ImageEditError;
-use betterlite_openai::vector_stores::error::VectorStoreError;
+use betterlite_openai::files::error::StatusError;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use std::{error::Error, time::TryFromFloatSecsError};
+use std::error::Error;
 #[derive(Debug, thiserror::Error)]
-pub(super) enum EndpointError {
+pub(super) enum EndpointError<E> {
     #[error("router endpoint request failed: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("invalid base64 file: {0}")]
-    File(#[from] base64::DecodeError),
-    #[error("invalid router endpoint: {0}")]
-    Target(#[from] DeploymentError),
-    #[error("invalid endpoint URL: {0}")]
-    Url(#[from] url::ParseError),
-    #[error("invalid file client configuration: {0}")]
-    FilesClient(#[from] FilesError),
-    #[error("invalid endpoint timeout: {0}")]
-    Timeout(#[from] TryFromFloatSecsError),
-    #[error("invalid image edit parameter: {0}")]
-    ImageConvert(#[from] ImageConvertError),
-    #[error("invalid image edit environment: {0}")]
-    ImageEdit(#[from] ImageEditError),
-    #[error("invalid batch payload: {0}")]
-    BatchConvert(#[from] BatchConvertError),
-    #[error("invalid batch listing payload: {0}")]
-    ListingConvert(#[from] ListingConvertError),
-    #[error("invalid vector store request: {0}")]
-    VectorStore(#[from] VectorStoreError),
+    Invalid(#[source] E),
 }
-impl From<EndpointError> for GenericError {
-    fn from(error: EndpointError) -> Self {
+impl<E: Error> From<EndpointError<E>> for GenericError {
+    fn from(error: EndpointError<E>) -> Self {
         status(Some(400), error.to_string())
     }
 }
@@ -49,19 +24,14 @@ pub(super) fn internal<E>(source: E) -> GenericError
 where
     E: Error,
 {
-    GenericError::from(ErrorClass::InternalServer(Box::new(ErrorContext {
-        message: source.to_string(),
-        model: None,
-        provider: None,
-        max_retries: None,
-        num_retries: None,
-        body_type: None,
-        body_param: None,
-        body_code: None,
-    })))
+    GenericError::from(ErrorClass::InternalServer(Box::new(context(
+        source.to_string(),
+        None,
+        None,
+    ))))
 }
 pub(super) fn status(status_code: Option<u16>, message: String) -> GenericError {
-    let details = OpenaiExceptionInput {
+    GenericError::from(map_openai_exception(&OpenaiExceptionInput {
         model: String::new(),
         custom_llm_provider: "openai".to_owned(),
         error_str: message,
@@ -69,8 +39,7 @@ pub(super) fn status(status_code: Option<u16>, message: String) -> GenericError 
         status_code_is_synthesized: false,
         message: None,
         body: None,
-    };
-    GenericError::from(map_openai_exception(&details))
+    }))
 }
 pub(super) fn provider(error: StatusError, model: &str, redactor: &Redactor) -> ErrorClass {
     let body = OpenaiErrorBody {
@@ -80,14 +49,29 @@ pub(super) fn provider(error: StatusError, model: &str, redactor: &Redactor) -> 
         message: None,
         error: None,
     };
+    openai(
+        model,
+        "openai",
+        Some(error.status),
+        redactor.redact_internal_details(&error.message),
+        Some(body),
+    )
+}
+pub(super) fn openai(
+    model: &str,
+    provider: &str,
+    status_code: Option<u16>,
+    error_str: String,
+    body: Option<OpenaiErrorBody>,
+) -> ErrorClass {
     map_openai_exception(&OpenaiExceptionInput {
         model: model.to_owned(),
-        custom_llm_provider: "openai".to_owned(),
-        error_str: redactor.redact_internal_details(&error.message),
-        status_code: Some(error.status),
+        custom_llm_provider: provider.to_owned(),
+        error_str,
+        status_code,
         status_code_is_synthesized: false,
         message: None,
-        body: Some(body),
+        body,
     })
 }
 pub(super) fn upstream(

@@ -24,4 +24,7 @@ deviations:
   - what: Routed embeddings pass through the existing SDK embedding pipeline for every call.
     why: Reusing the SDK keeps mock responses, OpenAI option validation, and response metadata consistent across calls with and without caller headers.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5990-L6014
+  - what: Legacy text completion chunks collected by the SDK cross the native boundary in its buffered JSON envelope.
+    why: The Python router reuses the SDK's buffered text iterator, and chat-backed text streams retain the native chat iterator.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4869-L4945
 kept_bugs: []

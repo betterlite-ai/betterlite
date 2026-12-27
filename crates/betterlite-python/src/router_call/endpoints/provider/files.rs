@@ -45,7 +45,7 @@ impl Wire {
                 data_base64,
             } => (filename, content_type, data_base64),
         };
-        let bytes = STANDARD.decode(data).map_err(EndpointError::from)?;
+        let bytes = STANDARD.decode(data).map_err(EndpointError::Invalid)?;
         Ok(CallFile {
             name,
             content_type,
@@ -91,7 +91,7 @@ fn upload_client(
         max_retries: data.max_retries,
         timeout,
     };
-    let built = get_openai_client(config, None, true).map_err(EndpointError::from)?;
+    let built = get_openai_client(config, None, true).map_err(EndpointError::Invalid)?;
     let Some(ClientKind::Async(client)) = built else {
         return Err(status(
             Some(401),
@@ -103,7 +103,7 @@ fn upload_client(
 pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
     let data: Upload = convert(&args)?;
     let parsed_timeout = data.timeout.map(Duration::try_from_secs_f64).transpose();
-    let timeout = parsed_timeout.map_err(EndpointError::from)?;
+    let timeout = parsed_timeout.map_err(EndpointError::Invalid)?;
     let client = upload_client(&data, state, timeout)?;
     let api = FilesApi {
         transport: state.client.clone(),
@@ -169,7 +169,7 @@ pub(super) async fn edit(
         arguments: args,
         settings: SettingsWire::default(),
     };
-    let (model, provider) = target(&call.arguments).map_err(EndpointError::from)?;
+    let (model, provider) = target(&call.arguments).map_err(EndpointError::Invalid)?;
     let failure = |error: CallFailure| status(error.status_code, error.message);
     let setup =
         call_setup(session, &call.arguments, &call.settings, &model, &provider).map_err(failure)?;
@@ -181,10 +181,10 @@ pub(super) async fn edit(
     }
     let outbound = OutboundRequest {
         method: Method::POST,
-        url: complete_url(&setup.credentials.api_base).map_err(EndpointError::from)?,
+        url: complete_url(&setup.credentials.api_base).map_err(EndpointError::Invalid)?,
         query: Vec::new(),
         headers: validate_environment(&setup.headers, &setup.credentials)
-            .map_err(EndpointError::from)?,
+            .map_err(EndpointError::Invalid)?,
         body: RequestBody::Multipart {
             boundary: (state.executor.next_id)().to_string(),
             parts: parts(&form.data, &form.files),

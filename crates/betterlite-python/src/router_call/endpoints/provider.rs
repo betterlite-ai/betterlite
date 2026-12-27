@@ -46,13 +46,6 @@ pub(in crate::router_call) struct Registry {
     pub(in crate::router_call) entries: Vec<(String, Executor)>,
     pub(in crate::router_call) state: Arc<SessionState>,
 }
-struct Attempt {
-    model_id: String,
-    model: String,
-    dispatch: Arc<Dispatch>,
-    calls: Arc<Calls>,
-    context: CallContext<'static>,
-}
 #[derive(Deserialize)]
 struct Target {
     model: Option<String>,
@@ -68,7 +61,7 @@ pub(in crate::router_call) fn entries(
     tools: Arc<DualLocalCache>,
 ) -> Result<Registry, GenericError> {
     let settings = serde_json::to_string(&BTreeMap::from([("environment", &env)]))
-        .map_err(EndpointError::from)?;
+        .map_err(EndpointError::Invalid)?;
     let mut session = SessionState::build(&settings, tools).map_err(internal)?;
     session.client = client.clone();
     session.executor.client = client.clone();
@@ -100,7 +93,7 @@ where
 {
     serde_json::to_vec(input)
         .and_then(|bytes| serde_json::from_slice(&bytes))
-        .map_err(|source| GenericError::from(EndpointError::Json(source)))
+        .map_err(|source| GenericError::from(EndpointError::Invalid(source)))
 }
 impl Target {
     fn resolve(self, session: &SessionState) -> Result<ChatDeployment, GenericError> {
@@ -124,33 +117,10 @@ impl Target {
                 weight: None,
             },
         };
-        let mut target =
-            ChatDeployment::resolve(&deployment, &session.defaults).map_err(EndpointError::from)?;
+        let mut target = ChatDeployment::resolve(&deployment, &session.defaults)
+            .map_err(EndpointError::Invalid)?;
         target.organization = self.organization.or(target.organization);
         Ok(target)
-    }
-    fn prepare(self, calls: &Arc<Calls>) -> Result<Attempt, GenericError> {
-        let deployment = self.resolve(&calls.0)?;
-        let model_id = deployment.model_id.clone();
-        let model = deployment.litellm_model.clone();
-        let dispatch = Arc::new(Dispatch::new(
-            vec![deployment],
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        ));
-        let context = CallContext::start(CallInputs {
-            now: || SystemTime::from(calls.1.now()),
-            id: calls.0.executor.next_id,
-            privacy: false,
-            deadline: None,
-        });
-        Ok(Attempt {
-            model,
-            model_id,
-            dispatch,
-            context,
-            calls: Arc::clone(calls),
-        })
     }
 }
 #[async_trait]
@@ -170,67 +140,78 @@ impl GenericCallExecutor for Provider {
                 return vector::call(&self.calls.0, target, args, true).await;
             }
             "image_generation" | "aimage_generation" => {
-                GenericOutcome::Json(target.prepare(&self.calls)?.execute(Generate, args).await?)
+                GenericOutcome::Json(self.media(target, Generate, args).await?)
             }
             "embedding" | "aembedding" => {
                 self.resources
                     .embedding(&request.call_type, args, self.calls.0.drop_params)
                     .await?
             }
-            "moderation" => {
-                GenericOutcome::Json(target.prepare(&self.calls)?.execute(Moderate, args).await?)
-            }
+            "moderation" => GenericOutcome::Json(self.media(target, Moderate, args).await?),
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);
         Ok(outcome)
     }
 }
-impl Attempt {
-    async fn execute(self, kind: Input, args: RequestMap) -> Result<Json, GenericError> {
-        let call_id = self.context.view().state.id.to_string();
-        let state = Arc::clone(&self.calls.0);
-        let failure = |error| error::dispatch(error, &self.model, &state.redactor);
+impl Provider {
+    async fn media(
+        &self,
+        target: Target,
+        kind: Input,
+        mut args: RequestMap,
+    ) -> Result<Json, GenericError> {
+        let calls = &self.calls;
+        let deployment = target.resolve(&calls.0)?;
+        let model_id = deployment.model_id.clone();
+        let model = deployment.litellm_model.clone();
+        let dispatch = Arc::new(Dispatch::new(
+            vec![deployment],
+            Arc::new(NoRules),
+            Arc::new(TracingCallLog),
+        ));
+        let context = calls.context();
+        let call_id = context.view().state.id.to_string();
+        let failure = |error| error::dispatch(error, &model, &calls.0.redactor);
         match kind {
             Generate => {
-                let request =
-                    image_request(self.model_id, call_id, self.dispatch, self.calls, args)?;
-                let send = image_generation::execute(request, &self.context);
+                let request = ImageGenerationRequest {
+                    dispatch,
+                    model_id,
+                    call_id,
+                    calls: Arc::<Calls>::clone(calls),
+                    prompt: convert(&args.shift_remove("prompt"))?,
+                    optional_params: args,
+                };
+                let send = image_generation::execute(request, &context);
                 Ok(send.await.map_err(failure)?.body)
             }
             Moderate => {
                 let request = ModerationRequest {
-                    dispatch: self.dispatch,
-                    model_id: self.model_id,
+                    dispatch,
+                    model_id,
                     call_id,
                     request: convert(&media::moderation_body(args)?)?,
-                    calls: self.calls,
+                    calls: Arc::<Calls>::clone(calls),
                 };
-                let send = moderation::execute(request, &self.context);
-                let result = send.await.map_err(failure)?;
-                Ok(media::stamp(
-                    convert(&result.response)?,
-                    &result.upstream_headers,
-                ))
+                let result = moderation::execute(request, &context)
+                    .await
+                    .map_err(failure)?;
+                let body = convert(&result.response)?;
+                Ok(media::stamp(body, &result.upstream_headers))
             }
         }
     }
 }
-fn image_request(
-    model_id: String,
-    call_id: String,
-    dispatch: Arc<Dispatch>,
-    calls: Arc<Calls>,
-    mut args: RequestMap,
-) -> Result<ImageGenerationRequest, GenericError> {
-    Ok(ImageGenerationRequest {
-        model_id,
-        call_id,
-        dispatch,
-        calls,
-        prompt: convert(&args.shift_remove("prompt"))?,
-        optional_params: args,
-    })
+impl Calls {
+    fn context(&self) -> CallContext<'static> {
+        CallContext::start(CallInputs {
+            now: || SystemTime::from(self.1.now()),
+            id: self.0.executor.next_id,
+            privacy: false,
+            deadline: None,
+        })
+    }
 }
 fn collect(fields: &mut RequestMap, names: &str) -> RequestMap {
     let mut params = RequestMap::new();

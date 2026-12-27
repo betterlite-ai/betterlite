@@ -1,6 +1,7 @@
 use super::{Calls, GenericError, Json, SessionState, convert, error::status, fields::argument};
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
+use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::operation::image_generation::{
@@ -12,16 +13,12 @@ use betterlite_core::operation::moderation::{
 use betterlite_http::proxy::{
     ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
 };
-use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::image_generation::call::ImageGenerationCall as Image;
 use betterlite_openai::image_generation::error::ImageGenerationFailure;
 use betterlite_openai::image_generation::family::select_image_family;
-use betterlite_openai::image_generation::logging::{
-    ImageGenerationLogger, PostCallRecord, PreCallRecord,
-};
 use betterlite_openai::image_generation::request::{
     begin_image_generation, finish_image_generation, send_image_generation,
 };
@@ -94,13 +91,6 @@ impl ModerationCall for Calls {
         })
     }
 }
-struct Silent;
-impl ImageGenerationLogger for Silent {
-    fn pre_call(&mut self, _record: PreCallRecord) -> Result<(), PrePostError> {
-        Ok(())
-    }
-    fn post_call(&mut self, _record: PostCallRecord) {}
-}
 #[async_trait]
 impl ImageGenerationCall for Calls {
     async fn generate(
@@ -126,14 +116,14 @@ impl ImageGenerationCall for Calls {
             delegate_async: true,
             now_seconds: self.1.now().timestamp(),
         };
-        let prepared =
-            begin_image_generation(input, &mut Silent).map_err(|error| image_error(&error))?;
+        let prepared = begin_image_generation(input, &mut SilentImageLogger)
+            .map_err(|error| image_error(&error))?;
         let transport = ImageTransport {
             client: &self.0.client,
             rejected: Mutex::new(None),
         };
         let sent = send_image_generation(&prepared, &transport).await;
-        let result = finish_image_generation(&prepared, sent, &mut Silent)
+        let result = finish_image_generation(&prepared, sent, &mut SilentImageLogger)
             .map_err(|error| transport.failure(&error, &self.0))?;
         let body = convert(&result.reply)
             .map_err(|error| ImageRouteFailure::plain(500, None, &error.to_string()))?;

@@ -95,10 +95,10 @@ async fn send(
     let store = store_request(state, &deployment, parts.fields, create)?;
     let request = OutboundRequest {
         method: Method::POST,
-        url: store.url.parse().map_err(EndpointError::from)?,
+        url: store.url.parse().map_err(EndpointError::Invalid)?,
         query: parts.query,
         headers: headers(state, explicit_key, parts.caller)?,
-        body: RequestBody::Json(serde_json::to_vec(&store.body).map_err(EndpointError::from)?),
+        body: RequestBody::Json(serde_json::to_vec(&store.body).map_err(EndpointError::Invalid)?),
         deadline: deployment.timeout,
     };
     let sent = state.client.send_buffered(request);
@@ -111,7 +111,7 @@ async fn send(
             true,
         ));
     }
-    let json: Json = serde_json::from_slice(&response.body).map_err(EndpointError::from)?;
+    let json: Json = serde_json::from_slice(&response.body).map_err(EndpointError::Invalid)?;
     Ok(GenericOutcome::Json(json))
 }
 fn mock_answer(create: bool, mock: Option<&Json>) -> Option<Json> {
@@ -145,7 +145,7 @@ fn store_request(
         &OpenAiCredentialsSettings::default(),
         None,
     )
-    .map_err(EndpointError::from)?;
+    .map_err(EndpointError::Invalid)?;
     if create {
         let params: CreateParams = convert(&fields)?;
         return Ok(create_request(&params, &base));
@@ -155,7 +155,7 @@ fn store_request(
     fields.shift_remove("query");
     let params: SearchParams = convert(&fields)?;
     let store = search_request(&search.vector_store_id, &search.query, &params, &base)
-        .map_err(EndpointError::from)?;
+        .map_err(EndpointError::Invalid)?;
     Ok(store)
 }
 fn headers(

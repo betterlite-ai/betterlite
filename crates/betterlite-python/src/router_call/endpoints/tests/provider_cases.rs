@@ -257,6 +257,37 @@ fn endpoint_batch_rejects_argument(#[case] name: &str, #[case] args: &str, #[cas
     assert!(message.contains(key), "{name}: {message}");
 }
 
+#[rstest]
+#[case::create(
+    "acreate_batch",
+    r#"{"model":"openai/gpt-4o","input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#,
+    "POST /v1/batches "
+)]
+#[case::retrieve(
+    "aretrieve_batch",
+    r#"{"batch_id":"batch-1"}"#,
+    "GET /v1/batches/batch-1 "
+)]
+fn endpoint_batch_provider_error(#[case] name: &str, #[case] args: &str, #[case] path: &str) {
+    let response =
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input","code":"denied"}}"#;
+    let (result, line, _body) = resource(name, args, response, "400 Bad Request");
+    let Err(error) = result else {
+        panic!("expected a provider error")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert!(line.starts_with(path), "{line}");
+    assert_eq!(payload.kind, "BadRequestError");
+    assert_eq!(payload.status_code, Some(400));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("expected provider error fields")
+    };
+    let expected = arguments(r#"{"type":"bad_input","param":"input","code":"denied"}"#);
+    assert_eq!(fields.get("type"), expected.get("type"));
+    assert_eq!(fields.get("param"), expected.get("param"));
+    assert_eq!(fields.get("code"), expected.get("code"));
+}
+
 fn video_generation_args() -> (RequestMap, String) {
     let encoded = encode_character_id("char_1", "openai", None);
     let mut args = arguments(

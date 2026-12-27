@@ -21,7 +21,6 @@ use betterlite_openai::video_edits::edit::{
 };
 use betterlite_openai::video_edits::extension::VideoExtensionRequest;
 use betterlite_openai::video_edits::extension::transform_video_extension_request as extension_request; // ast-grep-ignore: no-long-names
-use betterlite_openai::videos::VideoOptions;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::content::content_request;
 use betterlite_openai::videos::create::{VideoCreate, create_request};
@@ -36,7 +35,7 @@ struct Build<'ctx> {
     fields: &'ctx mut RequestMap,
     upload: Option<VideoUpload>,
     base: &'ctx str,
-    extra_query: Option<RequestMap>,
+    query: Vec<(String, String)>,
     extra_body: Option<RequestMap>,
     boundary: String,
     model: &'ctx str,
@@ -52,26 +51,31 @@ pub(super) fn prepare(
 ) -> WireResult<(OutboundRequest, String, String)> {
     let (provider, model, base, request_headers, timeout) =
         resolve_call(kind, state, &mut fields, custom)?;
-    let extra_query = take_map(&mut fields, "extra_query")?;
+    let mut extra_query = take_map(&mut fields, "extra_query")?;
     let extra_body = take_map(&mut fields, "extra_body")?;
     for key in "client _file_encoding specific_deployment original_generic_function model api_base api_key timeout organization model_info".split_whitespace() {
         fields.shift_remove(key);
     }
+    let query = if kind == Kind::List {
+        Vec::new()
+    } else {
+        query_pairs(extra_query.take())?
+    };
     let context = Build {
         fields: &mut fields,
         upload,
         base: &base,
-        extra_query,
+        query,
         extra_body,
         boundary: (state.executor.next_id)().to_string(),
         model: &model,
     };
-    let (method, url, query, body) = build(kind, context)?;
+    let (method, url, query, body) = build(kind, context, extra_query)?;
     reject_remaining(&fields)?;
     Ok((
         OutboundRequest {
             method,
-            url: url.parse().map_err(EndpointError::from)?,
+            url: url.parse().map_err(EndpointError::Invalid)?,
             query,
             headers: request_headers,
             body,
@@ -109,21 +113,18 @@ fn resolve_call(
         deployment.timeout,
     ))
 }
-fn build(kind: Kind, context: Build<'_>) -> WireResult<Built> {
+fn build(kind: Kind, context: Build<'_>, extra_query: Option<RequestMap>) -> WireResult<Built> {
     match kind {
         Kind::Generation => generation(context),
-        Kind::List => list(context),
-        Kind::Status => status_request(context),
-        Kind::Content => content(context),
+        Kind::List => list(context, extra_query.unwrap_or_default()),
+        Kind::Status | Kind::Content | Kind::GetCharacter => read(kind, context),
         Kind::Remix => remix(context),
         Kind::CreateCharacter => create_character(context),
-        Kind::GetCharacter => get_character(context),
         Kind::Edit => edit(context),
         Kind::Extension => extension(context),
     }
 }
 fn generation(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
     let reference_file = context
         .upload
         .take()
@@ -149,20 +150,16 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
     for part in form.files {
         parts.push(media_part(part, reference_file.as_ref())?);
     }
-    Ok((
-        Method::POST,
+    Ok(multipart(
         context.base.to_owned(),
-        query,
-        RequestBody::Multipart {
-            boundary: context.boundary,
-            parts,
-        },
+        context.query,
+        context.boundary,
+        parts,
     ))
 }
-fn list(mut context: Build<'_>) -> WireResult<Built> {
-    let extra_option = context.extra_query.take().unwrap_or_default();
-    let extra: VideoOptions = convert(&extra_option)?;
-    let fields = &mut *context.fields;
+fn list(context: Build<'_>, extra_query: RequestMap) -> WireResult<Built> {
+    let extra = convert(&extra_query)?;
+    let fields = context.fields;
     let after = opt_text(fields, "after")?;
     let limit = opt_i64(fields, "limit")?;
     let order = opt_text(fields, "order")?;
@@ -178,26 +175,31 @@ fn list(mut context: Build<'_>) -> WireResult<Built> {
     let query = query_pairs(Some(request_map))?;
     Ok((Method::GET, url, query, RequestBody::Empty))
 }
-fn status_request(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
-    let video_id = require_text(&mut *context.fields, "video_id")?;
-    let url = path_url(&video_id, context.base, "").map_err(internal)?;
-    Ok((Method::GET, url, query, RequestBody::Empty))
+fn read(kind: Kind, context: Build<'_>) -> WireResult<Built> {
+    let url = if kind == Kind::GetCharacter {
+        let id = require_text(context.fields, "character_id")?;
+        get_character_request(&id, context.base).map_err(internal)?
+    } else {
+        let id = require_text(context.fields, "video_id")?;
+        if kind == Kind::Content {
+            let variant = opt_text(context.fields, "variant")?;
+            content_request(&id, context.base, variant.as_deref())
+                .map_err(internal)?
+                .0
+        } else {
+            path_url(&id, context.base, "").map_err(internal)?
+        }
+    };
+    Ok((Method::GET, url, context.query, RequestBody::Empty))
 }
-fn content(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
-    let url = content_url(&mut *context.fields, context.base)?;
-    Ok((Method::GET, url, query, RequestBody::Empty))
-}
-fn remix(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
-    let body = context.extra_body.take().unwrap_or_default();
-    let (video_id, prompt, extra) = remix_data(&mut *context.fields, &body)?;
+fn remix(context: Build<'_>) -> WireResult<Built> {
+    let (video_id, prompt) = prompt_fields(context.fields)?;
+    let _user = opt_text(context.fields, "user")?;
+    let extra = convert(&context.extra_body.unwrap_or_default())?;
     let (url, data) = remix_request(&video_id, &prompt, context.base, &extra).map_err(internal)?;
-    Ok((Method::POST, url, query, json_body(&data)?))
+    Ok((Method::POST, url, context.query, json_body(&data)?))
 }
 fn create_character(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
     let upload = context.upload.take().filter(|file| file.field == "video");
     let fields = &mut *context.fields;
     let name = require_text(fields, "name")?;
@@ -206,21 +208,13 @@ fn create_character(mut context: Build<'_>) -> WireResult<Built> {
         .ok_or_else(|| argument("video", "a file reference"))?;
     let form = create_character_request(&name, media, context.base);
     let parts = character_parts(form.files, upload.as_ref())?;
-    Ok(multipart(form.url, query, context.boundary, parts))
-}
-fn get_character(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
-    let character_id = require_text(&mut *context.fields, "character_id")?;
-    let url = get_character_request(&character_id, context.base).map_err(internal)?;
-    Ok((Method::GET, url, query, RequestBody::Empty))
+    Ok(multipart(form.url, context.query, context.boundary, parts))
 }
 fn edit(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
     let extra = context.extra_body.take();
     let upload = context.upload.take().filter(|file| file.field == "video");
     let fields = &mut *context.fields;
-    let video_id = require_text(fields, "video_id")?;
-    let prompt = require_text(fields, "prompt")?;
+    let (video_id, prompt) = prompt_fields(fields)?;
     let video_text = opt_text(fields, "video")?;
     let video_file = media_reference(upload.as_ref(), video_text.as_deref());
     let form = edit_request(VideoEditRequest {
@@ -231,11 +225,9 @@ fn edit(mut context: Build<'_>) -> WireResult<Built> {
         extra_body: extra,
         prefetched_source_data: None,
     });
-    edit_body(form, upload.as_ref(), context.boundary, query)
+    edit_body(form, upload.as_ref(), context.boundary, context.query)
 }
-fn extension(mut context: Build<'_>) -> WireResult<Built> {
-    let query = query_pairs(context.extra_query.take())?;
-    let extra = context.extra_body.take();
+fn extension(context: Build<'_>) -> WireResult<Built> {
     let (video_id, prompt) = prompt_fields(&mut *context.fields)?;
     let seconds = require_text(&mut *context.fields, "seconds")?;
     let form = extension_request(VideoExtensionRequest {
@@ -243,33 +235,20 @@ fn extension(mut context: Build<'_>) -> WireResult<Built> {
         video_id,
         seconds,
         api_base: context.base.to_owned(),
-        extra_body: extra,
+        extra_body: context.extra_body,
     });
-    Ok((Method::POST, form.url, query, json_body(&form.body)?))
+    Ok((
+        Method::POST,
+        form.url,
+        context.query,
+        json_body(&form.body)?,
+    ))
 }
 
 fn prompt_fields(fields: &mut RequestMap) -> WireResult<(String, String)> {
     let video_id = require_text(fields, "video_id")?;
     let prompt = require_text(fields, "prompt")?;
     Ok((video_id, prompt))
-}
-
-fn content_url(fields: &mut RequestMap, base: &str) -> WireResult<String> {
-    let video_id = require_text(fields, "video_id")?;
-    let variant = opt_text(fields, "variant")?;
-    let (url, _params) = content_request(&video_id, base, variant.as_deref()).map_err(internal)?;
-    Ok(url)
-}
-
-fn remix_data(
-    fields: &mut RequestMap,
-    body: &RequestMap,
-) -> WireResult<(String, String, VideoOptions)> {
-    let video_id = require_text(fields, "video_id")?;
-    let prompt = require_text(fields, "prompt")?;
-    let _user = opt_text(fields, "user")?;
-    let extra: VideoOptions = convert(body)?;
-    Ok((video_id, prompt, extra))
 }
 
 const fn multipart(

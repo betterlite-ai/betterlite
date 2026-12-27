@@ -83,7 +83,7 @@ pub(super) fn query_pairs(map: Option<RequestMap>) -> FieldsResult<Vec<(String, 
         let text = if let Json::Text(text) = &value {
             text.clone()
         } else {
-            serde_json::to_string(&value).map_err(EndpointError::from)?
+            serde_json::to_string(&value).map_err(EndpointError::Invalid)?
         };
         pairs.push((name, text));
     }

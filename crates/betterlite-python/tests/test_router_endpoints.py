@@ -391,6 +391,12 @@ def test_calls_create_resources() -> None:
 
 class ProviderError(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
+        self.reject()
+
+    def do_GET(self) -> None:
+        self.reject()
+
+    def reject(self) -> None:
         status = int(self.path.split("/")[1])
         payload: dict[str, JsonValue] = {
             "error": {
@@ -441,6 +447,21 @@ def test_calls_provider_error(status: int) -> None:
 def test_calls_moderation_error() -> None:
     with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
         asyncio.run(router.amoderation(model="public", input="hi"))
+    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+    assert raised.value.type == "invalid_request_error"
+    assert raised.value.code == "denied"
+    assert raised.value.param == "input"
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_calls_batch_provider_error(*, create: bool) -> None:
+    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
+        if create:
+            asyncio.run(router.acreate_batch(
+                "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
+            ))
+        else:
+            asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID))
     assert raised.value.status_code == HTTPStatus.BAD_REQUEST
     assert raised.value.type == "invalid_request_error"
     assert raised.value.code == "denied"

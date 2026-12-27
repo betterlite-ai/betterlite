@@ -86,7 +86,7 @@ where
     T: DeserializeOwned + Serialize,
 {
     let decoded: Json = match value {
-        Json::Text(text) => serde_json::from_str(text).map_err(EndpointError::from)?,
+        Json::Text(text) => serde_json::from_str(text).map_err(EndpointError::Invalid)?,
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
             value.clone()
         }
@@ -220,7 +220,7 @@ where
     T: Serialize,
 {
     Ok(RequestBody::Json(
-        serde_json::to_vec(value).map_err(EndpointError::from)?,
+        serde_json::to_vec(value).map_err(EndpointError::Invalid)?,
     ))
 }
 fn field_parts<S>(fields: &S) -> Result<Vec<HttpPart>, GenericError>
@@ -233,7 +233,7 @@ where
         let data = if let Json::Text(text) = &value {
             text.as_bytes().to_vec()
         } else {
-            serde_json::to_vec(&value).map_err(EndpointError::from)?
+            serde_json::to_vec(&value).map_err(EndpointError::Invalid)?
         };
         parts.push(HttpPart {
             name,
