@@ -32,11 +32,11 @@ struct RawDeployment<V> {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawInfo {
+    // Rates stay as text until environment references are resolved.
     off_peak_pricing: Option<Schedule<String>>,
 }
 
-// YAML rates can be environment references. Keep missing keys absent when registering the
-// resolved schedule, since the default cache rate depends on whether the key exists.
+// The default cache rate applies only when the cache-read key is absent.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Schedule<Rate> {
