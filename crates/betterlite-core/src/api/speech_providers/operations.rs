@@ -161,7 +161,7 @@ fn call_base<'call>(operation: &'call SpeechOperation<'_>) -> Option<&'call str>
         })
 }
 
-fn provider_error(status: u16, message: String) -> SpeechCallError {
+const fn provider_error(status: u16, message: String) -> SpeechCallError {
     SpeechCallError::Provider {
         status,
         message,
