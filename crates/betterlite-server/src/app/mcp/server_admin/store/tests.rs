@@ -244,14 +244,19 @@ async fn failed_snapshot_is_not_an_absent_server() {
 }
 
 #[rstest]
-#[case::headers("static_headers", r#"{"REGION":"VALUE"}"#)]
-#[case::environment("env", r#"{"REGION":"VALUE"}"#)]
-#[case::global("env_vars", r#"[{"name":"REGION","scope":"global","value":"VALUE"}]"#)]
-#[case::default_global("env_vars", r#"[{"name":"REGION","value":"VALUE"}]"#)]
+#[case::headers("static_headers", r#"{"REGION":"VALUE"}"#, 0x000b_ffc5)]
+#[case::environment("env", r#"{"REGION":"VALUE"}"#, 0x000b_ffc5)]
+#[case::global(
+    "env_vars",
+    r#"[{"name":"REGION","scope":"global","value":"VALUE"}]"#,
+    0x000b_ffd8
+)]
+#[case::default_global("env_vars", r#"[{"name":"REGION","value":"VALUE"}]"#, 0x000b_ffd8)]
 #[tokio::test]
 async fn encrypted_settings_stay_readable_after_oversized_updates(
     #[case] field: &str,
     #[case] template: &str,
+    #[case] capacity: usize,
 ) {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
@@ -259,7 +264,7 @@ async fn encrypted_settings_stay_readable_after_oversized_updates(
     let app = router(state, Router::new(), Router::new());
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
     let body = format!(r#"{{"server_id":"docs","{field}":{template}}}"#);
-    let retained = "a".repeat(0x000b_0000);
+    let retained = "a".repeat(capacity);
     let valid = body.replace("VALUE", &retained);
     let accepted = send(&app, "PUT", SERVER, &valid, StatusCode::ACCEPTED).await;
     assert!(str::from_utf8(&accepted).unwrap().contains(&retained));
@@ -360,6 +365,19 @@ async fn stored_variables(db: &AgentDatabase) -> String {
     row.get(0)
 }
 
+async fn seed_identifier_cases(db: &AgentDatabase, app: &Router) {
+    let create = CREATE.replace(
+        r#""server_name":"docs_search""#,
+        r#""server_name":"hidden","alias":"docs_search""#,
+    );
+    send(app, "POST", SERVER, &create, StatusCode::CREATED).await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, alias, approval_status, mcp_access_groups)
+           VALUES ('draft', 'reserved', 'draft', '{}'), ('other', 'HIDDEN', 'active', '{}')"#,
+    )
+    .await;
+}
+
 #[rstest]
 #[case::wide_integer(
     "",
@@ -417,14 +435,10 @@ async fn admin_writes_never_omit_oversized_fields(
     let state = database_state(&db);
     let store = store_for(&state);
     let app = router(state, Router::new(), Router::new());
-    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
-    db.run(
-        r#"UPDATE "LiteLLM_MCPServerTable" SET server_name = 'hidden' WHERE server_id = 'docs';
-           INSERT INTO "LiteLLM_MCPServerTable" (server_id, alias, approval_status, mcp_access_groups)
-           VALUES ('draft', 'reserved', 'draft', '{}'), ('other', 'HIDDEN', 'active', '{}')"#,
-    )
-    .await;
+    seed_identifier_cases(&db, &app).await;
     let before = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(before.server_name.as_deref(), Some("hidden"));
+    assert_eq!(before.alias.as_deref(), Some("docs_search"));
     let length = MAX_STORED_BYTES
         .checked_div(template.matches('X').count())
         .unwrap_or_default();
