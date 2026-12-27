@@ -8,7 +8,7 @@ use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::error::raised;
 use super::settings::AdvisorSettings;
 use super::tool::AdvisorConfig;
-use super::wire::owned;
+use super::wire::{Wire, owned};
 
 const API_BASE_WITHOUT_KEY: &str = concat!(
     "advisor tool definition sets 'api_base' without 'api_key'. A ",
@@ -32,6 +32,10 @@ pub enum AdvisorUrlError {
 // litellm.messages' validate_url behind the one call _resolve_advisor_credentials makes.
 #[async_trait]
 pub trait AdvisorUrlValidation: Send + Sync {
+    fn tls_verification_disabled(&self, _model: &str, _base: &str) -> bool {
+        false
+    }
+
     fn validation_on(&self, fixed: bool) -> bool {
         fixed
     }
@@ -92,7 +96,11 @@ pub async fn resolve(
     let Some(key) = api_key.filter(|secret| !secret.expose_secret().is_empty()) else {
         return Err(raised("ValueError", API_BASE_WITHOUT_KEY.to_owned()));
     };
-    validate_api_base(&base, settings, validation).await?;
+    let mut effective = settings.clone();
+    if let Some(Wire::Value(model)) = &config.model {
+        effective.tls_verification_disabled.0 |= validation.tls_verification_disabled(model, &base);
+    }
+    validate_api_base(&base, &effective, validation).await?;
     Ok(AdvisorCredentials {
         api_key: Some(key),
         api_base: Some(base),

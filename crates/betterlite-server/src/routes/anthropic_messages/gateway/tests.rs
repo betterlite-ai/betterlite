@@ -29,6 +29,7 @@ use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::runtime::Handle;
 
 use crate::app::inference::sdk_hooks::SdkHooks;
@@ -476,23 +477,52 @@ async fn a_mock_response_answers_without_a_provider() {
     assert_eq!(text_of(&body), Some("hello from mock"));
 }
 
+const NATIVE_ADVISOR: &str = "anthropic/claude-3-haiku-20240307";
+
+#[rstest]
+#[case::ssl_verify_env_is_false("null", "false", "openai/gpt-4o", "null", false)]
+#[case::file_refuses_despite_env("false", "true", "openai/gpt-4o", "null", false)]
+#[case::deployment_enables_tls("true", "false", "openai/gpt-4o", "true", true)]
+#[case::deployment_disables_tls("true", "true", "openai/gpt-4o", "false", false)]
+#[case::native_uses_default_tls("true", "false", NATIVE_ADVISOR, "true", false)]
 #[tokio::test]
-async fn advisor_rejects_caller_api_base_when_ssl_verify_env_is_false() {
-    let config = load(
-        "general_settings:\n  allow_client_side_credentials: true\n  user_url_allowed_hosts: [localhost]",
-    );
-    let environment = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
+async fn advisor_caller_api_base_tls(
+    #[case] file: &str,
+    #[case] env: &str,
+    #[case] advisor: &str,
+    #[case] deployment: &str,
+    #[case] accepted: bool,
+) {
+    let config = load(&format!(
+        "general_settings:
+  allow_client_side_credentials: true
+  user_url_allowed_hosts: [localhost]
+litellm_settings:
+  use_chat_completions_url_for_anthropic_messages: true
+  ssl_verify: {file}
+model_list:
+  - model_name: executor
+    litellm_params: {{model: openai/gpt-4o-mini}}
+  - model_name: advisor
+    litellm_params: {{model: {advisor}, ssl_verify: {deployment}}}"
+    ));
+    let environment = BTreeMap::from([("SSL_VERIFY".to_owned(), env.to_owned())]);
     let state = state_in(&config, environment);
     let (dispatch, _routing) = super::super::dispatch_and_routing(&state);
-    let data = openai_request(
-        r#","mock_response":"unused","tools":[{
-            "type":"advisor_20260301","model":"openai/gpt-4o",
+    let data = openai_request(&format!(
+        r#","mock_response":"accepted","tools":[{{
+            "type":"advisor_20260301","model":"{advisor}",
             "api_key":"caller","api_base":"https://localhost"
-        }]"#,
-    );
-    let failure = failure_of(dispatch.dispatch(data, None).await);
-    assert_eq!(failure.error_type.as_deref(), Some("ValueError"));
-    assert!(failure.message.contains("TLS verification disabled"));
+        }}]"#,
+    ));
+    let result = dispatch.dispatch(data, None).await;
+    if accepted {
+        assert_eq!(text_of(&answer_of(result.unwrap())), Some("accepted"));
+    } else {
+        let failure = failure_of(result);
+        assert_eq!(failure.error_type.as_deref(), Some("ValueError"));
+        assert!(failure.message.contains("TLS verification disabled"));
+    }
 }
 
 #[tokio::test]
