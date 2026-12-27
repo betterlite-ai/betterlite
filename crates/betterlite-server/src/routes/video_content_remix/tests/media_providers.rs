@@ -237,7 +237,7 @@ async fn runway_create() {
 }
 
 #[tokio::test]
-async fn hosted_map_omits_reference() {
+async fn hosted_content() {
     let creator = hosted(&configured("cinema"));
     assert!(creator.use_multipart_form_data());
     let mut call = VideoGenerationRequest::new("sun".to_owned());
@@ -720,7 +720,7 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     StatusCode::REQUEST_TIMEOUT
 )]
 #[tokio::test]
-async fn artifact_timeout_parameter_and_escape_codecs(
+async fn artifact_timeout_codecs(
     #[case] content_type: &str,
     #[case] body: &[u8],
     #[case] expected: StatusCode,

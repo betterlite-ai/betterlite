@@ -166,7 +166,7 @@ fn assert_field(request: &Json, path: &[&str], expected: &str) {
 
 // openai_chat_completions.image_generation still posts the SDK body to the deployment's base
 #[tokio::test]
-async fn route_openai_deployment_sends_the_sdk_request() {
+async fn route_openai() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let route = calls(

@@ -372,11 +372,7 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::ascii("ascii", b"Request timed out", "Request timed out")]
 #[case::ascii_high_byte("ascii", b"R\xffq", "R\u{fffd}q")]
 #[case::unknown_codec("unknown-codec", b"Request timed out", "Request timed out")]
-fn artifact_text_codecs_decode_expected_text(
-    #[case] label: &str,
-    #[case] body: &[u8],
-    #[case] expected: &str,
-) {
+fn artifact_codecs(#[case] label: &str, #[case] body: &[u8], #[case] expected: &str) {
     assert_eq!(decode_artifact(label, body).unwrap(), expected);
 }
 
@@ -390,7 +386,7 @@ fn generic_utf16_unmarked_artifact_text_is_a_decode_failure(#[case] label: &str)
 }
 
 #[test]
-fn generic_utf16_single_byte_artifact_text_is_a_replacement() {
+fn utf16_single_byte() {
     assert_eq!(decode_artifact("u16", b"R").unwrap(), "\u{fffd}");
 }
 
@@ -400,7 +396,7 @@ fn empty_artifact_text_is_empty_for_every_codec() {
 }
 
 #[test]
-fn extended_parameter_charset_decodes_ibm500_label() {
+fn ibm500_label() {
     let body = b"\xa4\xa3\x86\x60\xf1\xf6\x93\x85";
     assert_eq!(
         decode_parameter("IBM500", body).as_deref(),
@@ -423,7 +419,7 @@ fn extended_parameter_charset_decodes_unmarked_utf16() {
 }
 
 #[test]
-fn extended_parameter_charset_decodes_unmarked_utf32() {
+fn unmarked_utf32() {
     let body = b"h\x00\x00\x00z\x00\x00\x00";
     assert_eq!(decode_parameter("utf-32", body).as_deref(), Some("hz"));
     assert_eq!(decode_parameter("utf-32le", body).as_deref(), Some("hz"));
@@ -530,11 +526,7 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 #[case::gb2312_invalid("gb2312", b"\xff", None)]
 #[case::unknown_codec("unknown-codec", b"Request timed out", None)]
 #[case::non_text("idna", b"Request timed out", None)]
-fn extended_parameter_charset_decodes_strictly(
-    #[case] label: &str,
-    #[case] body: &[u8],
-    #[case] expected: Option<&str>,
-) {
+fn strict_charsets(#[case] label: &str, #[case] body: &[u8], #[case] expected: Option<&str>) {
     assert_eq!(decode_parameter(label, body).as_deref(), expected);
 }
 
@@ -563,7 +555,7 @@ fn punycode_large_malformed_artifact_stops_at_invalid_digit() {
 }
 
 #[test]
-fn punycode_overflowing_delta_inserts_question_mark() {
+fn punycode_overflow() {
     let mut body = b"Request timed out-".to_vec();
     let start = body.len();
     body.resize(start.saturating_add(100_usize), b'9');
