@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::answer::{AnswerRequest, CalledRequest, answer};
@@ -27,7 +26,6 @@ use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::token_rates::deployment::DeploymentPricing;
@@ -36,6 +34,8 @@ use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiRe
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use indexmap::IndexMap;
+use serde_json::value::to_raw_value;
 
 const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 
@@ -142,15 +142,9 @@ pub(super) async fn priced(
                 .transpose()
                 .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
         {
-            // A replay resets optional parameters but keeps the original tool settings.
             let empty = JsonObject::new();
-            let params = if matches!(hidden.get("cache_hit"), Some(Json::Bool(true))) {
-                &empty
-            } else {
-                &inputs.params
-            };
             let id = rates.map(|(key, _)| key);
-            let request = cost_request(model, id, hidden, &inputs, params);
+            let request = cost_request(model, id, hidden, &inputs, &empty);
             let calculator = ServiceCost {
                 service: scoped.as_ref().unwrap_or(service),
                 counter: &NeverCounts,
@@ -177,19 +171,24 @@ fn deployment_service(
             *value = Json::Number(text.parse()?);
         }
     }
-    let bytes = serde_json::to_vec(&BTreeMap::from([(id, entry)]))?;
-    let catalog = Arc::new(ModelCatalog::parse(&bytes, UnknownFields::Warn)?);
+    let raw = to_raw_value(&entry)?;
+    let snapshot = state.server.shared.model_cost.load();
+    let mut entries = IndexMap::from([(id, raw.as_ref())]);
+    for (name, price) in &snapshot.cost_map.entries {
+        entries.entry(name.as_str()).or_insert(price.as_ref());
+    }
+    let bytes = serde_json::to_vec(&entries)?;
     let defaults = shared.lookup.resolution();
     let settings = LookupSettings {
-        known_model_names: BTreeSet::new(),
-        custom_providers: BTreeSet::new(),
-        environment: BTreeMap::new(),
+        known_model_names: defaults.known_model_names.clone(),
+        custom_providers: defaults.custom_providers.clone(),
+        environment: defaults.environment.clone(),
         policies: defaults.policies,
         globals: defaults.globals,
         normalizers: name_normalizers(),
     };
     Ok(CostService::new(
-        CatalogLookup::new(&bytes, catalog, settings)?,
+        CatalogLookup::new(&bytes, Arc::clone(&snapshot.catalog), settings)?,
         &state.server.config.sections.cost_adjustments,
         Policies::native(),
         shared.database.clone(),
@@ -245,13 +244,15 @@ fn cost_request<'call>(
     model_id: Option<&'call str>,
     hidden: &'call JsonObject,
     inputs: &'call CostInputs<'_>,
-    optional_params: &'call JsonObject,
+    empty: &'call JsonObject,
 ) -> CostRequest<'call> {
     let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
         Some(name.as_str())
     } else {
         None
     };
+    // A replay resets optional parameters but keeps the original tool settings.
+    let replay = matches!(hidden.get("cache_hit"), Some(Json::Bool(true)));
     CostRequest {
         model,
         // LiteLLM prices the replay for the header before recording the cache hit for spend.
@@ -259,7 +260,7 @@ fn cost_request<'call>(
         custom_llm_provider: provider,
         base_model: None,
         call_type: "aresponses",
-        optional_params,
+        optional_params: if replay { empty } else { &inputs.params },
         custom_pricing: model_id.is_some(),
         prompt: "",
         standard_built_in_tools_params: &inputs.tools,

@@ -25,6 +25,7 @@ use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_core::routes::CallType;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_models::token_rates::deployment::DeploymentPricing;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
@@ -150,20 +151,16 @@ async fn complete(
         Ok((created, mut served)) => {
             // The executor and the pricing section follow model_list order, including repeated aliases.
             let rows = &state.server.config.sections.deployment_pricing_params;
-            let selected = state.server.executor.deployments.element_offset(deployment);
-            let rates = selected
+            let deployments = &state.server.executor.deployments;
+            let rates = deployments
+                .iter()
+                .position(|candidate| candidate.model_id == deployment.model_id)
                 .and_then(|index| rows.deployments.get(index))
-                .filter(|row| row.input_token.or(row.output_token).is_some())
+                .filter(|row| **row != DeploymentPricing::default())
                 .map(|row| (deployment.model_id.as_str(), row));
             let model = &deployment.litellm_model;
-            let priced = Box::pin(processing::priced(
-                state,
-                created,
-                model,
-                rates,
-                &served.hooked.data,
-            ))
-            .await;
+            let data = &served.hooked.data;
+            let priced = Box::pin(processing::priced(state, created, model, rates, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
@@ -189,24 +186,22 @@ fn plan<'state>(
 ) -> Result<(Planned, &'state ChatDeployment), Box<Response>> {
     let context = caller.context.as_ref();
     let (create, deployment) = prepare_call(state, data, context)?;
+    let server = &state.server;
     let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
     // built before the call, so a logging wiring that fails to start costs no provider call
-    let exit = SuccessExit::for_server(&state.server)
-        .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let exit =
+        SuccessExit::for_server(server).map_err(|error| Box::new(internal(&error.to_string())))?;
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
-    let hooks = RouteHooks::for_key(&state.server, key, &caller.headers, CallType::Aresponses);
+    let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
     // one read of the SDK callback list per request, shared by the attempt and its agentic follow-ups
-    let sdk = SdkHooks::snapshot(
-        &state.server.sdk_callbacks,
-        &state.server.shared.proxy_logging,
-    )
-    .map_err(|error| Box::new(internal(&error.to_string())))?;
+    let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
+        .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
-        server: Arc::clone(&state.server),
+        server: Arc::clone(server),
         deployment: deployment.clone(),
         chat: state.chat.clone(),
-        tool_calls: request_tool_calls(&state.server, source_key),
+        tool_calls: request_tool_calls(server, source_key),
         bridged: BridgedReply::default(),
         sdk: Arc::new(sdk),
     };
@@ -217,7 +212,7 @@ fn plan<'state>(
         hooks,
         failure: CreateExit {
             exit: failure,
-            server: Arc::clone(&state.server),
+            server: Arc::clone(server),
             polled: caller.polled,
         },
     };

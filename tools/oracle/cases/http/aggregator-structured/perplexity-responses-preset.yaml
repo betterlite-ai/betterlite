@@ -38,6 +38,21 @@ config: |
           search_context_size_low: 0.006
           search_context_size_medium: 0.01
           search_context_size_high: 0.014
+    - model_name: tier-only
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        tiered_pricing:
+          - range: [0, 1000]
+            input_cost_per_token: 0.000001
+            output_cost_per_token: 0.000002
+    - model_name: image-only
+      litellm_params:
+        model: openai/gpt-4.1-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
+        output_cost_per_image: 0.01
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -49,7 +64,7 @@ steps:
       body:
         model: pplx-fast-search
         input:
-          - {role: user, content: When did the Rust 2024 edition ship?}
+          - {role: user, content: "When did the Rust 2024 edition ship?"}
     upstream:
       - status: 200
         headers: {content-type: application/json}
@@ -180,6 +195,45 @@ steps:
     capture:
       - {name: openai_metered_cost, pointer: /headers/x-litellm-response-cost}
       - {name: openai_metered_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: tiered-pricing-without-flat-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: tier-only, input: Name a river animal.}
+    upstream: &text_result
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_text
+          object: response
+          created_at: 1741476630
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: message
+              id: msg_text
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Otter., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: tier_only_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # The image price marks this call custom, but text still uses the configured backend's catalog entry.
+  - name: image-price-preserves-backend-token-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: image-only, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: backend_cost, pointer: /headers/x-litellm-response-cost}
     compare: *priced
   - name: provider-error
     request:
