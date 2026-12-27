@@ -101,6 +101,9 @@ description: >-
   served. The /key/update steps ignore the same clock and id pointers the ui keys case ignores.
 scope:
   paths:
+    - "crates/betterlite-server/src/budget_services/shared_spend.rs"
+    - "crates/betterlite-server/src/budget_services/reservation.rs"
+    - "crates/betterlite-server/src/app/inference/pre_call_hooks/tests/support.rs"
     - "crates/betterlite-server/src/auth/master_database_auth.rs"
     - crates/betterlite-server/src/state/budget_admission_handoff.rs
     - crates/betterlite-server/src/state/budget_admission_handoff/**
