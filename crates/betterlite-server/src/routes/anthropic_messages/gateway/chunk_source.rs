@@ -1,7 +1,17 @@
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+use super::bridge::logging::ChatLog;
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
+use crate::app::inference::chat_stream::snapshot::ChunkLog;
+use crate::sse_data_generator::types::CollectedStream;
 use async_trait::async_trait;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json as Decision;
+use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::text_completion_transport::sdk::{ByteStream, SdkError};
 use betterlite_openai::text_completion_transport::stream::{
@@ -21,6 +31,7 @@ const REPEATED_CHUNK_LIMIT: usize = 100;
 
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
+    end: Option<StreamEnd>,
     ended: bool,
 }
 impl GatewayChunkSource {
@@ -28,6 +39,7 @@ impl GatewayChunkSource {
         fields: &Object,
         request: &ChatRequest,
         body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+        logging: Option<&ChatLog>,
     ) -> Self {
         let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);
         let stream_options = request
@@ -59,8 +71,59 @@ impl GatewayChunkSource {
         );
         Self {
             chunks,
+            end: logging.and_then(|log| stream_end(log, fields, request)),
             ended: false,
         }
+    }
+}
+
+fn stream_end(log: &ChatLog, fields: &Object, request: &ChatRequest) -> Option<StreamEnd> {
+    let exit = log.exit.as_ref()?;
+    let messages = if let Some(Json::List(items)) = fields.get("messages") {
+        Some(items.iter().map(Decision::from).collect())
+    } else {
+        None
+    };
+    let logged = LoggedRequest {
+        state: Arc::clone(&log.state),
+        parking: None,
+        success: Arc::clone(&exit.handler),
+    };
+    let tracker = exit.tracker.clone();
+    Some(StreamEnd {
+        logging: Arc::new(ChatRequestLogging {
+            logged: Some(logged),
+            tracker: tracker.clone(),
+            now: SystemTime::now,
+        }),
+        log: ChunkLog {
+            stream: Arc::new(Mutex::new(CollectedStream {
+                chunks: Vec::new(),
+                messages,
+                model: request.model.clone(),
+            })),
+        },
+        request_data: Fields::new(),
+        tracker,
+        cache: None,
+        failure: None,
+    })
+}
+
+fn record(log: &ChunkLog, chunk: &StreamChunk) {
+    let encoded = serde_json::to_value(chunk).and_then(serde_json::from_value::<Fields>);
+    match encoded {
+        Ok(mut fields) => {
+            if let Some(hidden) = fields.shift_remove("hidden_params") {
+                fields.insert("_hidden_params".to_owned(), hidden);
+            }
+            log.stream
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .chunks
+                .push(fields);
+        }
+        Err(error) => tracing::warn!(%error, "the chat chunk could not be logged"),
     }
 }
 
@@ -91,11 +154,25 @@ impl AsyncChunkSource for GatewayChunkSource {
         if self.ended {
             return Ok(None);
         }
-        let Some(item) = self.chunks.next().await else {
-            self.ended = true;
-            return Ok(None);
-        };
-        item.map(Some)
+        match self.chunks.next().await {
+            Some(Ok(chunk)) => {
+                if let Some(end) = &self.end {
+                    record(&end.log, &chunk);
+                }
+                Ok(Some(chunk))
+            }
+            Some(Err(error)) => {
+                self.ended = true;
+                Err(error)
+            }
+            None => {
+                self.ended = true;
+                if let Some(end) = &self.end {
+                    finish_stream(end).await;
+                }
+                Ok(None)
+            }
+        }
     }
 }
 

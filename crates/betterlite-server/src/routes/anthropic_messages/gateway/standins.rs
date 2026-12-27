@@ -1,7 +1,8 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
 
+use super::bridge::logging::BridgeLogging;
+use super::bridge::summary;
 use async_trait::async_trait;
 use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::model_budget_limiter::enforcement::BudgetSubject;
@@ -29,18 +30,19 @@ use betterlite_openai::chat::execution::ChatExecutor;
 // access, budget and rate seams answer allow: this route has no principal or database rows to read
 pub(super) struct GatewayStandins;
 
-// the editor's fallback completion, over the deployment the summary model names in this executor
-pub(super) struct GatewayCompletion {
-    pub(super) executor: Arc<ChatExecutor>,
-    pub(super) summary_model: Option<String>,
+// The router and direct editor paths resolve the summary deployment in the same executor.
+pub(super) struct GatewayCompletion<'call> {
+    pub(super) executor: &'call ChatExecutor,
+    pub(super) summary_model: Option<&'call str>,
+    pub(super) logging: Option<&'call BridgeLogging>,
 }
 #[async_trait]
-impl SummaryCompletion for GatewayCompletion {
+impl SummaryCompletion for GatewayCompletion<'_> {
     async fn complete(
         &self,
         call: SummaryCall<'_>,
     ) -> Result<CompletionAnswer, SummaryCallFailure> {
-        let Some(group) = self.summary_model.as_deref() else {
+        let Some(group) = self.summary_model else {
             return Err(SummaryCallFailure {
                 message: String::from("no summary model is configured"),
             });
@@ -52,12 +54,20 @@ impl SummaryCompletion for GatewayCompletion {
                 message: format!("no model_list entry serves the summary model {group}"),
             });
         };
-        ExecutorCompletion {
-            executor: self.executor.as_ref(),
+        let completion = ExecutorCompletion {
+            executor: self.executor,
             deployment,
+        };
+        let Some(logging) = self.logging else {
+            return completion.complete(call).await;
+        };
+        let started = summary::start(logging, &call);
+        let answer = completion.complete(call).await?;
+        if let Err(error) = started.and_then(|state| summary::log(&logging.success, state, &answer))
+        {
+            tracing::warn!(%error, "the compaction summary could not be logged");
         }
-        .complete(call)
-        .await
+        Ok(answer)
     }
 }
 

@@ -2,6 +2,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use super::GatewaySetupError;
+use super::bridge::logging::BridgeLogging;
 use super::standins::{GatewayCompletion, GatewayStandins};
 use async_trait::async_trait;
 use betterlite_config::sections::summary_model_access::Settings;
@@ -30,7 +31,6 @@ use betterlite_core::api::summary_execution::editor::{
 };
 use betterlite_core::api::summary_execution::error::SummaryExecutionError;
 use betterlite_core::api::summary_history::count::TokenizerHistoryCounter;
-use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::Json as PromptJson;
@@ -45,7 +45,12 @@ pub(crate) struct GatewayPolyfill {
     counter: Arc<Counter>,
     settings: Settings,
     history: TokenizerHistoryCounter,
-    completion: GatewayCompletion,
+    pub(super) logging: Option<BridgeLogging>,
+}
+
+pub(super) struct Editor<'call> {
+    pub(super) polyfill: &'call GatewayPolyfill,
+    pub(super) completion: GatewayCompletion<'call>,
 }
 #[derive(Debug, Error)]
 pub(crate) enum GatewayEditorFailure {
@@ -79,12 +84,12 @@ impl GatewayPolyfill {
             },
             counter,
             settings: config.sections.summary_model_access.clone(),
-            completion: GatewayCompletion {
-                executor: Arc::clone(executor),
-                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
-            },
+            logging: None,
         })
     }
+}
+
+impl Editor<'_> {
     async fn compact(&self, call: CompactCall<'_>) -> Result<EditorOutcome, GatewayEditorFailure> {
         let system = system_prompt(call.system.as_ref())?;
         let messages: Vec<PromptJson> = call.messages.iter().map(prompt_json).collect();
@@ -101,11 +106,11 @@ impl GatewayPolyfill {
             GatewayStandins,
             TokenizerHistoryCounter,
         > = EditorServices {
-            settings: Some(&self.settings),
+            settings: Some(&self.polyfill.settings),
             proxy: None,
             budgets: None,
             hooks: None,
-            counter: &self.history,
+            counter: &self.polyfill.history,
             router: call.llm_router,
             direct: &self.completion,
         };
@@ -153,12 +158,12 @@ fn legacy(outcome: ClearToolUsesOutcome) -> EditorOutcome {
         applied: outcome.applied,
     }
 }
-impl ContextEditor for GatewayPolyfill {
+impl ContextEditor for Editor<'_> {
     type Failure = GatewayEditorFailure;
     async fn edit(&self, call: EditCall<'_>) -> Result<EditorOutcome, Self::Failure> {
         match call {
             EditCall::Clear(clear_request) => {
-                let counter = Arc::clone(&self.counter);
+                let counter = Arc::clone(&self.polyfill.counter);
                 let blocking = Handle::current();
                 let counting = blocking.clone();
                 let outcome = blocking
@@ -193,7 +198,7 @@ pub(super) fn clear_call(
 }
 
 #[async_trait]
-impl PolyfillDispatch for GatewayPolyfill {
+impl PolyfillDispatch for Editor<'_> {
     async fn dispatch(
         &self,
         request: DispatchRequest<'_>,
