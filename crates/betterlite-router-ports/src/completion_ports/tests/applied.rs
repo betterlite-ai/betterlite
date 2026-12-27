@@ -64,7 +64,7 @@ impl AsyncAttempt for AlwaysDown {
     }
 }
 
-fn bare_run() -> FallbackRun {
+pub(super) fn bare_run() -> FallbackRun {
     FallbackRun {
         request: chat_request("chat"),
         fallbacks: Json::Null,
@@ -651,6 +651,18 @@ async fn applied_flags_basic_rate_limit_resumes_client_fallbacks() {
     assert_eq!(*body, text("backup"));
 }
 
+pub(super) fn budget_exceeded() -> ErrorClass {
+    ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+        current_cost: Decimal::ONE,
+        max_budget: Decimal::ZERO,
+        message: None,
+        provider: String::new(),
+        entity_type: None,
+        entity_id: None,
+        status_code: 422,
+    }))
+}
+
 #[rstest]
 #[case::guardrail(ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
     guardrail_name: None,
@@ -658,15 +670,7 @@ async fn applied_flags_basic_rate_limit_resumes_client_fallbacks() {
     status_code: 400,
     blocked_content: true,
 })))]
-#[case::budget(ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
-    current_cost: Decimal::ONE,
-    max_budget: Decimal::ZERO,
-    message: None,
-    provider: String::new(),
-    entity_type: None,
-    entity_id: None,
-    status_code: 422,
-})))]
+#[case::budget(budget_exceeded())]
 #[tokio::test]
 async fn applied_flags_retry_respects_non_provider_failures(#[case] class: ErrorClass) {
     let second = RouterError::from(class.clone());

@@ -13,11 +13,13 @@ use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
 };
 use rstest::rstest;
+use serde_json::Number;
 use tokio::time::Instant;
 
-use super::applied::install_applied;
+use super::applied::{bare_run, budget_exceeded, install_applied};
 use super::support::{
-    chat_request, entry, fallbacks_adapter, lock, parts, server_error, text, with_backup,
+    chat_request, entry, fallbacks_adapter, lock, parts, server_error, text, two_deployments,
+    with_backup,
 };
 use crate::completion_ports::retry_after::retry_after_seconds;
 use crate::proxy_router::router::ProxyRouter;
@@ -149,6 +151,45 @@ fn request_failure(deployment: &str, request_id: &str) -> RouterError {
     let mut error = failed_with(&headers);
     error.failed_deployment_id = Some(deployment.to_owned());
     error
+}
+
+fn budget_failure(deployment: &str, timeout: i64) -> RouterError {
+    let mut error = RouterError::from(budget_exceeded());
+    error.failed_deployment_id = Some(deployment.to_owned());
+    error.timeout = Some(Box::new(Json::Number(Number::from(timeout))));
+    error
+}
+
+#[rstest]
+#[case::exhausted(0, 1, budget_failure("dep-a", 7))]
+#[case::retry(1, 2, budget_failure("dep-b", 11))]
+#[tokio::test]
+async fn applied_flags_weighted_depth_preserves_attempt_timeout(
+    #[case] limit: i64,
+    #[case] calls: usize,
+    #[case] expected: RouterError,
+) {
+    let router = two_deployments();
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let mut run = bare_run();
+    run.request.insert(
+        String::from("max_fallbacks"),
+        Json::Number(Number::from(limit)),
+    );
+    let failures = VecDeque::from([budget_failure("dep-a", 7), budget_failure("dep-b", 11)]);
+    let attempt = Arc::new(Scripted {
+        failures: Mutex::new(failures),
+        seen: Mutex::new(Vec::new()),
+    });
+    let handed: Arc<dyn AsyncAttempt> = Arc::<Scripted>::clone(&attempt);
+    let answer = fallbacks_adapter(router).run(Box::new(run), handed).await;
+    assert_eq!(lock(&attempt.seen).len(), calls);
+    let error = answer.err().unwrap();
+    assert_eq!(error.timeout, expected.timeout);
+    assert_eq!(error, expected);
 }
 
 fn backup_run() -> FallbackRun {

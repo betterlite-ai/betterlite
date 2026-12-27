@@ -119,6 +119,8 @@ impl FallbackSuccessors for Successors {
             }
             Next::Ordinary(targets) => targets,
             Next::Weighted(targets) => {
+                // The engine can return at the depth limit before a nested failure replaces this attempt.
+                runner.successors.returned.clone_from(&attempt);
                 let Some(retry) = provider_hop(&mut failed) else {
                     return Err(failed.error);
                 };
@@ -134,12 +136,10 @@ impl FallbackSuccessors for Successors {
         let Some(ordinary) = provider_hop(&mut failed) else {
             return runner.execute(walk, failed, chain).await;
         };
-        runner
-            .execute(walk, ordinary, chain)
-            .await
-            .map_err(|_last_failure| {
-                runner.successors.returned = attempt;
-                failed.error
-            })
+        let outcome = runner.execute(walk, ordinary, chain).await;
+        outcome.map_err(|_last_failure| {
+            runner.successors.returned = attempt;
+            failed.error
+        })
     }
 }
