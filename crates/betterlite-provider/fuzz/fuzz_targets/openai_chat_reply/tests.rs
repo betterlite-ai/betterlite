@@ -5,18 +5,23 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_prompts::media::inline::RemoteMediaFetcher;
+use betterlite_prompts::media::limits::MAX_REMOTE_URLS;
+use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
-use betterlite_provider::openai_dispatch::{QuotedCost, completion};
+use betterlite_provider::openai_dispatch::{Options, QuotedCost, completion};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::{Future, ready};
 use std::path::Path;
 use std::str;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Mutex;
 
 #[test]
@@ -340,6 +345,60 @@ async fn replays_the_high_detail_upload() {
     let uncounted = priced_usage(&disabled, request.as_bytes(), source).await;
     assert!(uncounted.contains(r#""total_tokens":0"#), "{uncounted}");
     assert!(!uncounted.contains(r#""cost""#), "{uncounted}");
+}
+
+const REMOTE: &str = "https://images.example.com/one.png";
+struct Pixel(AtomicUsize);
+impl RemoteMediaFetcher for Pixel {
+    fn convert_url(&self, url: &str) -> impl Future<Output = Result<String, ImageFetchError>> {
+        assert_eq!(url, REMOTE);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let pixel = str::from_utf8(UPLOAD)
+            .unwrap()
+            .split_once(r#""url":""#)
+            .unwrap()
+            .1;
+        ready(Ok(pixel.split_once('"').unwrap().0.to_owned()))
+    }
+
+    fn convert_urls(
+        &self,
+        urls: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> {
+        assert!(urls.is_empty());
+        ready(Ok(Vec::new()))
+    }
+}
+
+#[tokio::test]
+async fn replays_the_remote_image() {
+    let request = br#"{"model":"gpt-4o","messages":[{"role":"user","content":[
+        {"type":"text","text":"Hi"},
+        {"type":"image_url","image_url":{"url":"https://images.example.com/one.png","detail":"high"}}
+    ]}]}"#;
+    let pixel = Pixel(AtomicUsize::new(0));
+    let disabled = pricing_runtime("litellm_settings: {disable_token_counter: true}");
+    let mut skipped: Options = serde_json::from_slice(request).unwrap();
+    assert_eq!(skipped.prompt(&disabled.counter, Some(&pixel)).await, 0);
+    assert_eq!(pixel.0.load(Ordering::SeqCst), 0);
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let mut enabled: Options = serde_json::from_slice(request).unwrap();
+    assert_eq!(enabled.prompt(&runtime.counter, Some(&pixel)).await, 263);
+    assert_eq!(pixel.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn replays_the_image_limit() {
+    let source = r#"{"type":"image_url","image_url":{"url":"https://images.example.com/one.png","detail":"high"}}"#;
+    let images = vec![source; MAX_REMOTE_URLS.saturating_add(1)].join(",");
+    let body =
+        format!(r#"{{"model":"gpt-4o","messages":[{{"role":"user","content":[{images}]}}]}}"#);
+    let mut request: Options = serde_json::from_str(&body).unwrap();
+    let pixel = Pixel(AtomicUsize::new(0));
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let tokens = request.prompt(&runtime.counter, Some(&pixel)).await;
+    assert_eq!(tokens, 65_372);
+    assert_eq!(pixel.0.load(Ordering::SeqCst), MAX_REMOTE_URLS);
 }
 
 #[tokio::test]

@@ -5,10 +5,11 @@ use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
+use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
-use betterlite_tokenizer::image::settings::Settings;
-use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
+use betterlite_tokenizer::image::tokens::Mode;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -32,7 +33,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
-use crate::stream_frames::ReportedUsage;
+use crate::stream_frames::{ReportedUsage, add_images};
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
@@ -77,7 +78,6 @@ impl Adapter for OpenAi {
             RequestKind::Other => Err(unsupported()),
         }
     }
-
     async fn execute(
         &self,
         client: &ProxiedClient,
@@ -156,7 +156,7 @@ pub(crate) enum ReportedCost {
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(crate) struct Options {
+pub struct Options {
     pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
     pub(crate) service_tier: Option<String>,
@@ -164,34 +164,34 @@ pub(crate) struct Options {
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Image {
-    url: String,
-    detail: Mode,
+pub(crate) struct Image {
+    pub(crate) url: String,
+    pub(crate) detail: Mode,
 }
 impl Options {
-    pub(crate) fn take_images(&mut self) -> i64 {
-        let mut images = 0_i64;
-        let settings = Settings::default();
-        let base = tokens::DEFAULT_BASE_TOKENS;
+    pub async fn prompt(
+        &mut self,
+        counter: &dyn UsageTokenCounter,
+        fetcher: Option<&impl RemoteMediaFetcher>,
+    ) -> i64 {
+        let mut images = Vec::new();
         for message in self.messages.iter_mut().flatten() {
             let Some(MessageContent::Parts(parts)) = &mut message.content else {
                 continue;
             };
-            parts.retain(|part| {
-                if let Part::Block(block) = part
-                    && block.kind == "image_url"
-                {
-                    let data = block.fields.get("image_url");
-                    let Image { url, detail } = convert(data).unwrap_or_default();
-                    let tokens = calculate_img_tokens(&url, detail, base, false, &settings);
-                    let count = i64::try_from(tokens.unwrap_or(base)).unwrap_or_default();
-                    images = images.saturating_add(count);
-                    return false;
+            parts.retain(|part| match part {
+                Part::Block(block) if block.kind == "image_url" => {
+                    images.push(convert(block.fields.get("image_url")).unwrap_or_default());
+                    false
                 }
-                true
+                Part::Text(_) | Part::Block(_) => true,
             });
         }
-        images
+        let messages = self.messages.as_deref();
+        match counter.count_messages(&self.model, messages).await {
+            Ok(text @ 1..) => add_images(text, images, fetcher).await,
+            Ok(_) | Err(_) => 0,
+        }
     }
 }
 #[derive(Deserialize)]

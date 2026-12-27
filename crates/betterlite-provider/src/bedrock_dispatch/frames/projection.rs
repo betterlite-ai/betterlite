@@ -170,9 +170,7 @@ pub enum UsageMode {
     Typed,
     Grafted,
 }
-
 pub type Projection = Result<Option<Json>, ChunkError>;
-
 pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
     let mut state = State::default();
     let fill = UsageRecord::fill_completion_details;
@@ -181,7 +179,6 @@ pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) ->
         UsageMode::Grafted => project(event, model, include_usage, fill),
     }
 }
-
 pub fn typed_frame(event: &[u8], model: &str, include: bool, state: &mut State) -> Projection {
     state.observe(&from_slice(event)?);
     project::<Totals, _>(event, model, include, |usage| state.apply(usage))
@@ -220,9 +217,9 @@ pub fn consolidate(
     runtime: Option<Arc<AnthropicRuntime>>,
 ) -> impl Stream<Item = io::Result<Vec<u8>>> + Send + use<> {
     let mut input = events(body).map_err(io::Error::other);
-    let options = from_slice::<Options>(request).unwrap_or_default();
+    let mut options = from_slice::<Options>(request).unwrap_or_default();
     async_stream::try_stream! {
-        let mut stream = reader("openai", options.model.clone(), options.stream_options.clone());
+        let mut stream = reader("openai", options.model.clone(), options.stream_options.take());
         let (mut chunks, mut cost, mut summary) = (Vec::new(), None, None);
         let mut remaining = TransportLimits::DEFAULT.body_bytes;
         while let Some(bytes) = input.try_next().await? {
@@ -234,7 +231,10 @@ pub fn consolidate(
             if stream.decode.options.send_stream_usage {
                 remaining = remaining.checked_sub(bytes.len().max(size_of::<Record>()))
                     .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
-                cost = row.usage.as_mut().and_then(|usage| usage.cost.take()).or(cost);
+                if let Some(usage) = &mut row.usage {
+                    if usage.tokens.prompt_tokens > 0 { options.messages = None; }
+                    cost = usage.cost.take().or(cost);
+                }
             }
             if shape(&mut row, &mut stream, &mut chunks)? { yield encode(&row).map_err(io::Error::other)?; }
             summary = Some(row);
