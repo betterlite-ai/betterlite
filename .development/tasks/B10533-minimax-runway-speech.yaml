@@ -58,6 +58,7 @@ scope:
     - crates/betterlite-core/src/api/speech_providers/tests/**
     - crates/betterlite-server/src/api/audio_routes/production/speech.rs
     - tools/oracle/cases/audio/speech-providers/**
+    - crates/betterlite-server/src/api/audio_routes/production.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8590-L8650
