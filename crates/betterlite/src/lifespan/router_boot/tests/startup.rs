@@ -874,3 +874,28 @@ fn cache_semantic_environment_options() {
     );
     assert_eq!(params["ssl"], Json::Bool(true));
 }
+
+#[test]
+fn semantic_credentials_are_redacted_before_handoff() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[("URL", "redis://user:hidden@cache:6379")]);
+    let entries = config_object(vec![
+        ("type", text("redis-semantic")),
+        ("redis_url", text("os.environ/URL")),
+        ("qdrant_api_key", text("private-qdrant-key")),
+    ]);
+    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars).unwrap();
+    let debug = format!("{resolved:?}");
+    assert!(!debug.contains("hidden"));
+    assert!(!debug.contains("private-qdrant-key"));
+    assert!(debug.contains("redis-semantic"));
+    let params = resolved.into_params();
+    assert_eq!(
+        params["redis_url"],
+        Json::Text("redis://user:hidden@cache:6379".to_owned())
+    );
+    assert_eq!(
+        params["qdrant_api_key"],
+        Json::Text("private-qdrant-key".to_owned())
+    );
+}
