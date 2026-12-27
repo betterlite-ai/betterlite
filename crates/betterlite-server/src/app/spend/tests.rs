@@ -17,6 +17,8 @@ use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::redis_spend::log_row::SpendLogValue;
+use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
 use betterlite_db::spend_queues::entity::SpendAmount;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
@@ -45,6 +47,7 @@ use crate::auth::route_match::spend::{handles, logs, report_users};
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
 use crate::budget_services::tests::support::counter;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
+use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{
     ReplicaPair, empty_config, executor_and_shared, router, state_for, state_in, state_over,
@@ -298,10 +301,22 @@ fn with_runtime(
     let stores =
         connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
     let (executor, shared) = executor_and_shared(config, environment, stores);
+    shared
+        .live_secrets
+        .environment
+        .try_lock()
+        .unwrap()
+        .clone_from(&shared.environment);
     let settings =
         SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &shared.environment)
             .unwrap();
-    let runtime = SpendRuntime::new(settings, parts_with(pricing())).unwrap();
+    let mut parts = parts_with(pricing());
+    parts.spend_logs = shared.db.as_deref().map(|store| {
+        Arc::new(PostgresSpendLogsWriter {
+            store: store.clone(),
+        })
+    });
+    let runtime = SpendRuntime::new(settings, parts).unwrap();
     let installed = shared.spend_runtime.get_or_init(|| Arc::clone(&runtime));
     assert!(Arc::ptr_eq(installed, &runtime));
     Arc::new(ServerState::new(
@@ -445,9 +460,23 @@ async fn reports_writer_charges_the_installed_runtime() {
     assert_eq!(inputs.picker.end_user, defaults);
     let writer = inputs.parts.unwrap().write;
     let kwargs: JsonObject = serde_json::from_str(r#"{"model": "gpt-4o"}"#).unwrap();
+    let spend = callback_spend(&kwargs);
+    assert!(writer.write(&spend).await);
+    runtime.sender.lock().unwrap().take();
+    runtime.shutdown_signal.cancel();
+    runtime.tasks.close();
+    runtime.tasks.wait().await;
+    let charges = runtime.entity.flush_aggregated_transactions().unwrap();
+    assert_eq!(
+        charges.user_list_transactions.get("u1"),
+        Some(&SpendAmount(Decimal::ONE))
+    );
+}
+
+fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
     let stamp = SpendTimestamp::Aware(DateTime::<Utc>::UNIX_EPOCH.fixed_offset());
-    let spend = CallbackSpend {
-        kwargs: &kwargs,
+    CallbackSpend {
+        kwargs,
         response: None,
         response_names: &[],
         realtime_names: &[],
@@ -460,16 +489,47 @@ async fn reports_writer_charges_the_installed_runtime() {
         project_id: None,
         start_time: stamp,
         end_time: stamp,
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reports_writer_follows_storage_and_cache_reloads() {
+    let environment = BTreeMap::from([(ENV_STORE_PROMPTS.to_owned(), "true".to_owned())]);
+    let state = with_runtime(&empty_config(), environment, true);
+    let shared = &state.shared;
+    let runtime = shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let writer = inputs.parts.unwrap().write;
+    let kwargs = serde_json::from_str(
+        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],
+        "standard_logging_object":{"call_type":"_arealtime","messages":["hello"],"response":"answer"}}"#,
+    ).unwrap();
+    let spend = callback_spend(&kwargs);
     assert!(writer.write(&spend).await);
-    runtime.sender.lock().unwrap().take();
-    runtime.shutdown_signal.cancel();
-    runtime.tasks.close();
-    runtime.tasks.wait().await;
-    let charges = runtime.entity.flush_aggregated_transactions().unwrap();
+    let first = runtime.logs.dequeue(1).pop().unwrap();
+    let off = SpendLogValue::Text("Cache OFF".to_owned());
+    assert_eq!(first.get("cache_key"), Some(&off));
     assert_eq!(
-        charges.user_list_transactions.get("u1"),
-        Some(&SpendAmount(Decimal::ONE))
+        first.get("response"),
+        Some(&SpendLogValue::Text("answer".to_owned()))
+    );
+    let hidden = SpendLogValue::Text("{}".to_owned());
+    assert_ne!(first.get("messages").unwrap(), &hidden);
+    let live = &shared.live_secrets.environment;
+    live.lock()
+        .await
+        .insert(ENV_STORE_PROMPTS.to_owned(), "false".to_owned());
+    let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    shared.cache_reinit.init_cache(&params).unwrap();
+    assert!(writer.write(&spend).await);
+    let second = runtime.logs.dequeue(1).pop().unwrap();
+    assert_eq!(second.get("response"), Some(&hidden));
+    assert_eq!(second.get("messages"), Some(&hidden));
+    assert_ne!(second.get("cache_key").unwrap(), &off);
+    assert_ne!(
+        first.get("session_id").unwrap(),
+        second.get("session_id").unwrap()
     );
 }
 
