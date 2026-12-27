@@ -13,7 +13,6 @@ use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
-use crate::bedrock_dispatch::frames::projection::ReportedCost;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
@@ -24,6 +23,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use crate::stream_frames::ReportedCost;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
@@ -287,25 +287,3 @@ fn embedding_request(
 }
 
 mod recovery;
-
-#[cfg(test)]
-mod reply_tests {
-    use super::completion;
-    use rstest::rstest;
-
-    #[rstest]
-    #[case::amount("0.00250000000000000001")]
-    #[case::text(r#""0.003""#)]
-    #[case::breakdown(r#"{"total_cost":0.125}"#)]
-    fn search_and_reported_cost(#[case] cost: &str) {
-        let body = r#"{"id":"one","object":"chat.completion","created":1,"model":"up","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"fig","refusal":null,"provider_specific_fields":{"search_results":[{"file_id":"fig"}]}},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":PRICE}}"#.replace("PRICE", cost);
-        let answer = completion(body.as_bytes(), Some("client")).unwrap();
-        let text = serde_json::to_string(&answer).unwrap();
-        assert!(text.contains(r#""model":"client""#));
-        assert!(text.contains(r#""service_tier":"default""#));
-        assert!(text.contains(r#""search_results":[{"file_id":"fig"}]"#));
-        assert!(text.contains(r#""refusal":null"#));
-        assert!(text.contains(r#""total_tokens":3"#));
-        assert!(text.contains(&format!(r#""cost":{cost}"#)));
-    }
-}

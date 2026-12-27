@@ -46,9 +46,16 @@ upstream:
     headers: &sse {content-type: text/event-stream}
     events:
       - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"content":"Mars."},"finish_reason":null}]}'
+      # Cost-only reports on content are consolidated with the final totals.
+      - >-
+        {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
+        "usage":{"cost":"0.001"}}
+      - >-
+        {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}],"usage":{"cost":0}}
       - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":0.0}}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":null}}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -57,6 +64,17 @@ upstream:
       - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[{"index":0,"delta":{"content":"The fourth planet is Mars."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-right","object":"chat.completion.chunk","created":1700000010,"model":"long","choices":[],"usage":{"prompt_tokens":18,"completion_tokens":6,"total_tokens":24}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - >-
+        {"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Hi!","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
+        "usage":{"cost":"0.001"}}
+      - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":null}}'
       - '[DONE]'
 steps:
   - request:
@@ -111,7 +129,7 @@ steps:
         max_tokens: 16
         stream: true
         stream_options: {include_usage: true}
-    compare: &panel
+    compare:
       headers: [content-type, x-litellm-model-group]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type]
@@ -120,6 +138,7 @@ steps:
         - {pointer: /1/created, why: *timestamp}
         - {pointer: /2/created, why: *timestamp}
         - {pointer: /3/created, why: *timestamp}
+        - {pointer: /4/created, why: *timestamp}
   # Disabling advanced settings omits both sampling fields even when the other panel sets them.
   - request:
       method: POST
@@ -134,4 +153,24 @@ steps:
           - *follow_up
         stream: true
         stream_options: {include_usage: true}
-    compare: *panel
+    compare: &short-stream
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: *timestamp}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+        - {pointer: /3/created, why: *timestamp}
+  # With no correction, the quoted price survives the final null as a string.
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-quoted
+        messages: [{role: user, content: Say hi.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream

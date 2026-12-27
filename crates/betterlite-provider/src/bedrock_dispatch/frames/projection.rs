@@ -4,9 +4,7 @@ use betterlite_bedrock::{
     converse_usage::Usage as ConverseUsage,
     invoke_events::DecoderClock,
 };
-use betterlite_models::{
-    cost_breakdown::CostBreakdown, decisions::Json, model_registration::JsonObject,
-};
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
@@ -23,11 +21,10 @@ use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absor
 use betterlite_streaming::streamed_response_assembly::records::{
     Chunk as StreamRecord, Delta as ObservedDelta,
 };
-use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 
-use crate::stream_frames::StreamUsageState;
+use crate::stream_frames::{ReportedUsage, StreamUsageState};
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -50,18 +47,30 @@ pub(super) struct TextDelta {
     tool_calls: Option<[JsonValue; 1]>,
 }
 
+impl<Delta, Tokens> Frame<Delta, Tokens> {
+    const fn new(
+        id: Option<String>,
+        model: Option<String>,
+        choice: Choice<Delta>,
+        usage: Option<Tokens>,
+    ) -> Self {
+        Self {
+            id,
+            model,
+            choices: [choice],
+            usage,
+        }
+    }
+}
+
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
     fn from(chunk: ConverseChunk) -> Self {
-        Self {
-            id: Some(chunk.id),
-            model: Some(chunk.model),
-            choices: [Choice {
-                delta: chunk.delta,
-                index: chunk.index,
-                finish_reason: chunk.finish_reason,
-            }],
-            usage: chunk.usage,
-        }
+        let choice = Choice {
+            delta: chunk.delta,
+            index: chunk.index,
+            finish_reason: chunk.finish_reason,
+        };
+        Self::new(Some(chunk.id), Some(chunk.model), choice, chunk.usage)
     }
 }
 
@@ -71,30 +80,28 @@ impl From<GenericChunk> for Frame<TextDelta, Usage> {
             content: chunk.text,
             tool_calls: chunk.tool_use.map(|tool| [tool]),
         };
-        Self {
-            id: None,
-            model: None,
-            choices: [Choice {
+        let index = chunk.index.unwrap_or_default();
+        let finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
+        Self::new(
+            None,
+            None,
+            Choice {
                 delta,
-                index: chunk.index.unwrap_or_default(),
-                finish_reason: chunk.is_finished.then_some(chunk.finish_reason),
-            }],
-            usage: chunk.usage,
-        }
+                index,
+                finish_reason,
+            },
+            chunk.usage,
+        )
     }
 }
 
 pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Failure> {
-    let frame = Frame {
-        id: None,
-        model: Some(model),
-        choices: [Choice {
-            delta: StreamDelta::default(),
-            index: 0,
-            finish_reason: Some(String::from("stop")),
-        }],
-        usage: None::<Usage>,
+    let choice = Choice {
+        delta: StreamDelta::default(),
+        index: 0,
+        finish_reason: Some(String::from("stop")),
     };
+    let frame = Frame::<_, Usage>::new(None, Some(model), choice, None);
     let raw = serde_json::to_value(frame).map_err(Failure::Encode)?;
     chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
 }
@@ -110,16 +117,24 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
     let mut chunk: StreamChunk =
         serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?)
             .map_err(Failure::Decode)?;
-    let finishes = reply.choices.iter().any(|row| row.finish_reason.is_some());
-    let emit = finishes
-        || chunk.choices.first().is_some_and(|choice| {
-            let response = ChunkResponseObject::default();
-            is_chunk_non_empty(shaper, &choice.delta, &chunk, &response)
-        });
+    let delta = chunk
+        .choices
+        .first()
+        .map_or_else(Default::default, |choice| choice.delta.clone());
+    let finishes = reply
+        .choices
+        .iter()
+        .any(|choice| choice.finish_reason.is_some());
+    let emit =
+        finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
     if emit {
         strip_role_from_delta(shaper, &mut chunk);
-        if let Some((source, target)) = chunk.choices.first_mut().zip(reply.choices.first_mut()) {
-            target.delta.role = source.delta.role.take();
+        let role = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.role.clone());
+        if let Some(choice) = reply.choices.first_mut() {
+            choice.delta.role = role;
         }
     }
     if reply.usage.take().is_some() {
@@ -185,22 +200,6 @@ const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls",
 pub enum UsageMode {
     Typed,
     Grafted,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum ReportedCost {
-    Text(#[serde(with = "serde_with::As::<serde_with::DisplayFromStr>")] Decimal),
-    Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
-    Breakdown(Box<CostBreakdown>),
-}
-
-#[derive(Deserialize, Serialize)]
-struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cost: Option<ReportedCost>,
 }
 
 pub fn frame(
