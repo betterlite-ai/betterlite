@@ -82,6 +82,12 @@ async fn apply_update(
     check_discovery(payload, fields_set, &snapshot)?;
     check_dcr(payload, &snapshot)?;
     if let Some(field) = &update.oversized {
+        // A rejected write cannot return the usual missing-row result from the update itself.
+        if !snapshot.read_failed && snapshot.row.is_none() {
+            return Err(AdminError::NotFoundUpdate {
+                server_id: payload.server_id.clone(),
+            });
+        }
         return Err(AdminError::Body(BodyError::value_error(
             &["body", field],
             "MCP server field exceeds the storage limit".to_owned(),

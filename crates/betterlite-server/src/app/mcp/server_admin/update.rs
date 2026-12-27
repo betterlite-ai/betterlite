@@ -229,8 +229,17 @@ fn prepare(mut fields: Object) -> Result<ValidatedUpdate, UpdateError> {
 }
 
 fn exceeds_storage(name: &str, value: &RequestJson) -> Result<bool, UpdateError> {
-    // Dumper builds env_vars separately and decodes each other complete field as one stored value.
+    // Dumper builds env_vars separately and decodes mcp_info as a map of stored values.
     if name == "env_vars" {
+        return Ok(false);
+    }
+    if let ("mcp_info", RequestJson::Object(metadata)) = (name, value) {
+        for entry in metadata.values() {
+            let bytes = serde_json::to_vec(entry).map_err(UpdateError::Encoding)?;
+            if bytes.len() > MAX_STORED_BYTES {
+                return Ok(true);
+            }
+        }
         return Ok(false);
     }
     if name == "max_concurrent_requests"

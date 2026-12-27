@@ -15,7 +15,7 @@ deviations:
   - what: A PUT that otherwise passes model validation returns 422 at timeout if the value is NaN or infinite.
     why: Pydantic accepts non-finite floats. Forwarding them as standard JSON would fail with a server error or clear the setting as null.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1758
-  - what: An authorized PUT returns 422 at the affected field if its complete encoded value exceeds 1 MiB or max_concurrent_requests cannot fit the request model's signed 64-bit integer.
-    why: The storage decoder reads each field as a single value, including all of mcp_info. It builds env_vars separately. Waiting until the write preserves earlier database, name, role and OAuth errors and avoids a partial write or silently clamping an integer.
+  - what: An otherwise writable PUT returns 422 at the affected field if a stored JSON value exceeds 1 MiB or max_concurrent_requests cannot fit the request model's signed 64-bit integer.
+    why: The storage decoder bounds each mcp_info entry independently and reads other fields as complete values except for env_vars, which the encoder builds separately. Rejecting an unrepresentable value before writing prevents partial updates and integer clamping.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2973-L2987
 kept_bugs: []
