@@ -5,20 +5,20 @@ config: |
     master_key: sk-test
 env:
   OPENAI_BASE_URL: "{{upstream}}/v1"
-  OPENAI_API_KEY: sk-upstream
+  OPENAI_API_KEY: sk-containers-db
 database:
   seed:
     users: [{user_id: owner}, {user_id: stranger}]
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+    body: {id: cntr_owned, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
   - status: 200
     headers: {content-type: application/json}
-    body: {object: list, data: [{id: cntr_other, object: container, name: other, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}, {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}], has_more: false, first_id: cntr_other, last_id: cntr_box}
+    body: {object: list, data: [{id: cntr_other, object: container, name: other, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}, {id: cntr_owned, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}], has_more: false, first_id: cntr_other, last_id: cntr_owned}
   - status: 200
     headers: {content-type: application/json}
-    body: {object: list, data: [{id: cntr_other, object: container, name: other, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}, {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}], has_more: false, first_id: cntr_other, last_id: cntr_box}
+    body: {object: list, data: [{id: cntr_other, object: container, name: other, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}, {id: cntr_owned, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}], has_more: false, first_id: cntr_other, last_id: cntr_owned}
 steps:
   - request:
       method: POST

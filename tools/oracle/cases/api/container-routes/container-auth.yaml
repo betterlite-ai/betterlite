@@ -5,7 +5,8 @@ config: |
     master_key: sk-test
 env:
   OPENAI_BASE_URL: "{{upstream}}/v1"
-  OPENAI_API_KEY: sk-upstream
+  # The oracle groups by config and environment, so all four cases with this seed share a distinct mock key.
+  OPENAI_API_KEY: sk-containers-db
 database:
   seed:
     users: [{user_id: owner}, {user_id: stranger}]

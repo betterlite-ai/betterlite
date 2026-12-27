@@ -5,14 +5,14 @@ config: |
     master_key: sk-test
 env:
   OPENAI_BASE_URL: "{{upstream}}/v1"
-  OPENAI_API_KEY: sk-upstream
+  OPENAI_API_KEY: sk-containers-db
 database:
   seed:
     users: [{user_id: owner}, {user_id: stranger}]
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+    body: {id: cntr_denied, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
 steps:
   - request:
       method: POST
@@ -43,11 +43,11 @@ steps:
     compare: *generated
   - request: {method: POST, path: "/v1/containers", headers: {authorization: "Bearer {{capture:owner:raw}}", content-type: application/json}, body: {name: box}}
     compare: &ok {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
-  - request: {method: GET, path: "/v1/containers/cntr_box", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
+  - request: {method: GET, path: "/v1/containers/cntr_denied", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
     compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  - request: {method: GET, path: "/containers/cntr_box", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
+  - request: {method: GET, path: "/containers/cntr_denied", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
     compare: *plain
-  - request: {method: DELETE, path: "/v1/containers/cntr_box", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
+  - request: {method: DELETE, path: "/v1/containers/cntr_denied", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
     compare: *plain
-  - request: {method: DELETE, path: "/containers/cntr_box", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
+  - request: {method: DELETE, path: "/containers/cntr_denied", headers: {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
     compare: *plain

@@ -5,7 +5,7 @@ config: |
     master_key: sk-test
 env:
   OPENAI_BASE_URL: "{{upstream}}/v1"
-  OPENAI_API_KEY: sk-upstream
+  OPENAI_API_KEY: sk-containers-db
 database:
   seed:
     users: [{user_id: owner}, {user_id: stranger}]
