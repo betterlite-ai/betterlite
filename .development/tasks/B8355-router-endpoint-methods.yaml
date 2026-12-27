@@ -37,6 +37,9 @@ scope:
   - crates/betterlite-sdk/src/router_single_calls/attempts.rs
   - crates/betterlite-sdk/src/router_single_calls/blocking.rs
   - crates/betterlite-sdk/src/router_single_calls/support.rs
+  - crates/betterlite-openai/src/batches/http.rs
+  - crates/betterlite-error/src/openai.rs
+  - crates/betterlite-sdk/src/router_call_contract/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1899-L2239
@@ -90,5 +93,5 @@ pitfalls:
   - "Ruff flags LiteLLM's own signatures here (FBT001, FBT002, A002, ARG002). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
-  max_changed_lines: 3500
+  max_changed_lines: 4550
   max_new_expects: 18
