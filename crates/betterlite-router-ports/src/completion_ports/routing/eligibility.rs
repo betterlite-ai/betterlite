@@ -140,3 +140,113 @@ fn verdict(group: &str, error: &RouterError) -> EligibilityError {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LeastBusy, ModelGeneralizations, RouteServices, RoutingGroup, SyncRouteServices};
+    use crate::completion_ports::tests::support::{Services, entry, parts, text, two_deployments};
+    use crate::completion_ports::tests::{Candidates, routed, weighted_request, weights_json};
+    use crate::proxy_router::router::ProxyRouter;
+    use async_trait::async_trait;
+    use betterlite_config::sections::local_ttl_cache;
+    use betterlite_models::decisions::Json;
+    use betterlite_models::model_registration::JsonObject;
+    use betterlite_router::routing_plugins::error::PluginCallError;
+    use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
+    use betterlite_router::routing_value_store::{Clock, local_store};
+    use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+    use betterlite_sdk::router_completion::ports::Routing as _;
+    use betterlite_sdk::router_completion::types::Selection;
+    use std::ptr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingPlugin(AtomicUsize);
+    #[async_trait]
+    impl RoutingPlugin for CountingPlugin {
+        async fn run(&self, _context: &RoutingContext) -> Result<Vec<u8>, PluginCallError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(Vec::new())
+        }
+    }
+    #[tokio::test]
+    async fn request_kwargs_filter_pool() {
+        let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+        let metadata = JsonObject::from([(
+            String::from("_routing_plugin_candidate_models"),
+            Json::List(vec![text("openai/gpt-4o-mini")]),
+        )]);
+        request.insert(String::from("metadata"), Json::Object(metadata));
+        let routing = routed(two_deployments(), Candidates);
+        let messages = request.get("messages").cloned().unwrap();
+        let selection = Selection("chat", &messages, None, &request, None, None);
+        let picked = routing.select(&selection).await.unwrap();
+        assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+    }
+    #[tokio::test]
+    async fn configured_plugins_refuse_synchronous_selection() {
+        let mut router = ProxyRouter::build(parts(vec![
+            entry("chat", "dep-a", "openai/gpt-4o"),
+            entry("chat", "dep-b", "openai/gpt-4o-mini"),
+        ]))
+        .unwrap();
+        let plugin = Arc::new(CountingPlugin(AtomicUsize::new(0)));
+        let installed: Arc<dyn RoutingPlugin> = Arc::clone(&plugin);
+        router.routing_plugins.push(installed);
+        let mut routing = routed(Arc::new(router), Services);
+        let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+        let messages = request.get("messages").cloned().unwrap();
+        let selection = Selection("chat", &messages, None, &request, None, None);
+        let error = routing.select_sync(&selection).await.unwrap_err();
+        assert!(error.to_string().contains("routing-plugin pipeline"));
+        Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
+        let legacy = routing.select(&selection).await.unwrap_err();
+        assert!(legacy.to_string().contains("routing-plugin pipeline"));
+        assert_eq!(plugin.0.load(Ordering::Relaxed), 0_usize);
+    }
+    struct WiredSync {
+        generalizations: ModelGeneralizations,
+        group: RoutingGroup,
+        busy: Arc<LeastBusy>,
+    }
+    impl RouteServices for WiredSync {
+        fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
+            9.5_f64
+        }
+        fn cooldown_list(&self) -> Vec<String> {
+            vec![String::from("dep-a")]
+        }
+        fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+            Some(&self.generalizations)
+        }
+        fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
+            Some(&self.group)
+        }
+        fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+            Some(Arc::clone(&self.busy))
+        }
+    }
+    #[test]
+    fn synchronous_services_delegate_blocking_reads() {
+        let clock: Clock = Arc::new(|| 0.0_f64);
+        let local = local_store(&local_ttl_cache::Settings::default(), clock).unwrap();
+        let supplied = Arc::new(WiredSync {
+            generalizations: ModelGeneralizations::default(),
+            group: RoutingGroup::new(String::from("g"), Vec::new(), "lar1", None, None).unwrap(),
+            busy: Arc::new(LeastBusy {
+                local,
+                shared: None,
+            }),
+        });
+        let wired: Arc<dyn RouteServices> = Arc::clone(&supplied);
+        let sync = SyncRouteServices(wired);
+        assert_eq!(sync.min_cooldown(&[]), supplied.min_cooldown(&[]));
+        assert_eq!(sync.cooldown_list(), supplied.cooldown_list());
+        let general = sync.model_generalizations().unwrap();
+        assert!(ptr::eq(general, supplied.model_generalizations().unwrap()));
+        let group = sync.routing_group("g").unwrap();
+        assert!(ptr::eq(group, supplied.routing_group("g").unwrap()));
+        assert_eq!(group.group_name.as_str(), "g");
+        let busy = sync.least_busy().unwrap();
+        assert!(Arc::ptr_eq(&busy, &supplied.least_busy().unwrap()));
+    }
+}

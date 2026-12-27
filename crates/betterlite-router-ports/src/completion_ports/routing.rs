@@ -147,10 +147,10 @@ impl RoutingAdapter {
         affinity: Option<&Mutex<AffinityRequest>>,
         synchronous: bool,
     ) -> Result<Deployment, RouterError> {
-        if synchronous && !self.config.services.routing_plugins().is_empty() {
+        let router = self.source.current()?;
+        if synchronous && !router.routing_plugins.is_empty() {
             return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
         }
-        let router = self.source.current()?;
         if let Some(handle) = selection.5 {
             handle
                 .arm(selection.0, selection.3, selection.1, selection.4)
