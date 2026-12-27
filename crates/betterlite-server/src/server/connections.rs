@@ -143,7 +143,8 @@ pub(super) async fn serve_connection(
     let peer = Extension(ConnectInfo(remote)).layer(application);
     let gated = from_fn_with_state(listening.gate, admit).layer(peer);
     let service = gated.map_request(|request: Request<_>| request.map(Body::new));
-    let handler = TowerToHyperService::new(Extension(scheme).layer(service));
+    // boxed so hyper does not build its HTTP/1 and HTTP/2 machinery for the whole middleware type
+    let handler = TowerToHyperService::new(Extension(scheme).layer(service).boxed_clone());
     let connection = listening
         .builder
         .serve_connection(TokioIo::new(transport), handler);
