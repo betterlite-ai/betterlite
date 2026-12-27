@@ -730,9 +730,9 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     StatusCode::REQUEST_TIMEOUT
 )]
 #[case::iso2022_jp_parameter_g1_shift(
-    "text/plain; charset*=iso-2022-jp''h%1B%29Jz",
+    "text/plain; charset*=iso-2022-jp''h%1B%24B%1B%29Jz",
     b"Request ~\ntimed out",
-    StatusCode::REQUEST_TIMEOUT
+    StatusCode::GATEWAY_TIMEOUT
 )]
 #[case::iso2022_jp_parameter_g1_pairs(
     "text/plain; charset*=iso-2022-jp''h%1B%24%29Bz",
@@ -751,8 +751,8 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
 )]
 #[case::iso2022_jp_body_g1_shift(
     "text/plain; charset=iso2022_jp",
-    b"Request t\x1b)Jim\x1b(Bed out",
-    StatusCode::REQUEST_TIMEOUT
+    b"Request t\x1b$B\x1b)Jim\x1b(Bed out",
+    StatusCode::GATEWAY_TIMEOUT
 )]
 #[case::iso2022_jp_body_g1_pairs(
     "text/plain; charset=iso2022_jp",
