@@ -224,12 +224,24 @@ async fn server_checks_precede_metadata_storage_limits(
     db.close().await;
 }
 
+#[rstest]
+#[case::unchanged("", StatusCode::UNPROCESSABLE_ENTITY, "storage limit")]
+#[case::clear(
+    r#""alias":null,"#,
+    StatusCode::BAD_REQUEST,
+    "server_name 'docs_search' already exists (server_id=other)"
+)]
 #[tokio::test]
-async fn failed_snapshot_is_not_an_absent_server() {
+async fn failed_snapshot_is_not_an_absent_server(
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+    #[case] reason: &str,
+) {
     let db = AgentDatabase::start().await;
     db.run(
-        r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, mcp_access_groups, mcp_info)
-           VALUES ('docs', '{}', '{"protocol_version":"invalid"}')"#,
+        r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, mcp_access_groups, mcp_info, server_name, alias)
+           VALUES ('docs', '{}', '{"protocol_version":"invalid"}', 'docs_search', 'original'),
+                  ('other', '{}', '{}', 'elsewhere', 'DOCS_SEARCH')"#,
     )
     .await;
     let state = database_state(&db);
@@ -237,9 +249,19 @@ async fn failed_snapshot_is_not_an_absent_server() {
     store.get_server("docs").await.unwrap_err();
     let app = router(state, Router::new(), Router::new());
     let notes = "x".repeat(MAX_STORED_BYTES);
-    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{notes}"}}}}"#);
-    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
-    assert!(str::from_utf8(&reply).unwrap().contains("storage limit"));
+    let body = format!(r#"{{"server_id":"docs",{extra}"mcp_info":{{"notes":"{notes}"}}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    assert!(str::from_utf8(&reply).unwrap().contains(reason));
+    let client = db.store().session().await.unwrap();
+    let row = client
+        .query_one(
+            r#"SELECT alias FROM "LiteLLM_MCPServerTable" WHERE server_id = 'docs'"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "original");
+    drop(client);
     db.close().await;
 }
 
@@ -324,6 +346,29 @@ async fn encrypted_settings_stay_readable_after_oversized_updates(
     let rows = store.get_all_servers().await.unwrap();
     assert_eq!(rows.len(), 1);
     assert!(serde_json::to_string(&rows[0]).unwrap().contains(&retained));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn escaped_global_value_is_rejected_before_writing() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    let escaped = serde_json::to_string(&"\\".repeat(0x0008_0000)).unwrap();
+    let body = format!(
+        r#"{{"server_id":"docs","description":"changed","env_vars":[{{"name":"REGION","scope":"global","value":{escaped}}}]}}"#
+    );
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(r#""loc":["body","env_vars"]"#));
+    assert!(message.contains("storage limit"));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.env_vars, before.env_vars);
+    assert_eq!(after.description, before.description);
     db.close().await;
 }
 

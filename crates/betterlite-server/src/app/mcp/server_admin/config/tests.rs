@@ -37,7 +37,7 @@ use tokio::fs;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use super::{ProxyConfig, file_values};
+use super::{ProxyConfig, check_file_size, file_values};
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
 use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -433,6 +433,62 @@ async fn publication_merges_two_includes_and_reloads_the_root() {
         saved["litellm_settings"]["public_mcp_servers"],
         JsonValue::Array(Vec::new())
     );
+}
+
+#[tokio::test]
+async fn expanded_includes_leave_the_original_root_reloadable() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    let root = "include: [first.yaml, second.yaml]\n";
+    let first = format!("model_list: [{}last]\n", "a,".repeat(1024));
+    let mut second = b"model_list:\n  - ".to_vec();
+    let remaining = usize::try_from(MAX_CONFIG_BYTES)
+        .unwrap()
+        .checked_sub(root.len())
+        .unwrap()
+        .checked_sub(first.len())
+        .unwrap();
+    second.resize(remaining, b'x');
+    fs::write(&path, root).await.unwrap();
+    fs::write(folder.path().join("first.yaml"), first)
+        .await
+        .unwrap();
+    fs::write(folder.path().join("second.yaml"), second)
+        .await
+        .unwrap();
+    let initial = file_values(&path).await.unwrap();
+    assert_eq!(initial["model_list"].as_array().unwrap().len(), 1026);
+    let state = publication_file_state(path.clone());
+    let app = router(state, Router::new(), Router::new());
+    send(
+        &app,
+        "POST",
+        PUBLIC,
+        r#"{"mcp_server_ids":[]}"#,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(fs::read_to_string(&path).await.unwrap(), root);
+    assert_eq!(file_values(&path).await.unwrap(), initial);
+}
+
+#[test]
+fn serialized_root_at_the_limit_is_writable() {
+    let path = PathBuf::from("proxy.yaml");
+    let mut values = StoredConfig::new();
+    values.insert("padding".to_owned(), JsonValue::String("x".to_owned()));
+    let size = serde_saphyr::to_string(&values).unwrap().len();
+    let extra = usize::try_from(MAX_CONFIG_BYTES)
+        .unwrap()
+        .checked_sub(size)
+        .unwrap();
+    let padding = format!("x{}", "x".repeat(extra));
+    values.insert("padding".to_owned(), JsonValue::String(padding));
+    assert_eq!(
+        u64::try_from(serde_saphyr::to_string(&values).unwrap().len()).unwrap(),
+        MAX_CONFIG_BYTES
+    );
+    check_file_size(&path, &values).unwrap();
 }
 
 #[tokio::test]

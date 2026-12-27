@@ -481,6 +481,23 @@ fn storage_checks_each_encoded_column(
 }
 
 #[rstest]
+#[case::default_global(r#"{"name":"REGION","value":"X"}"#)]
+#[case::user(r#"{"name":"REGION","scope":"user","value":"X"}"#)]
+#[case::description(r#"{"name":"REGION","description":"X"}"#)]
+#[case::name(r#"{"name":"X"}"#)]
+fn runtime_environment_limits_each_quoted_string(#[case] template: &str) {
+    let rules = PayloadRules::default();
+    let mut escaped = r"\\".repeat(0x0007_ffff);
+    for expected in [None, Some("env_vars")] {
+        let entry = template.replace('X', &escaped);
+        let body = format!(r#"{{"server_id":"docs","env_vars":[{entry}]}}"#);
+        let checked = validate_update_fields(body.as_bytes(), &rules.stdio).unwrap();
+        assert_eq!(checked.oversized.as_deref(), expected);
+        escaped.push('x');
+    }
+}
+
+#[rstest]
 #[case::at_limit(2, None)]
 #[case::over_limit(1, Some("mcp_info"))]
 fn metadata_limit_counts_the_quotes_of_each_value(
