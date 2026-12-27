@@ -12,9 +12,7 @@ from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
 from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
-from betterlite._router.calls import (
-    REPLY, MessagesStream, RouterStream, model_response, native_errors, request_text,
-)
+from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
@@ -27,7 +25,7 @@ from betterlite.types.utils.text_completion import HiddenParams
 from betterlite.types.videos.main import CharacterObject, VideoObject
 
 Answer: TypeAlias = (
-    BaseModel | JsonValue | bytes | RouterStream | MessagesStream
+    BaseModel | JsonValue | bytes | calls.RouterStream | calls.MessagesStream
     | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
@@ -61,12 +59,12 @@ class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
 
     @override
     def chunk(self) -> str | None:
-        with native_errors():
+        with calls.native_errors():
             return self.source.next_chunk()
 
     @override
     async def achunk(self) -> str | None:
-        with native_errors():
+        with calls.native_errors():
             return await self.source.anext_chunk()
 
     @override
@@ -109,7 +107,7 @@ def endpoint_request(kwargs: dict[str, CallValue]) -> str:
         kwargs["_file_encoding"] = "base64"
     model = MODEL.validate_python(kwargs.pop("model", None))
     messages = JSON.validate_python(kwargs.pop("messages", None))
-    text = request_text("" if model is None else model, messages, kwargs)
+    text = calls.request_text("" if model is None else model, messages, kwargs)
     fields = JSON_OBJECT.validate_json(text)
     if model is None:
         del fields["model"]
@@ -118,20 +116,18 @@ def endpoint_request(kwargs: dict[str, CallValue]) -> str:
     return json.dumps(fields)
 
 
-def answer_from(
-    kind: str,
-    value: str | bytes | _native.NativeRouterChatStream | _native.NativeRouterMessagesStream,
-    arguments: dict[str, CallValue] | None = None,
-) -> Answer:
+def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
+                | _native.NativeRouterMessagesStream,
+                arguments: dict[str, CallValue] | None = None) -> Answer:
     match value:
         case bytes():
             return value
         case _native.NativeRouterMessagesStream():
-            return MessagesStream(value)
+            return calls.MessagesStream(value)
         case _native.NativeRouterChatStream():
             if kind in {"responses", "aresponses"}:
                 return ResponseEvents(value)
-            stream = RouterStream(value)
+            stream = calls.RouterStream(value)
             if kind in {"text_completion", "atext_completion"} and arguments is not None:
                 return text_stream(stream, arguments)
             return stream
@@ -143,12 +139,15 @@ def json_answer(kind: str, value: str) -> BaseModel | JsonValue:
     model = MODELS.get(kind)
     if model is None:
         plain = JSON.validate_json(value)
-        if isinstance(plain, dict):
-            plain.pop("_hidden_params", None)
+        match plain:
+            case dict():
+                plain.pop("_hidden_params", None)
+            case list() | bool() | float() | str() | int() | None:
+                return plain
         return plain
     fields = JSON_OBJECT.validate_json(value)
     if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
-        return text_from_chat(model_response(REPLY.validate_json(value)))
+        return text_from_chat(calls.model_response(calls.REPLY.validate_json(value)))
     hidden = fields.pop("_hidden_params", None)
     result = model.model_validate(fields)
     private: dict[str, CallValue] | None = result.__pydantic_private__
@@ -175,7 +174,7 @@ class BoundCall:
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
-        with native_errors():
+        with calls.native_errors():
             raw = self.native.call(self.call_type, self.request(kwargs))
             return answer_from(self.call_type, raw, kwargs)
 
@@ -183,7 +182,7 @@ class BoundCall:
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
-        with native_errors():
+        with calls.native_errors():
             raw = await self.native.acall(self.call_type, self.request(kwargs))
             return answer_from(self.call_type, raw, kwargs)
 
