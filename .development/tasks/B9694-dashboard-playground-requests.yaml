@@ -59,6 +59,7 @@ description: >-
 scope:
   paths:
     - "crates/betterlite-provider/src/prepared/deployment.rs"
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
     - "crates/betterlite-provider/src/stream_frames.rs"
     - "crates/betterlite-provider/src/openai_dispatch.rs"
     - tools/oracle/cases/ui/playground/**
