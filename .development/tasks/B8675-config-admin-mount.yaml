@@ -99,6 +99,8 @@ scope:
     - tools/oracle/cases/management/user-banner/**
     - tools/oracle/fuzz/corpus/http_case/user-banner-*
     - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - crates/betterlite-server/src/state.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19309-L19320
