@@ -33,7 +33,7 @@ use crate::daily_activity_entities::EntityScopeContext;
 use crate::daily_activity_entities::resolvers::{
     AGENT_RESOLVER, CUSTOMER_RESOLVER, ORGANIZATION_RESOLVER, TAG_RESOLVER,
 };
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_routes::DailyActivityRouteState;
 use crate::daily_activity_routes::repository::{KeyActivityRepository, RepositorySource};
 use crate::daily_activity_routes::routes;
@@ -253,7 +253,7 @@ pub(super) fn app(
     resolver: &'static EntityScopeResolver,
     state: DailyActivityRouteState,
 ) -> Router {
-    routes(resolver, state)
+    routes(resolver, state, Arc::new(DisabledAgents))
 }
 
 pub(super) fn user_app(repository: Arc<FakeRepository>) -> Router {
@@ -307,6 +307,7 @@ pub(super) async fn resolved(start: &str, end: &str) -> ResolvedScope {
     let admin_key = auth(ADMIN);
     let users = lookup();
     let context = EntityScopeContext {
+        agents: &DisabledAgents,
         auth: &admin_key,
         lookup: &users,
         database: None,

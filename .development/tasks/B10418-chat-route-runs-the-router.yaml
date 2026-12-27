@@ -41,6 +41,9 @@ description: >-
   alone, and route_call to match the route type: "acompletion" calls `calls.completion.acompletion(data, handle)`;
   every other route type keeps the generic dispatch (B10419 and the later route moves add their own arms). Update
   every caller of router_routing on main (B8804's routes/anthropic_messages.rs, B10178's google_generation).
+  B10418 injects the shared AgentServices into the router_routing.rs constructor and carries the shared agent
+  registry and the caller's authenticated key through google_generation/pipeline.rs, reusing route_a2a_model
+  for A2A routing and is_agent_allowed for access checks.
   An AsyncAnswer::Response becomes MessagesOutcome::Message with `_hidden_params` taken out of the body as the hidden
   params, as B10196 does for GenericOutcome::Json; an AsyncAnswer::Stream becomes MessagesOutcome::Stream over a
   SharedSource of its chunks with the stream's hidden_params. A RouterError becomes `MessagesCallError::Call` with
@@ -117,6 +120,8 @@ scope:
   - crates/betterlite-server/src/app/inference/failure_logging/**
   - crates/betterlite-server/src/api/llm_api_exception.rs
   - crates/betterlite-server/src/api/llm_api_exception/**
+  - crates/betterlite-proxy/src/agent_endpoints/a2a_routing.rs
+  - crates/betterlite-auth/src/agent_access/allowed.rs
   - crates/betterlite-router-ports/src/completion_ports.rs
   - crates/betterlite-router-ports/src/completion_ports/**
   - tools/oracle/cases/routing/router-chat/**
@@ -152,6 +157,10 @@ dod:
     The router routing sends acompletion to RouterCompletion with the request's logging handle and maps its answers
     and errors, and every other route type keeps the generic dispatch.
   proof: [routing-tests]
+- text: >-
+    Google generation resolves a2a/<agent> through the injected AgentServices and dispatches for an allowed
+    key, while a denied key gets 403 without dispatch.
+  proof: [regressions]
 - text: >-
     A chat answer's headers come from the router's hidden params, so attempted retries and fallbacks show what
     happened, and a cooled or over-budget group answers LiteLLM's 429 with retry-after or 500.
