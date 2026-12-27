@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -13,9 +15,12 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_server_mcp::mcp::oauth_caches::per_user::PerUserToken;
+use futures_util::stream;
 use rstest::rstest;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use crate::app::mcp::mount;
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
 use crate::routes::tests::{router, state_for, state_over};
@@ -92,6 +97,21 @@ fn only_the_publication_post_is_added_to_admission() {
     admit(PUBLIC, "GET").unwrap_err();
     admit("/v1/mcp/make_public/extra", "POST").unwrap_err();
     admit("/v1/mcp/other", "PUT").unwrap_err();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_publication_returns_request_timeout() {
+    let app = mount(Router::new(), &state_for(&config()));
+    let body = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
+    let request = Request::post(PUBLIC)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .unwrap();
+    let response = timeout(Duration::from_secs(31), app.oneshot(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 }
 
 #[tokio::test]
