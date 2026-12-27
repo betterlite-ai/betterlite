@@ -123,6 +123,7 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
     let live = settled.live_config();
     let mut config = live.lock().await;
     let finished = finish_reload(&mut config, resolved_config);
+    settled.policy.publish(&config);
     drop(config);
     drop(settled);
     Ok(finished)

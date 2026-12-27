@@ -23,6 +23,7 @@ use betterlite_server_mcp::proxy_config_state::{
 use betterlite_server_ops::config_fields::rows::{OwnedConfigDatabase, RedisParamChangePublisher};
 use betterlite_server_ops::search_settings_routes::decode::SearchKind;
 use futures_util::future::{Either, select};
+use rstest::rstest;
 use tempfile::TempDir;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::yield_now;
@@ -77,7 +78,9 @@ impl Gateway {
         let mut env = startup_database_environment(&fixture);
         env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
         env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
-        let mut launch = lifespan_inputs(load_config(yaml, &[]), env, Arc::new(detached_startup()));
+        let config = load_config(yaml, &[("ENABLE_STORAGE", "1")]);
+        env.insert("ENABLE_STORAGE".to_owned(), "1".to_owned());
+        let mut launch = lifespan_inputs(config, env, Arc::new(detached_startup()));
         let startup::Startup { chat, started } =
             Box::pin(startup::start(&mut launch)).await.unwrap();
         let app = ServeApp {
@@ -254,10 +257,16 @@ async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
     app.stop().await;
 }
 
+#[rstest]
+#[case::overlaid_environment("", "environment_variables:\n  STORE_MODEL_IN_DB: \"True\"\n")]
+#[case::general_reference("  store_model_in_db: os.environ/ENABLE_STORAGE\n", "")]
 #[tokio::test]
-async fn oneshot_yaml_environment_enables_ui_writes_with_a_database() {
-    let base = CONFIG.replace("  store_model_in_db: true\n", "");
-    let yaml = format!("{base}environment_variables:\n  STORE_MODEL_IN_DB: \"True\"\n");
+async fn oneshot_yaml_environment_enables_ui_writes_with_a_database(
+    #[case] general: &str,
+    #[case] environment: &str,
+) {
+    let base = CONFIG.replace("  store_model_in_db: true\n", general);
+    let yaml = format!("{base}{environment}");
     let app = Gateway::start(&yaml).await;
     assert!(app.started.database.is_some());
     app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;

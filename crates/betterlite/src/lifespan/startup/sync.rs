@@ -5,6 +5,7 @@ use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server::state::shared::SharedConfigSync;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -72,7 +73,7 @@ pub(super) async fn step(
     let feed = FileOverlay {
         values: &loaded.values,
         read,
-        store_model_in_db: inputs.config.sections.cost_adjustments.store_model_in_db,
+        store_model_in_db: loaded.proxy_config.store_model_in_db,
         secrets: &shared.secrets,
         python_hooks: &shared.python_hooks,
         logging: &shared.proxy_logging,
@@ -88,13 +89,15 @@ pub(super) async fn step(
         config_path.as_deref(),
     )
     .await?;
-    let live_config = overlay.state.lock().await.live_config();
+    let state = overlay.state.lock().await;
+    let live = (state.live_config(), Arc::clone(&state.policy));
+    drop(state);
     Ok(build_sync(
         &loaders,
         database,
         overlay,
         runtime_overrides,
-        live_config,
+        live,
     ))
 }
 
@@ -103,7 +106,7 @@ fn build_sync(
     database: Option<&DatabaseHandle>,
     overlay: OverlayBuild,
     runtime_overrides: Arc<RuntimeOverrides>,
-    live_config: Arc<AsyncMutex<ProxyConfigState>>,
+    (live_config, policy): (Arc<AsyncMutex<ProxyConfigState>>, Arc<RunningSettings>),
 ) -> ConfigSync {
     let (prompts, values) = (&loaders.loaded.prompts, &loaders.loaded.values);
     let router = loaders.shared.router.get();
@@ -130,6 +133,7 @@ fn build_sync(
         route_installer: overlay.installer,
         object_sync: Arc::clone(&object_sync),
         shared: SharedConfigSync {
+            policy,
             search_reload: Some(object_sync),
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,

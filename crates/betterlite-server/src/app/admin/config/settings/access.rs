@@ -26,7 +26,6 @@ use super::super::persistence::persist;
 use crate::state::audit_sink::Parts;
 use crate::state::{ServerState, auth_request_policy::LivePolicy};
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
-use betterlite_server_ops::deployment_sync_port::SettingsObserver as _;
 
 pub(super) fn allowed_ips(state: &ServerState) -> AllowedIpState {
     let shared = &state.shared;
@@ -42,7 +41,7 @@ pub(super) fn allowed_ips(state: &ServerState) -> AllowedIpState {
 #[async_trait]
 impl AllowedIpSettings for LivePolicy {
     fn lock(&self) -> SettingsLock<'_> {
-        self.committed.lock()
+        self.snapshot.committed.lock()
     }
 
     async fn edit_ips(
@@ -53,7 +52,7 @@ impl AllowedIpSettings for LivePolicy {
     ) -> Result<bool, AllowedIpError> {
         let mut config = self.store.state.config.lock().await;
         edit_runtime(&mut config.general_settings, ip, edit)?;
-        self.publish(&config);
+        self.snapshot.publish(&config);
         Ok(config.store_model_in_db)
     }
 }
@@ -70,11 +69,9 @@ impl ConfigOverlayPort for LivePolicy {
     }
 
     async fn save_config(&self, config: ConfigValues) -> Result<(), ConfigOverlayPortError> {
-        persist(&self.store, ConfigWithBaseline::from_values(config), false)
+        persist(self, ConfigWithBaseline::from_values(config), false)
             .await
-            .map_err(|_error| ConfigOverlayPortError::DatabaseUnavailable)?;
-        self.publish_settings().await;
-        Ok(())
+            .map_err(|_error| ConfigOverlayPortError::DatabaseUnavailable)
     }
 }
 

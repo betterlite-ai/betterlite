@@ -1,9 +1,9 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
-use betterlite_server_ops::deployment_sync_port::{DeploymentSyncPort, SettingsObserver};
+use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -22,16 +22,6 @@ impl DeploymentSyncPort for SyncPortAdapter {
             };
             let _outcome = Box::pin(self.sync.add_deployment(Some(database.client()))).await;
         })
-    }
-
-    fn observe_settings(&self, observer: Weak<dyn SettingsObserver>) {
-        let mut slot = self
-            .sync
-            .settings
-            .observer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(observer);
     }
 
     fn router_settings(&self) -> Option<RouterRuntimeSettings> {

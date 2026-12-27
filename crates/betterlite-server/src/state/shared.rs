@@ -98,6 +98,7 @@ use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::state::auth_request_policy::RunningSettings;
 
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
@@ -128,6 +129,7 @@ pub struct SharedModelSync {
 // the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
 #[derive(Clone)]
 pub struct SharedConfigSync {
+    pub policy: Arc<RunningSettings>,
     pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,

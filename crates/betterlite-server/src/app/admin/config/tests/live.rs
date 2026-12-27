@@ -97,10 +97,12 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
     assert!(flag.field_value);
     assert!(flag.editable);
     let live = &state.shared.config_sync.live_config;
-    live.lock()
-        .await
+    let mut current = live.lock().await;
+    current
         .general_settings
         .load_yaml(serde_json::from_str(r#"{"forward_client_headers_to_llm_api":false}"#).unwrap());
+    state.shared.config_sync.policy.publish(&current);
+    drop(current);
     patch(&app, "/update/ui_settings", body).await;
     let (again, after) = send(&app, Method::GET, path, Some(MASTER_KEY), "").await;
     assert_eq!(again, StatusCode::OK);
@@ -140,7 +142,7 @@ async fn disable_storage(state: &Arc<ServerState>) {
     updating
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, pending);
-    state.settings.policy.publish(&updating);
+    state.shared.config_sync.policy.publish(&updating);
     drop(updating);
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
@@ -192,7 +194,7 @@ async fn oneshot_writes_see_storage_disabled_after_mount(
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     disable_storage(&state).await;
     let disabled = ConfigSaver::save_config(
-        state.shared.general_settings.as_ref(),
+        state.settings.policy.as_ref(),
         ConfigWithBaseline::from_values(BTreeMap::new()),
     )
     .await
@@ -304,14 +306,19 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         serde_json::from_str(r#"{"general_settings":{"removed":true,"kept":11}}"#).unwrap();
     let config_values =
         serde_json::from_str(r#"{"general_settings":{"ui_theme":"dark","kept":11}}"#).unwrap();
+    let policy = LivePolicy {
+        startup: loaded.sections.auth_request_policy.clone(),
+        store: Arc::new(store),
+        snapshot: Arc::clone(&state.shared.config_sync.policy),
+    };
     ConfigSaver::save_config(
-        &store,
+        &policy,
         ConfigWithBaseline::with_baseline(config_values, baseline),
     )
     .await
     .unwrap();
     {
-        let current = store.state.config.lock().await;
+        let current = policy.store.state.config.lock().await;
         let settings = &current.general_settings;
         let snapshot = current.snapshot.get("general_settings").unwrap();
         assert_eq!(
@@ -330,8 +337,6 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
     }
     let updates = BTreeMap::from([("UI_LOGO_URL".to_owned(), Some("logo".to_owned()))]);
-    let mut policy = LivePolicy::new(&loaded, &state.shared);
-    policy.store = Arc::new(store);
     policy.save_environment_variables(updates).await.unwrap();
     drop(policy);
     started.service.shutdown().await;
@@ -348,6 +353,7 @@ async fn oneshot_ui_flags_wait_for_a_busy_store_before_caching() {
     let live = &state.shared.config_sync.live_config;
     let guard = live.lock().await;
     ui.config.apply_runtime(&flags);
+    assert_eq!(ui.config.allowlisted_settings().get(key), flags.get(key));
     assert!(!ui.config.store_model_in_db());
     drop(guard);
     ui.cache.store(&flags, 60.0).await;
@@ -632,7 +638,7 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     let mut live = state.shared.config_sync.live_config.lock().await;
     live.general_settings
         .apply_db_row(DbRow::GeneralSettings, row);
-    state.settings.policy.publish(&live);
+    state.shared.config_sync.policy.publish(&live);
     drop(live);
     ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
     let fresh = ip_request(&app, first, get, None, StatusCode::OK).await;

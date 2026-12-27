@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_pyhost::json_values::JsonObject;
 use betterlite_server::alerting::bindings::failure_alerts::{
@@ -189,13 +190,18 @@ async fn file_state(
             .await
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
-    let store = runner
+    let key = "STORE_MODEL_IN_DB";
+    let text = runner
         .inputs
-        .config
-        .sections
-        .model_public_settings
-        .store_model_in_db;
-    let state = proxy_config(&file, path.unwrap_or_default(), store)?;
+        .environment
+        .get(key)
+        .map_or("", String::as_str);
+    let enabled = betterlite_env::flag(key, text)?.unwrap_or(false);
+    let mut state = proxy_config(&file, path.unwrap_or_default(), enabled)?;
+    let general = state.general_settings.get("store_model_in_db");
+    let reference = general.and_then(JsonValue::as_str).unwrap_or_default();
+    state.store_model_in_db = state.store_model_in_db_enabled()
+        || betterlite_env::flag("general_settings.store_model_in_db", reference)?.unwrap_or(false);
     let read = ConfigRead {
         file,
         source,

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
-use betterlite_config::sections::settings::{FieldSource, JsonValue, SettingsStore};
+use betterlite_config::sections::settings::{FieldSource, JsonValue};
 use betterlite_config::ui_settings::{UiSettingsDict, ui_settings_from_store};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -53,7 +53,6 @@ pub(super) fn flags(state: &ServerState, audit: Arc<dyn UiSettingsAudit>) -> UiS
         cache: DualUiSettingsCache {
             cache: Arc::clone(&shared.cache),
         },
-        pending: SyncMutex::default(),
     });
     let store = shared
         .routed_db
@@ -133,7 +132,7 @@ impl ThemeStorage for LivePolicy {
             values: config.values,
             baseline: config.baseline,
         };
-        ConfigSaver::save_config(self.store.as_ref(), snapshot)
+        ConfigSaver::save_config(self, snapshot)
             .await
             .map_err(|_error| ThemeStorageError::Save)
     }
@@ -155,24 +154,6 @@ impl ThemeStorage for LivePolicy {
 struct LiveFlags {
     policy: Arc<LivePolicy>,
     cache: DualUiSettingsCache<LocalMemoryOps>,
-    pending: SyncMutex<Option<UiSettingsDict>>,
-}
-
-impl LiveFlags {
-    fn read<T, Project>(&self, project: Project) -> T
-    where
-        Project: FnOnce(&SettingsStore) -> T,
-    {
-        if let Ok(current) = self.policy.store.state.config.try_lock() {
-            return project(&current.general_settings);
-        }
-        let snapshot = self
-            .policy
-            .committed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        project(&snapshot)
-    }
 }
 
 impl UiSettingsConfig for LiveFlags {
@@ -181,52 +162,36 @@ impl UiSettingsConfig for LiveFlags {
     }
 
     fn allowlisted_settings(&self) -> UiSettingsDict {
-        self.read(ui_settings_from_store)
+        ui_settings_from_store(&self.policy.snapshot.general())
     }
 
     fn general_settings(&self) -> UiSettingsDict {
-        self.read(SettingsStore::resolved)
+        self.policy.snapshot.general().resolved()
     }
 
     fn source(&self, key: &str, value: &JsonValue, ptu: &dyn PtuCostFlag) -> FieldSource {
-        self.read(|store| ui_setting_source(key, value, store, &FlagRef(ptu)))
+        ui_setting_source(key, value, &self.policy.snapshot.general(), &FlagRef(ptu))
     }
 
     fn apply_runtime(&self, settings: &UiSettingsDict) {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(mut live) = self.policy.store.state.config.try_lock() {
-            drop(apply_runtime_ui_flags(
-                settings,
-                GeneralSettingsTarget::Store(&mut live.general_settings),
-            ));
-            self.policy.publish(&live);
-            *pending = None;
-        } else {
-            *pending = Some(settings.clone());
-        }
+        drop(apply_runtime_ui_flags(
+            settings,
+            GeneralSettingsTarget::Store(&mut self.policy.snapshot.general()),
+        ));
     }
 }
 
 #[async_trait]
 impl UiSettingsCache for LiveFlags {
     async fn store(&self, settings: &UiSettingsDict, ttl: f64) {
-        // Both UI handlers await this cache write immediately after the synchronous apply_runtime.
-        let waiting = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
-        if waiting {
-            let mut live = self.policy.store.state.config.lock().await;
-            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(flags) = pending.take() {
-                drop(apply_runtime_ui_flags(
-                    &flags,
-                    GeneralSettingsTarget::Store(&mut live.general_settings),
-                ));
-                self.policy.publish(&live);
-            }
-        }
+        // Both handlers await this step after apply_runtime, so field readers see the same flags before the response.
+        let mut live = self.policy.store.state.config.lock().await;
+        drop(apply_runtime_ui_flags(
+            settings,
+            GeneralSettingsTarget::Store(&mut live.general_settings),
+        ));
+        self.policy.snapshot.publish(&live);
+        drop(live);
         self.cache.store(settings, ttl).await;
     }
 }

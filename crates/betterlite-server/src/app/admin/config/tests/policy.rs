@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +8,8 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use betterlite_config::sections::settings::{DbRow, JsonValue};
+use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_server_mcp::proxy_config_state::database::SectionWrite;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use futures_util::future::{Either, select};
@@ -15,6 +17,7 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
+use super::super::persistence;
 use super::live::ip_request;
 use super::{
     MASTER, MASTER_KEY, ServerState, config, database, outputs_with, routes, send, started_service,
@@ -84,8 +87,60 @@ async fn denied_during_contention(app: &Router, state: &ServerState) {
     current
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, ips);
-    state.settings.policy.publish(&current);
+    state.shared.config_sync.policy.publish(&current);
     let denied = ip_request(app, "10.0.0.2", "/api/plugins", None, StatusCode::FORBIDDEN);
     timeout(Duration::from_secs(3), denied).await.unwrap();
     drop(current);
+}
+
+#[tokio::test]
+async fn oneshot_field_writer_keeps_non_general_rows_separate() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let service = started_service(true);
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&service.service),
+        Arc::new(StalledInstall::default()),
+    )
+    .await;
+    let db = persistence::fields(&state).database.unwrap();
+    let environment = BTreeMap::from([("FEATURE".to_owned(), JsonValue::Bool(true))]);
+    let sealed = db.store.seal_environment(&environment).unwrap();
+    assert_eq!(sealed, environment);
+    db.store
+        .merge_environment_variables(&sealed, &BTreeSet::new())
+        .await
+        .unwrap();
+    let saved = db
+        .rows
+        .config_param("environment_variables")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.get("FEATURE"), environment.get("FEATURE"));
+    let general = serde_json::from_str(r#"{"allowed_ips":["10.0.0.1"]}"#).unwrap();
+    db.store
+        .insert_config(&[("general_settings".to_owned(), general)])
+        .await
+        .unwrap();
+    let other = serde_json::from_str(r#"{"allowed_ips":["10.0.0.2"]}"#).unwrap();
+    db.store
+        .insert_config(&[("router_settings".to_owned(), other)])
+        .await
+        .unwrap();
+    let policy = state.auth_request_policy.settings.current();
+    assert_eq!(policy.allowed_ips.unwrap(), ["10.0.0.1"]);
+    let write = SectionWrite {
+        section: Section::LitellmSettings,
+        changed: BTreeMap::from([("turn_off_message_logging".to_owned(), JsonValue::Bool(true))]),
+        removed: BTreeSet::new(),
+    };
+    let merged = db.store.merge_section(&write).await.unwrap().unwrap();
+    assert_eq!(merged, write.changed);
+    drop(db);
+    drop(state);
+    service.service.shutdown().await;
+    fixture.close_async().await.unwrap();
 }

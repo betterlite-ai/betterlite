@@ -20,6 +20,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::ServerInputs;
 use crate::server::{ServerError, application, prepare};
+use crate::state::auth_request_policy::RunningSettings;
 use crate::state::shared::SharedConfigSync;
 
 // Use the serving router and its full middleware stack without binding a socket in lifespan tests.
@@ -51,15 +52,14 @@ impl SharedConfigSync {
     // the group a test builds a ServerState over: no pass-through routes or credentials, no stored config, no overrides and no signing key
     #[must_use]
     pub fn offline(config_cache: Arc<DualCache<LocalMemoryOps>>) -> Self {
+        let config = ProxyConfigState::new(PathBuf::new(), false);
         Self {
+            policy: Arc::new(RunningSettings::from(&config)),
             search_reload: None,
             pass_through: Arc::new(pass_through_state()),
             config_overlay: Arc::new(NoStoredConfig),
             runtime_overrides: Arc::default(),
-            live_config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
-                PathBuf::new(),
-                false,
-            ))),
+            live_config: Arc::new(AsyncMutex::new(config)),
             cipher: Arc::new(DbCipher {
                 settings: CipherSettings {
                     signing_key: None,

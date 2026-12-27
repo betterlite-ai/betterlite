@@ -153,7 +153,7 @@ fn update_state(shared: &Shared) -> ConfigUpdateState {
 pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
     // the field routes hold the registry /api/plugins lists, so a saved general_settings.plugins shows on the next list
-    let fields = shared.general_settings.state.clone();
+    let fields = persistence::fields(state);
     let key_header = AuthKeyHeader {
         settings: Arc::clone(&state.auth_headers.settings),
     };

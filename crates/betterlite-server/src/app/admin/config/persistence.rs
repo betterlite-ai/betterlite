@@ -1,42 +1,52 @@
-use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::{
     DbRow, JsonValue, Section, SettingsStore, changed_section_keys::changed_section_keys,
     settings_store::Resolution,
 };
 use betterlite_server_mcp::proxy_config_state::{
-    database::merge_section_values, error::ConfigStateError, save::save_config,
-    snapshot::ConfigWithBaseline, state::ProxyConfigState,
+    database::{ConfigStateDatabase, SectionWrite, merge_section_values},
+    error::ConfigStateError,
+    save::save_config,
+    snapshot::ConfigWithBaseline,
+    state::ProxyConfigState,
 };
 use betterlite_server_ops::{
-    cache_settings_update::route::StoreModelInDbSettings, callback_config::ports::ConfigSaver,
+    cache_settings_update::route::StoreModelInDbSettings,
+    callback_config::ports::ConfigSaver,
+    config_fields::{ConfigFieldState, records::GENERAL_SETTINGS},
+    signup_defaults_routes::state::SettingsSource as _,
 };
 
-use crate::shared_ports::settings::ProxySettingsStore;
-use crate::state::auth_request_policy::LivePolicy;
+use crate::state::{
+    ServerState,
+    auth_request_policy::{LivePolicy, RunningSettings},
+};
 
 // A stored request to enable storage can precede the running flag published by deployment sync.
 impl StoreModelInDbSettings for LivePolicy {
     fn store_model_in_db(&self) -> bool {
-        self.storage.load(Ordering::Acquire)
+        self.snapshot.storage.load(Ordering::Acquire)
     }
 }
 
 #[async_trait]
-impl ConfigSaver for ProxySettingsStore {
+impl ConfigSaver for LivePolicy {
     async fn save_config(&self, config: ConfigWithBaseline) -> Result<(), ConfigStateError> {
         persist(self, config, true).await
     }
 }
 
 pub(super) async fn persist(
-    store: &ProxySettingsStore,
+    policy: &LivePolicy,
     mut config: ConfigWithBaseline,
     require_storage: bool,
 ) -> Result<(), ConfigStateError> {
+    let store = &policy.store;
     let database = store.state.database.as_ref().map(|db| db.store.as_ref());
     let mut staged = store.state.config.settings_snapshot().await;
     // A reload between the guard and persistence must never redirect a database edit to the file.
@@ -59,6 +69,7 @@ pub(super) async fn persist(
     save_config(&mut staged, &mut config, false, Some(writer)).await?;
     let mut current = store.state.config.lock().await;
     apply_saved_rows(&mut current, original, staged, &baseline);
+    policy.snapshot.publish(&current);
     Ok(())
 }
 
@@ -66,7 +77,7 @@ fn apply_saved_rows(
     current: &mut ProxyConfigState,
     original: (SettingsStore, SettingsStore, SettingsStore),
     staged: ProxyConfigState,
-    baseline: &BTreeMap<String, JsonValue>,
+    baseline: &ConfigMap,
 ) {
     for (section, before, after, live) in [
         (
@@ -102,7 +113,7 @@ fn apply_saved_rows(
     reconcile(&mut current.snapshot, baseline, staged.snapshot);
 }
 
-fn row(section: Section, store: &SettingsStore) -> BTreeMap<String, JsonValue> {
+fn row(section: Section, store: &SettingsStore) -> ConfigMap {
     store
         .iter()
         .filter(|(key, _)| section.row_for(key) == DbRow::from(section))
@@ -113,11 +124,7 @@ fn row(section: Section, store: &SettingsStore) -> BTreeMap<String, JsonValue> {
         .collect()
 }
 
-fn reconcile(
-    current: &mut BTreeMap<String, JsonValue>,
-    baseline: &BTreeMap<String, JsonValue>,
-    saved: BTreeMap<String, JsonValue>,
-) {
+fn reconcile(current: &mut ConfigMap, baseline: &ConfigMap, saved: ConfigMap) {
     for (name, value) in saved {
         let original = baseline.get(&name);
         if original == Some(&value) {
@@ -138,5 +145,61 @@ fn reconcile(
         } else {
             current.insert(name, value);
         }
+    }
+}
+
+pub(super) fn fields(state: &ServerState) -> ConfigFieldState {
+    let mut fields = state.shared.general_settings.state.clone();
+    if let Some(db) = &mut fields.database {
+        db.store = Arc::new(FieldWriter {
+            inner: Arc::clone(&db.store),
+            policy: Arc::clone(&state.shared.config_sync.policy),
+        });
+    }
+    fields
+}
+
+struct FieldWriter {
+    inner: Arc<dyn ConfigStateDatabase>,
+    policy: Arc<RunningSettings>,
+}
+
+#[async_trait]
+impl ConfigStateDatabase for FieldWriter {
+    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        self.inner.insert_config(rows).await?;
+        // Field writes hold the live lock and apply this same row before yielding to the installer.
+        for (name, value) in rows {
+            if name == GENERAL_SETTINGS
+                && let JsonValue::Object(entries) = value
+            {
+                let row = entries.clone().into_iter().collect();
+                self.policy
+                    .general()
+                    .apply_db_row(DbRow::GeneralSettings, row);
+            }
+        }
+        Ok(())
+    }
+
+    fn seal_environment(&self, values: &ConfigMap) -> Result<ConfigMap, ConfigStateError> {
+        self.inner.seal_environment(values)
+    }
+
+    async fn merge_section(
+        &self,
+        write: &SectionWrite,
+    ) -> Result<Option<ConfigMap>, ConfigStateError> {
+        self.inner.merge_section(write).await
+    }
+
+    async fn merge_environment_variables(
+        &self,
+        sealed: &ConfigMap,
+        deleted: &BTreeSet<String>,
+    ) -> Result<(), ConfigStateError> {
+        self.inner
+            .merge_environment_variables(sealed, deleted)
+            .await
     }
 }

@@ -84,6 +84,7 @@ pub async fn apply_db_rows(
             store.apply_db_row(DbRow::from(section), prepared);
         }
     }
+    state.policy.publish(&config);
     warn_shadowed_keys(&mut state.warned_shadowed, &config);
     drop(config);
     written

@@ -46,6 +46,7 @@ impl UiSettingsSync for DatabaseUiSettings {
         config
             .general_settings
             .apply_db_row(DbRow::UiSettings, flags);
+        state.policy.publish(&config);
         drop(config);
     }
 }

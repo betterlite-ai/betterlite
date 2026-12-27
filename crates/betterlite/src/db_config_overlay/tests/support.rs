@@ -20,6 +20,7 @@ use betterlite_secret_managers::secret_lookup::ports::{
 };
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -330,11 +331,13 @@ pub(super) fn gated_database(
 
 pub(super) fn state(store_model_in_db: bool, runtime: &Arc<RecordingRuntime>) -> OverlayState {
     let runtime_sink: Arc<dyn RuntimeSink> = Arc::<RecordingRuntime>::clone(runtime);
+    let config = ProxyConfigState::new(
+        PathBuf::from("/etc/betterlite/config.yaml"),
+        store_model_in_db,
+    );
     OverlayState {
-        config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
-            PathBuf::from("/etc/betterlite/config.yaml"),
-            store_model_in_db,
-        ))),
+        policy: Arc::new(RunningSettings::from(&config)),
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime: runtime_sink,
         startup_pass_through: Vec::new(),

@@ -19,7 +19,6 @@ use betterlite_server_management::{
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::{
     db_settings_reload::SettingsReloadError,
-    deployment_sync_port::SettingsObserver,
     search_settings_routes::{decode::SearchKind, reload::SearchReload, state::SearchState},
     settings_api::{self, ParentRoutes, SettingsRouters, SettingsState},
     signup_defaults_routes::{budgets::TeamBudgets, references::References, state::SignupState},
@@ -43,15 +42,15 @@ pub(crate) struct SettingsSlot {
 
 impl SettingsSlot {
     pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
-        let policy = Arc::new(LivePolicy::new(config, shared));
-        let observer: Arc<dyn SettingsObserver> = Arc::<LivePolicy>::clone(&policy);
-        shared
-            .model_sync
-            .deployment_sync
-            .observe_settings(Arc::downgrade(&observer));
+        let snapshot = Arc::clone(&shared.config_sync.policy);
         if let Ok(initial) = shared.config_sync.live_config.try_lock() {
-            policy.publish(&initial);
+            snapshot.publish(&initial);
         }
+        let policy = Arc::new(LivePolicy {
+            startup: config.sections.auth_request_policy.clone(),
+            store: Arc::clone(&shared.general_settings),
+            snapshot,
+        });
         Self {
             policy,
             routers: Mutex::default(),
