@@ -6,8 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Match the HTTP oracle's features so server tests reuse its build from betterlite-db up (B1032).
-testing = ["betterlite-logging/server-tests", "dep:betterlite-postgres-fixture", "betterlite-provider/testing", "dep:clap", "rustix/stdio", "rustix/termios"]
+testing = ["dep:betterlite-postgres-fixture", "dep:clap"]
 
 [dependencies]
 aes = "0.9.3"
