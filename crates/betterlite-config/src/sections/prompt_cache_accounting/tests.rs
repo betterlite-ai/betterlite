@@ -44,14 +44,35 @@ fn enable_default_uses_only_the_word_true(
 #[case::null("null", "true", true)]
 #[case::text("'true'", "true", false)]
 #[case::number("1", "true", false)]
+#[case::reference_on("os.environ/CACHE_ENABLED", "false", true)]
+#[case::reference_off("os.environ/CACHE_DISABLED", "true", false)]
+#[case::empty_reference("os.environ/CACHE_EMPTY", "true", true)]
 fn config_enable_flag_replaces_the_environment(
     #[case] configured: &str,
     #[case] environment: &str,
     #[case] expected: bool,
 ) {
     let yaml = format!("litellm_settings:\n  enable_anthropic_prompt_caching: {configured}");
-    let loaded = settings(&yaml, &[(ENABLE_ENV, environment)]);
+    let loaded = settings(
+        &yaml,
+        &[
+            (ENABLE_ENV, environment),
+            ("CACHE_ENABLED", "true"),
+            ("CACHE_DISABLED", "false"),
+            ("CACHE_EMPTY", ""),
+        ],
+    );
     assert_eq!(loaded.enabled, expected);
+}
+
+#[test]
+fn missing_cache_flag_reference_names_the_variable() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings: {enable_anthropic_prompt_caching: os.environ/CACHE_ENABLED}")
+    .unwrap_err();
+    assert!(error.to_string().contains("CACHE_ENABLED"));
 }
 
 #[rstest]

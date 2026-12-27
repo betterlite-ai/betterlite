@@ -1,8 +1,7 @@
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::resolve::resolve_string;
+use crate::resolve::{RawFlag, resolve_flag, resolve_string};
 use crate::sections::Section;
 
 mod tests;
@@ -10,6 +9,7 @@ mod tests;
 const TTL_PATH: &str = "litellm_settings.anthropic_prompt_caching_ttl";
 const TTL_ENVIRONMENT_VARIABLE: &str = "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL";
 const ENABLE_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
+const ENABLE_PATH: &str = "litellm_settings.enable_anthropic_prompt_caching";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -20,16 +20,8 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawSettings {
     #[serde(rename = "enable_anthropic_prompt_caching")]
-    enabled: Option<CacheFlag>,
+    enabled: Option<RawFlag>,
     anthropic_prompt_caching_ttl: Option<String>,
-}
-
-// LiteLLM checks identity with true, so a quoted "true" does not enable the hook.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum CacheFlag {
-    Boolean(bool),
-    Other(IgnoredAny),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,19 +58,23 @@ impl Section for Raw {
             // LiteLLM reads the variable once at import and the config value overrides it, so the variable only supplies the default.
             None => lookup.lookup(TTL_ENVIRONMENT_VARIABLE),
         };
+        let enabled = match resolve_flag(self.litellm_settings.enabled, ENABLE_PATH, lookup) {
+            Ok(flag) => flag,
+            // Only a boolean true enables caching. A quoted literal is not a reference.
+            Err(ConfigError::InvalidScalar { .. }) => Some(false),
+            Err(error) => return Err(error),
+        };
         Ok(Settings {
-            enabled: match self.litellm_settings.enabled {
-                Some(CacheFlag::Boolean(enabled)) => enabled,
-                Some(CacheFlag::Other(_)) => false,
-                // This flag accepts the canonical spelling in any case, without aliases or padding.
-                None => lookup
+            // The import-time default accepts only the canonical spelling, without aliases or padding.
+            enabled: enabled.unwrap_or_else(|| {
+                lookup
                     .lookup(ENABLE_ENV)
                     .and_then(|text| {
                         let parsed = betterlite_env::flag(ENABLE_ENV, &text).ok()?;
                         parsed.filter(|flag| text.eq_ignore_ascii_case(&flag.to_string()))
                     })
-                    .unwrap_or(false),
-            },
+                    .unwrap_or(false)
+            }),
             ttl: configured.as_deref().and_then(ttl_from_setting),
         })
     }
