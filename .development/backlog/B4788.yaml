@@ -1,7 +1,7 @@
 id: B4788
 milestone: M9 agents and mcp
 title: Prepare A2A forwarding and route agent model names
-status: todo
+status: done
 depends_on: [B6950, B4770, B4780, B4782, B3501, B009, B173, B732, B9964, B8804, B10196]
 file: tasks/B4788-a2a-forwarding-routing.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/proxy/agent_endpoints/utils.py"
 parent: B141
 split_from: B141
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4457
