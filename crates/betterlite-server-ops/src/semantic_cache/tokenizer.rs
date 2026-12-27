@@ -48,15 +48,15 @@ pub fn selector(client: &ProxiedClient, config: Option<&Config>) -> Arc<Selector
     let http = Arc::new(client.clone());
     let sections = config.map(|settings| &settings.sections);
     let hub = sections
-        .map(|s| s.huggingface_hub.clone())
+        .map(|section| section.huggingface_hub.clone())
         .unwrap_or_default();
     let engine = sections
-        .map(|s| s.tokenizer_engines.clone())
+        .map(|section| section.tokenizer_engines.clone())
         .unwrap_or_default();
     let resolver = HubTokenResolver::new(
         hub.clone(),
         sections
-            .map(|s| s.huggingface_oidc.clone())
+            .map(|section| section.huggingface_oidc.clone())
             .unwrap_or_default(),
         Arc::clone(&http),
         Arc::new(TokioHubTokenFileReader),

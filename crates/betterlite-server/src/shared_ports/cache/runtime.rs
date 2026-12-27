@@ -27,8 +27,8 @@ impl CacheRuntime {
                 let tls = settings.ssl.unwrap_or_default();
                 let scheme = if tls { "rediss" } else { "redis" };
                 let port = settings.port.unwrap_or(6379);
-                let target = |host: &String| Url::parse(&format!("{scheme}://{host}:{port}")).ok();
-                settings.host.as_ref().and_then(target)
+                let target = |host: &str| Url::parse(&format!("{scheme}://{host}:{port}")).ok();
+                settings.host.as_deref().and_then(target)
             };
         }
         let usage = Arc::new(Mutex::new(usage_redis));

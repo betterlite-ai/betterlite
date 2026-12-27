@@ -26,6 +26,7 @@ use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::redis_failure_policy::Settings;
+use betterlite_config::sections::resource_sdk_settings::Settings as SdkSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_http::proxy::ProxiedClient;
@@ -100,7 +101,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
         routing: Arc::default(),
-        sdk: Default::default(),
+        sdk: SdkSettings::default(),
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),
@@ -297,6 +298,7 @@ async fn provider() -> (String, JoinSet<()>) {
             "Bearer key"
         };
         assert_eq!(headers["authorization"], key);
+        assert!(!request.contains_key("encoding_format"));
         if request["input"] == "empty reply" {
             return Json(json!({"data":[]}));
         }
@@ -873,9 +875,9 @@ async fn build_shared_factory(#[case] kind: &str, #[case] cloud: bool) {
     let url = format!("redis://{}", first.local_addr().unwrap());
     let mut inputs = deps(&[("REDIS_URL", &url)]);
     inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let auth = handshake(&inputs, kind, first, "").await;
     assert_eq!(auth, ["AUTH", "cloud", "issued"]);
-    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let credentials = if cloud { "" } else { "local:configured@" };
     let next = handshake(&inputs, kind, second, credentials).await;
     if cloud {
@@ -945,4 +947,34 @@ async fn embedder_respects_hub_policy(#[case] disabled: bool, #[case] offline: &
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn embedder_omits_disabled_encoding() {
+    let (base, _server) = provider().await;
+    let inputs = deps(&[
+        ("OPENAI_BASE_URL", &base),
+        ("OPENAI_API_KEY", "key"),
+        ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", " None "),
+    ]);
+    let (redis, _) = redis_and_qdrant(&inputs);
+    let reply = redis
+        .embedder
+        .embed("hello there world", None)
+        .await
+        .unwrap();
+    assert_eq!(reply, [2.0_f32]);
+}
+
+#[rstest]
+#[case::redis("redis-semantic")]
+#[case::valkey("valkey-semantic")]
+#[tokio::test]
+async fn build_url_credentials_win_even_on_shared_host(#[case] kind: &str) {
+    let store = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = store.local_addr().unwrap().port().to_string();
+    let mut inputs = deps(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", &port)]);
+    inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
+    let auth = handshake(&inputs, kind, store, "local:configured@").await;
+    assert_eq!(auth, ["AUTH", "local", "configured"]);
 }

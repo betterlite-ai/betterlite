@@ -182,7 +182,6 @@ impl Providers {
             api_key: params.api_key.clone(),
             api_version: params.api_version.clone(),
             azure_ad_token: params.azure_ad_token.clone(),
-            timeout: Some(request.timeout),
             ..defaults
         };
         let embedding = call::EmbeddingCall {

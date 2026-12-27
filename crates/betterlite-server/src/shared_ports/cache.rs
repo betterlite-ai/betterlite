@@ -181,7 +181,7 @@ impl CacheRuntimeEnv {
             routing: Arc::default(),
             selector: selector(&client, config),
             sdk: config
-                .map(|c| c.sections.resource_sdk_settings.clone())
+                .map(|settings| settings.sections.resource_sdk_settings.clone())
                 .unwrap_or_default(),
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),

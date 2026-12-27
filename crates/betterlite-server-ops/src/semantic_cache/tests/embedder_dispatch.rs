@@ -9,6 +9,7 @@ use axum::{
 };
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json as ModelValue;
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
@@ -81,7 +82,10 @@ pub(super) fn attach(inputs: &mut SemanticDeps, models: &Arc<Models>) -> Arc<Ava
         seen: Mutex::default(),
     });
     let routing: Arc<dyn Routing> = Arc::<Available>::clone(&available);
-    inputs.routing.get_or_init(|| Arc::downgrade(&routing));
+    inputs
+        .routing
+        .set(Arc::downgrade(&routing))
+        .unwrap_or_else(|_error| panic!("router was already initialized"));
     available
 }
 
@@ -111,6 +115,15 @@ async fn embedder_live_router() {
     );
     assert!(router.seen.lock().unwrap().is_empty());
     install(&models, "http://127.0.0.1:1");
+    install_sibling(&models, &target);
+    let routed = redis.embedder.embed(prompt, caller).await.unwrap();
+    let routed_qdrant = qdrant.embedder.embed(prompt, caller).await.unwrap();
+    assert_eq!(routed, [1.0_f32]);
+    assert_eq!(routed_qdrant, [1.0_f64]);
+    check_router(&router, &metadata);
+}
+
+fn install_sibling(models: &Models, target: &str) {
     let sibling = serde_json::from_value(
         json!({"model":"openai/actual","api_base":target,"api_key":"routed"}),
     )
@@ -123,15 +136,15 @@ async fn embedder_live_router() {
         .unwrap()
         .litellm_params
         .insert("sibling".to_owned(), sibling);
-    assert_eq!(
-        redis.embedder.embed(prompt, caller).await.unwrap(),
-        [1.0_f32]
-    );
-    assert_eq!(
-        qdrant.embedder.embed(prompt, caller).await.unwrap(),
-        [1.0_f64]
-    );
-    let fields:RequestMap = serde_json::from_str(r#"{"cache":{"no-store":true,"no-cache":true},"metadata":{"tenant":"alpha","semantic-cache-embedding":true},"timeout":2.5,"num_retries":0}"#).unwrap();
+}
+
+fn check_router(router: &Available, metadata: &Object) {
+    let fields: RequestMap = serde_json::from_str(
+        r#"{"cache":{"no-store":true,"no-cache":true},
+        "metadata":{"tenant":"alpha","semantic-cache-embedding":true},
+        "timeout":2.5,"num_retries":0}"#,
+    )
+    .unwrap();
     let expected = (
         DEFAULT_MODEL.to_owned(),
         ModelValue::Text("hello there".to_owned()),
@@ -139,8 +152,8 @@ async fn embedder_live_router() {
     );
     assert_eq!(*router.seen.lock().unwrap(), [expected.clone(), expected]);
     assert_eq!(
-        serde_json::to_value(metadata).unwrap()["semantic-cache-embedding"],
-        false
+        metadata["semantic-cache-embedding"],
+        PromptJson::Bool(false)
     );
 }
 
@@ -165,6 +178,10 @@ async fn endpoint(path: &str) -> (String, JoinSet<()>) {
                         body["encoding_format"],
                         ModelValue::Text("float".to_owned())
                     );
+                }
+                "/openai/deployments/token/embeddings" => {
+                    assert_eq!(headers["authorization"], "Bearer managed");
+                    assert!(!headers.contains_key("api-key"));
                 }
                 _ => {
                     assert_eq!(headers["api-key"], "azure-secret");
@@ -258,7 +275,10 @@ async fn azure_deployment_credentials() {
     let models = Arc::new(Models::default());
     install(&models, &base);
     let _routing = attach(&mut inputs, &models);
-    let fields = json!({"model":"azure/encoder","api_base":base,"api_version":"2024-06-01","api_key":"azure-secret"});
+    let fields = json!({
+        "model":"azure/encoder", "api_base":base,
+        "api_version":"2024-06-01", "api_key":"azure-secret"
+    });
     models.0.lock().unwrap().as_mut().unwrap().litellm_params =
         serde_json::from_value(fields).unwrap();
     let (redis, _) = redis_and_qdrant(&inputs);
@@ -266,4 +286,41 @@ async fn azure_deployment_credentials() {
         redis.embedder.embed("hello", None).await.unwrap(),
         [7.0_f32]
     );
+}
+
+#[tokio::test]
+async fn azure_token_beats_the_key() {
+    let (base, _server) = endpoint("/openai/deployments/token/embeddings").await;
+    let mut inputs = deps(&[("AZURE_API_BASE", &base), ("AZURE_API_KEY", "unused")]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let _routing = attach(&mut inputs, &models);
+    let fields =
+        serde_json::from_str(r#"{"model":"azure/token","azure_ad_token":"managed"}"#).unwrap();
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let (_, qdrant) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f64]
+    );
+}
+
+#[rstest]
+#[case::unrelated_base("openai/actual")]
+#[case::other_provider("other/encoder")]
+#[tokio::test]
+async fn never_sends_a_foreign_key(#[case] model: &str) {
+    let (base, _server) = provider().await;
+    let mut inputs = deps(&[
+        ("OPENAI_API_KEY", "routed"),
+        ("OPENAI_BASE_URL", "http://127.0.0.1:1"),
+    ]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let _routing = attach(&mut inputs, &models);
+    let fields = serde_json::from_value(json!({"model":model,"api_base":base})).unwrap();
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let (_, qdrant) = redis_and_qdrant(&inputs);
+    let failure = qdrant.embedder.embed("hello", None).await.unwrap_err();
+    assert_eq!(failure.to_string(), "the embedding call failed");
 }

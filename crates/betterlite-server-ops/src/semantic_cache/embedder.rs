@@ -1,5 +1,6 @@
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 use std::time::TryFromFloatSecsError;
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_models::call_helpers::token_limit::coerce_token_limit;
@@ -37,7 +38,7 @@ pub(super) struct RouterEmbedder {
     pub(super) model: String,
     pub(super) limit: Option<i64>,
     pub(super) timeout: f64,
-    pub(super) routing: Arc<OnceLock<Weak<dyn Routing>>>,
+    pub(super) routing: Arc<OnceCell<Weak<dyn Routing>>>,
     pub(super) selector: Arc<Selector>,
     pub(super) providers: Providers,
 }

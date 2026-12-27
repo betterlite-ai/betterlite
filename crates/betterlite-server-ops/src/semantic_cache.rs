@@ -6,7 +6,8 @@ mod tests;
 pub mod tokenizer;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+use tokio::sync::OnceCell;
 
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Cache;
@@ -35,7 +36,7 @@ pub trait EmbeddingRouter: Send + Sync {
 }
 
 pub struct SemanticDeps {
-    pub routing: Arc<OnceLock<Weak<dyn Routing>>>,
+    pub routing: Arc<OnceCell<Weak<dyn Routing>>>,
     pub selector: Arc<Selector>,
     pub sdk: Settings,
     pub router: Arc<dyn EmbeddingRouter>,
