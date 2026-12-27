@@ -80,3 +80,16 @@ steps:
       headers: *admin
       body: null
     compare: *exact
+  # The last accepted range includes 180 billed days.
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-29
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-30
+      headers: *admin
+      body: null
+    compare: *exact

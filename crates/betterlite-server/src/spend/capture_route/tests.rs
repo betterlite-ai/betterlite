@@ -19,6 +19,7 @@ use betterlite_provider::billing::{
 };
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use chrono::{Days, NaiveDate};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
@@ -26,7 +27,7 @@ use tower::ServiceExt as _;
 use super::handler::CaptureRateHandle;
 use super::query::decode_capture_query;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
 use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials};
 use crate::spend::capture_rate::store::{
     CapturedSpendError, CapturedSpendRequest, CapturedSpendSource,
@@ -376,14 +377,17 @@ async fn a_non_admin_answers_403_before_the_database_check() {
     );
 }
 
+#[rstest]
+#[case::master(admin())]
+#[case::viewer(caller_through_key_stage(r#"{"user_id":"viewer","user_role":"proxy_admin_viewer"}"#).principal)]
 #[tokio::test]
-async fn an_admin_without_a_database_answers_500() {
+async fn an_admin_without_a_database_answers_500(#[case] caller: Principal) {
     let harness = Harness {
         spend: None,
         billing: Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
         credentials: Arc::new(FakeCredentials::with_key("admin")),
     };
-    let reply = call(&harness, Some(admin()), &window("2026-09-17", "2026-09-18")).await;
+    let reply = call(&harness, Some(caller), &window("2026-09-17", "2026-09-18")).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         reply.body,
