@@ -11,9 +11,10 @@ use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::routes::tests::{empty_config, executor_and_shared, router, state_for};
-use crate::server::connections::{configure_connection_builder, serve_connection};
+use crate::server::tests::serve_once;
 use crate::state::ServerState;
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::extract::OriginalUri;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::{Extension, Router};
@@ -29,6 +30,8 @@ use betterlite_core::api::realtime_websocket_route::{Cleanup, Query, Templates};
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _, future::join};
+use hyper::client::conn::http2;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -37,7 +40,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::task::yield_now;
+use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::{
     Error, Message, Utf8Bytes,
     client::IntoClientRequest as _,
@@ -141,13 +145,7 @@ impl Gateway {
         }
         let serve = async {
             let (stream, peer) = self.listener.accept().await.unwrap();
-            serve_connection(
-                configure_connection_builder(),
-                self.app.clone(),
-                stream,
-                peer,
-            )
-            .await;
+            serve_once(self.app.clone(), stream, peer).await;
         };
         let ((), response) = timeout(LIMIT, join(serve, connect_async(request)))
             .await
@@ -270,6 +268,57 @@ async fn deferred_session_trace() {
     let event: CreatedEvent = serde_json::from_str(created.to_text().unwrap()).unwrap();
     assert_eq!(event.kind, "session.created");
     assert!(!Uuid::parse_str(&event.session.id).unwrap().is_nil());
+}
+
+#[tokio::test]
+async fn upgrade_without_http_reuse() {
+    let gateway = Gateway::start(None, None).await;
+    timeout(
+        LIMIT,
+        gateway.relay(
+            URL,
+            &[KEY, ("connection", "Upgrade, close")],
+            None,
+            "model=realtime-a",
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_upgrade_handshake_expires() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _idle = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, peer) = listener.accept().await.unwrap();
+    let started = Instant::now();
+    let serving = serve_once(Router::new(), stream, peer);
+    timeout(Duration::from_secs(6), serving).await.unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn upgrade_driver_refuses_h2() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, peer) = listener.accept().await.unwrap();
+    let serving = serve_once(Router::new(), stream, peer);
+    let settings = async {
+        let (sender, connection) =
+            http2::handshake::<_, _, Body>(TokioExecutor::new(), TokioIo::new(client))
+                .await
+                .unwrap();
+        // Hyper starts with a nonzero stream allowance until the server settings arrive.
+        while connection.current_max_send_streams() > 0 && !sender.is_closed() {
+            yield_now().await;
+        }
+        assert_eq!(connection.current_max_send_streams(), 0);
+    };
+    timeout(LIMIT, join(serving, settings)).await.unwrap();
 }
 
 #[tokio::test]
