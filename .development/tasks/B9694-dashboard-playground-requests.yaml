@@ -58,6 +58,7 @@ description: >-
   order where the page reads it and the stable body fields above. About 450 case lines.
 scope:
   paths:
+    - "crates/betterlite-provider/src/prepared/deployment.rs"
     - "crates/betterlite-provider/src/stream_frames.rs"
     - "crates/betterlite-provider/src/openai_dispatch.rs"
     - tools/oracle/cases/ui/playground/**
