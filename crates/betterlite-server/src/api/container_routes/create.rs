@@ -1,20 +1,29 @@
 use std::sync::Arc;
 
+use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_ownership::DEFAULT_PROVIDER;
+use betterlite_core::api::request_body::{
+    DecodedJson, JsonObject as RequestFields, RequestBodyError,
+};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::arguments::json::{Json, Object as JsonObject};
 
 use super::error::ContainerRouteError;
 use super::shared::{Guarded, success};
 use super::{CREATE_ROUTE, ContainerRoutes};
-use crate::api::batch_list_route::request::request_body;
 use crate::api::container_file_requests::{
     ContainerProcessingBody, ContainerProcessingReply, ContainerRequestData, ProviderHints,
 };
 use crate::api::fine_tuning_reply::unauthenticated;
+use crate::api::provider_hints::provider_from_body;
+use crate::api::vector_store_routes::validate_destination;
 use crate::auth::auth_identity::AuthContext;
+use crate::request_body::decode_request_body;
 
 const PROVIDER_FIELD: &str = "custom_llm_provider";
 const UNTRACKED: &str = "Container ownership recording failed after upstream create; returning response with untracked ownership";
@@ -28,13 +37,22 @@ pub(super) async fn create(
         return unauthenticated();
     };
     let (parts, body) = request.into_parts();
-    let data = match request_body::<JsonObject>(&routes.limits, body).await {
-        Ok(data) => data,
-        Err(response) => return *response,
-    };
-    match created(&routes, &parts, &caller, data).await {
+    match created(&routes, &parts, &caller, body).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
+    }
+}
+
+async fn read_body(
+    routes: &ContainerRoutes,
+    body: Body,
+) -> Result<RequestFields, RequestBodyError> {
+    let bytes = to_bytes(body, routes.limits.max_json_bytes)
+        .await
+        .map_err(|_error| RequestBodyError::InvalidJson)?;
+    match decode_request_body(&bytes, &routes.limits)? {
+        DecodedJson::Parsed { body: fields, .. } => Ok(fields),
+        DecodedJson::Unreadable(_) => Err(RequestBodyError::InvalidJson),
     }
 }
 
@@ -43,9 +61,15 @@ async fn created(
     routes: &ContainerRoutes,
     request: &Parts,
     caller: &AuthContext,
-    mut fields: JsonObject,
+    stream: Body,
 ) -> Result<Response, ContainerRouteError> {
-    let provider = create_provider(request, &fields);
+    let input = read_body(routes, stream).await?;
+    let provider = create_provider(request, &input)?;
+    let raw: Object = input.into_iter().collect();
+    if let Err(response) = validate_destination(&raw) {
+        return Ok(*response);
+    }
+    let mut fields: JsonObject = transcode(&raw)?;
     fields.insert(PROVIDER_FIELD.to_owned(), Json::Text(provider.clone()));
     let data = ContainerRequestData::Json(fields);
     let guarded = Guarded {
@@ -70,17 +94,20 @@ async fn created(
 }
 
 // headers, then the query value, then the body value, then "openai"; LiteLLM's `or` skips an empty value at each step
-fn create_provider(request: &Parts, fields: &JsonObject) -> String {
+fn create_provider(request: &Parts, fields: &RequestFields) -> Result<String, ContainerRouteError> {
     let hints = ProviderHints::from_request(request);
-    let body = match fields.get(PROVIDER_FIELD) {
-        Some(Json::Text(text)) => Some(text.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    };
-    [hints.header.as_deref(), hints.query.as_deref(), body]
+    if let Some(chosen) = [hints.header, hints.query]
         .into_iter()
         .flatten()
         .find(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_PROVIDER)
-        .to_owned()
+    {
+        return Ok(chosen);
+    }
+    match provider_from_body(fields) {
+        Some(JsonValue::String(text)) if !text.is_empty() => Ok(text.clone()),
+        Some(JsonValue::Null | JsonValue::String(_)) | None => Ok(DEFAULT_PROVIDER.to_owned()),
+        Some(
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
+        ) => Err(ContainerRouteError::Provider),
+    }
 }
