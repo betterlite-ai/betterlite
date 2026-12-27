@@ -562,17 +562,24 @@ def test_calls_vector_bad_request() -> None:
     check_bodyless(raised.value, HTTPStatus.TOO_MANY_REQUESTS)
 
 
-@pytest.mark.parametrize("operation", ["avideo_generation", "avideo_edit", "avideo_remix"])
-def test_calls_video_error(operation: str) -> None:
+VIDEO_ERROR_CASES: tuple[tuple[str, dict[str, CallValue]], ...] = (
+    ("avideo_generation", {}),
+    ("avideo_edit", {"video_id": "vid-1"}),
+    ("avideo_remix", {"video_id": "vid-1"}),
+)
+
+
+@pytest.mark.parametrize(("operation", "arguments"), VIDEO_ERROR_CASES)
+def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> None:
     with rejecting_provider(400, "sora-2", kind="bad_input") as router:
-        if operation == "avideo_edit":
-            pending = router.avideo_edit(model="public", video_id="vid-1", prompt="cat")
-        elif operation == "avideo_remix":
-            pending = router.avideo_remix(model="public", video_id="vid-1", prompt="cat")
-        else:
-            pending = router.avideo_generation(model="public", prompt="cat")
+        methods = {
+            "avideo_generation": router.avideo_generation,
+            "avideo_edit": router.avideo_edit,
+            "avideo_remix": router.avideo_remix,
+        }
+        video = methods[operation]
         with pytest.raises(BadRequestError) as raised:
-            asyncio.run(pending)
+            asyncio.run(video(model="public", prompt="cat", **arguments))
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
 
 
