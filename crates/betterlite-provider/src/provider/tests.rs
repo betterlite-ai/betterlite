@@ -3,18 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
-use http::HeaderMap;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::media_providers::MediaProviders;
 use super::speech_providers::SpeechProviders;
@@ -24,8 +29,11 @@ use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::legacy_dispatch::Legacy;
+use crate::legacy_dispatch::settings::{LegacyInputs, LegacySettings};
 use crate::openai_dispatch::OpenAi;
-use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::operation::{
+    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+};
 use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
@@ -99,7 +107,7 @@ fn client() -> ProxiedClient {
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
-#[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
+#[case::media(Provider::MediaProviders(MediaProviders::Recraft), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]
 async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] name: &str) {
@@ -250,3 +258,207 @@ mod foreign_operation;
 mod openai;
 mod resolution;
 mod system_messages_first;
+
+#[rstest]
+#[case::fal("fal_ai", MediaProviders::Fal)]
+#[case::bfl("black_forest_labs", MediaProviders::Forest)]
+#[case::runway("runwayml", MediaProviders::Runway)]
+#[case::recraft("recraft", MediaProviders::Recraft)]
+#[case::topaz("topaz", MediaProviders::Topaz)]
+fn media_provider_slugs(#[case] slug: &str, #[case] adapter: MediaProviders) {
+    assert_eq!(
+        Provider::from_slug(slug, &azure_composition()).unwrap(),
+        Provider::MediaProviders(adapter)
+    );
+}
+
+#[test]
+fn fal_stream_before_validation() {
+    let OperationRequest::Chat(call) = chat() else {
+        panic!("expected chat")
+    };
+    let mut target = deployment();
+    target.api_key = None;
+    let Err(OperationError::Provider { response }) = Provider::MediaProviders(MediaProviders::Fal)
+        .prepare(&OperationRequest::Stream(call), &target, &catalog())
+    else {
+        panic!("expected stream rejection")
+    };
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        response.body,
+        b"fal_ai chat completions do not support streaming"
+    );
+}
+
+fn prepared_vision(provider: &Provider) -> PreparedRequest {
+    let mut target = deployment();
+    target.api_base = "https://test.example/api/".to_owned();
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request=ChatRequest::parse(br#"{"model":"vision","temperature":0.5,"headers":{"x-test":"ok","authorization":"Bearer caller"},"messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    provider
+        .prepare(&OperationRequest::Chat(call), &target, &catalog())
+        .unwrap()
+}
+
+#[test]
+fn fal_vision_dispatch() {
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    let prepared = prepared_vision(&provider);
+    let PreparedRequest::Fal(plan) = &prepared else {
+        panic!("expected Fal")
+    };
+    let http = &plan.chat.http;
+    assert_eq!(http.url.as_str(), "https://test.example/api/up");
+    assert_eq!(
+        http.headers.get("authorization").unwrap(),
+        "Key configured-key"
+    );
+    assert_eq!(http.headers.get("x-test").unwrap(), "ok");
+    assert_eq!(http.headers.get_all("authorization").iter().count(), 1);
+    assert_eq!(
+        http.body,
+        br#"{"prompt":"read","image_url":"https://test.example/file","temperature":0.5}"#
+    );
+    let upstream=Upstream::Buffered(UpstreamResponse{status:200,headers:HeaderMap::new(),body:br#"{"output":"result","reasoning":"why","usage_info":{"input_tokens":2,"output_tokens":5}}"#.to_vec()});
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) =
+        provider.decode(&prepared, upstream).unwrap()
+    else {
+        panic!("expected chat")
+    };
+    assert_eq!(reply.model, "vision");
+    assert_eq!(reply.usage.total_tokens, 7);
+    let choice = reply.choices.first().unwrap();
+    assert_eq!(choice.message.content.as_deref(), Some("result"));
+    assert_eq!(choice.message.reasoning_content.as_deref(), Some("why"));
+    assert_eq!(choice.finish_reason.as_deref(), Some("stop"));
+}
+
+#[test]
+fn malformed_fal_reply() {
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    let prepared = prepared_vision(&provider);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("fal-bad-reply"));
+    headers.append("x-info", HeaderValue::from_static("a"));
+    headers.append("x-info", HeaderValue::from_static("b"));
+    let malformed = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers,
+        body: b"{}".to_vec(),
+    });
+    let Err(OperationError::Provider { response }) = provider.decode(&prepared, malformed) else {
+        panic!("expected Fal reply error")
+    };
+    assert_eq!(response.status, 422);
+    assert_eq!(
+        response.headers.get("x-request-id").unwrap(),
+        "fal-bad-reply"
+    );
+    assert_eq!(response.headers.get("x-info").unwrap(), "a, b");
+}
+
+#[rstest]
+#[case::configured(MediaProviders::Fal, true, "configured-key")]
+#[case::global(MediaProviders::Fal, false, "global")]
+#[case::unrelated(MediaProviders::Runway, false, "configured-key")]
+#[tokio::test]
+async fn fal_credentials(
+    #[case] adapter: MediaProviders,
+    #[case] configured: bool,
+    #[case] expected: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("model_list: []\nlitellm_settings:\n  api_key: global\n  headers: {x-test: local}\n")
+    .unwrap();
+    let mut target = deployment();
+    target.legacy = Some(LegacyInputs {
+        settings: Arc::new(LegacySettings::from_config(&config, false)),
+        base_configured: configured,
+        key_configured: configured,
+    });
+    let provider = Provider::MediaProviders(adapter);
+    provider.credentials(&chat(), &mut target).await.unwrap();
+    assert_eq!(target.api_key.as_ref().unwrap().expose_secret(), expected);
+    assert_eq!(target.api_base.is_empty(), expected == "global");
+}
+
+#[test]
+fn fal_chat_stream_flag() {
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request.stream = true;
+    let Err(OperationError::Provider { response }) = Provider::MediaProviders(MediaProviders::Fal)
+        .prepare(&OperationRequest::Chat(call), &deployment(), &catalog())
+    else {
+        panic!("expected stream rejection")
+    };
+    assert_eq!(
+        response.body,
+        b"fal_ai chat completions do not support streaming"
+    );
+}
+
+fn fal_deployment(explicit: bool) -> Deployment {
+    let environment = BTreeMap::from([
+        ("FAL_AI_API_KEY".to_owned(), "env-secret".to_owned()),
+        (
+            "FAL_AI_API_BASE".to_owned(),
+            "https://env.example".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader {lookup: BTreeMap::<String,String>::new()}
+        .load("model_list: []\nlitellm_settings:\n  headers: {x-global: inherited, authorization: caller}\n")
+        .unwrap();
+    let runtime = RegionalRuntime::new(
+        &config,
+        &client(),
+        Arc::new(ModelCatalog::default()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
+    )
+    .unwrap();
+    let mut target = deployment();
+    target.regional = Some(Arc::new(runtime));
+    target.legacy = Some(LegacyInputs {
+        settings: Arc::new(LegacySettings::from_config(&config, false)),
+        base_configured: explicit,
+        key_configured: explicit,
+    });
+    if !explicit {
+        target.api_key = None;
+        target.api_base.clear();
+    }
+    target
+}
+
+#[rstest]
+#[case::env(false, "https://env.example/up", "Key env-secret")]
+#[case::explicit(true, "http://127.0.0.1:9/v1/up", "Key configured-key")]
+#[tokio::test]
+async fn fal_runtime_settings(#[case] explicit: bool, #[case] url: &str, #[case] key: &str) {
+    let mut target = fal_deployment(explicit);
+    let OperationRequest::Chat(mut call) = chat() else {
+        panic!("expected chat")
+    };
+    call.request = ChatRequest::parse(br#"{"model":"vision","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"https://test.example/file"}}]}]}"#).unwrap();
+    let request = OperationRequest::Chat(call);
+    let provider = Provider::MediaProviders(MediaProviders::Fal);
+    provider.credentials(&request, &mut target).await.unwrap();
+    let PreparedRequest::Fal(plan) = provider.prepare(&request, &target, &catalog()).unwrap()
+    else {
+        panic!("expected Fal")
+    };
+    let http = &plan.chat.http;
+    assert_eq!(http.url.as_str(), url);
+    assert_eq!(http.headers.get("x-global").unwrap(), "inherited");
+    assert_eq!(http.headers.get_all("authorization").iter().count(), 1);
+    assert_eq!(http.headers.get("authorization").unwrap(), key);
+}
