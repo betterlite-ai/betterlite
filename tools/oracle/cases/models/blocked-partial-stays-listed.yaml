@@ -1,0 +1,17 @@
+name: models-blocked-partial-stays-listed
+config: |
+  model_list:
+    - {model_name: paused, litellm_params: {model: openai/oracle-paused}, model_info: {id: first, blocked: true}}
+    - {model_name: paused, litellm_params: {model: openai/oracle-other}, model_info: {id: second, blocked: false}}
+env: {}
+request:
+  method: GET
+  path: /models
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
