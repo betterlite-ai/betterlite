@@ -118,6 +118,27 @@ fn live_deployment(config: &Config, source: &str) -> Arc<ServerState> {
     state
 }
 
+// A retryable 500 can be shuffled back to the same deployment unless the failure cools it.
+fn retry_server(address: SocketAddr) -> Arc<ServerState> {
+    installed(
+        &format!(
+            "model_list:
+  - model_name: primary
+    model_info: {{id: first-rerank}}
+    litellm_params: {{model: hosted_vllm/first-rerank, api_base: 'http://{address}'}}
+  - model_name: primary
+    model_info: {{id: second-rerank}}
+    litellm_params: {{model: hosted_vllm/second-rerank, api_base: 'http://{address}'}}
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 1
+  allowed_fails: 0
+  cooldown_time: 60"
+        ),
+        BTreeMap::new(),
+    )
+}
+
 #[derive(Deserialize)]
 struct Attempt {
     model: String,
@@ -134,25 +155,7 @@ async fn rerank_retries_the_next_deployment() {
         reply("200 OK", &JSON_HEADERS, RERANKED),
     ])
     .unwrap();
-    let address = upstream.address;
-    // A retryable 500 can be shuffled back to the same deployment unless the failure cools it.
-    let state = installed(
-        &format!(
-            "model_list:
-  - model_name: primary
-    model_info: {{id: first-rerank}}
-    litellm_params: {{model: hosted_vllm/first-rerank, api_base: 'http://{address}'}}
-  - model_name: primary
-    model_info: {{id: second-rerank}}
-    litellm_params: {{model: hosted_vllm/second-rerank, api_base: 'http://{address}'}}
-router_settings:
-  routing_strategy: simple-shuffle
-  num_retries: 1
-  allowed_fails: 0
-  cooldown_time: 60"
-        ),
-        BTreeMap::new(),
-    );
+    let state = retry_server(upstream.address);
     let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
     assert_eq!(status, 200, "{bytes:?}");
     let calls = upstream.finish().unwrap();
