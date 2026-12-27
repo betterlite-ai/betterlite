@@ -67,7 +67,12 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let facts = adapter.route_facts(&snapshot, selection).await;
-    let prompt_messages = typed_messages(selection.1);
+    let parsed_messages = typed_messages(selection.1)?;
+    let prompt_messages = if router.routing_groups.is_priority_group(selection.0) {
+        None
+    } else {
+        parsed_messages
+    };
     let prompt_kwargs = request_kwargs(selection.3)?;
     let inputs = RouteInputs {
         model: selection.0,
@@ -110,10 +115,26 @@ pub(super) fn route_context<'route>(
     }
 }
 
-fn typed_messages(messages: &Json) -> Option<Vec<Message>> {
-    serde_json::to_value(messages)
-        .and_then(serde_json::from_value)
-        .ok()
+fn typed_messages(messages: &Json) -> Result<Option<Vec<Message>>, RouterError> {
+    let Json::List(items) = messages else {
+        return Ok(None);
+    };
+    // a list carrying no message object is an embedding input or another non-message selection value
+    if !items.iter().any(|item| matches!(item, Json::Object(_))) {
+        return Ok(None);
+    }
+    let mut converted = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let message = serde_json::to_value(item)
+            .and_then(serde_json::from_value::<Message>)
+            .map_err(|error| {
+                RouterError::from(format!(
+                    "the request field messages has an invalid message at index {index}: {error}"
+                ))
+            })?;
+        converted.push(message);
+    }
+    Ok(Some(converted))
 }
 
 // the request map in the prompt crate's JSON type, which the route stages read their kwargs in
