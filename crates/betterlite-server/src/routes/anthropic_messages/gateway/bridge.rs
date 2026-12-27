@@ -78,7 +78,7 @@ async fn run_chat(
     chat: &GatewayChatCompletion,
     editor: &Editor<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
-    let context = failure_context(parts, call);
+    let failure = failure_context(parts, call);
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut borrowed = chat
         .context
@@ -110,7 +110,7 @@ async fn run_chat(
         proxy_router: Some(&editor.completion),
         completion: chat,
     };
-    dispatch_chat(host, &mut message_call, &deps, &context).await
+    dispatch_chat(host, &mut message_call, &deps, &failure).await
 }
 
 async fn dispatch_chat(

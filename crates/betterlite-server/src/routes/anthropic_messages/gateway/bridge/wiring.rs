@@ -59,7 +59,10 @@ fn summary_target(
 }
 
 impl GatewayParts {
-    fn wire<Server: GatewayServer>(mut self, server: &Server, rows: &Config) -> Self {
+    fn wire<Server>(mut self, server: &Server, rows: &Config) -> Self
+    where
+        Server: GatewayServer,
+    {
         self.polyfill = self.polyfill.and_then(|mut polyfill| {
             polyfill.aliases = from_config(&rows.sections.deployment_catalog.model_group_alias);
             polyfill.target = self
@@ -83,11 +86,14 @@ impl GatewayParts {
 }
 
 impl GatewayMessagesDispatch {
-    pub(crate) fn new<Server: GatewayServer>(
+    pub(crate) fn new<Server>(
         server: &Server,
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
         clock: host::Clock,
-    ) -> Self {
+    ) -> Self
+    where
+        Server: GatewayServer,
+    {
         let state: &ServerState = server.borrow();
         let google = GoogleAuth {
             client: state.executor.client.clone(),
@@ -97,13 +103,16 @@ impl GatewayMessagesDispatch {
         Self::new_with_vertex_auth(server, interceptors, clock, google, vertex_clock)
     }
 
-    pub(crate) fn new_with_vertex_auth<Server: GatewayServer>(
+    pub(crate) fn new_with_vertex_auth<Server>(
         server: &Server,
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
         clock: host::Clock,
         vertex_google: GoogleAuth,
         vertex_credential_clock: Arc<dyn CredentialClock>,
-    ) -> Self {
+    ) -> Self
+    where
+        Server: GatewayServer,
+    {
         let state: &ServerState = server.borrow();
         let rows = parts::GatewayRows {
             config: &state.config,

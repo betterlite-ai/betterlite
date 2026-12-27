@@ -139,8 +139,8 @@ async fn gateway_bridge_log_full_reply() {
         let held = run.state.lock().unwrap();
         assert_eq!(held.call_type, "anthropic_messages");
         assert!(held.stream_options.is_none());
-        assert!(held.deferred.async_success_scheduled);
-    }
+        assert!(held.deferred.async_success_scheduled)
+    };
     let outer = SuccessExit::for_server(&run.server).unwrap();
     let later = chat_reply(br#"{"id":"outer"}"#, outer.handler.clock.now()).unwrap();
     outer.log_full_reply(&run.state, later);
@@ -374,22 +374,19 @@ async fn gateway_bridge_log_summary(#[case] alias: Option<&str>, #[case] suffix:
     );
 }
 
-fn assert_summary(
+fn assert_summary_deployment(
     child: &LoggerEvent,
+    metadata: &JsonValue,
     model_id: &str,
     base: Option<&str>,
     alias: Option<&str>,
-    user: Option<&str>,
 ) {
-    assert_eq!(child.payload.call_type, "acompletion");
-    assert_ne!(child.payload.litellm_call_id.as_deref().unwrap(), CALL_ID);
     let group = alias.unwrap_or("summary-deployment");
     assert_eq!(child.payload.model_group.as_deref(), Some(group));
     assert_eq!(child.payload.model, "openai/gpt-4o-mini");
     assert_eq!(child.payload.api_base, base.unwrap_or_default());
     assert_eq!(child.payload.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(child.payload.model_id.as_deref(), Some(model_id));
-    let metadata: JsonValue = serde_json::to_value(child.litellm_metadata.as_ref()).unwrap();
     assert_eq!(metadata["model_group"], group);
     assert_eq!(
         metadata.get("model_group_alias"),
@@ -399,6 +396,19 @@ fn assert_summary(
     assert_eq!(metadata["deployment_model_name"], "summary-deployment");
     assert_eq!(metadata.get("api_base"), Some(&JsonValue::from(base)));
     assert_eq!(metadata["model_info"]["id"], model_id);
+}
+
+fn assert_summary(
+    child: &LoggerEvent,
+    model_id: &str,
+    base: Option<&str>,
+    alias: Option<&str>,
+    user: Option<&str>,
+) {
+    assert_eq!(child.payload.call_type, "acompletion");
+    assert_ne!(child.payload.litellm_call_id.as_deref().unwrap(), CALL_ID);
+    let metadata: JsonValue = serde_json::to_value(child.litellm_metadata.as_ref()).unwrap();
+    assert_summary_deployment(child, &metadata, model_id, base, alias);
     assert_eq!(child.payload.prompt_tokens, 123);
     assert_eq!(child.payload.completion_tokens, 7);
     assert_eq!(child.payload.total_tokens, 130);
