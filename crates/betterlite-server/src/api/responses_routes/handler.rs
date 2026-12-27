@@ -1,3 +1,4 @@
+use std::ptr;
 use std::sync::Arc;
 
 pub(crate) use super::admission::create;
@@ -23,9 +24,9 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_core::routes::CallType;
+use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_models::token_rates::deployment::DeploymentPricing;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
@@ -149,18 +150,22 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            // The executor and the pricing section follow model_list order, including repeated aliases.
+            // The router borrows the selected row, so repeated names cannot select another row's prices.
             let rows = &state.server.config.sections.deployment_pricing_params;
             let deployments = &state.server.executor.deployments;
             let rates = deployments
                 .iter()
-                .position(|candidate| candidate.model_id == deployment.model_id)
+                .position(|candidate| ptr::eq(candidate, deployment))
                 .and_then(|index| rows.deployments.get(index))
-                .filter(|row| **row != DeploymentPricing::default())
-                .map(|row| (deployment.model_id.as_str(), row));
-            let model = &deployment.litellm_model;
+                .and_then(|row| {
+                    transcode(row)
+                        .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
+                        .ok()
+                })
+                .filter(takes_custom_pricing);
             let data = &served.hooked.data;
-            let priced = Box::pin(processing::priced(state, created, model, rates, data)).await;
+            let priced =
+                Box::pin(processing::priced(state, created, deployment, rates, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;

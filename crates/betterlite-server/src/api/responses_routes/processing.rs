@@ -26,11 +26,10 @@ use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_models::token_rates::deployment::DeploymentPricing;
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -119,8 +118,8 @@ pub(super) fn headers(
 pub(super) async fn priced(
     state: &CreateState,
     mut created: ResponsesResult,
-    model: &str,
-    rates: Option<(&str, &DeploymentPricing)>,
+    deployment: &ChatDeployment,
+    rates: Option<JsonObject>,
     data: &Object,
 ) -> ResponsesResult {
     let ResponsesResult::Responses(stamped) = &mut created else {
@@ -128,6 +127,7 @@ pub(super) async fn priced(
     };
     let hidden = &mut stamped.hidden;
     let usage = stamped.response.usage.as_ref();
+    let id = deployment.model_id.as_str();
     // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
     if matches!(hidden.get(CUSTOM_LLM_PROVIDER), Some(Json::Text(name)) if name == "edenai") {
         set_response_cost(hidden, usage.and_then(|value| value.cost));
@@ -138,13 +138,12 @@ pub(super) async fn priced(
         } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service)
             && let Ok(inputs) = CostInputs::read(data, &stamped.response, tokens, hidden)
             && let Ok(scoped) = rates
-                .map(|(id, row)| deployment_service(state, service, id, row))
+                .map(|entry| deployment_service(state, service, id, entry))
                 .transpose()
-                .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
+                .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         {
             let empty = JsonObject::new();
-            let id = rates.map(|(key, _)| key);
-            let request = cost_request(model, id, hidden, &inputs, &empty);
+            let request = cost_request(deployment, scoped.is_some(), hidden, &inputs, &empty);
             let calculator = ServiceCost {
                 service: scoped.as_ref().unwrap_or(service),
                 counter: &NeverCounts,
@@ -162,9 +161,8 @@ fn deployment_service(
     state: &CreateState,
     shared: &CostService<ProviderFormulas>,
     id: &str,
-    rates: &DeploymentPricing,
+    mut entry: JsonObject,
 ) -> Result<CostService<ProviderFormulas>, PortFailure> {
-    let mut entry: JsonObject = transcode(rates)?;
     // Decimal serializes scalar rates as strings, while the catalog consumes JSON numbers.
     for value in entry.values_mut() {
         if let Json::Text(text) = value {
@@ -240,12 +238,13 @@ impl<'reply> CostInputs<'reply> {
 }
 
 fn cost_request<'call>(
-    model: &'call str,
-    model_id: Option<&'call str>,
+    deployment: &'call ChatDeployment,
+    custom_pricing: bool,
     hidden: &'call JsonObject,
     inputs: &'call CostInputs<'_>,
     empty: &'call JsonObject,
 ) -> CostRequest<'call> {
+    let model = deployment.litellm_model.as_str();
     let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
         Some(name.as_str())
     } else {
@@ -261,10 +260,10 @@ fn cost_request<'call>(
         base_model: None,
         call_type: "aresponses",
         optional_params: if replay { empty } else { &inputs.params },
-        custom_pricing: model_id.is_some(),
+        custom_pricing,
         prompt: "",
         standard_built_in_tools_params: &inputs.tools,
-        router_model_id: model_id,
+        router_model_id: custom_pricing.then_some(deployment.model_id.as_str()),
         data_residency: None,
         vertex_location: None,
         region_name: None,
