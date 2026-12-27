@@ -1,0 +1,11 @@
+name: agent-activity-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: agent-activity-no-database}
+upstream: []
+request:
+  method: GET
+  path: "/agent/daily/activity?start_date=2026-01-14&end_date=2026-01-16"
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

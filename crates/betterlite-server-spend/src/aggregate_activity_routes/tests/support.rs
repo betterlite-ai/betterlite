@@ -41,7 +41,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::aggregate_activity_routes::routes;
 use crate::aggregate_activity_routes::state::{ActivityReports, AggregateActivityState};
 use crate::daily_activity::rollups::EntityMetadata;
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_scopes::resolvers::Entity;
 
 pub(super) const RANGE: &str = "start_date=2026-09-01&end_date=2026-09-02";
@@ -207,7 +207,11 @@ fn aggregate_state(
 }
 
 pub(super) fn app(entity: Entity, reports: &Arc<FakeReports>) -> Router {
-    routes(entity, aggregate_state(None, reports))
+    routes(
+        entity,
+        aggregate_state(None, reports),
+        Arc::new(DisabledAgents),
+    )
 }
 
 pub(super) fn merged_app(reports: &Arc<FakeReports>) -> Router {
@@ -220,7 +224,11 @@ pub(super) fn merged_app(reports: &Arc<FakeReports>) -> Router {
         Entity::Customer,
         Entity::Agent,
     ] {
-        router = router.merge(routes(entity, aggregate_state(None, reports)));
+        router = router.merge(routes(
+            entity,
+            aggregate_state(None, reports),
+            Arc::new(DisabledAgents),
+        ));
     }
     router
 }
@@ -233,13 +241,18 @@ pub(super) fn database_app(
     routes(
         entity,
         aggregate_state(Some(RoutedStores::writer_only(store)), reports),
+        Arc::new(DisabledAgents),
     )
 }
 
 // production's dependency order: no reporter means the database handle is checked before any parameter
 pub(super) fn app_without_database(entity: Entity) -> Router {
     let lookup = Arc::new(user_lookup().unwrap());
-    routes(entity, AggregateActivityState::new(None, Some(lookup)))
+    routes(
+        entity,
+        AggregateActivityState::new(None, Some(lookup)),
+        Arc::new(DisabledAgents),
+    )
 }
 
 pub(super) struct Reply {

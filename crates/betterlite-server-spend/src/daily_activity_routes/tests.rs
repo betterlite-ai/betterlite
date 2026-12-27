@@ -523,13 +523,13 @@ async fn route_registers_a_key_path_for_every_entity(#[case] path: &str) {
 }
 
 #[tokio::test]
-async fn route_agent_reports_answer_the_unbuilt_scope_as_the_analytics_500() {
+async fn agent_keys_preserve_denial() {
     let uri = format!("/agent/daily/activity/aggregated/keys?{DATES}");
     let reply = get(all_resolvers(), Some(&caller(ADMIN)), &uri).await;
-    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(
         reply.body,
-        r#"{"detail":{"error":"Failed to fetch analytics: agent analytics is not built yet"}}"#
+        r#"{"detail":{"error":"Access to agents is disabled for your role. Contact your proxy admin."}}"#
     );
 }
 
