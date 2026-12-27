@@ -29,7 +29,7 @@ description: >-
   description, DoD and case names), with the config, key and ignore rules it describes.
 scope:
   paths:
-    - "crates/betterlite-mcp/src/registry_reload/reload"
+    - crates/betterlite-mcp/src/registry_reload/reload.rs
     - "crates/betterlite-db/src/mcp/table_access.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/server_admin.rs
