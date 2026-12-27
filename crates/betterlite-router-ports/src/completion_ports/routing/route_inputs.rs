@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::router_weights::Group;
@@ -155,11 +156,19 @@ fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
     if typed_parts {
         return deserialize_message(item, index);
     }
-    let mut shaped = item.clone();
-    if let Json::Object(fields) = &mut shaped {
-        normalize_system_content(fields);
+    let Json::Object(fields) = item else {
+        return deserialize_message(item, index);
+    };
+    let mut shaped = JsonObject::new();
+    for (key, value) in fields {
+        let normalized = if key == "content" {
+            normalized_system_content(raw)
+        } else {
+            value.clone()
+        };
+        shaped.insert(key.clone(), normalized);
     }
-    let mut message = deserialize_message(&shaped, index)?;
+    let mut message = deserialize_message(&Json::Object(shaped), index)?;
     // prompt affinity reads provider fields after content, so the raw list content survives its JSON conversion
     let preserved: PromptJson = serde_json::to_value(raw)
         .and_then(serde_json::from_value)
@@ -194,28 +203,26 @@ fn system_list_content(item: &Json) -> Option<&[Json]> {
 }
 
 // system and developer messages declare str | list content, whose string and untyped entries the typed Message parts cannot hold
-fn normalize_system_content(fields: &mut JsonObject) {
-    let Some(Json::List(items)) = fields.get_mut("content") else {
-        return;
-    };
-    let untyped = items.iter().any(|item| match item {
+fn normalized_system_content(raw: &[Json]) -> Json {
+    let untyped = raw.iter().any(|item| match item {
         Json::Text(_) => false,
         Json::Object(part) => !matches!(part.get("type"), Some(Json::Text(_))),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => true,
     });
     if untyped {
-        items.clear();
-        return;
+        return Json::List(Vec::new());
     }
-    for item in items.iter_mut() {
+    let mut converted = raw.to_vec();
+    for item in &mut converted {
         let Json::Text(text) = item else {
             continue;
         };
         let mut part = JsonObject::new();
         part.insert(String::from("type"), Json::Text(String::from("text")));
-        part.insert(String::from("text"), Json::Text(text.clone()));
+        part.insert(String::from("text"), Json::Text(take(text)));
         *item = Json::Object(part);
     }
+    Json::List(converted)
 }
 
 fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {
