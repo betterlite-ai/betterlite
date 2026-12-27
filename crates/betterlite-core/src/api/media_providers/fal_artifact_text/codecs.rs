@@ -63,12 +63,11 @@ pub(super) fn hz(body: &[u8]) -> String {
     while let Some(&byte) = body.get(index) {
         let next = body.get(index.saturating_add(1)).copied();
         let (step, out, mode) = match (gb, byte, next) {
-            (false, b'~', Some(b'\n')) => (2, None, false),
+            (false, b'~', Some(b'\n')) | (true, b'~', Some(b'}')) => (2, None, false),
             (false, b'~', Some(b'{')) => (2, None, true),
             (false, b'~', Some(b'~')) => (2, Some('~'), false),
             (false, b'~' | 0x80_u8..=0xff_u8, _) => (1, Some('\u{fffd}'), false),
             (false, 0..=0x7f, _) => (1, Some(char::from(byte)), false),
-            (true, b'~', Some(b'}')) => (2, None, false),
             (true, 0x21_u8..=0x77_u8, Some(trail @ 0x21_u8..=0x7e_u8)) => {
                 let bytes = [byte | 0x80_u8, trail | 0x80_u8];
                 let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
