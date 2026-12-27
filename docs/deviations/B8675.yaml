@@ -1,0 +1,6 @@
+task: B8675
+deviations:
+  - what: After litellm_key_header_name changes on reload, the plugin proxy strips both the startup and the current custom key headers before forwarding a request.
+    why: Gateway authentication can still accept the startup header. Stripping that header as well as the current one prevents a proxy credential from reaching the plugin backend.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/plugin_routes.py#L59-L73
+kept_bugs: []
