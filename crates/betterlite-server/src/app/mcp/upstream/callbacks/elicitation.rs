@@ -10,20 +10,36 @@ use betterlite_mcp::wire_compat::capabilities::policy::{
 use betterlite_prompts::arguments::json::Object;
 use opentelemetry::Context;
 use rmcp::model::{ClientResult, ElicitRequest, ElicitRequestParams as Params, ServerRequest};
-use rmcp::service::PeerRequestOptions;
+use rmcp::service::{OriginatingRequestId, PeerRequestOptions, RequestContext};
 use rmcp::{Peer, RoleServer, ServiceError};
+use tokio::task::JoinError;
+use tokio::time::{error::Elapsed, timeout};
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 pub(super) struct Downstream {
     peer: Peer<RoleServer>,
+    origin: OriginatingRequestId,
     timeout: Duration,
+    tracker: TaskTracker,
 }
 
 // The SDK polls the callback on another task. Snapshot the session and its modes at client creation.
-pub(super) fn capture(timeout: Duration) -> CapturedElicitation<Downstream> {
-    let active = Context::map_current(|context| context.get::<Peer<RoleServer>>().cloned());
-    let capabilities = active
+pub(super) fn capture(
+    deadline: Duration,
+    tracker: &TaskTracker,
+) -> CapturedElicitation<Downstream> {
+    let session = Context::map_current(|context| {
+        let operation = context.get::<RequestContext<RoleServer>>()?;
+        Some(Downstream {
+            peer: operation.peer.clone(),
+            origin: OriginatingRequestId(operation.id.clone()),
+            timeout: deadline,
+            tracker: tracker.clone(),
+        })
+    });
+    let capabilities = session
         .as_ref()
-        .and_then(Peer::peer_info)
+        .and_then(|host| host.peer.peer_info())
         .map(|info| ClientCapabilities {
             elicitation: info.capabilities.elicitation.as_ref().map(|modes| {
                 ElicitationCapability {
@@ -38,7 +54,7 @@ pub(super) fn capture(timeout: Duration) -> CapturedElicitation<Downstream> {
             tasks: None,
         });
     CapturedElicitation {
-        session: active.map(|peer| Downstream { peer, timeout }),
+        session,
         capabilities,
     }
 }
@@ -49,6 +65,10 @@ pub(super) enum RelayError {
     Payload(#[from] serde_json::Error),
     #[error("downstream MCP elicitation failed")]
     Request(#[from] ServiceError),
+    #[error("downstream MCP elicitation timed out")]
+    Timeout(#[from] Elapsed),
+    #[error("MCP elicitation task failed")]
+    Task(#[from] JoinError),
     #[error("expected an elicitation response from the downstream MCP client")]
     Unexpected,
 }
@@ -72,10 +92,18 @@ impl DownstreamElicitSession for Downstream {
                 elicitation_id: link.elicitation_id.clone().unwrap_or_default(),
             },
         };
-        let request = ServerRequest::ElicitRequest(ElicitRequest::new(input));
+        let mut envelope = ElicitRequest::new(input);
+        envelope.extensions.insert(self.origin.clone());
+        let request = ServerRequest::ElicitRequest(envelope);
+        let peer = self.peer.clone();
         let options = PeerRequestOptions::with_timeout(self.timeout);
-        let pending = self.peer.send_request_with_option(request, options).await?;
-        let ClientResult::ElicitResult(answer) = pending.await_response().await? else {
+        // On the callback task rmcp would overwrite the downstream origin with the upstream request ID.
+        let send = AbortOnDropHandle::new(
+            self.tracker
+                .spawn(async move { peer.send_request_with_option(request, options).await }),
+        );
+        let sent = timeout(self.timeout, send).await??;
+        let ClientResult::ElicitResult(answer) = sent?.await_response().await? else {
             return Err(RelayError::Unexpected);
         };
         Ok(serde_json::from_slice(&serde_json::to_vec(&answer)?)?)

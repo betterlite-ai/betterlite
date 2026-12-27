@@ -85,6 +85,7 @@ impl McpUpstream {
             Box::new(callbacks::Factory {
                 state: Arc::downgrade(state),
                 timeout: timeouts.client,
+                tracker: shared.http.tracker.clone(),
             }),
         )?);
         let (fetcher, guard) = listing::fetcher(core, shared, &runtime);

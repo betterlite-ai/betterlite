@@ -29,6 +29,7 @@ use betterlite_server_mcp::mcp::upstream_client::{
     callbacks::LegacyCallbacks, ports::CallbackFactory,
 };
 use rmcp::model::{ErrorCode, ErrorData};
+use tokio_util::task::TaskTracker;
 
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
@@ -37,6 +38,7 @@ use crate::state::shared::shared_stores;
 pub(super) struct Factory {
     pub(super) state: Weak<ServerState>,
     pub(super) timeout: Duration,
+    pub(super) tracker: TaskTracker,
 }
 
 impl CallbackFactory for Factory {
@@ -47,7 +49,7 @@ impl CallbackFactory for Factory {
     ) -> ServerRequestHandlers {
         LegacyCallbacks {
             sampling: Sampling(Weak::clone(&self.state)),
-            elicitation: Arc::new(elicitation::capture(self.timeout)),
+            elicitation: Arc::new(elicitation::capture(self.timeout, &self.tracker)),
         }
         .handlers(caller, enabled)
     }

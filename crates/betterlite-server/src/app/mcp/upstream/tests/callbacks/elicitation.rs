@@ -4,16 +4,18 @@ use std::future::{Future, ready};
 
 use betterlite_mcp::client::sdk_runtime::handler::ElicitationRequest;
 use futures_util::future::join;
+use futures_util::stream::poll_fn;
 use opentelemetry::Context;
 use opentelemetry::context::FutureExt as _;
 use rmcp::model::{
-    ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction, ErrorData, Implementation,
-    ProtocolVersion,
+    ClientConfig, ClientJsonRpcMessage, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ErrorData, Implementation, ProtocolVersion, RequestId, ServerJsonRpcMessage,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{OriginatingRequestId, RequestContext};
 use rmcp::{ClientHandler, RoleClient, ServerHandler, ServiceExt as _};
 use rstest::rstest;
-use tokio::io::duplex;
+use tokio::sync::mpsc::channel;
+use tokio_util::sync::PollSender;
 
 use super::handlers;
 use crate::routes::tests::{empty_config, state_for};
@@ -36,8 +38,12 @@ impl ClientHandler for Host {
     fn create_elicitation(
         &self,
         request: ElicitRequestParams,
-        _context: RequestContext<RoleClient>,
+        context: RequestContext<RoleClient>,
     ) -> impl Future<Output = Result<ElicitResult, ErrorData>> {
+        assert_eq!(
+            context.extensions.get::<OriginatingRequestId>(),
+            Some(&OriginatingRequestId(RequestId::Number(39)))
+        );
         let response = if let ElicitRequestParams::UrlElicitationParams {
             message,
             url,
@@ -78,13 +84,27 @@ async fn captures_negotiated_peer(
     #[case] expected: ElicitationAction,
 ) {
     let state = state_for(&empty_config());
-    let (incoming, outgoing) = duplex(4096);
-    let (serving, connected) =
-        join(Gateway.serve(incoming), Host(capabilities).serve(outgoing)).await;
+    // Keep the extension that selects the initiating HTTP stream. It never appears in JSON.
+    let (to_client, mut from_server) = channel::<ServerJsonRpcMessage>(8);
+    let (to_server, mut from_client) = channel::<ClientJsonRpcMessage>(8);
+    let server_io = (
+        PollSender::new(to_client),
+        poll_fn(move |cx| from_client.poll_recv(cx)),
+    );
+    let client_io = (
+        PollSender::new(to_server),
+        poll_fn(move |cx| from_server.poll_recv(cx)),
+    );
+    let (serving, connected) = join(
+        Gateway.serve(server_io),
+        Host(capabilities).serve(client_io),
+    )
+    .await;
     let server = serving.unwrap();
     let client = connected.unwrap();
+    let operation = RequestContext::new(RequestId::Number(39), server.peer().clone());
     let callbacks = handlers(&state, None)
-        .with_context(Context::current_with_value(server.peer().clone()))
+        .with_context(Context::current_with_value(operation))
         .await;
     // The SDK runs the reply after the operation that built the upstream client left its scope.
     let request: ElicitationRequest = serde_json::from_str(message).unwrap();
