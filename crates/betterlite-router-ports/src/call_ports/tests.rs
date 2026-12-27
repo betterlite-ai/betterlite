@@ -15,9 +15,8 @@ use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
 use crate::call_ports::errors::{FallbackState, router_from_generic};
-use crate::call_ports::fallbacks::{
-    BlockingFallbacksAdapter, GenericFallbacksAdapter, RetryBudget,
-};
+use crate::call_ports::fallbacks::RetryBudget;
+use crate::call_ports::fallbacks::{BlockingFallbacksAdapter, GenericFallbacksAdapter};
 use crate::call_ports::messages_call::MessagesCallAdapter;
 use crate::call_ports::messages_entry::MessagesEntryAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
@@ -32,9 +31,8 @@ use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::{self, chains::FallbackChainEntry};
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::api::passthrough_call::{
-    PassthroughBody, PassthroughCallError, PassthroughReply,
-};
+use betterlite_core::api::passthrough_call::PassthroughReply;
+use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughCallError};
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -195,8 +193,7 @@ fn refusal_needs_policy_fallback() {
 }
 #[test]
 fn refusal_reads_request_chains() {
-    let adapter = default_refusal(Arc::new(with_backup()));
-    let answer = json(REFUSAL);
+    let (adapter, answer) = (default_refusal(Arc::new(with_backup())), json(REFUSAL));
     let override_request = RequestMap::from([(
         String::from("content_policy_fallbacks"),
         json(r#"[{"chat":["backup"]}]"#),
@@ -296,8 +293,7 @@ async fn run_attempt(
 #[tokio::test]
 async fn generic_fallback_preserves_bytes() {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let attempt = PlannedAttempt::new();
-    let payload = vec![0_u8, 1_u8, 255_u8];
+    let (attempt, payload) = (PlannedAttempt::new(), vec![0_u8, 1_u8, 255_u8]);
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Bytes(payload.clone())));
     let answer = run_attempt(&adapter, attempt).await.unwrap();
     let GenericOutcome::Bytes(bytes) = answer else {
@@ -402,8 +398,7 @@ async fn messages_adapter_fixed_answer() {
     let seen = lock(&fake.seen).take().unwrap();
     assert!(!seen.forwarded.contains_key("is_async"));
     assert_eq!(seen.forwarded.get("keep"), Some(&text("ok")));
-    let request = seen.request.unwrap();
-    assert_eq!(request.model, "claude");
+    assert_eq!(seen.request.unwrap().model, "claude");
 }
 #[tokio::test]
 async fn messages_entry_wraps_midstream_fallback() {
@@ -868,8 +863,7 @@ async fn ordinary_class_failure_keeps_primary_error() {
         .err()
         .unwrap();
     let seen = lock(&recorder.1);
-    let backup_called = seen.iter().any(|r| r.get("model") == Some(&text("backup")));
-    assert!(backup_called);
+    assert!(seen.iter().any(|r| r.get("model") == Some(&text("backup"))));
     let message = class_message(&router_from_generic(error).class);
     assert_eq!(message, "primary down");
 }
@@ -955,6 +949,12 @@ fn fallback_state_keeps_only_live_ancestry() {
     let budget = RetryBudget::new(&router, &config, &run);
     let mut state = FallbackState::new(&router, &request, None, budget);
     let live = Arc::new(AtomicUsize::new(0));
+    let mut equal = fallback_request(&request, 1_u8);
+    let first = state.begin(&equal, None);
+    let _gone = state.record_failed(first, tracked_upstream(90_u8, &live), None);
+    equal.insert(String::from("metadata"), json("other"));
+    let _second = state.begin(&equal, None);
+    assert_eq!(live.load(Ordering::SeqCst), 0_usize);
     let terminal = (0_u8..32_u8)
         .fold(None, |_, index| {
             let frame = state.begin(&request, None);

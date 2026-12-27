@@ -276,6 +276,6 @@ impl FallbackState {
     }
 }
 fn same_failure(left: &RouterError, right: &RouterError) -> bool {
-    left.to_string() == right.to_string()
-        && Observed::from(&left.class) == Observed::from(&right.class)
+    (left.to_string(), Observed::from(&left.class))
+        == (right.to_string(), Observed::from(&right.class))
 }
