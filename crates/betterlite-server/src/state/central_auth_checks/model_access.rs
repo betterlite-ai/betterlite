@@ -10,6 +10,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 
 use crate::router_views::RouterViews;
+use crate::router_views::view::RouterView;
 
 // B747's DeploymentView rebuilt from the router snapshot on every call, so a deployment added at runtime is seen
 pub(super) struct RouterDeployments {
@@ -17,13 +18,17 @@ pub(super) struct RouterDeployments {
 }
 
 impl RouterDeployments {
-    fn view(&self) -> DeploymentView {
+    fn current(&self) -> Option<RouterView> {
         let views = self
             .views
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(router) = views.as_ref().and_then(|held| held.current()) else {
+        views.as_deref()?.current()
+    }
+
+    fn view(&self) -> DeploymentView {
+        let Some(router) = self.current() else {
             return DeploymentView::default();
         };
         let snapshot = router.router.catalog_snapshot();
@@ -78,7 +83,15 @@ impl ModelAccessView for RouterDeployments {
     }
 
     fn model_names(&self) -> Vec<String> {
-        self.view().model_names()
+        let Some(view) = self.current() else {
+            return Vec::new();
+        };
+        let router = &view.router;
+        router
+            .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
+            .lookup
+            .get_model_names(None)
+            .unwrap_or_default()
     }
 }
 

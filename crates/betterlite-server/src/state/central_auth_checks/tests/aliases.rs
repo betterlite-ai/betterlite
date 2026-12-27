@@ -7,6 +7,10 @@ use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::strategy_dispatch::groups::GroupStrategy;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use tokio_util::task::TaskTracker;
 
 use super::{CheckCollaborators, install_router_cell, router_config, state_for};
@@ -27,6 +31,91 @@ fn allowed(checks: &CheckCollaborators) -> bool {
     };
     let requested = RequestedModels::One(String::from("short"));
     can_object_call_model(&requested, &grant, ModelAccessObject::Key, &context, 0).is_allowed()
+}
+
+#[tokio::test]
+async fn indexes_team_grant_follows_callable_groups_and_aliases() {
+    let config = router_config();
+    let state = state_for(&config);
+    install_router_cell(&state, &config);
+    let slot = &state.virtual_key_auth.central_ports;
+    let tasks = TaskTracker::new();
+    let ports = slot.install(&state, || None, &tasks).unwrap();
+    let checks = &ports.collaborators;
+    let context = ModelAccessContext {
+        view: Some(checks.view.as_ref()),
+        global_model_aliases: &checks.global_model_aliases,
+        compaction: None,
+        provider: checks.provider.as_ref(),
+        max_recurse_depth: 10,
+    };
+    let grant = ModelGrantPattern {
+        models: vec![String::from("all-team-models")],
+        team_id: Some(String::from("team-a")),
+        team_model_aliases: BTreeMap::new(),
+        key_model_aliases: BTreeMap::new(),
+    };
+    let allowed = |model: &str| {
+        let requested = RequestedModels::One(model.to_owned());
+        can_object_call_model(&requested, &grant, ModelAccessObject::Team, &context, 0).is_allowed()
+    };
+    let router = slot
+        .router
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .handle
+        .get()
+        .unwrap();
+    let known = router
+        .catalog_snapshot()
+        .name_index
+        .keys()
+        .cloned()
+        .collect();
+    let replace = |group: &str, alias: &str| {
+        let mut indexes = router.indexes_snapshot();
+        let indexes_mut = Arc::make_mut(&mut indexes);
+        indexes_mut.aliases.clear();
+        indexes_mut
+            .aliases
+            .insert(alias.to_owned(), AliasTarget::Name(group.to_owned()));
+        let groups = vec![RoutingGroup {
+            group_name: group.to_owned(),
+            models: vec![String::from("chat")],
+            routing_strategy: GroupStrategy::Routing(RoutingStrategy::SimpleShuffle),
+            routing_strategy_args: None,
+            model_priorities: None,
+        }];
+        indexes_mut.routing_groups =
+            RoutingGroupIndex::build(groups, &known, &indexes_mut.alias_targets())
+                .unwrap()
+                .index;
+        *router.indexes.write().unwrap() = indexes;
+    };
+    replace("initial", "initial-alias");
+    assert!(allowed("initial"));
+    assert!(allowed("initial-alias"));
+    assert!(
+        checks
+            .view
+            .model_names()
+            .contains(&String::from("initial-alias"))
+    );
+    assert!(!allowed("replacement"));
+    assert!(!allowed("replacement-alias"));
+    replace("replacement", "replacement-alias");
+    assert!(!allowed("initial"));
+    assert!(!allowed("initial-alias"));
+    assert!(allowed("replacement"));
+    assert!(allowed("replacement-alias"));
+    assert!(
+        checks
+            .view
+            .model_names()
+            .contains(&String::from("replacement-alias"))
+    );
 }
 
 #[tokio::test]
