@@ -115,7 +115,7 @@ pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
         .await
         .map_err(|failure| {
             if let FilesError::Status(details) = failure {
-                GenericError::from(error::provider(*details, "", &state.redactor))
+                error::provider_status(*details, "", &state.redactor, None)
             } else {
                 internal(failure)
             }

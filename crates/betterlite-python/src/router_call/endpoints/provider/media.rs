@@ -1,6 +1,6 @@
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
-    error::{provider, sdk_status, status},
+    error::{provider_status, status},
     fields::reject_remaining,
 };
 use crate::embeddings::error::CallFailure;
@@ -62,11 +62,11 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
         let model = &deployment.litellm_model;
         if let ModerationError::Provider { response } = error {
             let details = StatusError::from_response(response.status, &response.body);
-            return sdk_status(
+            return provider_status(
                 details,
                 model,
-                ResponseHeaders::from(&response.headers),
                 &state.redactor,
+                Some(ResponseHeaders::from(&response.headers)),
             );
         }
         let failure = route_error(&error, &state.redactor);
@@ -77,7 +77,7 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
             code: Some(failure.code.unwrap_or_else(|| failure.status.to_string())),
             message: failure.message,
         };
-        GenericError::from(provider(details, model, &state.redactor))
+        provider_status(details, model, &state.redactor, None)
     })?;
     Ok(GenericOutcome::Json(convert(&result.response)?))
 }

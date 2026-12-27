@@ -440,12 +440,13 @@ class ProviderError(BaseHTTPRequestHandler):
     def reject(self) -> None:
         parts = self.path.split("/")
         status = int(parts[1])
-        error: dict[str, JsonValue] = {
+        error = {
             "message": "rejected", "type": "invalid_request_error", "param": "input",
         }
         if "no-code" not in parts:
             error["code"] = "denied"
-        content = json.dumps({"error": error}).encode()
+        payload: dict[str, dict[str, str]] = {"error": error}
+        content = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
@@ -506,19 +507,6 @@ def test_calls_rate_limit_headers(*, moderation: bool) -> None:
     assert response.headers["x-vendor"] == "vendor"
 
 
-@pytest.mark.parametrize("with_code", [False, True])
-def test_calls_moderation_error(*, with_code: bool) -> None:
-    with (
-        rejecting_provider(400, with_code=with_code) as router,
-        pytest.raises(BadRequestError) as raised,
-    ):
-        asyncio.run(router.amoderation(model="public", input="hi"))
-    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
-    assert raised.value.type == "invalid_request_error"
-    assert raised.value.code == ("denied" if with_code else None)
-    assert raised.value.param == "input"
-
-
 def test_calls_video_error() -> None:
     with rejecting_provider(400, "sora-2") as router, pytest.raises(BadRequestError) as raised:
         asyncio.run(router.avideo_generation(model="public", prompt="cat"))
@@ -528,21 +516,24 @@ def test_calls_video_error() -> None:
     assert raised.value.code is None
 
 
-@pytest.mark.parametrize("create", [False, True])
-def test_calls_batch_error(*, create: bool) -> None:
-    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
-        asyncio.run(batch_call(router, create=create))
-    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
-    assert raised.value.type == "invalid_request_error"
-    assert raised.value.code == "denied"
-    assert raised.value.param == "input"
-
-
 @pytest.mark.parametrize("operation", ["create", "retrieve", "moderation"])
-@pytest.mark.parametrize("status", [404, 429])
-def test_calls_sdk_status(operation: str, status: int) -> None:
-    expected = NotFoundError if status == HTTPStatus.NOT_FOUND else RateLimitError
-    with rejecting_provider(status) as router:
+@pytest.mark.parametrize(
+    ("status", "expected", "with_code"),
+    [
+        (400, BadRequestError, False),
+        (400, BadRequestError, True),
+        (404, NotFoundError, True),
+        (429, RateLimitError, True),
+    ],
+)
+def test_calls_sdk_status(
+    operation: str,
+    status: int,
+    expected: type[BadRequestError] | type[NotFoundError] | type[RateLimitError],
+    *,
+    with_code: bool,
+) -> None:
+    with rejecting_provider(status, with_code=with_code) as router:
         if operation == "moderation":
             pending = router.amoderation(model="public", input="hi")
         else:
@@ -553,7 +544,7 @@ def test_calls_sdk_status(operation: str, status: int) -> None:
     assert error.status_code == status
     assert error.type == "invalid_request_error"
     assert error.param == "input"
-    assert error.code == "denied"
+    assert error.code == ("denied" if with_code else None)
     response = error.response
     assert response is not None
     assert response.headers["x-vendor"] == "vendor"

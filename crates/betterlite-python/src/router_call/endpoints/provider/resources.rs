@@ -1,4 +1,4 @@
-use super::error::provider;
+use super::error::provider_status;
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,
@@ -237,7 +237,7 @@ fn response_error(error: Failure, state: &SessionState) -> GenericError {
             param: raw.param,
             code: raw.code,
         };
-        GenericError::from(provider(details, &create.model, &state.redactor))
+        provider_status(details, &create.model, &state.redactor, None)
     } else {
         let payload = error.payload(&state.redactor);
         status(payload.status_code, payload.message)

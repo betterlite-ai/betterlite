@@ -85,11 +85,15 @@ def _body_content(value: JsonValue) -> bytes | None:
 
 
 def _response(payload: ErrorPayload) -> Response:
+    headers = (
+        payload["response_headers"] if "response_headers" in payload else payload.get("headers")
+    )
+    body = payload["sdk_body"] if "sdk_body" in payload else payload.get("body")
     return Response(
         status_code=_status_value(payload.get("status_code")),
         request=Request(method="POST", url="https://api.openai.com/v1"),
-        headers=payload.get("response_headers", payload.get("headers")),
-        content=_body_content(payload.get("sdk_body", payload.get("body"))),
+        headers=headers,
+        content=_body_content(body),
     )
 
 

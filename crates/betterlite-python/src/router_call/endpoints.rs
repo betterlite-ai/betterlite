@@ -45,12 +45,12 @@ enum Error {
 impl From<Error> for PyErr {
     #[cfg_attr(test, mutants::skip)]
     fn from(error: Error) -> Self {
-        error.into_py(false)
+        error.into_exception(false)
     }
 }
 impl Error {
     #[cfg_attr(test, mutants::skip)]
-    fn into_py(self, direct_sdk: bool) -> PyErr {
+    fn into_exception(self, direct_sdk: bool) -> PyErr {
         let payload = match self {
             Self::Convert(conversion) => return PyErr::from(conversion),
             Self::Call(call) | Self::Retrieve(Retrieve::Attempt(call)) => {
@@ -217,7 +217,7 @@ impl Endpoints {
         let outcome = self
             .route(call, args)
             .await
-            .map_err(|error| error.into_py(direct_sdk))?;
+            .map_err(|error| error.into_exception(direct_sdk))?;
         Python::attach(|py| {
             if responses && let GenericOutcome::Stream(source) = outcome {
                 return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));

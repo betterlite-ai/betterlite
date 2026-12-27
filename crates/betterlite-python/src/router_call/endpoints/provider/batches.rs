@@ -3,7 +3,7 @@ mod transport;
 use super::fields::{opt_text, reject_remaining, take_text_map};
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, collect, convert,
-    error::{EndpointError, internal, openai, sdk_status, status},
+    error::{EndpointError, internal, openai, provider_status, status},
 };
 use crate::batch_calls::{
     convert::{CallMode, create_payload, read_payload},
@@ -101,7 +101,7 @@ impl Batches {
         rejected: Option<Rejection>,
     ) -> GenericError {
         if let Some(Rejection { details, headers }) = rejected {
-            return sdk_status(details, "", headers, &self.redactor);
+            return provider_status(details, "", &self.redactor, Some(headers));
         }
         match batch::payload_for(&error, provider, None) {
             Some(details) => status(details.status_code, details.message),

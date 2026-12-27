@@ -42,28 +42,11 @@ pub(super) fn status(status_code: Option<u16>, message: String) -> GenericError 
         body: None,
     }))
 }
-pub(super) fn provider(error: StatusError, model: &str, redactor: &Redactor) -> ErrorClass {
-    let body = OpenaiErrorBody {
-        kind: error.error_type,
-        param: error.param,
-        code: error.code,
-        message: None,
-        error: None,
-    };
-    openai(
-        model,
-        "openai",
-        Some(error.status),
-        redactor.redact_internal_details(&error.message),
-        Some(body),
-    )
-}
-
-pub(super) fn sdk_status(
+pub(super) fn provider_status(
     error: StatusError,
     model: &str,
-    headers: ResponseHeaders,
     redactor: &Redactor,
+    sdk_headers: Option<ResponseHeaders>,
 ) -> GenericError {
     let input = OpenaiExceptionInput {
         model: model.to_owned(),
@@ -80,7 +63,12 @@ pub(super) fn sdk_status(
             error: None,
         }),
     };
-    GenericError::from(map_openai_sdk_status(&input)).with_response_headers(headers)
+    match sdk_headers {
+        Some(headers) => {
+            GenericError::from(map_openai_sdk_status(&input)).with_response_headers(headers)
+        }
+        None => GenericError::from(map_openai_exception(&input)),
+    }
 }
 pub(super) fn openai(
     model: &str,
@@ -112,7 +100,7 @@ pub(super) fn upstream(
         details.code = None;
     }
     let headers = ResponseHeaders::from(&response.headers);
-    GenericError::from(provider(details, model, redactor)).with_response_headers(headers)
+    provider_status(details, model, redactor, None).with_response_headers(headers)
 }
 pub(super) fn transport(error: TransportError) -> GenericError {
     if matches!(
@@ -140,7 +128,7 @@ pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -
                 code: Some(code),
                 message,
             };
-            GenericError::from(provider(failure, model, redactor))
+            provider_status(failure, model, redactor, None)
         }
         DispatchError::DeadlineExpired { .. } => status(Some(408), error.to_string()),
         DispatchError::Native { status: code, .. } => status(Some(code), error.to_string()),
