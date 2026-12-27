@@ -20,8 +20,9 @@ use betterlite_server_spend::user_agent_analytics::store::{
     PostgresAnalyticsStore, UserAgentAnalyticsStore,
 };
 use deadpool_postgres::{Manager, Pool};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::app::inference::router_calls::slot::chat_calls;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::cache_activity_routes;
 use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
@@ -31,8 +32,37 @@ use crate::management::gateway_request_activity::store::{
     GatewayActivityStore, PostgresActivityStore,
 };
 use crate::routes::{agent_daily_activity, with_request_timeout};
+use crate::spend::activity::deployments::{activity_state, estimate_router};
+use crate::spend::capture_rate::credentials::{
+    BillingCredentialError, BillingCredentials, SecretBillingCredentials,
+};
+use crate::spend::capture_rate::store::{CapturedSpendSource, PostgresCapturedSpend};
+use crate::spend::capture_route::handler::CaptureRateHandle;
+use crate::spend::diagnostics::state::production_state;
+use crate::spend::estimates::counter::TokenizerCounter;
+use crate::spend::estimates::ports::SystemClock;
+use crate::spend::estimates::router::EstimatesState;
+use crate::spend::global_report::store::{GlobalReportStore, PostgresGlobalReportStore};
+use crate::spend::log_list::store::{LogListStore, PostgresLogList};
+use crate::spend::log_list::{LogListState, scope::LogListScope};
+use crate::spend::log_payload::{
+    LogPayloadState, cold_storage::ColdStorageHandler, ports::ActiveLoggers,
+    registry_loggers::RegistryLoggers,
+};
+use crate::spend::log_results::store::{LogResultsStore, PostgresLogResults};
+use crate::spend::log_results::{LogResultsState, session::SessionAggregateReader};
+use crate::spend::reports::store::{PostgresScopedReportStore, ScopedReportStore};
+use crate::spend::sessions::{
+    SessionsState, expansion::SessionTeamScope, ports::SessionsStore, store::PostgresSessions,
+};
+use crate::spend::spend_routes::{self, SpendRouteHandles};
+use crate::spend::tag_reports::store::{PostgresTagReportStore, TagReportStore};
+use crate::spend::totals::store::{PostgresTotalsStore, TotalsStore};
+use crate::spend::totals::{prometheus::daily_spend_source, state::TotalsState};
+use crate::spend::visibility::{postgres::PostgresVisibility, service::SpendLogVisibility};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
+use crate::state::shared::{Shared, shared_stores};
 
 fn report_users(state: &Arc<ServerState>) -> Option<Arc<UserLookup>> {
     let tasks = &state.auth_key_lookup.tasks;
@@ -48,24 +78,24 @@ fn report_users(state: &Arc<ServerState>) -> Option<Arc<UserLookup>> {
 }
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let gateway = gateway_request_activity::router(GatewayActivityState {
-        store: state
-            .shared
-            .db
-            .as_deref()
-            .map(|pool| -> Arc<dyn GatewayActivityStore> {
-                Arc::new(PostgresActivityStore {
-                    store: PostgresStore::clone(pool),
-                })
-            }),
-        clock: Arc::clone(&state.shared.gateway_requests.clock),
-    });
+    let gateway =
+        gateway_request_activity::router(GatewayActivityState {
+            store: state.shared.db.as_deref().cloned().map(
+                |store| -> Arc<dyn GatewayActivityStore> {
+                    Arc::new(PostgresActivityStore { store })
+                },
+            ),
+            clock: Arc::clone(&state.shared.gateway_requests.clock),
+        });
     let store = cli_writer_store(state);
     let cache = store.map(|writer| -> Arc<dyn CacheActivityStore> {
         Arc::new(DatabaseCacheActivityStore { store: writer })
     });
     let cache_activity = cache_activity_routes::routes(cache);
     let lookup = report_users(state);
+    let spend = estimates(state).map_or_else(Router::new, |prices| {
+        report_routes(state, lookup.clone(), prices)
+    });
     let agents = agent_daily_activity::resolver(state, lookup.as_ref());
     let daily = if let Some(users) = lookup {
         let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
@@ -76,8 +106,142 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     };
     router
         .merge(daily)
+        .merge(spend)
         .merge(gateway)
         .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
+}
+
+impl BillingCredentials for Shared {
+    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+        SecretBillingCredentials {
+            lookup: &self.secrets,
+            environment: &self.environment,
+        }
+        .admin_key()
+    }
+}
+
+fn log_payload(
+    state: &ServerState,
+    visibility: Option<Arc<SpendLogVisibility>>,
+) -> LogPayloadState {
+    let loggers: Arc<dyn ActiveLoggers> = Arc::new(RegistryLoggers {
+        registry: Arc::clone(&state.shared.callbacks),
+    });
+    let storage = &state.config.sections.spend_storage;
+    LogPayloadState {
+        visibility,
+        cold_storage: Arc::new(ColdStorageHandler {
+            injected: None,
+            selected: storage.cold_storage_custom_logger.clone(),
+            loggers: Arc::clone(&loggers),
+        }),
+        loggers,
+    }
+}
+
+fn estimates(state: &ServerState) -> Option<Arc<EstimatesState>> {
+    let cost = state
+        .cost_service
+        .service
+        .as_ref()
+        .inspect_err(|error| tracing::error!(%error, "spend reports need the cost service"))
+        .ok()?;
+    let calls = chat_calls(state)
+        .inspect_err(|error| tracing::error!(%error, "spend reports need the chat tokenizer"))
+        .ok()?;
+    Some(Arc::new(EstimatesState {
+        cost: Arc::clone(cost),
+        counter: Arc::new(TokenizerCounter {
+            counter: Arc::clone(&calls.counter),
+        }),
+        router: estimate_router(state),
+        clock: Arc::new(SystemClock),
+    }))
+}
+
+fn logs(
+    state: &ServerState,
+    users: Option<Arc<UserLookup>>,
+) -> (
+    SessionsState,
+    LogListState,
+    LogResultsState,
+    LogPayloadState,
+) {
+    let shared = &state.shared;
+    let scope = shared_stores(shared).zip(users).map(|(stores, lookup)| {
+        Arc::new(SpendLogVisibility {
+            store: Arc::new(PostgresVisibility { stores }),
+            users: lookup,
+        })
+    });
+    let db = || shared.db.as_deref().cloned();
+    let sessions = SessionsState {
+        store: db().map(|store| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { store }) }),
+        scope: scope
+            .clone()
+            .map(|view| -> Arc<dyn SessionTeamScope> { view }),
+    };
+    let results = db().map(|store| Arc::new(PostgresLogResults { store }));
+    let log_list = LogListState {
+        store: db().map(|store| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { store }) }),
+        sessions: sessions.store.clone(),
+        scope: scope.clone().map(|view| -> Arc<dyn LogListScope> { view }),
+        enricher: results
+            .clone()
+            .map(|reader| -> Arc<dyn SessionAggregateReader> { reader }),
+    };
+    let log_results = LogResultsState {
+        store: results.map(|reader| -> Arc<dyn LogResultsStore> { reader }),
+    };
+    (sessions, log_list, log_results, log_payload(state, scope))
+}
+
+fn report_routes(
+    state: &ServerState,
+    users: Option<Arc<UserLookup>>,
+    prices: Arc<EstimatesState>,
+) -> Router {
+    let (sessions, log_list, log_results, log_payload) = logs(state, users);
+    let shared = &state.shared;
+    let database = &shared.db;
+    let db = || database.as_deref().cloned();
+    let sections = &state.config.sections;
+    let urls = &sections.database_urls;
+    let diagnostics =
+        production_state(database.clone(), urls, &shared.environment, &shared.secrets);
+    let totals = TotalsState {
+        store: db()
+            .map(|store| -> Arc<dyn TotalsStore> { Arc::new(PostgresTotalsStore { store }) }),
+        prometheus: daily_spend_source(&shared.environment, &shared.http),
+        max_budget: sections.spend_storage.max_budget,
+    };
+    let capture = CaptureRateHandle {
+        spend: db().map(|store| -> Arc<dyn CapturedSpendSource> {
+            Arc::new(PostgresCapturedSpend { store })
+        }),
+        http_get: Arc::new(shared.http.clone()),
+        credentials: Arc::<Shared>::clone(shared),
+    };
+    let scoped = || shared_stores(shared).map(|stores| PostgresScopedReportStore { stores });
+    spend_routes::routes(SpendRouteHandles {
+        activity: activity_state(state),
+        diagnostics,
+        totals,
+        estimates: prices,
+        sessions,
+        log_list,
+        log_results,
+        capture,
+        log_payload,
+        tag_reports: db()
+            .map(|store| -> Arc<dyn TagReportStore> { Arc::new(PostgresTagReportStore { store }) }),
+        reports: scoped().map(|reports| -> Arc<dyn ScopedReportStore> { Arc::new(reports) }),
+        global_report: scoped().map(|reports| -> Arc<dyn GlobalReportStore> {
+            Arc::new(PostgresGlobalReportStore { reports })
+        }),
+    })
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
@@ -94,15 +258,11 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
 
 fn analytics_routes(state: &ServerState) -> Router {
     user_agent_analytics::routes(UserAgentAnalyticsState {
-        store: state
-            .shared
-            .db
-            .as_deref()
-            .map(|pool| -> Arc<dyn UserAgentAnalyticsStore> {
-                Arc::new(PostgresAnalyticsStore {
-                    store: PostgresStore::clone(pool),
-                })
-            }),
+        store: state.shared.db.as_deref().cloned().map(
+            |store| -> Arc<dyn UserAgentAnalyticsStore> {
+                Arc::new(PostgresAnalyticsStore { store })
+            },
+        ),
         clock: Arc::clone(&state.shared.gateway_requests.clock),
     })
 }
@@ -116,37 +276,20 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 // The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
 pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
     let secrets = SecretLookup::environment_only();
-    let resolved = state
-        .config
-        .sections
-        .database_urls
-        .cli_writer_url(&process_environment(), &secrets);
-    let url = match resolved {
-        Ok(Some(url)) => url,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::error!(%error, "the configured database URL cannot be resolved");
-            return None;
-        }
-    };
-    let pool = postgres_pool(url.expose_secret())?;
-    Some(Arc::new(PostgresStore { pool: Some(pool) }))
-}
-
-fn postgres_pool(database_url: &str) -> Option<Pool> {
-    let options = match native_connection_options(database_url) {
-        Ok(options) => options,
-        Err(error) => {
-            tracing::error!(%error, "the database URL cannot open the proxy pool");
-            return None;
-        }
-    };
+    let urls = &state.config.sections.database_urls;
+    let url = urls
+        .cli_writer_url(&process_environment(), &secrets)
+        .inspect_err(
+            |error| tracing::error!(%error, "the configured database URL cannot be resolved"),
+        )
+        .ok()??;
+    let options = native_connection_options(url.expose_secret())
+        .inspect_err(|error| tracing::error!(%error, "the database URL cannot open the proxy pool"))
+        .ok()?;
     let manager = Manager::new(options.config, options.tls);
-    match Pool::builder(manager).build() {
-        Ok(pool) => Some(pool),
-        Err(error) => {
-            tracing::error!(%error, "the proxy pool cannot be built");
-            None
-        }
-    }
+    let pool = Pool::builder(manager)
+        .build()
+        .inspect_err(|error| tracing::error!(%error, "the proxy pool cannot be built"))
+        .ok()?;
+    Some(Arc::new(PostgresStore { pool: Some(pool) }))
 }

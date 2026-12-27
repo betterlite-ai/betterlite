@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_config::provider_budget_view::ProviderBudgetConfig;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -18,7 +19,10 @@ use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 
+use super::store::{ActivityState, ActivityStore, PostgresActivityStore};
 use crate::proxy_router::handle::RouterHandle;
+use crate::routing::routing_budgets::provider_reads;
+use crate::spend::estimates::ports::{ConfiguredRouter, EstimateRouterPort};
 use crate::state::ServerState;
 
 // get_llm_provider's inputs, owned here because the resolution context borrows them for one call
@@ -59,7 +63,20 @@ pub struct LiveDeployments<Catalog = CatalogHandle> {
     pub selection: ProxySelection,
 }
 
-pub(crate) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<RouterHandle>> {
+pub(crate) fn activity_state(state: &ServerState) -> ActivityState {
+    let store = state
+        .shared
+        .db
+        .as_deref()
+        .cloned()
+        .map(|store| -> Arc<dyn ActivityStore> { Arc::new(PostgresActivityStore { store }) });
+    ActivityState {
+        store,
+        deployments: Some(Arc::new(serving_deployments(state))),
+    }
+}
+
+pub(super) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<RouterHandle>> {
     let proxy = &state.config.sections.proxy_provider_options;
     let providers = &state.shared.legacy_providers.handlers;
     LiveDeployments {
@@ -86,6 +103,30 @@ pub(crate) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<Ro
             policies: ProviderPolicies::default(),
         },
     }
+}
+
+// The estimate handler reads deployments in router order, including duplicate groups and their aliases.
+pub(crate) fn estimate_router(state: &ServerState) -> Option<Arc<dyn EstimateRouterPort>> {
+    let router = state.shared.router.get()?;
+    let budgets = &state.config.sections.budget_windows.provider_budget_config;
+    let provider_budget_config = budgets.as_ref().map(|entries| {
+        entries
+            .iter()
+            .map(|(name, budget)| {
+                let config = ProviderBudgetConfig {
+                    max_budget: budget.limit,
+                    budget_duration: budget.duration.clone(),
+                };
+                (name.clone(), config)
+            })
+            .collect()
+    });
+    Some(Arc::new(ConfiguredRouter {
+        deployments: router.catalog_snapshot().models.clone(),
+        model_group_alias: router.aliases.clone(),
+        provider_budget_config,
+        budget_limiter: provider_reads(state),
+    }))
 }
 
 // llm_router.get_deployment then get_llm_provider; a missing deployment and a failed resolution both answer none
