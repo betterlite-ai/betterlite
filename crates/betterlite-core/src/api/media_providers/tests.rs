@@ -399,6 +399,27 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
 #[case::iso2022_jp_revision_incomplete("iso2022_jp", b"Request\x1b&", "Request\u{fffd}")]
 #[case::iso2022_jp_revision_designation("iso2022_jp", b"Request\x1b&@", "Request\u{fffd}")]
 #[case::iso2022_jp_revision_partial("iso2022_jp", b"Request\x1b&@\x1b$", "Request\u{fffd}")]
+#[case::iso2022_jp_revision_nested_dollar_paren(
+    "iso2022_jp",
+    b"Request\x1b&@\x1b$(Dz",
+    "Request\u{fffd}z"
+)]
+#[case::iso2022_jp_revision_nested_chain(
+    "iso2022_jp",
+    b"Request\x1b&@\x1b&@\x1b$Bz",
+    "Request\u{fffd}z"
+)]
+#[case::iso2022_jp_katakana_invalid("iso2022_jp_ext", b"x\x1b(I \x1b(By", "x\u{fffd}y")]
+#[case::iso2022_jp_katakana_control("iso2022_jp_ext", b"x\x1b(I\x0e\x1f\x1b(By", "x\u{e}\u{1f}y")]
+#[case::iso2022_jp_katakana_edges(
+    "iso2022_jp_ext",
+    b"x\x1b(I\x21\x5f\x1b(By",
+    "x\u{ff61}\u{ff9f}y"
+)]
+#[case::iso2022_jp_jis_control("iso2022_jp", b"\x1b$B\x0e\x1f\x1b(B", "\u{e}\u{1f}")]
+#[case::iso2022_jp_jis_lead_high("iso2022_jp", b"\x1b$Bi\x80\x1b(B", "\u{fffd}")]
+#[case::iso2022_jp_jis_space("iso2022_jp", b"\x1b$B \x1b(B", "\u{fffd}\u{fffd}")]
+#[case::iso2022_jp_jis_del("iso2022_jp", b"\x1b$B\x7f\x1b(B", "\u{fffd}\u{fffd}")]
 #[case::iso2022_jp_revision_wrong_designation(
     "iso2022_jp",
     b"Request\x1b&@\x1b(B timed out",
