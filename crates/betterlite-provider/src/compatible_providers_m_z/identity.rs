@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
-use crate::provider::credentials::Purpose;
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
 const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
@@ -68,13 +68,20 @@ pub(super) fn effective_deployment(
     settings: &Settings,
     purpose: Purpose,
 ) -> Result<Deployment, OperationError> {
-    let explicit = explicit_base(deployment);
     let mut effective = deployment.clone();
     // the credential step already resolved a custom host's key and base; a caller without it fills an empty base from litellm.api_base or the public one and keeps the key as it came
     let (resolved_base, resolved_key) = custom_defaults(provider, purpose).map_or_else(
-        || standard_resolution(provider, deployment, settings, explicit),
+        || {
+            // The router leaves a missing base empty. Only a bare deployment defaults it to the OpenAI URL.
+            let explicit = if deployment.regional.is_some() {
+                Passed::from(deployment).api_base
+            } else {
+                explicit_base(deployment)
+            };
+            standard_resolution(provider, deployment, settings, explicit)
+        },
         |custom| {
-            let base = explicit
+            let base = explicit_base(deployment)
                 .or(settings.common.api_base.as_deref())
                 .unwrap_or(custom.default_base);
             (Some(base.to_owned()), deployment.api_key.clone())

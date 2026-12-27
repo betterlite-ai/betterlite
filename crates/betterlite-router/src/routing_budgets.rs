@@ -2,7 +2,9 @@ mod cache;
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -41,15 +43,48 @@ pub enum BudgetPosition {
 
 // The budget callback a router registered, and its place among the callback filters
 pub struct BudgetStage<'call> {
-    pub filter: Filter<'call>,
+    pub filter: Filter<'call, &'call dyn WindowSource>,
     pub position: BudgetPosition,
 }
 
-pub struct Filter<'call> {
-    pub windows: &'call BudgetWindows,
+pub trait WindowSource: Sync {
+    fn snapshot(&self) -> Arc<BudgetWindows>;
+}
+
+impl WindowSource for ArcSwap<BudgetWindows> {
+    fn snapshot(&self) -> Arc<BudgetWindows> {
+        self.load_full()
+    }
+}
+
+impl WindowSource for BudgetWindows {
+    fn snapshot(&self) -> Arc<BudgetWindows> {
+        Arc::new(self.clone())
+    }
+}
+
+pub struct Filter<'call, Windows = Arc<BudgetWindows>> {
+    pub windows: Windows,
     pub cache: &'call dyn SpendRedis,
     pub providers: &'call dyn ProviderLookup,
     pub observer: Option<&'call dyn BudgetObserver>,
+}
+
+// The callback stage borrows its services, but a pending cache read must keep the windows it planned against.
+impl Filter<'_, &dyn WindowSource> {
+    pub async fn filter(
+        &self,
+        pool: CandidateSet,
+        tags: &[String],
+    ) -> Result<CandidateSet, BudgetExceeded> {
+        let selection = Filter {
+            windows: self.windows.snapshot(),
+            cache: self.cache,
+            providers: self.providers,
+            observer: self.observer,
+        };
+        selection.filter(pool, tags).await
+    }
 }
 
 impl Filter<'_> {

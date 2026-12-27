@@ -2,6 +2,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::post;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
@@ -30,6 +32,7 @@ use crate::app::inference::route_pre_call::messages_hooks::ProxyMessagesHooks;
 use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_routing::router_routing;
 use crate::app::inference::shared_stream_ports::ProxyMessagesStreams;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::{MessagesCallError, MessagesCallParts};
 use crate::state::ServerState;
@@ -40,6 +43,19 @@ pub(crate) mod gateway;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    match SuccessExit::for_server(state) {
+        Ok(exit) => messages_router(state, exit),
+        Err(error) => {
+            tracing::error!(%error, "could not initialize messages logging");
+            let unavailable = post(|| async { StatusCode::INTERNAL_SERVER_ERROR });
+            Router::new()
+                .route(handler::MESSAGES_PATH, unavailable.clone())
+                .route(handler::GATEWAY_PATH, unavailable)
+        }
+    }
+}
+
+fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
     let config = &state.config;
     let (dispatch, routing) = dispatch_and_routing(state);
     let calls = MessagesCallParts {
@@ -50,6 +66,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         user_model: None,
     };
     let parts = MessagesRouteParts {
+        success,
         pre_call: Arc::new(MessagesStep(pre_call_step(state))),
         streams: Arc::new(ProxyMessagesStreams {
             state: Arc::clone(state),

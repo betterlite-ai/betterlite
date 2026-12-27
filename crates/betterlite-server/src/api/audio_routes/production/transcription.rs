@@ -28,6 +28,8 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::call_helpers::drop_params::normalize_drop_params;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::{AudioFile as InputAudio, AudioTuple, TupleContent};
@@ -40,6 +42,7 @@ use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
 use super::super::upload::NoFiles;
+use super::openai::run_transcription;
 use super::support::{Routing, call_logging};
 use crate::state::ServerState;
 
@@ -56,28 +59,40 @@ pub(super) async fn transcription(
         mappers: &mappers,
         model: &deployment.litellm_model,
     };
-    let request = request(&call, deployment)?;
-    let files = NoFiles;
+    let (mut request, audio) = request(&call, deployment)?;
+    let drop_params =
+        normalize_drop_params(call.data.get("drop_params")).or(deployment.drop_policy.drop_params);
+    if let Some(flag) = drop_params {
+        request
+            .params
+            .insert(String::from("drop_params"), JsonValue::Bool(flag));
+    }
     let service = Transcriptions {
         dispatch: &dispatch,
         settings: &state.config.sections.transcription_call,
         resolution: routing.context(&snapshot.catalog),
         bundled: snapshot.catalog.as_ref(),
-        files: &files,
+        files: &NoFiles,
         decoder: DurationDecoder::Unavailable,
         redactor: &state.executor.redactor,
         logging: None,
         identify: Uuid::new_v4,
     };
-    let audio = InputAudio::Tuple(AudioTuple {
-        filename: &call.upload.filename,
-        content: Some(TupleContent::Bytes(&call.upload.file_content)),
-    });
     let answer = service
         .transcription(&request, audio)
         .await
         .map_err(|source| failure(&source))?;
     served(answer, deployment)
+}
+
+fn invalid_temperature() -> AudioFailure {
+    AudioFailure::Other(generic_failure(
+        String::from("temperature must be an integer"),
+        Some(String::from("invalid_request_error")),
+        Some(String::from("temperature")),
+        Some(400),
+        None,
+    ))
 }
 
 pub(super) fn served(
@@ -102,22 +117,25 @@ pub(super) fn served(
     })
 }
 
-fn request(
-    call: &TranscriptionCallInput<'_>,
+fn request<'upload>(
+    call: &TranscriptionCallInput<'upload>,
     deployment: &ChatDeployment,
-) -> Result<TranscriptionCall, AudioFailure> {
+) -> Result<(TranscriptionCall, InputAudio<'upload>), AudioFailure> {
     let encoded = serde_json::to_value(call.data).map_err(|source| encode_failure(&source))?;
     let mut fields: Params =
         serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
     fields.remove("user");
-    Ok(TranscriptionCall {
+    let params = TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),
         prompt: text_field(call.data, "prompt").map(str::to_owned),
         response_format: text_field(call.data, "response_format").map(str::to_owned),
         timestamp_granularities: granularities(call.data),
-        temperature: temperature(call.data),
+        temperature: match text_field(call.data, "temperature") {
+            Some(value) => Some(value.parse().map_err(|_error| invalid_temperature())?),
+            None => temperature(call.data),
+        },
         user: text_field(call.data, "user").map(str::to_owned),
         timeout: Some(deployment.timeout_seconds),
         api_key: deployment.api_key.clone(),
@@ -132,7 +150,12 @@ fn request(
         shared_session: None,
         azure_ad_token: None,
         params: fields,
-    })
+    };
+    let audio = InputAudio::Tuple(AudioTuple {
+        filename: &call.upload.filename,
+        content: Some(TupleContent::Bytes(&call.upload.file_content)),
+    });
+    Ok((params, audio))
 }
 
 struct ServerTranscription<'deps> {
@@ -181,7 +204,17 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         target: TranscriptionTarget<'_>,
     ) -> Result<TranscriptionAnswer, Self::Error> {
         match target {
-            TranscriptionTarget::OpenAi(operation) => http::openai(self, operation).await,
+            TranscriptionTarget::OpenAi(operation) => {
+                if self.model.starts_with("groq/") {
+                    let (exchange, request) = http::sdk_request(operation);
+                    run_transcription(&self.state.executor, &exchange, &request)
+                        .await
+                        .map(http::sdk_answer)
+                        .map_err(http::sdk_failure)
+                } else {
+                    http::openai(self, operation).await
+                }
+            }
             TranscriptionTarget::Native(operation) => http::native(self, operation).await,
             TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
             TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,

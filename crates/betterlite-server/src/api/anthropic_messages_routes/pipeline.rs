@@ -5,6 +5,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset};
 use futures_util::future::try_join;
 
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
@@ -12,6 +13,7 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{MessagesSettings, MessagesStreams};
+use crate::app::inference::success_logging::SuccessExit;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
@@ -35,6 +37,7 @@ const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 
 // The route's half of base_process_llm_request: keepalive wrap, pre-call, call, and the two success tails
 pub(crate) struct MessagesPipeline {
+    pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
     pub(crate) calls: MessagesCallParts,
@@ -45,6 +48,8 @@ pub(crate) struct MessagesPipeline {
 
 // Everything a success tail reads once the call produced an outcome
 struct AnswerInputs {
+    logging: Arc<Mutex<LoggingState>>,
+    answered_at: DateTime<FixedOffset>,
     data: JsonMap,
     hidden: JsonMap,
     client_model: Option<String>,
@@ -114,20 +119,18 @@ impl MessagesPipeline {
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         let call_id = output.logging.litellm_call_id.clone();
-        let (outcome, data) = match run_call(
-            Arc::clone(&self.hooks),
-            call.steps,
-            caller.clone(),
-            output.data,
-            Arc::new(Mutex::new(output.logging)),
-        )
-        .await
-        {
+        let logging = Arc::new(Mutex::new(output.logging));
+        let streaming = matches!(output.data.get("stream"), Some(JsonValue::Bool(true)));
+        self.success.defer_for_guardrails(&logging, streaming).await;
+        let result = run_call(&self, call.steps, caller.clone(), output.data, &logging).await;
+        let (outcome, data, answered_at) = match result {
             Ok(finished) => finished,
             Err(failure) => return Box::pin(fail(self, caller, failure, request_parts)).await,
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
+            logging,
+            answered_at,
             data,
             hidden: JsonMap::new(),
             client_model: call.client_model,
@@ -192,16 +195,17 @@ impl MessagesPipeline {
 
 // LiteLLM's gather(next(during), next(route_request)) over self.data: the first failure cancels the other, and what the hook writes stays on the data. Only the call side holds the request's state.
 async fn run_call(
-    hooks: Arc<dyn MessagesHooks>,
+    pipeline: &MessagesPipeline,
     calls: Arc<MessagesCallSteps>,
     key: MessagesKey,
     data: JsonMap,
-    logging: Arc<Mutex<LoggingState>>,
-) -> Result<(MessagesOutcome, JsonMap), MessagesFailure> {
+    logging: &Arc<Mutex<LoggingState>>,
+) -> Result<(MessagesOutcome, JsonMap, DateTime<FixedOffset>), MessagesFailure> {
     let is_proxy_admin = key.is_proxy_admin;
     let mut during_data = data.clone();
     let during = async move {
-        let hooked = hooks
+        let hooked = pipeline
+            .hooks
             .during_call_hook(DuringCall {
                 key: &key,
                 data: &mut during_data,
@@ -218,10 +222,11 @@ async fn run_call(
     };
     let call = async move {
         calls
-            .call(data.clone(), is_proxy_admin, Some(&logging))
+            .call(data.clone(), is_proxy_admin, Some(logging))
             .await
+            .map(|outcome| (outcome, pipeline.success.handler.clock.now()))
             .map_err(|error| MessagesFailure::from_call(error, data))
     };
-    let (hooked, outcome) = try_join(Box::pin(during), Box::pin(call)).await?;
-    Ok((outcome, hooked))
+    let (hooked, (outcome, answered_at)) = try_join(Box::pin(during), Box::pin(call)).await?;
+    Ok((outcome, hooked, answered_at))
 }

@@ -1,0 +1,164 @@
+kind: http_scenario
+name: video-unsupported-aliases
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: fal_ai/fal-ai/kling-video
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-0}
+  general_settings:
+    master_key: sk-test
+    completion_model: cinema
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: bare-list
+    request:
+      method: GET
+      path: /videos
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-remix
+    request:
+      method: POST
+      path: /videos/job/remix
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: redo}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-edit
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: job}}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-extend
+    request:
+      method: POST
+      path: /videos/extensions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: job}, seconds: "5"}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-get-character
+    request:
+      method: GET
+      path: /videos/characters/char_abc
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-create-character
+    request:
+      method: POST
+      path: /videos/characters
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: {parts: [{name: video, filename: star.mp4, content_type: video/mp4, text: movie}, {name: name, text: star}]}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: bare-delete-not-mounted
+    request:
+      method: DELETE
+      path: /videos/job
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      body: whole
+  - name: versioned-list
+    request:
+      method: GET
+      path: /v1/videos
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-remix
+    request:
+      method: POST
+      path: /v1/videos/job/remix
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: redo}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-edit
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: job}}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-extend
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: job}, seconds: "5"}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-get-character
+    request:
+      method: GET
+      path: /v1/videos/characters/char_abc
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-create-character
+    request:
+      method: POST
+      path: /v1/videos/characters
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: {parts: [{name: video, filename: star.mp4, content_type: video/mp4, text: movie}, {name: name, text: star}]}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: versioned-delete-not-mounted
+    request:
+      method: DELETE
+      path: /v1/videos/job
+      headers: {authorization: Bearer sk-test}
+    upstream: []
+    compare:
+      headers: [content-type]
+      body: whole
