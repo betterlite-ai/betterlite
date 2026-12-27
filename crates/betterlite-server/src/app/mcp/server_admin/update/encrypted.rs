@@ -16,8 +16,10 @@ pub(super) fn oversized(
         Algorithm::XSalsa20Poly1305 => (40_usize, 0_usize),
         Algorithm::Aes256Gcm => (28_usize, "v2:gcm:".len()),
     };
-    let sealed =
-        |size: usize| encoded_len(size.saturating_add(overhead), true).unwrap_or(usize::MAX);
+    let exceeds_limit = |size: usize, wrapper: usize| {
+        encoded_len(size.saturating_add(overhead), true)
+            .is_none_or(|length| length.saturating_add(wrapper) > MAX_ENCODED_BYTES)
+    };
     for (field, map) in [
         ("static_headers", payload.static_headers.as_ref()),
         ("env", Some(&payload.env)),
@@ -27,15 +29,14 @@ pub(super) fn oversized(
         };
         let bytes = serde_json::to_vec(values).map_err(UpdateError::Encoding)?;
         // The column stores a JSON string and decode_secret_map reads its quoted JSON representation.
-        let wrapped = sealed(bytes.len()).saturating_add(prefix).saturating_add(6);
-        if wrapped > MAX_ENCODED_BYTES {
+        if exceeds_limit(bytes.len(), prefix.saturating_add(6)) {
             return Ok(Some(field));
         }
     }
     for entry in payload.env_vars.iter().flatten() {
         if is_global_env_var_scope(entry.scope.flatten())
             && let Some(Some(text)) = &entry.value
-            && sealed(text.len()) > MAX_ENCODED_BYTES
+            && exceeds_limit(text.len(), 0)
         {
             return Ok(Some("env_vars"));
         }
