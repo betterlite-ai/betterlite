@@ -58,8 +58,7 @@ pub(super) fn router_parts(
     construction: RouterConstruction,
 ) -> RouterParts {
     let mut parts = RouterParts::from_config(config, cache_enabled, construction);
-    restore_declared_providers(&mut parts, config);
-    restore_declared_tag_regex(&mut parts, config);
+    restore_declared_params(&mut parts, config);
     apply_limit_defaults(&mut parts, config);
     parts
 }
@@ -143,30 +142,23 @@ fn retain_admitted_rows(document: &mut UserDocument, admitted: &[bool]) {
     rows.retain(|_| matches!(kept.next(), Some(&true)));
 }
 
-fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
-    // RouterParts::from_config drops custom_llm_provider, which its own provider section keeps by model_list position
-    let declared = &config.sections.provider_resolution.deployments;
-    for (entry, declared_provider) in parts.entries.iter_mut().zip(declared) {
-        if let Some(provider) = declared_provider {
+fn restore_declared_params(parts: &mut RouterParts, config: &Config) {
+    // RouterParts::from_config drops custom_llm_provider and keeps typed params only, so admission restores both from the declared sections
+    let providers = &config.sections.provider_resolution.deployments;
+    let tag_rows = &config.sections.tag_matchers.deployments;
+    for (index, entry) in parts.entries.iter_mut().enumerate() {
+        if let Some(provider) = providers.get(index).and_then(Option::as_ref) {
             entry.litellm_params.insert(
                 "custom_llm_provider".to_owned(),
                 Json::Text(provider.clone()),
             );
         }
-    }
-}
-
-fn restore_declared_tag_regex(parts: &mut RouterParts, config: &Config) {
-    // RouterParts::from_config keeps the typed params only, so the declared patterns come from the tag section
-    let declared = &config.sections.tag_matchers.deployments;
-    for (entry, tags) in parts.entries.iter_mut().zip(declared) {
-        let Some(patterns) = &tags.tag_regex else {
-            continue;
-        };
-        let values = patterns.iter().cloned().map(Json::Text).collect();
-        entry
-            .litellm_params
-            .insert("tag_regex".to_owned(), Json::List(values));
+        if let Some(patterns) = tag_rows.get(index).and_then(|row| row.tag_regex.as_ref()) {
+            let values = patterns.iter().cloned().map(Json::Text).collect();
+            entry
+                .litellm_params
+                .insert("tag_regex".to_owned(), Json::List(values));
+        }
     }
 }
 
