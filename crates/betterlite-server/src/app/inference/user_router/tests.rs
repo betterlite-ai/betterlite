@@ -38,6 +38,7 @@ const UNREACHABLE: &str = "127.0.0.1:1";
 const UNSUPPORTED_ROW: &str = r#"{"model_name":"unsupported-model","model_info":{"id":"user-aleph"},"litellm_params":{"model":"aleph_alpha/luminous-base-control","custom_llm_provider":"aleph_alpha","api_base":"http://127.0.0.1:1/complete","api_key":"user-key"}}"#;
 // a proxy config whose global base startup records in its process-wide legacy settings, keyed by proxy-one
 const LEGACY_PROXY_CONFIG: &str = "litellm_settings:\n  api_base: http://127.0.0.1:1/proxy-global\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-one\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: proxy-key\n";
+const KEYLESS_PROXY_CONFIG: &str = "litellm_settings:\n  aleph_alpha_key: proxy-aleph-key\nmodel_list:\n  - model_name: proxy-model\n    model_info:\n      id: proxy-keyless\n    litellm_params:\n      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: http://127.0.0.1:1/complete\n";
 
 // config.yaml sends OpenAI rows to the chat bridge, since the router's messages call has no Responses API leg
 fn proxy_config(address: &str) -> String {
@@ -67,9 +68,9 @@ fn source_at(address: &str) -> UserRouterSource {
 }
 
 // the proxy with the legacy settings and configured flags startup's LegacyProviders::load gives its config.yaml rows
-async fn legacy_source() -> UserRouterSource {
+async fn legacy_source(config: &str) -> UserRouterSource {
     let environment = BTreeMap::new();
-    let proxy = state_from(LEGACY_PROXY_CONFIG, &environment);
+    let proxy = state_from(config, &environment);
     let executor = &proxy.executor;
     let model_cost = Arc::clone(&executor.model_cost);
     let mut memory = shared(model_cost, executor.client.clone(), environment.clone()).unwrap();
@@ -390,6 +391,33 @@ async fn refuse_a_config_yaml_id_to_reach_the_proxy_key(#[case] leg: CallLeg) {
 }
 
 #[tokio::test]
+async fn refuse_an_aleph_alpha_row_with_a_config_yaml_id_the_proxy_aleph_key() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let row = UNSUPPORTED_ROW
+        .replace("user-aleph", "proxy-keyless")
+        .replace(UNREACHABLE, &address);
+    let users = legacy_source(KEYLESS_PROXY_CONFIG).await;
+    let legacy = &users.state.shared.legacy_providers;
+    assert!(legacy.settings.dispatch.aleph_alpha_key.is_some());
+    assert!(
+        legacy
+            .configured
+            .get("proxy-keyless")
+            .is_some_and(|flags| !flags.key)
+    );
+    let config = format!(r#"{{"model_list":[{row}]}}"#);
+    let refusal = users.build(user_config(&config)).await.err().unwrap();
+    assert_eq!(refusal.status(), 400_u16);
+    assert!(
+        refusal
+            .to_string()
+            .contains("Unsupported provider - aleph_alpha")
+    );
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn reject_a_mixed_config_with_an_unsupported_provider() {
     let config = format!(
         r#"{{"model_list":[{},{}]}}"#,
@@ -652,7 +680,7 @@ async fn a_user_row_keeps_its_deployment_limit_defaults() {
 async fn refuse_a_config_yaml_global_base_to_reach_a_custom_row() {
     let headers = [("content-type", "application/json")];
     let upstream = serve(reply("200 OK", &headers, CUSTOM_ANSWER), Duration::ZERO).unwrap();
-    let users = legacy_source().await;
+    let users = legacy_source(LEGACY_PROXY_CONFIG).await;
     assert_eq!(
         users
             .state
