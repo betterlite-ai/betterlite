@@ -1,5 +1,6 @@
 mod checks;
 mod completion;
+mod headers;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ use betterlite_mcp::request_context::legacy_callbacks::{
 };
 use betterlite_mcp::sampling_convert::model_preferences::ModelInfo;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_server_mcp::mcp::sampling_handler::entry::handle_create_message;
 use betterlite_server_mcp::mcp::sampling_handler::params::CreateMessageRequestParams;
 use betterlite_server_mcp::mcp::sampling_handler::wiring::{
@@ -26,7 +28,7 @@ use betterlite_server_mcp::mcp::sampling_handler::wiring::{
 use betterlite_server_mcp::mcp::upstream_client::{
     callbacks::LegacyCallbacks, ports::CallbackFactory,
 };
-use rmcp::model::ErrorData;
+use rmcp::model::{ErrorCode, ErrorData};
 
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
@@ -73,7 +75,7 @@ impl SamplingHandler<UserAPIKeyAuth> for Sampling {
                 state.ok_or_else(|| ErrorData::internal_error("MCP gateway stopped", None))?;
             let input = convert(params)
                 .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
-            let gateway = Gateway::new(server, caller)?;
+            let gateway = Gateway::new(server, caller).await?;
             let context = SamplingContext {
                 raw_headers: Some(&gateway.headers),
                 client_ip: gateway.client_ip.as_deref(),
@@ -110,11 +112,12 @@ struct Gateway {
     ports: Arc<CentralPorts>,
     caller: Option<UserAPIKeyAuth>,
     headers: Vec<(String, String)>,
+    exclusions: Vec<String>,
     client_ip: Option<String>,
 }
 
 impl Gateway {
-    fn new(
+    async fn new(
         state: Arc<ServerState>,
         caller: CallerCapture<UserAPIKeyAuth>,
     ) -> Result<Self, ErrorData> {
@@ -127,11 +130,14 @@ impl Gateway {
                 &state.auth_key_lookup.tasks,
             )
             .ok_or_else(|| ErrorData::internal_error("MCP sampling checks unavailable", None))?;
+        let headers = caller.raw_headers.into_iter().flatten().collect::<Vec<_>>();
+        let exclusions = headers::exclusions(&state, &headers).await;
         Ok(Self {
             state,
             ports,
             caller: caller.user_api_key_auth,
-            headers: caller.raw_headers.into_iter().flatten().collect(),
+            headers,
+            exclusions,
             client_ip: caller.client_ip,
         })
     }
@@ -168,11 +174,11 @@ impl Gateway {
             budget: self,
             pipeline: self,
             route_registry: &routes,
-            route_exclusions: &[],
+            route_exclusions: &self.exclusions,
         };
         handle_create_message(&wiring, context, params, self.caller.as_ref())
             .await
-            .map_err(|error| ErrorData::internal_error(error.message, None))
+            .map_err(|error| ErrorData::new(ErrorCode(0), error.message, None))
     }
 }
 
@@ -183,13 +189,12 @@ struct Catalog {
 
 impl Catalog {
     fn load(state: &ServerState) -> Self {
-        let mut names = state
-            .shared
-            .router
-            .get()
-            .and_then(|router| {
-                let snapshot = router.catalog_snapshot();
-                router
+        let router = state.shared.router.get();
+        let mut names = router
+            .as_ref()
+            .and_then(|installed| {
+                let snapshot = installed.catalog_snapshot();
+                installed
                     .catalog_queries(&snapshot)
                     .lookup
                     .get_model_names(None)
@@ -205,12 +210,20 @@ impl Catalog {
                     .map(|row| row.model_name.clone()),
             );
         }
-        let snapshot = state.shared.model_cost.load();
+        let costs = state.cost_service.service.as_ref().ok();
         let info = names
             .iter()
             .filter_map(|name| {
-                let raw = snapshot.cost_map.entries.get(name)?;
-                Some((name.clone(), serde_json::from_str(raw.get()).ok()?))
+                let model = router
+                    .as_ref()
+                    .and_then(|installed| installed.model_info(name, None))
+                    .and_then(|row| serde_json::to_vec(&row).ok())
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .or_else(|| {
+                        let raw = costs?.lookup.resolved(name, None)?;
+                        serde_json::from_str(raw.get()).ok()
+                    })?;
+                Some((name.clone(), model))
             })
             .collect();
         Self { names, info }

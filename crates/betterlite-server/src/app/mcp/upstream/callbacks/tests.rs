@@ -4,17 +4,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
+use betterlite_mcp::sampling_convert::model_preferences::resolve_model_from_preferences;
 use betterlite_mcp::server_utils::synthetic::build_synthetic_mcp_request;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{
     SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingEntities as _, SamplingPipeline as _,
 };
 
-use super::Gateway;
+use super::{Catalog, Gateway, completion};
+use crate::app::inference::chat_stream::tests::{booted, config};
+use crate::app::start;
 use crate::routes::tests::{empty_config, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
+use crate::state::{ServerState, logging_wiring};
 
 #[tokio::test]
 async fn sampling_keeps_header_tags() {
@@ -24,7 +30,9 @@ async fn sampling_keeps_header_tags() {
         raw_headers: None,
         client_ip: None,
     };
-    let gateway = Gateway::new(state_over(&empty_config(), None), caller).unwrap();
+    let gateway = Gateway::new(state_over(&empty_config(), None), caller)
+        .await
+        .unwrap();
     let headers = [("X-LiteLLM-Tags".to_owned(), "docs,tools".to_owned())];
     let request =
         build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
@@ -55,7 +63,7 @@ async fn sampling_checks_stored_grants() {
         raw_headers: None,
         client_ip: None,
     };
-    let gateway = Gateway::new(state, caller).unwrap();
+    let gateway = Gateway::new(state, caller).await.unwrap();
     let user = gateway.user("amy").await.unwrap().unwrap();
     assert_eq!(user.user_id, "amy");
     let project = gateway.project("research").await.unwrap().unwrap();
@@ -78,4 +86,123 @@ async fn sampling_checks_stored_grants() {
     assert!(error.to_string().contains("is blocked"), "{error}");
     drop(gateway);
     db.close().await;
+}
+
+#[tokio::test]
+async fn cost_prefers_prefixed_model() {
+    let source = "
+model_list:
+  - model_name: gpt-4o
+    litellm_params: {model: openai/gpt-4o, api_key: sk-test}
+  - model_name: openai/gpt-4o-mini
+    litellm_params: {model: openai/gpt-4o-mini, api_key: sk-test}
+";
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let state = state_over(&settings, None);
+    let catalog = Catalog::load(&state);
+    let preferences = serde_json::from_str(r#"{"costPriority":1}"#).unwrap();
+    let model = resolve_model_from_preferences(
+        Some(&preferences),
+        &catalog.names,
+        None,
+        None,
+        &catalog.info,
+    )
+    .unwrap();
+    assert_eq!(model, "openai/gpt-4o-mini");
+}
+
+async fn sampling_state() -> Arc<ServerState> {
+    let yaml = config(
+        "127.0.0.1:8080",
+        "general_settings:
+  missing_session_id: reject
+  use_x_forwarded_for: false
+  litellm_key_header_name: X-Proxy-Key
+  mcp_client_side_auth_header_name: X-Client-Key
+  user_header_name: X-User
+  user_header_mappings:
+    - {header_name: X-Customer, litellm_user_role: customer}
+",
+    );
+    let (_router, state) = Box::pin(booted(&yaml)).await;
+    Box::pin(start(&state)).await.unwrap();
+    let record = serde_json::from_str(
+        r#"{"server_id":"docs","name":"docs","transport":"http","extra_headers":["X-Docs-Token","X-User","X-Customer","Authorization"]}"#,
+    ).unwrap();
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *state.shared.mcp_registry.servers.write().await =
+        ServerRegistry::new(settings, Vec::new(), vec![record]);
+    state
+}
+
+fn sampling_headers() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("x-docs-token".to_owned(), "orchid".to_owned()),
+        ("X-MCP-Docs-Auth".to_owned(), "iris".to_owned()),
+        ("X-Proxy-Key".to_owned(), "daisy".to_owned()),
+        ("X-Client-Key".to_owned(), "tulip".to_owned()),
+        ("X-User".to_owned(), "alice".to_owned()),
+        ("X-Customer".to_owned(), "bob".to_owned()),
+        ("X-MCP-Servers".to_owned(), "docs".to_owned()),
+        ("X-MCP-Access-Groups".to_owned(), "team".to_owned()),
+        ("X-Forwarded-For".to_owned(), "192.0.2.2".to_owned()),
+        ("Host".to_owned(), "caller.invalid".to_owned()),
+    ])
+}
+
+#[tokio::test]
+async fn sampling_metadata() {
+    let state = Box::pin(sampling_state()).await;
+    let token = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let caller = CallerCapture {
+        user_api_key_auth: Some(token.clone()),
+        raw_headers: Some(sampling_headers()),
+        client_ip: Some("192.0.2.1".to_owned()),
+    };
+    let gateway = Gateway::new(Arc::clone(&state), caller).await.unwrap();
+    assert!(
+        !gateway
+            .exclusions
+            .iter()
+            .any(|name| name == "authorization")
+    );
+    let data = serde_json::from_str(
+        r#"{"model":"chat","messages":[{"role":"user","content":"Hello"}],"max_tokens":12}"#,
+    )
+    .unwrap();
+    let (intake, output) = Box::pin(completion::prepare(&gateway, data, &token))
+        .await
+        .unwrap();
+    assert_eq!(intake.uri.path(), "/mcp/sampling/createMessage");
+    assert_eq!(intake.host.as_deref(), Some("127.0.0.1:4000"));
+    assert_eq!(intake.client_host.as_deref(), Some("192.0.2.1"));
+    assert_eq!(intake.headers["x-user"], "alice");
+    assert_eq!(intake.headers["x-customer"], "bob");
+    assert_eq!(intake.headers["x-mcp-servers"], "docs");
+    assert_eq!(intake.headers["x-mcp-access-groups"], "team");
+    assert!(!intake.headers.contains_key("x-docs-token"));
+    assert!(!intake.headers.contains_key("x-mcp-docs-auth"));
+    assert!(!intake.headers.contains_key("x-proxy-key"));
+    assert!(!intake.headers.contains_key("x-client-key"));
+    let metadata = &output.data["metadata"];
+    assert_eq!(metadata["requester_ip_address"], "192.0.2.1");
+    assert!(
+        !serde_json::to_string(&output.data)
+            .unwrap()
+            .contains("orchid")
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }

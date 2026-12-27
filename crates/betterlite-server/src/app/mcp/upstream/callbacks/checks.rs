@@ -3,7 +3,6 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::body::Body;
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::central_auth_checks::input::{CommonChecksRequest, UserFetch};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -60,7 +59,7 @@ impl SamplingBudgetCheck for Gateway {
         &self,
         request: SamplingBudgetRequest<'_>,
     ) -> Result<(), CommonChecksError> {
-        let http = chat_request(&self.state, request.token, request.request, Body::empty())
+        let http = chat_request(&self.state, request.token, request.request)
             .map_err(|error| CommonChecksError::other(error.to_string()))?;
         let caller = http.extensions().get::<AuthContext>();
         let Ok(StageInput::AuthCommonChecks(mut stage)) = stage_input(&http, caller, None) else {
