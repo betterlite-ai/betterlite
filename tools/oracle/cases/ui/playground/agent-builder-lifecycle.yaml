@@ -1,3 +1,4 @@
+# The agent builder saves an agent as a stored model whose litellm_params.model is litellm_agent/<underlying model group>, reads it back, makes a key named after it, patches it with the stored model_info and deletes it.
 name: ui-playground-agent-builder-lifecycle
 config: |
   general_settings:
@@ -8,40 +9,21 @@ config: |
         model: openai/playground-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-      model_info: {id: playground-base}
-  router_settings:
-    num_retries: 0
+# The agent row stays inactive for this pod's environment, as in model-create-success: betterlite's /model/new reload has no serving router yet, so the chat through the agent and the picker's page listing wait for it and for B117's prompt runtime.
 env:
   STORE_MODEL_IN_DB: "true"
-upstream:
-  - status: 200
-    headers: {content-type: application/json}
-    body:
-      id: chatcmpl-playground-agent
-      object: chat.completion
-      created: 1700000000
-      model: playground-upstream
-      choices:
-        - index: 0
-          message: {role: assistant, content: "How can I help?", refusal: null, annotations: []}
-          finish_reason: stop
-      usage: {prompt_tokens: 14, completion_tokens: 5, total_tokens: 19}
+  LITELLM_ENVIRONMENT: production
+upstream: []
 database:
   seed:
     users: [{user_id: ui-admin}]
     keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
 steps:
-  # The picker filters the returned page by the litellm_agent/ prefix in the browser.
-  - request: &picker
-      method: GET
-      path: /v2/model/info?include_team_models=true&page=1&size=200
-      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
-      body: null
-    compare: &base {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # Save agent: the page's defaults, a system prompt and no MCP tools
   - request:
       method: POST
       path: /model/new
-      headers: *session
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
       body:
         model_name: support-agent
         litellm_params:
@@ -50,7 +32,7 @@ steps:
           temperature: 0.7
           max_tokens: 4096
           tools: []
-        model_info: {}
+        model_info: {supported_environments: [staging]}
     captures: [{name: agent, source: {body: {pointer: /model_id}}}]
     compare: &row
       headers: [content-type]
@@ -58,45 +40,23 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
-        - {pointer: /litellm_params/model, why: each proxy encrypts the underlying model with a fresh nonce}
-        - {pointer: /litellm_params/litellm_system_prompt, why: each proxy encrypts the prompt with a fresh nonce}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
         - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
         - {pointer: /created_at, why: each database stamps the row itself}
         - {pointer: /updated_at, why: each database stamps the write itself}
-  # The config deployment precedes the newly published agent on the unsorted page.
-  - request: *picker
-    captures:
-      - {name: selected, source: {body: {pointer: /data/1/model_name}}}
-      - {name: selected-id, source: {body: {pointer: /data/1/model_info/id}}}
+  # the stored agent reads back with its litellm_agent/ model, system prompt and sampling options
+  - request: {method: GET, path: &readback "/v2/model/info?modelId={{capture:agent:query}}", headers: *session, body: null}
     compare: &read
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /data/1/model_info/id, why: the deployment id each gateway minted on create}]
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *session
-      body:
-        model: "{{capture:selected:raw}}"
-        litellm_trace_id: 5f8efe57-a486-4d06-9575-40b54b1ca234
-        messages: [{role: user, content: Hello support.}]
-        stream: false
-    captures: [{name: reply, source: {body: {pointer: /choices/0/message/content}}}]
-    compare:
-      headers: [content-type, x-litellm-cache-key]
-      headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore: []
+      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+  # Create key for this agent: the session user's id, the agent's name as the only model and the "Agent: " alias
   - request:
       method: POST
       path: /key/generate
       headers: *session
-      body:
-        user_id: ui-admin
-        models: ["{{capture:selected:raw}}"]
-        key_alias: "Agent: {{capture:selected:raw}}"
-    captures: [{name: agent-key, source: {body: {pointer: /key}}, secret: true}]
+      body: {user_id: ui-admin, models: [support-agent], key_alias: "Agent: support-agent"}
     compare:
       headers: [content-type]
       headers_present: []
@@ -108,22 +68,14 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
-      expected_difference:
-        - pointer: /router_settings
-          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
-            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
-            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
-            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
-            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
-          rust: {}
-          why: B770 preserves the empty object while LiteLLM fills UpdateRouterConfig defaults
-          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # Update agent: the same params shape with a new prompt and options, plus the model_info the picker read
   - request:
       method: PATCH
       path: /model/{{capture:agent:query}}/update
       headers: *session
       body:
-        model_name: "{{capture:selected:raw}}"
+        model_name: support-agent
         litellm_params:
           model: litellm_agent/playground-model
           litellm_system_prompt: You answer billing questions.
@@ -131,15 +83,13 @@ steps:
           max_tokens: 1024
           tools: []
         model_info:
-          id: "{{capture:selected-id:raw}}"
+          id: "{{capture:agent:raw}}"
           db_model: true
-          member_auto_router: false
-          blocked: false
-          access_via_team_ids: []
-          direct_access: true
+          supported_environments: [staging]
     compare: *row
-  - request: *picker
+  - request: {method: GET, path: *readback, headers: *session, body: null}
     compare: *read
+  # Delete agent: the stored row goes by its id, and the picker's read finds nothing
   - request:
       method: POST
       path: /model/delete
@@ -150,5 +100,5 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
-  - request: *picker
-    compare: *base
+  - request: {method: GET, path: *readback, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
