@@ -12,8 +12,10 @@ use std::collections::BTreeMap;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::speech_providers::live_reads::{
+    AudioProvider, CallValues, provider_answers,
+};
 use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
-use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionDispatch,
@@ -21,7 +23,7 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::error::TranscriptionError;
 use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
 use betterlite_core::api::transcription_call::target::{
-    InjectedTranscription, TranscriptionTarget,
+    InjectedTranscription, TranscriptionInput, TranscriptionTarget,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
@@ -50,11 +52,10 @@ pub(super) async fn transcription(
 ) -> Result<ServedTranscription, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
+    let mappers = SpeechProviderMappers::default();
     let dispatch = ServerTranscription {
         state,
-        providers: &SpeechProviderSettings::load(&routing.environment),
-        mappers: &SpeechProviderMappers::default(),
-        environment: &routing.environment,
+        mappers: &mappers,
         model: &deployment.litellm_model,
     };
     let (mut request, audio) = request(&call, deployment)?;
@@ -124,17 +125,16 @@ fn request<'upload>(
         serde_json::from_value(encoded).map_err(|source| encode_failure(&source))?;
     fields.remove("model");
     fields.remove("user");
-    let parsed_temperature = match text_field(call.data, "temperature") {
-        Some(value) => Some(value.parse().map_err(|_error| invalid_temperature())?),
-        None => temperature(call.data),
-    };
     let params = TranscriptionCall {
         model: deployment.litellm_model.clone(),
         language: text_field(call.data, "language").map(str::to_owned),
         prompt: text_field(call.data, "prompt").map(str::to_owned),
         response_format: text_field(call.data, "response_format").map(str::to_owned),
         timestamp_granularities: granularities(call.data),
-        temperature: parsed_temperature,
+        temperature: match text_field(call.data, "temperature") {
+            Some(value) => Some(value.parse().map_err(|_error| invalid_temperature())?),
+            None => temperature(call.data),
+        },
         user: text_field(call.data, "user").map(str::to_owned),
         timeout: Some(deployment.timeout_seconds),
         api_key: deployment.api_key.clone(),
@@ -159,10 +159,29 @@ fn request<'upload>(
 
 struct ServerTranscription<'deps> {
     state: &'deps ServerState,
-    providers: &'deps SpeechProviderSettings,
     mappers: &'deps SpeechProviderMappers,
-    environment: &'deps BTreeMap<String, String>,
     model: &'deps str,
+}
+
+impl ServerTranscription<'_> {
+    async fn answers(
+        &self,
+        provider: AudioProvider,
+        input: &TranscriptionInput<'_>,
+    ) -> Result<BTreeMap<String, String>, DispatchFailure> {
+        let call = CallValues {
+            api_key: input.api_key,
+            api_base: input.api_base,
+            settings_keys: [None, None],
+            explicit_region: false,
+        };
+        provider_answers(provider, &call, &self.state.shared.live_secrets)
+            .await
+            .map_err(|error| DispatchFailure::Provider {
+                status: None,
+                message: provider.lookup_failure(&call, &error),
+            })
+    }
 }
 
 impl TranscriptionDispatch for ServerTranscription<'_> {

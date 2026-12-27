@@ -194,14 +194,17 @@ async fn batch_provider_fallback_ignores_the_body() {
     );
 }
 
+#[rstest]
+#[case::explicit("/openai/v1/batches/batch_a")]
+#[case::implicit("/v1/batches/batch_a")]
 #[tokio::test]
-async fn batch_provider_fallback_uses_team_credentials() {
+async fn batch_provider_fallback_uses_team_credentials(#[case] path: &str) {
     let (api_base, seen, _tasks) = upstream(StatusCode::OK, IN_PROGRESS).await;
     let team = format!(
         "model_list:\n  - model_name: team-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: {api_base}\n      api_key: sk-team-deploy\n    model_info:\n      id: team-deploy\n      team_id: team-1\n"
     );
     let server = routed_state(&config(&team));
-    let (status, answer) = fetch_as(&server, TEAM_KEY, "/openai/v1/batches/batch_a").await;
+    let (status, answer) = fetch_as(&server, TEAM_KEY, path).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
         seen_lines(&seen),
@@ -232,7 +235,8 @@ async fn batch_output_file_rewrite(
     );
     assert_eq!(answer["output_file_id"].as_str().map(str::to_owned), output);
     assert_eq!(answer["error_file_id"].as_str().map(str::to_owned), error);
-    assert_eq!(header_text(&headers, "x-litellm-model-id"), "deploy_b");
+    // A direct read puts model_info under litellm_metadata, outside the top-level kwargs used for headers.
+    assert!(!headers.contains_key("x-litellm-model-id"));
     assert_eq!(header_text(&headers, "x-litellm-model-api-base"), api_base);
     assert_eq!(
         seen_lines(&seen),

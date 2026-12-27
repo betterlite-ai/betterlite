@@ -7,6 +7,7 @@ mod formats;
 mod handler_hooks;
 mod media;
 mod models;
+mod provider_reads;
 pub(crate) mod support;
 mod watsonx_reads;
 

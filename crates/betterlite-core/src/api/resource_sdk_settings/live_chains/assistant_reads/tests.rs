@@ -164,7 +164,7 @@ async fn assistant_reads_a_boolean_key_is_an_error_naming_it() {
     let secrets = managed(
         &reader,
         &["AZURE_API_KEY"],
-        &[("AZURE_OPENAI_API_KEY", "true")],
+        &[("AZURE_OPENAI_API_KEY", "True")],
     );
     let failed = credentials(
         &ResourceSdkSettings::default(),
@@ -209,7 +209,7 @@ async fn assistant_reads_the_str_chain_still_reads_a_boolean_as_unset() {
     let secrets = managed(
         &reader,
         &["AZURE_API_KEY"],
-        &[("AZURE_OPENAI_API_KEY", "true")],
+        &[("AZURE_OPENAI_API_KEY", "True")],
     );
     let found = ResourceSdkSettings::default()
         .azure_credentials(&ResourceSdkRequestOptions::default(), &secrets)
