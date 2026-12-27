@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -46,7 +46,7 @@ pub struct JobBodyInputs {
     pub budget_reset_settings: BudgetResetSettings,
     pub budget_phases: Arc<dyn ResetPhasePort>,
     pub database: DatabaseHandle,
-    pub spend_runtime: Option<Arc<SpendRuntime>>,
+    pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
     pub spend_flush: SpendFlushInputs,
     pub current_general_settings: CurrentGeneralSettings,
     pub timezones: TimeZoneDatabase,
