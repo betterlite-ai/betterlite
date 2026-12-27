@@ -17,7 +17,6 @@ use self::prepare::prepare;
 use crate::mcp::outbound_credentials::WallClock;
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
-use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_mcp::client::sessions::error::SessionError;
 use betterlite_mcp::client_auth_headers::lookup::{ServerAuthHeaders, lookup_server_auth};
@@ -191,11 +190,10 @@ where
         self.list_server(server, request, context)
             .await
             .map_err(|mut source| {
-                // rmcp wraps rejected POSTs, hiding the response from diagnostics and auth challenges.
+                // rmcp wraps failed POSTs, hiding the HTTP error from diagnostics and classification.
                 if let Failure::Session(SessionError::Runtime(error)) = &mut source
                     && let SdkError::Service(ServiceError::TransportSend(send)) = error.as_ref()
                     && let Some(SdkError::Http(http)) = send.error.downcast_ref::<SdkError>()
-                    && let McpHttpError::Status(_) = http.as_ref()
                 {
                     *error = Arc::new(SdkError::Http(Arc::clone(http)));
                 }

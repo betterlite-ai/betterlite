@@ -3,11 +3,19 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::extract::Request;
+use axum::middleware::{Next, from_fn};
+use axum::response::Response;
 use axum::{Router, routing::post};
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_mcp::client::http_transport::error::McpHttpError;
+use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_mcp::client::sessions::error::SessionError;
-use betterlite_mcp::faults::list_outcomes::ListCarrier;
+use betterlite_mcp::faults::list_outcomes::{
+    ListCarrier, ListFaultCategory, list_fault_http_status,
+};
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
@@ -16,7 +24,7 @@ use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
 use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError};
 use betterlite_server_mcp::mcp::tool_listing::fetch::ToolFetcher as _;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
-use http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use http::{HeaderMap, Method, StatusCode, header::AUTHORIZATION};
 use rmcp::model::{
     ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ServerCapabilities, ServerConfig, Tool,
@@ -28,10 +36,11 @@ use rmcp::{RoleServer, ServerHandler};
 use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 use super::super::{McpUpstream, failure::Diagnostic};
 use crate::app::mcp::state::McpState;
-use crate::routes::tests::{empty_config, executor_and_shared};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::state::ServerState;
 
 struct Weather;
@@ -55,18 +64,21 @@ impl ServerHandler for Weather {
     }
 }
 
-pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>) {
+fn router() -> Router {
     let service: StreamableHttpService<Weather, LocalSessionManager> = StreamableHttpService::new(
         || Ok(Weather),
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
-    let router = Router::new().nest_service("/mcp", service);
+    Router::new().nest_service("/mcp", service)
+}
+
+pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        axum::serve(listener, router()).await.unwrap();
     });
     let mut server: MCPServer = serde_json::from_str(
         r#"{"server_id":"weather","name":"Weather tools","transport":"http"}"#,
@@ -167,4 +179,77 @@ async fn shared_proxy_and_capture_reach_the_sdk() {
     assert!(line.starts_with("POST http://upstream.invalid/ -> HTTP 403 |"));
     assert!(line.ends_with(r#"response body: {"message":"REDACTED refused"}"#));
     assert!(!line.contains("orchid"));
+}
+
+async fn native_failure(
+    url: String,
+    category: ListFaultCategory,
+    status: u16,
+) -> Arc<McpHttpError> {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let listing = &mcp.upstream.as_ref().unwrap().listing;
+    let mut server: MCPServer = serde_json::from_str(
+        r#"{"server_id":"weather","name":"weather","transport":"http","timeout":1.0}"#,
+    )
+    .unwrap();
+    server.fields.url = Some(url);
+    let input = ListingRequest::default();
+    let ListingError::Failed { source, carrier } =
+        Box::pin(listing.server_tools(&server, &input, &mut McpContext::default()))
+            .await
+            .unwrap_err();
+    let ListCarrier::ServerList { fault, .. } = carrier else {
+        panic!("expected a transport fault");
+    };
+    assert_eq!(fault.tag, category);
+    assert_eq!(list_fault_http_status(&fault), status);
+    let Failure::Session(SessionError::Runtime(error)) = source.as_ref() else {
+        panic!("expected a runtime failure, got {source}");
+    };
+    let SdkError::Http(http) = error.as_ref() else {
+        panic!("expected the original HTTP failure, got {error}");
+    };
+    Arc::clone(http)
+}
+
+#[tokio::test]
+async fn refused_connection_is_unreachable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let error = native_failure(
+        format!("http://{address}/mcp"),
+        ListFaultCategory::Unreachable,
+        502,
+    )
+    .await;
+    assert!(matches!(error.as_ref(), McpHttpError::Connect(_)));
+}
+
+// Delay the initialized notification so only the HTTP read deadline applies.
+async fn stall_notification(request: Request, next: Next) -> Response {
+    if request.method() == Method::POST && request.headers().contains_key("mcp-session-id") {
+        sleep(Duration::from_secs(2)).await;
+    }
+    next.run(request).await
+}
+
+#[tokio::test]
+async fn stalled_http_post_is_gateway_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = router().layer(from_fn(stall_notification));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let error = native_failure(
+        format!("http://{address}/mcp"),
+        ListFaultCategory::Timeout,
+        504,
+    )
+    .await;
+    tasks.shutdown().await;
+    assert!(matches!(error.as_ref(), McpHttpError::HeadTimeout(_)));
 }
