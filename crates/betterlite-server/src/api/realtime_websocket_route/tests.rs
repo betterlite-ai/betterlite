@@ -434,7 +434,11 @@ impl PreCall<UserAPIKeyAuth> for Block {
         assert_eq!(input.route_type, RouteType::Realtime);
         assert_eq!(input.request.method, Method::POST);
         assert_eq!(input.request.uri.path(), "/v1/realtime");
-        assert!(input.request.headers.contains_key("authorization"));
+        let headers = &input.request.headers;
+        assert!(headers.get(header::AUTHORIZATION).unwrap().is_sensitive());
+        let offered = headers.get(PROTOCOL).unwrap();
+        assert!(offered.is_sensitive());
+        assert_eq!(offered, "realtime,openai-insecure-api-key.sk-test");
         assert_eq!(input.model, Some("realtime-a"));
         let original = input.request.extensions.get::<OriginalUri>().unwrap();
         assert_eq!(original.0.path(), self.0);
@@ -471,7 +475,8 @@ impl PreCall<UserAPIKeyAuth> for Block {
 async fn precall_guardrail_1011(#[case] path: &'static str) {
     let gateway = Gateway::start(Some(Arc::new(Block(path))), None).await;
     let url = format!("{path}?model=realtime-a&guardrails=+first,+,second+");
-    let (mut client, response) = gateway.connect(&url, &[KEY]).await.unwrap();
+    let offers = (PROTOCOL, "realtime,openai-insecure-api-key.sk-test");
+    let (mut client, response) = gateway.connect(&url, &[KEY, offers]).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
     assert_eq!(
         timeout(LIMIT, client.next())

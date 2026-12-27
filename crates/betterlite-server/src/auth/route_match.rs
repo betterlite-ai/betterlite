@@ -132,17 +132,21 @@ fn vector_route(path: &str, method: &str) -> bool {
 struct RouteMatchAdmitted;
 
 fn mark_admitted(mut request: Request) -> Request {
-    // Key auth strips browser credentials before dispatch, but realtime must negotiate the original first offer.
     if PATHS.contains(&request.uri().path()) {
-        let offers = Handshake(request.headers().clone());
+        // Key auth strips credential protocols, so preserve the original offers with their values hidden from Debug.
+        let mut offers = Handshake(request.headers().clone());
+        for value in offers.0.values_mut() {
+            value.set_sensitive(true);
+        }
         request.extensions_mut().insert(offers);
     }
     request.extensions_mut().insert(RouteMatchAdmitted);
     request
 }
 
-// B003 reads JSON and retains the authenticated context, so clear bodies on store reads and deletes before auth.
+// B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
+    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
     if matches!(
         Operation::resolve(path, method),
         Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))

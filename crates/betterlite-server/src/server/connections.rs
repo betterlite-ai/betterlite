@@ -40,14 +40,6 @@ async fn accept_connection(listener: &TcpListener) -> Option<(TcpStream, SocketA
     }
 }
 
-fn reap_connections(connections: &mut JoinSet<()>) {
-    while let Some(result) = connections.try_join_next() {
-        if let Err(error) = result {
-            tracing::error!(error = ?error, "HTTP connection task stopped");
-        }
-    }
-}
-
 async fn drain_connections(connections: &mut JoinSet<()>, graceful: GracefulShutdown) {
     if timeout(CONNECTION_DRAIN_TIMEOUT, async {
         graceful.shutdown().await;
@@ -75,7 +67,11 @@ pub(super) async fn serve_until_stopped(
     let graceful = GracefulShutdown::new();
     let mut connections = JoinSet::new();
     while !stopping.load(Ordering::Acquire) {
-        reap_connections(&mut connections);
+        while let Some(result) = connections.try_join_next() {
+            if let Err(error) = result {
+                tracing::error!(error = ?error, "HTTP connection task stopped");
+            }
+        }
         if let Some(limit) = listening.limit_reached() {
             tracing::info!("Maximum request limit of {limit} exceeded. Terminating process.");
             stopping.store(true, Ordering::Release);
