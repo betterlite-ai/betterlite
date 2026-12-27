@@ -155,7 +155,7 @@ async fn complete(
             let deployments = &state.server.executor.deployments;
             let rates = deployments
                 .iter()
-                .position(|candidate| ptr::eq(candidate, deployment))
+                .position(|candidate| ptr::addr_eq(candidate, deployment))
                 .and_then(|index| rows.deployments.get(index))
                 .and_then(|row| {
                     transcode(row)
