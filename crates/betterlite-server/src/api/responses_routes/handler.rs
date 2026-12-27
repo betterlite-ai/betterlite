@@ -6,12 +6,10 @@ use super::{blocked, hooked, processing, provider::Provider};
 use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
-use crate::app::inference::sdk_hooks::SdkHooks;
-use crate::app::inference::success_logging::SuccessExit;
+use crate::app::inference::{sdk_hooks::SdkHooks, success_logging::SuccessExit};
 use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
-use crate::data_generator_select::AsyncDataGenerator;
-use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
+use crate::{data_generator_select::AsyncDataGenerator, first_byte_sse::ProducedResponse};
 use axum::{http::HeaderMap, response::Response};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -20,6 +18,7 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
+use betterlite_models::decisions::Json;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use betterlite_router::deployment_catalog::scope::litellm_model;
@@ -27,16 +26,14 @@ use bytes::Bytes;
 use futures_util::stream::BoxStream;
 
 use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
-use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::{call_hooks::RouteHooks, streaming::ChatCalls};
 use crate::routing::simple_shuffle::pick_deployment;
-use crate::server::error::ChatCallsError;
-use crate::state::ServerState;
+use crate::{server::error::ChatCallsError, state::ServerState};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_tokenizer::count::Counter;
 
@@ -71,7 +68,6 @@ pub(super) struct CreateCaller {
     pub(super) polled: bool,
 }
 
-// the create built from the request data, its deployment's provider, the exit that logs its success and B8803's hooks around it
 pub(super) struct Planned {
     pub(super) create: ResponsesCreateCall,
     pub(super) provider: Provider,
@@ -180,7 +176,12 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
         && catalog.id_index.get(id) == Some(&index)
         && spec.model_name == picked.model_group
         && litellm_model(spec) == picked.litellm_model
-        && (takes_custom_pricing(&spec.litellm_params) || takes_custom_pricing(&spec.model_info))
+        && (takes_custom_pricing(&spec.litellm_params)
+            || takes_custom_pricing(&spec.model_info)
+            || spec
+                .model_info
+                .get("off_peak_pricing")
+                .is_some_and(|price| *price != Json::Null))
         && let Ok(service) = &server.cost_service.service
     {
         let builtin = server.shared.model_cost.load();
@@ -256,7 +257,6 @@ fn prepare_call<'state>(
     Ok((placed(call, deployment), deployment))
 }
 
-// the create call aresponses' signature binds from the request fields
 pub(super) fn projected(
     fields: &BTreeMap<String, JsonValue>,
 ) -> Result<ResponsesCreateCall, Box<Response>> {
