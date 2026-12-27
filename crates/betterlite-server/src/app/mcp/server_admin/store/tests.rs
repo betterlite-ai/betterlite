@@ -184,6 +184,25 @@ async fn server_checks_precede_metadata_storage_limits(
 }
 
 #[tokio::test]
+async fn failed_snapshot_is_not_an_absent_server() {
+    let db = AgentDatabase::start().await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, mcp_access_groups, mcp_info)
+           VALUES ('docs', '{}', '{"protocol_version":"invalid"}')"#,
+    )
+    .await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    store.get_server("docs").await.unwrap_err();
+    let app = router(state, Router::new(), Router::new());
+    let notes = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{notes}"}}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(str::from_utf8(&reply).unwrap().contains("storage limit"));
+    db.close().await;
+}
+
+#[tokio::test]
 async fn supplied_columns_survive_reload_without_nested_defaults() {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);

@@ -433,10 +433,9 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
 }
 
 #[rstest]
-#[case::exact_limit("mcp_info", r#"{"notes":"X"}"#, 0, false)]
-#[case::one_byte_over("mcp_info", r#"{"notes":"X"}"#, 1, true)]
-#[case::two_entries("mcp_info", r#"{"a":"X","b":1}"#, 1, true)]
-#[case::large_key("mcp_info", r#"{"X":null}"#, 1, true)]
+#[case::metadata_envelope("mcp_info", r#"{"notes":"X"}"#, 1, false)]
+#[case::two_entries("mcp_info", r#"{"a":"X","b":1}"#, 1, false)]
+#[case::large_key("mcp_info", r#"{"X":null}"#, 1, false)]
 #[case::text_at_limit("description", r#""X""#, 0, false)]
 #[case::text_over_limit("description", r#""X""#, 1, true)]
 #[case::list_at_limit("args", r#"["X","b"]"#, 0, false)]
@@ -444,7 +443,7 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
 #[case::headers("static_headers", r#"{"a":"X","b":"ok"}"#, 1, true)]
 #[case::credentials("credentials", r#"{"scopes":["X"]}"#, 1, true)]
 #[case::separate_env_vars("env_vars", r#"[{"name":"REGION","description":"X"}]"#, 1, false)]
-fn storage_checks_each_complete_encoded_value(
+fn storage_checks_each_encoded_column(
     #[case] field: &str,
     #[case] template: &str,
     #[case] excess: usize,
@@ -467,6 +466,21 @@ fn storage_checks_each_complete_encoded_value(
     );
     assert!(validated.fields_set.contains(field));
     assert_eq!(format!("{validated:?}"), "ValidatedUpdate { .. }");
+}
+
+#[rstest]
+#[case::at_limit(2, None)]
+#[case::over_limit(1, Some("mcp_info"))]
+fn metadata_limit_counts_the_quotes_of_each_value(
+    #[case] spare: usize,
+    #[case] oversized: Option<&str>,
+) {
+    let text = "x".repeat(MAX_STORED_BYTES.checked_sub(spare).unwrap());
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"a":0,"notes":"{text}"}}}}"#);
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    assert_eq!(validated.oversized.as_deref(), oversized);
+    assert_eq!(validated.payload.mcp_info.is_some(), oversized.is_none());
 }
 
 #[test]
