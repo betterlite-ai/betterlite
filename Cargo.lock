@@ -5035,6 +5035,7 @@ dependencies = [
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",
+ "betterlite-server",
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-server-inference",
