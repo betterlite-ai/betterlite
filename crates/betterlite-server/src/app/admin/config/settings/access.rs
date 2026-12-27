@@ -1,15 +1,14 @@
-use std::sync::{Arc, LockResult, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
-use betterlite_config::sections::settings::SettingsStore;
 use betterlite_db::table_ops::ConfigParamInvalidator as _;
 use betterlite_server_management::{
     allowed_ip_routes::{
         error::AllowedIpError,
         overlay::{ConfigOverlayPort, ConfigOverlayPortError, ConfigValues},
         service::{RuntimeEdit, edit_runtime},
-        state::{AllowedIpSettings, AllowedIpState},
+        state::{AllowedIpSettings, AllowedIpState, SettingsLock},
     },
     sso_settings_routes::{
         state::{
@@ -42,7 +41,7 @@ pub(super) fn allowed_ips(state: &ServerState) -> AllowedIpState {
 
 #[async_trait]
 impl AllowedIpSettings for LivePolicy {
-    fn lock(&self) -> LockResult<MutexGuard<'_, SettingsStore>> {
+    fn lock(&self) -> SettingsLock<'_> {
         self.sync_available();
         self.committed.lock()
     }

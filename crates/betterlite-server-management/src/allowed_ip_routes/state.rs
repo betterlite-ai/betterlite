@@ -17,10 +17,12 @@ pub struct AllowedIpState {
     pub store_model_in_db: bool,
 }
 
+pub type SettingsLock<'store> = LockResult<MutexGuard<'store, SettingsStore>>;
+
 // The composition replaces the persistence overlay, but the runtime list stays with its owner.
 #[async_trait]
 pub trait AllowedIpSettings: Send + Sync {
-    fn lock(&self) -> LockResult<MutexGuard<'_, SettingsStore>>;
+    fn lock(&self) -> SettingsLock<'_>;
 
     async fn edit_ips(
         &self,
@@ -32,7 +34,7 @@ pub trait AllowedIpSettings: Send + Sync {
 
 #[async_trait]
 impl AllowedIpSettings for Mutex<SettingsStore> {
-    fn lock(&self) -> LockResult<MutexGuard<'_, SettingsStore>> {
+    fn lock(&self) -> SettingsLock<'_> {
         Mutex::lock(self)
     }
 

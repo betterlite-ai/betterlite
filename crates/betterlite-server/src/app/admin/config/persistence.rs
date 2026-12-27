@@ -9,7 +9,7 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_server_mcp::proxy_config_state::{
     database::merge_section_values, error::ConfigStateError, save::save_config,
-    snapshot::ConfigWithBaseline,
+    snapshot::ConfigWithBaseline, state::ProxyConfigState,
 };
 use betterlite_server_ops::{
     cache_settings_update::route::StoreModelInDbSettings, callback_config::ports::ConfigSaver,
@@ -47,18 +47,27 @@ pub(super) async fn persist(
             expected: "enabled",
         });
     }
+    let Some(writer) = database.filter(|_| enabled) else {
+        return save_config(&mut staged, &mut config, false, None).await;
+    };
     let original = (
         staged.general_settings.clone(),
         staged.litellm_settings.clone(),
         staged.router_settings.clone(),
     );
     let baseline = config.baseline.clone().unwrap_or_else(|| staged.snapshot());
-    save_config(&mut staged, &mut config, false, database).await?;
-    if database.is_none() || !enabled {
-        return Ok(());
-    }
-    let mut guard = store.state.config.lock().await;
-    let current = &mut *guard;
+    save_config(&mut staged, &mut config, false, Some(writer)).await?;
+    let mut current = store.state.config.lock().await;
+    apply_saved_rows(&mut current, original, staged, &baseline);
+    Ok(())
+}
+
+fn apply_saved_rows(
+    current: &mut ProxyConfigState,
+    original: (SettingsStore, SettingsStore, SettingsStore),
+    staged: ProxyConfigState,
+    baseline: &BTreeMap<String, JsonValue>,
+) {
     for (section, before, after, live) in [
         (
             Section::GeneralSettings,
@@ -90,9 +99,7 @@ pub(super) async fn persist(
             }
         }
     }
-    reconcile(&mut current.snapshot, &baseline, staged.snapshot);
-    drop(guard);
-    Ok(())
+    reconcile(&mut current.snapshot, baseline, staged.snapshot);
 }
 
 fn row(section: Section, store: &SettingsStore) -> BTreeMap<String, JsonValue> {
