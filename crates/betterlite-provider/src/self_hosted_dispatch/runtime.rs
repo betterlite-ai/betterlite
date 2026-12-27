@@ -43,7 +43,7 @@ impl MediaSource for ProxiedClient {
 impl MediaSource for Arc<ProxiedClient> {
     fn media_client(&self, config: &Config) -> MediaClient {
         MediaClient {
-            client: Arc::clone(self),
+            client: Self::clone(self),
             urls: user_urls(config),
         }
     }
