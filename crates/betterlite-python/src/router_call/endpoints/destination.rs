@@ -1,8 +1,9 @@
 use super::provider::convert;
 use crate::router_call::convert::ConvertError;
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_models::decisions::Json;
+use betterlite_router::fallback_attempts::targets::apply_target;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericRequest,
@@ -49,10 +50,9 @@ fn check_chain(value: &Json, field: &'static str) -> Result<(), ConvertError> {
             FallbackChainEntry::Group(groups) => groups.into_values().flatten().collect(),
         };
         for target in targets {
-            if let FallbackTarget::Parameters(params) = target {
-                let nested = convert(&params.parameters).map_err(|_error| invalid())?;
-                check_caller(&nested)?;
-            }
+            let mut nested = RequestMap::new();
+            apply_target(&mut nested, &target).map_err(|_error| invalid())?;
+            check_caller(&nested)?;
         }
     }
     Ok(())

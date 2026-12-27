@@ -1,11 +1,43 @@
 use betterlite_http_fixture::server::serve_each;
 
+fn model_free_call(replies: Vec<Vec<u8>>) -> Result<GenericOutcome, GenericError> {
+    let count = replies.len();
+    let server = serve_each(replies).unwrap();
+    let env = BTreeMap::from([
+        (
+            "OPENAI_BASE_URL".to_owned(),
+            format!("http://{}/v1", server.address),
+        ),
+        ("OPENAI_API_KEY".to_owned(), "sk-test".to_owned()),
+    ]);
+    let client = outbound_client(&env).unwrap();
+    let tools = NativeToolCalls::new().unwrap();
+    let mut ports =
+        provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
+    super::destination::guard(&mut ports.entries, []);
+    let executors = GenericExecutors::new(ports.entries).unwrap();
+    let executor = executors.executor("moderation").unwrap();
+    let request = GenericRequest {
+        call_type: "moderation".to_owned(),
+        args: arguments(r#"{"input":"hi"}"#),
+        logging: None,
+        caller: None,
+    };
+    let answer = get_runtime().block_on(executor.call(request));
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.len(), count);
+    for sent in requests {
+        assert!(sent.line.starts_with("POST /v1/moderations "));
+        assert!(sent.head.contains("Bearer sk-test"));
+        assert_eq!(arguments(&sent.body), arguments(r#"{"input":"hi"}"#));
+    }
+    answer
+}
+
 #[test]
 fn endpoint_model_free_moderation() {
-    let (result, line, _head, body) =
-        call_server("moderation", arguments(r#"{"input":"hi"}"#), MODERATION);
-    assert!(line.starts_with("POST /v1/moderations "));
-    assert_eq!(arguments(&body), arguments(r#"{"input":"hi"}"#));
+    let headers = [("content-type", "application/json")];
+    let result = model_free_call(vec![reply("200 OK", &headers, MODERATION)]);
     let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
         panic!("expected a moderation response");
     };
@@ -127,14 +159,12 @@ fn endpoint_embedding_resource_hidden_params() {
 
 #[test]
 fn endpoint_model_free_error() {
-    let (result, line, body) = resource(
-        "moderation",
-        r#"{"input":"hi"}"#,
-        r#"{"error":{"message":"rejected","type":"bad_input","param":"input"}}"#,
+    let body = r#"{"error":{"message":"rejected","type":"bad_input","param":"input"}}"#;
+    let result = model_free_call(vec![reply(
         "400 Bad Request",
-    );
-    assert!(line.starts_with("POST /v1/moderations "));
-    assert_eq!(arguments(&body), arguments(r#"{"input":"hi"}"#));
+        &[("content-type", "application/json")],
+        body,
+    )]);
     let Err(error) = result else {
         panic!("expected a rejection")
     };
@@ -146,22 +176,11 @@ fn endpoint_model_free_error() {
 #[test]
 fn endpoint_model_free_retry() {
     let headers = [("content-type", "application/json")];
-    let server = serve_each(vec![
+    let answer = model_free_call(vec![
         reply("429 Too Many Requests", &headers, "{}"),
         reply("500 Internal Server Error", &headers, "{}"),
         reply("200 OK", &headers, MODERATION),
     ])
     .unwrap();
-    let mut args = arguments(r#"{"api_key":"sk-test","input":"hi"}"#);
-    args.insert(
-        "api_base".to_owned(),
-        Json::Text(format!("http://{}/v1", server.address)),
-    );
-    let answer = dispatch("moderation", args).unwrap();
     assert!(matches!(answer, GenericOutcome::Json(Json::Object(_))));
-    let requests = server.finish().unwrap();
-    assert_eq!(requests.len(), 3);
-    for request in requests {
-        assert_eq!(arguments(&request.body), arguments(r#"{"input":"hi"}"#));
-    }
 }
