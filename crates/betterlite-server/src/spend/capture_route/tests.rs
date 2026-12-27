@@ -302,7 +302,7 @@ async fn every_invalid_parameter_is_reported_in_declaration_order() {
                 "start_date",
                 "Input should be a valid date or datetime"
             ),
-            issue("enum", "provider", "Input should be 'openai'"),
+            issue("literal_error", "provider", "Input should be 'openai'"),
             issue(
                 "float_parsing",
                 "threshold",

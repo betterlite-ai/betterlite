@@ -101,7 +101,7 @@ fn provider_parameter(
     };
     if value != "openai" {
         issues.push(ValidationIssue {
-            kind: "enum",
+            kind: "literal_error",
             loc: ["query", "provider"],
             msg: "Input should be 'openai'".to_owned(),
         });
