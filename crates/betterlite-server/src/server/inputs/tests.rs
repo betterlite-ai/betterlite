@@ -33,6 +33,7 @@ use super::{ServerInputs, StartupOutputs};
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::counter_cache;
 use crate::server::chat_setup::chat_executor;
+use crate::server::listener::ListenerOptions;
 use crate::server::shared_state::{SharedStateError, shared_from_startup};
 use crate::server::tests::run_with_listener;
 use crate::server::{ServerError, application, run};
@@ -251,6 +252,7 @@ fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
         chat,
         host: "127.0.0.1".to_owned(),
         port,
+        listener: ListenerOptions::default(),
         startup,
     }
 }

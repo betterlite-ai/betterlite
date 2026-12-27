@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
@@ -38,8 +39,22 @@ impl RouterParts {
         cache_enabled: bool,
         construction: RouterConstruction,
     ) -> Self {
+        let mut entries: Vec<_> = config.model_list.iter().map(model_entry).collect();
+        let intervals = &config.sections.assistant_keepalive.deployments;
+        for (entry, interval) in entries.iter_mut().zip(intervals) {
+            let value = match interval {
+                Some(PingSetting::Seconds(seconds)) => Number::from_f64(*seconds).map(Json::Number),
+                Some(PingSetting::Text(text)) => Some(Json::Text(text.clone())),
+                None => None,
+            };
+            if let Some(setting) = value {
+                entry
+                    .litellm_params
+                    .insert("keepalive_seconds".to_owned(), setting);
+            }
+        }
         Self {
-            entries: config.model_list.iter().map(model_entry).collect(),
+            entries,
             generated_ids: Vec::new(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
