@@ -3,6 +3,9 @@ kind: http_scenario
 name: http-aggregator-structured-openrouter-responses-auth
 config: |
   general_settings: {master_key: oracle-master}
+  litellm_settings:
+    cache: true
+    cache_params: {type: local}
   model_list:
     - model_name: or-sonnet
       litellm_params:
@@ -13,7 +16,7 @@ config: |
 env: {}
 steps:
   - name: bearer-without-chat-headers
-    request:
+    request: &ready
       method: POST
       path: /openai/v1/responses
       headers: {authorization: Bearer oracle-master, content-type: application/json}
@@ -41,13 +44,26 @@ steps:
           usage: {input_tokens: 14, output_tokens: 2, total_tokens: 16}
     capture:
       - {name: answer, pointer: /body/output/0/content/0/text}
+      - {name: fresh_cost, pointer: /headers/x-litellm-response-cost}
     compare:
       body: whole
       headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type, http-referer, x-title]
-      ignore:
+      ignore: &wrapped_id
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
+  - name: cache-hit-retains-the-response-price
+    request: *ready
+    upstream: []
+    capture:
+      - {name: replayed_answer, pointer: /body/output/0/content/0/text}
+      - {name: replayed_cost, pointer: /headers/x-litellm-response-cost}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-response-cost, x-litellm-cache-key]
+      headers_present: []
+      upstream_headers: []
+      ignore: *wrapped_id
   - name: provider-error
     request:
       method: POST
