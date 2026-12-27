@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -28,6 +28,7 @@ use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankRe
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
 use betterlite_sdk::call_wrapper::error::class_status;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -43,6 +44,7 @@ use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::vector_store::vector_store_router;
+use super::{RerankTarget, SdkRuntime, router_metadata};
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
@@ -133,18 +135,21 @@ async fn rerank_retries_the_next_deployment() {
     ])
     .unwrap();
     let address = upstream.address;
+    // A retryable 500 can be shuffled back to the same deployment unless the failure cools it.
     let state = installed(
         &format!(
             "model_list:
   - model_name: primary
-    model_info: {{id: first}}
+    model_info: {{id: first-rerank}}
     litellm_params: {{model: hosted_vllm/first-rerank, api_base: 'http://{address}'}}
   - model_name: primary
-    model_info: {{id: second}}
+    model_info: {{id: second-rerank}}
     litellm_params: {{model: hosted_vllm/second-rerank, api_base: 'http://{address}'}}
 router_settings:
   routing_strategy: simple-shuffle
-  num_retries: 1"
+  num_retries: 1
+  allowed_fails: 0
+  cooldown_time: 60"
         ),
         BTreeMap::new(),
     );
@@ -154,10 +159,19 @@ router_settings:
     let [failed, retried] = calls.as_slice() else {
         panic!("expected two attempts");
     };
-    let mut ordered = [failed, retried].map(|call| {
+    let models = [failed, retried].map(|call| {
         let payload: Attempt = serde_json::from_str(&call.body).unwrap();
         payload.model
     });
+    let runtime = state.token_limits.as_ref().unwrap();
+    let [failed_id, retried_id] = &models;
+    assert_eq!(
+        runtime.cooldowns.local_cooling_ids(&models).unwrap(),
+        [failed_id.as_str()]
+    );
+    assert_eq!(runtime.counters.failures_for_minute(failed_id), 1);
+    assert_eq!(runtime.counters.successes_for_minute(retried_id), 1);
+    let mut ordered = models;
     ordered.sort_unstable();
     assert_eq!(ordered, ["first-rerank", "second-rerank"]);
 }
@@ -436,9 +450,14 @@ async fn responses_quiet_upstream_gets_a_ping() {
     .await;
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(head.status, StatusCode::OK, "{text}");
-    let (before, after) = text.split_once(": ping\n\n").expect("a mid-stream ping");
-    assert!(before.contains(r#""type":"response.created""#), "{text}");
-    assert!(after.contains(r#""type":"response.completed""#), "{text}");
+    // The first-byte timer can also ping before response.created on a busy server.
+    let (_, started) = text
+        .split_once(r#""type":"response.created""#)
+        .expect(&text);
+    let (between, _) = started
+        .split_once(r#""type":"response.completed""#)
+        .expect(&text);
+    assert!(between.contains("\n\n: ping\n\n"), "{text}");
 }
 
 const VECTOR_SEARCH: &str = "/v1/vector_stores/vs_a/search";
@@ -620,6 +639,23 @@ async fn vector_search_context(#[case] fields: &str, #[case] direct: bool) {
     let input = route_input("avector_store_search", &data, false, None);
     let result = router.search(data, &input).await.unwrap().unwrap();
     assert_eq!(result, Json::Bool(direct));
+}
+
+#[tokio::test]
+async fn rerank_retry_requires_query() {
+    let state = state_for(&empty_config());
+    let target = RerankTarget {
+        direct: DirectRerank::from_server(&state),
+        metadata: router_metadata(&state).unwrap(),
+        clock: Arc::new(SdkRuntime {
+            start: Instant::now(),
+        }),
+    };
+    let request =
+        serde_json::from_str(r#"{"model":"hosted_vllm/primary-rerank","documents":["a"]}"#)
+            .unwrap();
+    let error = target.retry(request, None).await.unwrap_err();
+    assert!(error.to_string().contains("query"), "{error}");
 }
 
 #[tokio::test]

@@ -13,9 +13,14 @@ use betterlite_error::error::message::set_class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
-use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::metadata::{MetadataUpdate, update_answer};
 use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
@@ -26,17 +31,22 @@ use crate::api::rerank_routes::direct::DirectRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
-use crate::app::inference::router_completion::RouterPortError;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
+use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::messages_call::MessagesCallError;
+use crate::proxy_router::handle::RouterHandle;
 use crate::spend::estimates::counter::TokenizerCounter;
 use crate::state::ServerState;
 
 const ARERANK: &str = "arerank";
 const HIDDEN_PARAMS: &str = "_hidden_params";
 
-// factory_function's arerank: the picked deployment's merged arguments run the call DirectRerank makes on the no-router branch
-pub(crate) struct RerankExecutor {
+// The router must see the deployment's cooldown before it picks a retry.
+struct RerankExecutor {
+    callbacks: DeploymentCallbacks,
+}
+
+struct RerankTarget {
     direct: DirectRerank,
     metadata: AttemptMetadata,
     clock: Arc<dyn WrapperClock>,
@@ -44,17 +54,27 @@ pub(crate) struct RerankExecutor {
 
 pub(crate) fn rerank_executor(
     state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
 ) -> Result<(String, Arc<dyn GenericCallExecutor>), RouterCallsError> {
-    let metadata = router_metadata(state)?;
-    let direct = DirectRerank::from_server(state);
+    let runtime = seam.runtime.ok_or(RouterPortError::MissingTokenLimits)?;
     let start = Instant::now();
-    let clock = Arc::new(SdkRuntime { start });
-    let executor: Arc<dyn GenericCallExecutor> = Arc::new(RerankExecutor {
-        direct,
-        metadata,
+    let clock: Arc<dyn WrapperClock> = Arc::new(SdkRuntime { start });
+    let callbacks = DeploymentCallbacks {
+        inner: Arc::new(RerankTarget {
+            direct: DirectRerank::from_server(state),
+            metadata: router_metadata(state)?,
+            clock: Arc::clone(&clock),
+        }),
+        source: Arc::<RouterHandle>::clone(&seam.router),
+        cooldowns: Arc::clone(&runtime.cooldowns),
+        counters: Arc::clone(&runtime.counters),
         clock,
-    });
-    Ok((String::from(ARERANK), executor))
+        leg: AttemptLeg::Async,
+    };
+    Ok((
+        callbacks.name().to_owned(),
+        Arc::new(RerankExecutor { callbacks }),
+    ))
 }
 
 // the update_response_metadata step a router executor runs, over the server's cost service and its own token counter
@@ -79,22 +99,47 @@ pub(crate) fn router_metadata(
 #[async_trait]
 impl GenericCallExecutor for RerankExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let result = self
+            .callbacks
+            .call(request.args, request.logging.as_ref())
+            .await
+            .map_err(|error| GenericError::from(error.class))?;
+        let CallOutcome::Response(body) = result else {
+            return Err(GenericError::from(plain_error(
+                "the rerank call returned a stream",
+            )));
+        };
+        Ok(GenericOutcome::Json(body))
+    }
+}
+
+#[async_trait]
+impl CallTarget for RerankTarget {
+    fn name(&self) -> &'static str {
+        ARERANK
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
         let start = self.clock.now();
-        let args = rerank_args(&request.args)
-            .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
+        let args = rerank_args(&request)
+            .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
         let model = args.model.clone();
         let response = self.direct.arerank(args).await.map_err(|exception| {
             // LiteLLM's router re-raises the SDK's exception object, so its message rides on the class
             let mut class = exception.class;
             set_class_message(&mut class, exception.message);
-            GenericError::from(class)
+            CallError::from(class)
         })?;
         let mut body = answer_body(&response)?;
         let update = MetadataUpdate {
-            logging: request.logging.as_ref(),
+            logging,
             call_type: ARERANK,
             model: Some(model.as_str()),
-            request: &request.args,
+            request: &request,
             times: CallTimes {
                 start,
                 end: self.clock.now(),
@@ -102,15 +147,23 @@ impl GenericCallExecutor for RerankExecutor {
             answer: None,
         };
         update_answer(&self.metadata, &mut body, update).await;
-        Ok(GenericOutcome::Json(body))
+        Ok(CallOutcome::Response(body))
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.call(request, logging).await
     }
 }
 
 // the record as the provider code built it, its hidden params where update_answer lifts them out
-fn answer_body(response: &RerankResponse) -> Result<Json, GenericError> {
+fn answer_body(response: &RerankResponse) -> Result<Json, CallError> {
     let mut fields: JsonObject = serde_json::to_value(response)
         .and_then(serde_json::from_value)
-        .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
+        .map_err(|error| CallError::from(plain_error(&error.to_string())))?;
     let hidden: JsonObject = response.hidden_params.clone().into_iter().collect();
     fields.insert(String::from(HIDDEN_PARAMS), Json::Object(hidden));
     Ok(Json::Object(fields))
