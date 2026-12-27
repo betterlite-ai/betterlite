@@ -3,6 +3,7 @@
 use betterlite_auth::admitted_user::UserReads;
 use betterlite_auth::auth_cache::keys::USER_NO_MCP_PERMISSION;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_mcp::auth::object_permission_hydration::reads::{
     CachedLink, ObjectPermissionReads, OrgPermissionLink,
 };
@@ -80,6 +81,22 @@ async fn cached_markers_mean_no_permission(#[case] key: &str, #[case] marker: &s
         reads.cached_link(key).await.unwrap(),
         CachedLink::NoPermission
     );
+}
+
+#[tokio::test]
+async fn permission_links_expire_with_the_supplied_ttl() {
+    let grants = Grants::new(&state_over(&empty_config(), None));
+    let input = grants.inputs().await.unwrap();
+    let models = input.models();
+    let reads = &input.policy(&models);
+    let long = "user_object_permission_id:alice";
+    let short = "user_object_permission_id:bob";
+    reads.store_link(long, "own", 600.0_f64).await.unwrap();
+    reads.store_link(short, "other", 60.0_f64).await.unwrap();
+    let memory = grants.cache.cache.in_memory_cache_for(long);
+    let entries = memory.ttl_entries().unwrap();
+    let expiry = |name: &str| entries.iter().find(|(key, _)| key == name).unwrap().1;
+    assert!(expiry(long) > expiry(short));
 }
 
 #[tokio::test]
