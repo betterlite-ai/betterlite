@@ -33,27 +33,29 @@ struct UserDocument {
 pub(super) fn load_config(
     environment: &BTreeMap<String, String>,
     user_config: Json,
-    construction: &RouterConstruction,
+    construction: RouterConstruction,
     model_cost: &CatalogStore,
-) -> Result<(Config, bool), UserRouterError> {
+) -> Result<(Config, Option<Config>, bool, RouterConstruction), UserRouterError> {
     let (mut document, cache_responses) = load_document(user_config)?;
-    let mut config = parse_config(environment, &document)?;
+    let declared = parse_config(environment, &document)?;
     let snapshot = model_cost.load();
-    let admitted = admitted_deployments(&config, construction, snapshot.catalog.as_ref())?;
-    if admitted.iter().any(|keep| !*keep) {
-        retain_admitted_rows(&mut document, &admitted);
-        config = parse_config(environment, &document)?;
+    let (admitted, carried) =
+        admitted_deployments(&declared, construction, snapshot.catalog.as_ref())?;
+    if !admitted.iter().any(|keep| !*keep) {
+        return Ok((declared, None, cache_responses, carried));
     }
-    Ok((config, cache_responses))
+    retain_admitted_rows(&mut document, &admitted);
+    let config = parse_config(environment, &document)?;
+    Ok((config, Some(declared), cache_responses, carried))
 }
 
 // the router and its admission read the same rows, with custom_llm_provider restored and the deployment limit defaults applied
 pub(super) fn router_parts(
     config: &Config,
     cache_enabled: bool,
-    construction: &RouterConstruction,
+    construction: RouterConstruction,
 ) -> RouterParts {
-    let mut parts = RouterParts::from_config(config, cache_enabled, construction.clone());
+    let mut parts = RouterParts::from_config(config, cache_enabled, construction);
     restore_declared_providers(&mut parts, config);
     apply_limit_defaults(&mut parts, config);
     parts
@@ -61,9 +63,9 @@ pub(super) fn router_parts(
 
 fn admitted_deployments(
     config: &Config,
-    construction: &RouterConstruction,
+    construction: RouterConstruction,
     catalog: &ModelCatalog,
-) -> Result<Vec<bool>, UserRouterError> {
+) -> Result<(Vec<bool>, RouterConstruction), UserRouterError> {
     let ignore = config
         .sections
         .deployment_identity
@@ -79,7 +81,7 @@ fn admitted_deployments(
         catalog,
         known_model_names: &known_model_names,
         custom_providers: &custom_providers,
-        environment: &construction.variables,
+        environment: &parts.construction.variables,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -92,7 +94,7 @@ fn admitted_deployments(
             Err(error) => return Err(UserRouterError::Admission(error)),
         }
     }
-    Ok(admitted)
+    Ok((admitted, parts.construction))
 }
 
 fn admit_entry(
@@ -121,8 +123,8 @@ fn retain_admitted_rows(document: &mut UserDocument, admitted: &[bool]) {
 fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
     // RouterParts::from_config drops custom_llm_provider, which its own provider section keeps by model_list position
     let declared = &config.sections.provider_resolution.deployments;
-    for (entry, provider) in parts.entries.iter_mut().zip(declared) {
-        if let Some(provider) = provider {
+    for (entry, declared_provider) in parts.entries.iter_mut().zip(declared) {
+        if let Some(provider) = declared_provider {
             entry.litellm_params.insert(
                 "custom_llm_provider".to_owned(),
                 Json::Text(provider.clone()),
@@ -144,8 +146,8 @@ fn apply_limit_defaults(parts: &mut RouterParts, config: &Config) {
                 &defaults.default_api_key_tpm_limit,
             ),
         ];
-        for (key, value) in limited {
-            if let Some(value) = value {
+        for (key, limit) in limited {
+            if let Some(value) = limit {
                 entry.litellm_params.insert(key.to_owned(), value.clone());
             }
         }

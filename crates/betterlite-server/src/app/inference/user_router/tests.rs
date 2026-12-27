@@ -514,9 +514,50 @@ async fn ignore_invalid_deployments_accepts_only_invalid_rows() {
         UNSUPPORTED_ROW
     );
     let built = source().build(user_config(&config)).await.unwrap();
-    assert!(model_names(&built).is_empty());
+    assert_eq!(model_names(&built), vec!["unsupported-model".to_owned()]);
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert!(snapshot.models.is_empty());
+}
+
+#[tokio::test]
+async fn every_invalid_row_is_skipped_before_the_executor() {
+    let row = r#"{"model_name":"user-mystery","model_info":{"id":"user-mystery"},"litellm_params":{"model":"mystery-model","api_base":"http://127.0.0.1:1/v1","api_key":"user-key"}}"#;
+    let config = format!(r#"{{"model_list":[{row}],"ignore_invalid_deployments":true}}"#);
+    let built = source().build(user_config(&config)).await.unwrap();
+    assert_eq!(model_names(&built), vec!["user-mystery".to_owned()]);
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert!(snapshot.models.is_empty());
+}
+
+#[tokio::test]
+async fn an_ignored_model_name_blocks_its_deployment_id_collision() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    let config = format!(
+        r#"{{"model_list":[{},{}],"ignore_invalid_deployments":true}}"#,
+        user_row(&address, "unsupported-model"),
+        UNSUPPORTED_ROW
+    );
+    let built = users.build(user_config(&config)).await.unwrap();
+    assert_eq!(
+        model_names(&built),
+        vec!["unsupported-model".to_owned(), "user-model".to_owned(),]
+    );
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1_usize);
+    assert_eq!(
+        snapshot.models.first().and_then(|spec| spec.id()),
+        Some("unsupported-model")
+    );
+    let completion = &built.calls.completion;
+    let refused = completion
+        .acompletion(chat_request("unsupported-model"), None, None)
+        .await;
+    let Err(_refused) = refused else {
+        panic!("the ignored model name routed by its colliding deployment id");
+    };
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

@@ -49,9 +49,11 @@ pub struct UserRouter {
 // the user's Config with the deployments resolved by the same startup step as the proxy's
 struct LoadedConfig {
     config: Config,
+    router_config: Option<Config>,
     cache_responses: bool,
     executor: ChatExecutor,
     cache: Arc<DualCache<LocalMemoryOps>>,
+    construction: RouterConstruction,
 }
 
 impl UserRouterSource {
@@ -59,37 +61,27 @@ impl UserRouterSource {
     pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
         let environment = self.state.shared.environment.clone();
         let construction = RouterConstruction::read(&self.state.shared.secrets, &environment);
-        let blocking_construction = construction.clone();
         let model_cost = Arc::clone(&self.state.shared.model_cost);
         let mut blocking = JoinSet::new();
         // ConfigLoader joins its own load thread and chat_executor_over reads certificate files
-        blocking.spawn_blocking(move || {
-            prepare(
-                &environment,
-                user_config,
-                &blocking_construction,
-                model_cost,
-            )
-        });
+        blocking
+            .spawn_blocking(move || prepare(&environment, user_config, construction, model_cost));
         let answer = blocking
             .join_next()
             .await
             .ok_or(UserRouterError::Unanswered)?;
         let loaded = answer.map_err(|source| UserRouterError::Join(Box::new(source)))??;
-        assemble(&self.state, loaded, construction).map_err(UserConfigRefusal::from)
+        assemble(&self.state, loaded).map_err(UserConfigRefusal::from)
     }
 }
 
 // the router, ChatCalls and routing Runtime of the user's own Config, so no counter, cooldown or client is the proxy's
-fn assemble(
-    state: &Arc<ServerState>,
-    loaded: LoadedConfig,
-    construction: RouterConstruction,
-) -> Result<UserRouter, UserRouterError> {
+fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter, UserRouterError> {
     let shared = &state.shared;
     // cache_responses only switches on a response cache the proxy already holds, never installs one
     let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
-    let parts = router_parts(&loaded.config, cache_enabled, &construction);
+    let declared = loaded.router_config.as_ref().unwrap_or(&loaded.config);
+    let parts = router_parts(declared, cache_enabled, loaded.construction);
     let built =
         ProxyRouter::build(parts).map_err(|source| UserRouterError::Router(Box::new(source)))?;
     let router = Arc::new(RouterHandle::new(Some(built)));
@@ -123,10 +115,10 @@ fn assemble(
 fn prepare(
     environment: &BTreeMap<String, String>,
     user_config: Json,
-    construction: &RouterConstruction,
+    construction: RouterConstruction,
     model_cost: Arc<CatalogStore>,
 ) -> Result<LoadedConfig, UserRouterError> {
-    let (config, cache_responses) =
+    let (config, router_config, cache_responses, carried_construction) =
         load_config(environment, user_config, construction, &model_cost)?;
     let random = StdRng::try_from_rng(&mut SysRng)?;
     let executor = chat_executor_over(&config, environment, random, model_cost)
@@ -137,8 +129,10 @@ fn prepare(
     let settings = DualCacheSettings::from_environment(environment);
     Ok(LoadedConfig {
         config,
+        router_config,
         cache_responses,
         executor,
         cache: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+        construction: carried_construction,
     })
 }
