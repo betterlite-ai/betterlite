@@ -17,6 +17,7 @@ class ErrorPayload(TypedDict):
     model: NotRequired[str | None]
     body: NotRequired[JsonValue]
     headers: NotRequired[dict[str, str] | None]
+    response_headers: NotRequired[dict[str, str]]
 
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
@@ -85,7 +86,7 @@ def _response(payload: ErrorPayload) -> Response:
     return Response(
         status_code=_status_value(payload.get("status_code")),
         request=Request(method="POST", url="https://api.openai.com/v1"),
-        headers=payload.get("headers"),
+        headers=payload.get("response_headers", payload.get("headers")),
         content=_body_content(payload.get("body")),
     )
 
@@ -114,7 +115,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             error = exceptions.Timeout(message, model, provider, headers=headers)
         case "RateLimitError":
             error = exceptions.RateLimitError(
-                message, provider, model, headers=headers, body=body
+                message, provider, model, headers=headers, body=body,
+                response=response if "response_headers" in payload else None,
             )
         case "BudgetExceededError":
             error = exceptions.BudgetExceededError(

@@ -1,15 +1,16 @@
-use super::{Calls, GenericError, Json, SessionState, convert, error::status, fields::argument};
+use super::{
+    Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
+    error::{provider, status, upstream},
+    fields::reject_remaining,
+};
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
-use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
-use betterlite_core::operation::moderation::{
-    ModerationCall, ModerationCallInput, ModerationFailure, ModerationResult, route_error,
-};
+use betterlite_core::operation::moderation::route_error;
 use betterlite_http::proxy::{
     ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
 };
@@ -27,22 +28,6 @@ use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_sdk::call_setup::RequestMap;
 use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
-pub(super) fn moderation_body(args: RequestMap) -> Result<RequestMap, GenericError> {
-    let mut fields = RequestMap::new();
-    for (key, value) in args {
-        match key.as_str() {
-            "input" => {
-                fields.insert(key, value);
-            }
-            "model" | "timeout" | "organization" | "base_url" | "deployment_id" | "api_type"
-            | "user" | "extra_headers" | "extra_body" | "default_headers" | "extra_query"
-            | "headers" => {}
-            name if is_litellm_owned_kwarg(name) => {}
-            name => return Err(argument(name, "a supported provider parameter")),
-        }
-    }
-    Ok(fields)
-}
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -61,34 +46,33 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     }
     body
 }
-#[async_trait]
-impl ModerationCall for Calls {
-    async fn moderate(
-        &self,
-        call: ModerationCallInput<'_>,
-    ) -> Result<ModerationResult, ModerationFailure> {
-        let result = moderation_execution::send(&self.0.executor, &call.deployment, call.request)
-            .await
-            .map_err(|error| {
-                let redactor = &self.0.redactor;
-                if let ModerationError::Provider { response } = error {
-                    let details = StatusError::from_response(response.status, &response.body);
-                    return ModerationFailure {
-                        status: details.status,
-                        error_type: details.error_type,
-                        param: details.param,
-                        code: details.code,
-                        message: redactor.redact_internal_details(&details.message),
-                    };
-                }
-                route_error(&error, redactor)
-            })?;
-        Ok(ModerationResult {
-            response: result.response,
-            upstream_time: result.upstream_time,
-            upstream_headers: result.upstream.headers,
-        })
+pub(super) async fn moderate(state: &SessionState, target: Target, mut args: RequestMap) -> Answer {
+    let deployment = target.resolve(state)?;
+    let fields = collect(&mut args, "input");
+    let ignored = "model timeout organization base_url deployment_id api_type user \
+                   extra_headers extra_body default_headers extra_query headers";
+    for key in ignored.split_whitespace() {
+        args.shift_remove(key);
     }
+    reject_remaining(&args)?;
+    let request = convert(&fields)?;
+    let send = moderation_execution::send(&state.executor, &deployment, &request);
+    let result = send.await.map_err(|error| {
+        let model = &deployment.litellm_model;
+        if let ModerationError::Provider { response } = error {
+            return upstream(&response, model, &state.redactor, false);
+        }
+        let failure = route_error(&error, &state.redactor);
+        let details = StatusError {
+            status: failure.status,
+            error_type: failure.error_type,
+            param: failure.param,
+            code: Some(failure.code.unwrap_or_else(|| failure.status.to_string())),
+            message: failure.message,
+        };
+        GenericError::from(provider(details, model, &state.redactor))
+    })?;
+    Ok(GenericOutcome::Json(convert(&result.response)?))
 }
 #[async_trait]
 impl ImageGenerationCall for Calls {

@@ -138,7 +138,7 @@ fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) ->
         Kind::Remix => remix(context),
         Kind::CreateCharacter => {
             let name = require_text(context.fields, "name")?;
-            let (upload, video_text) = video_source(&mut context)?;
+            let (upload, video_text) = media_input(&mut context, "video")?;
             let media = media_reference(upload.as_ref(), video_text.as_deref())
                 .ok_or_else(|| argument("video", "a file reference"))?;
             let form = create_character_request(&name, media, context.base);
@@ -150,15 +150,10 @@ fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) ->
     }
 }
 fn generation(mut context: Build<'_>) -> WireResult<Built> {
-    let reference_file = context
-        .upload
-        .take()
-        .filter(|file| file.field == "input_reference");
-    let fields = &mut *context.fields;
-    let prompt = require_text(fields, "prompt")?;
-    let seconds = opt_text(fields, "seconds")?;
-    let reference_text = opt_text(fields, "input_reference")?;
-    let mut options_fields = fields.clone();
+    let prompt = require_text(context.fields, "prompt")?;
+    let seconds = opt_text(context.fields, "seconds")?;
+    let (reference_file, reference_text) = media_input(&mut context, "input_reference")?;
+    let mut options_fields = context.fields.clone();
     if let Some(duration) = seconds {
         options_fields.insert(String::from("seconds"), Json::Text(duration));
     }
@@ -167,7 +162,9 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
         options_fields.extend(overrides);
     }
     options_fields.retain(|key, _value| !is_litellm_owned_kwarg(key));
-    fields.retain(|key, _| !matches!(key.as_str(), "size" | "user" | "characters"));
+    context
+        .fields
+        .retain(|key, _| !matches!(key.as_str(), "size" | "user" | "characters"));
     let options: VideoCreate = convert(&options_fields)?;
     let reference = media_reference(reference_file.as_ref(), reference_text.as_deref());
     let form = create_request(context.model, &prompt, context.base, &options, reference);
@@ -209,7 +206,7 @@ fn remix(context: Build<'_>) -> WireResult<Built> {
 }
 fn edit(mut context: Build<'_>) -> WireResult<Built> {
     let (video_id, prompt) = prompt_fields(context.fields)?;
-    let (upload, video_text) = video_source(&mut context)?;
+    let (upload, video_text) = media_input(&mut context, "video")?;
     let video_file = media_reference(upload.as_ref(), video_text.as_deref());
     let form = edit_request(VideoEditRequest {
         prompt,
@@ -221,9 +218,12 @@ fn edit(mut context: Build<'_>) -> WireResult<Built> {
     });
     edit_body(form, upload.as_ref(), context.boundary, context.query)
 }
-fn video_source(context: &mut Build<'_>) -> WireResult<(Option<VideoUpload>, Option<String>)> {
-    let upload = context.upload.take().filter(|file| file.field == "video");
-    let text = opt_text(context.fields, "video")?;
+fn media_input(
+    context: &mut Build<'_>,
+    field: &str,
+) -> WireResult<(Option<VideoUpload>, Option<String>)> {
+    let upload = context.upload.take().filter(|file| file.field == field);
+    let text = opt_text(context.fields, field)?;
     Ok((upload, text))
 }
 fn extension(context: Build<'_>) -> WireResult<Built> {

@@ -7,7 +7,6 @@ pub(super) mod relay;
 mod resources;
 mod vector;
 mod video;
-use self::Input::{Generate, Moderate};
 use self::error::{EndpointError, internal};
 use self::resources::Resources;
 use crate::responses::session::SessionState;
@@ -15,12 +14,8 @@ use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::dispatch::{
-    Dispatch, NoRules, image_generation, log::TracingCallLog, moderation,
-};
-use betterlite_core::operation::{
-    image_generation::ImageGenerationRequest, moderation::ModerationRequest,
-};
+use betterlite_core::dispatch::{Dispatch, NoRules, image_generation, log::TracingCallLog};
+use betterlite_core::operation::image_generation::ImageGenerationRequest;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -35,10 +30,6 @@ use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
-enum Input {
-    Generate,
-    Moderate,
-}
 struct Provider {
     calls: Arc<Calls>,
     resources: Resources,
@@ -148,16 +139,14 @@ impl GenericCallExecutor for Provider {
                 return vector::call(&self.calls.0, convert(&args)?, args, true).await;
             }
             "image_generation" | "aimage_generation" => {
-                GenericOutcome::Json(self.media(convert(&args)?, Generate, args).await?)
+                GenericOutcome::Json(self.image(convert(&args)?, args).await?)
             }
             "embedding" | "aembedding" => {
                 self.resources
-                    .embedding(&request.call_type, args, self.calls.0.drop_params)
+                    .embedding(&request.call_type, args, &self.calls.0)
                     .await?
             }
-            "moderation" => {
-                GenericOutcome::Json(self.media(convert(&args)?, Moderate, args).await?)
-            }
+            "moderation" => media::moderate(&self.calls.0, convert(&args)?, args).await?,
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);
@@ -165,12 +154,7 @@ impl GenericCallExecutor for Provider {
     }
 }
 impl Provider {
-    async fn media(
-        &self,
-        target: Target,
-        kind: Input,
-        mut args: RequestMap,
-    ) -> Result<Json, GenericError> {
+    async fn image(&self, target: Target, mut args: RequestMap) -> Result<Json, GenericError> {
         let calls = &self.calls;
         let deployment = target.resolve(&calls.0)?;
         let model_id = deployment.model_id.clone();
@@ -180,44 +164,24 @@ impl Provider {
             Arc::new(NoRules),
             Arc::new(TracingCallLog),
         ));
-        let context = calls.context();
-        let call_id = context.view().state.id.to_string();
-        let failure = |error| error::dispatch(error, &model, &calls.0.redactor);
-        match kind {
-            Generate => {
-                let request = ImageGenerationRequest {
-                    dispatch,
-                    model_id,
-                    call_id,
-                    calls: Arc::<Calls>::clone(calls),
-                    prompt: convert(&args.shift_remove("prompt"))?,
-                    optional_params: args,
-                };
-                let send = image_generation::execute(request, &context);
-                Ok(send.await.map_err(failure)?.body)
-            }
-            Moderate => {
-                let request = ModerationRequest {
-                    dispatch,
-                    model_id,
-                    call_id,
-                    request: convert(&media::moderation_body(args)?)?,
-                    calls: Arc::<Calls>::clone(calls),
-                };
-                let send = moderation::execute(request, &context);
-                convert(&send.await.map_err(failure)?.response)
-            }
-        }
-    }
-}
-impl Calls {
-    fn context(&self) -> CallContext<'static> {
-        CallContext::start(CallInputs {
-            now: || SystemTime::from(self.1.now()),
-            id: self.0.executor.next_id,
+        let context = CallContext::start(CallInputs {
+            now: || SystemTime::from(calls.1.now()),
+            id: calls.0.executor.next_id,
             privacy: false,
             deadline: None,
-        })
+        });
+        let call_id = context.view().state.id.to_string();
+        let failure = |error| error::dispatch(error, &model, &calls.0.redactor);
+        let request = ImageGenerationRequest {
+            dispatch,
+            model_id,
+            call_id,
+            calls: Arc::<Calls>::clone(calls),
+            prompt: convert(&args.shift_remove("prompt"))?,
+            optional_params: args,
+        };
+        let send = image_generation::execute(request, &context);
+        Ok(send.await.map_err(failure)?.body)
     }
 }
 fn collect(fields: &mut RequestMap, names: &str) -> RequestMap {

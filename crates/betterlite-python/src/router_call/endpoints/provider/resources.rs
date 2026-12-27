@@ -11,8 +11,8 @@ use super::{
 };
 use super::{RouteMetadata, media};
 use crate::embeddings::{
-    call::{self, Entry},
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
+    response::routed_answer,
     session::EmbeddingSession,
 };
 use crate::images::session::ImageSession;
@@ -86,27 +86,25 @@ impl Resources {
         &self,
         name: &str,
         mut args: RequestMap,
-        drop_params: bool,
+        state: &SessionState,
     ) -> Answer {
         let mut headers = take_text_map(&mut args, "headers")?;
         headers.extend(take_text_map(&mut args, "extra_headers")?);
         let mut arguments: EmbeddingArguments = convert(&args)?;
         arguments.headers = Some(headers);
+        arguments
+            .litellm_call_id
+            .get_or_insert_with(|| (state.executor.next_id)().to_string());
         let wire = EmbeddingCallWire {
             arguments,
             settings: EmbeddingSettingsWire {
                 api_base: None,
                 api_key: None,
                 openai_key: None,
-                drop_params: Some(drop_params),
+                drop_params: Some(state.drop_params),
             },
         };
-        let entry = if name == "aembedding" {
-            Entry::Async
-        } else {
-            Entry::Sync
-        };
-        let answer = call::call(&self.embeddings, wire, entry)
+        let answer = routed_answer(&self.embeddings, wire, name == "aembedding")
             .await
             .map_err(media::embedding_error)?;
         let provider = answer.response_headers.into_iter().collect();

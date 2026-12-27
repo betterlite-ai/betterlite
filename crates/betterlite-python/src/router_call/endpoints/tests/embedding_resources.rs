@@ -68,6 +68,16 @@ fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] 
         hidden.get("api_base"),
         Some(&Json::Text(expected.to_owned()))
     );
+    assert!(
+        matches!(hidden.get("litellm_model_name"), Some(Json::Text(model)) if !model.is_empty())
+    );
+    assert!(matches!(hidden.get("litellm_call_id"), Some(Json::Text(id)) if !id.is_empty()));
+    if name == "aembedding" {
+        assert_eq!(
+            hidden.get("response_cost").cloned().unwrap(),
+            serde_json::from_str::<Json>("2e-7").unwrap()
+        );
+    }
 }
 #[test]
 fn endpoint_embedding_resource_hidden_params() {

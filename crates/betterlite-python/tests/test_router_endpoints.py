@@ -172,6 +172,10 @@ def test_calls_media() -> None:
                 assert hidden["api_base"] == base
                 assert hidden["model_id"] == "east"
                 assert hidden["custom_llm_provider"] == "openai"
+                assert hidden["litellm_model_name"] == "openai/text-embedding-3-small"
+                assert hidden["litellm_call_id"]
+                expected_cost = 4e-8
+                assert hidden["response_cost"] == expected_cost
                 assert "additional_headers" in hidden
             case object():
                 pytest.fail("expected an embedding response")
@@ -426,14 +430,14 @@ class ProviderError(BaseHTTPRequestHandler):
         self.reject()
 
     def reject(self) -> None:
-        status = int(self.path.split("/")[1])
-        payload: dict[str, JsonValue] = {
-            "error": {
-                "message": "rejected", "type": "invalid_request_error",
-                "code": "denied", "param": "input",
-            },
+        parts = self.path.split("/")
+        status = int(parts[1])
+        error: dict[str, JsonValue] = {
+            "message": "rejected", "type": "invalid_request_error", "param": "input",
         }
-        content = json.dumps(payload).encode()
+        if "no-code" not in parts:
+            error["code"] = "denied"
+        content = json.dumps({"error": error}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
@@ -443,12 +447,15 @@ class ProviderError(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def rejecting_provider(status: int, model: str = GOOD_MODEL) -> Iterator[RouterEndpoints]:
+def rejecting_provider(
+    status: int, model: str = GOOD_MODEL, *, with_code: bool = True,
+) -> Iterator[RouterEndpoints]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
-            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}", model)
+            suffix = "" if with_code else "/no-code"
+            yield router_for(f"http://127.0.0.1:{server.server_port}/{status}{suffix}", model)
         finally:
             server.shutdown()
             worker.join()
@@ -473,21 +480,34 @@ def test_calls_provider_error(status: int) -> None:
         assert raised.value.code is None
 
 
-def test_calls_vector_limit() -> None:
-    with rejecting_provider(429) as router, pytest.raises(RateLimitError) as raised:
-        asyncio.run(router.avector_store_search(
-            model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
-        ))
+@pytest.mark.parametrize("moderation", [False, True])
+def test_calls_rate_limit_headers(*, moderation: bool) -> None:
+    with rejecting_provider(429) as router:
+        if moderation:
+            pending = router.amoderation(model="public", input="hi")
+        else:
+            pending = router.avector_store_search(
+                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+            )
+        with pytest.raises(RateLimitError) as raised:
+            asyncio.run(pending)
     assert raised.value.status_code == HTTPStatus.TOO_MANY_REQUESTS
     assert not raised.value.headers
+    response = raised.value.response
+    assert response is not None
+    assert response.headers["x-vendor"] == "vendor"
 
 
-def test_calls_moderation_error() -> None:
-    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
+@pytest.mark.parametrize("with_code", [False, True])
+def test_calls_moderation_error(*, with_code: bool) -> None:
+    with (
+        rejecting_provider(400, with_code=with_code) as router,
+        pytest.raises(BadRequestError) as raised,
+    ):
         asyncio.run(router.amoderation(model="public", input="hi"))
     assert raised.value.status_code == HTTPStatus.BAD_REQUEST
     assert raised.value.type == "invalid_request_error"
-    assert raised.value.code == "denied"
+    assert raised.value.code == ("denied" if with_code else None)
     assert raised.value.param == "input"
 
 

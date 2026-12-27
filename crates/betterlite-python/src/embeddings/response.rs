@@ -1,4 +1,8 @@
-use super::convert::EmbeddingArguments;
+use super::call::{Entry, call};
+use super::convert::{EmbeddingArguments, EmbeddingCallWire};
+use super::error::CallFailure;
+use super::session::{EmbeddingSession, secret_text};
+use crate::completion::setup::global_credentials;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::call_helpers::response_metadata::{
     OVERHEAD_MS, RESPONSE_MS, ResponseStamp, TimingMetrics, stamp_response_metadata,
@@ -23,6 +27,33 @@ pub(crate) struct EmbeddingAnswer {
     pub(crate) hidden_params: HiddenParams,
     pub(crate) response_headers: BTreeMap<String, String>,
     pub(crate) response_ms: f64,
+}
+pub(crate) async fn routed_answer(
+    session: &EmbeddingSession,
+    wire: EmbeddingCallWire,
+    asynchronous: bool,
+) -> Result<EmbeddingAnswer, CallFailure> {
+    let Some(mock) = wire
+        .arguments
+        .mock_response
+        .as_ref()
+        .filter(|_| asynchronous)
+    else {
+        return call(session, wire, Entry::Sync).await;
+    };
+    if matches!(mock, Json::Text(text) if text == "error") {
+        return call(session, wire, Entry::Async).await;
+    }
+    let key = secret_text(wire.arguments.api_key.as_ref());
+    let globals = global_credentials(&wire.settings);
+    let resolved = session.resolve(&wire.arguments, key.as_ref(), &globals)?;
+    let provider = Json::Text(resolved.provider.slug().to_owned());
+    // Routed mocks need the wrapped metadata and the async provider stamp.
+    let mut answer = call(session, wire, Entry::Sync).await?;
+    answer
+        .hidden_params
+        .insert("custom_llm_provider".to_owned(), provider);
+    Ok(answer)
 }
 // The values the logging object keeps beside a response.
 pub(crate) struct HiddenFacts<'facts> {

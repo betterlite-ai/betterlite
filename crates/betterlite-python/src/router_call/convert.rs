@@ -11,6 +11,7 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use indexmap::IndexMap;
 use serde::Serialize;
 
 mod tests;
@@ -177,6 +178,8 @@ pub(crate) struct NativeErrorPayload {
     pub(crate) model: Option<String>,
     pub(crate) body: Option<Json>,
     pub(crate) headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_headers: Option<IndexMap<String, String>>,
     pub(crate) num_retries: Option<i64>,
     pub(crate) max_retries: Option<i64>,
 }
@@ -192,6 +195,7 @@ impl NativeErrorPayload {
             model: None,
             body: None,
             headers: BTreeMap::new(),
+            response_headers: None,
             num_retries: None,
             max_retries: None,
         }
@@ -208,7 +212,13 @@ impl NativeErrorPayload {
     pub(crate) fn from_generic_error(error: &GenericError) -> Self {
         match error {
             GenericError::UnknownCallType(_) => Self::plain(VALUE_ERROR, error.to_string()),
-            GenericError::Failed(failure) => Self::of_class(&failure.cause.class(), None),
+            GenericError::Failed(failure) => Self {
+                response_headers: failure
+                    .response_headers
+                    .as_ref()
+                    .map(|headers| headers.0.clone()),
+                ..Self::of_class(&failure.cause.class(), None)
+            },
         }
     }
 
@@ -241,6 +251,7 @@ impl NativeErrorPayload {
             model: metadata.model,
             body,
             headers,
+            response_headers: None,
             num_retries: num_retries.or_else(|| metadata.retry.num_retries.map(i64::from)),
             max_retries: metadata.retry.max_retries.map(i64::from),
         }
