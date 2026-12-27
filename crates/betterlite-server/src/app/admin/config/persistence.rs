@@ -5,10 +5,9 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::{
-    DbRow, JsonValue, Section,
-    Section::{GeneralSettings, LitellmSettings, RouterSettings},
-    SettingsStore,
+    DbRow, JsonValue, SettingsStore,
     changed_section_keys::changed_section_keys,
+    settings_rules::Section::{self, GeneralSettings, LitellmSettings, RouterSettings},
     settings_store::Resolution,
 };
 use betterlite_server_mcp::proxy_config_state::{

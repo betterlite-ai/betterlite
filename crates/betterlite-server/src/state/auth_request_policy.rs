@@ -66,7 +66,9 @@ impl PolicySettings for LivePolicy {
         Settings {
             allowed_ips,
             use_x_forwarded_for: current.get("use_x_forwarded_for") == Some(&JsonValue::Bool(true)),
-            ..self.startup.clone()
+            max_request_size_mb: self.startup.max_request_size_mb,
+            max_response_size_mb: self.startup.max_response_size_mb,
+            allowed_routes: self.startup.allowed_routes.clone(),
         }
     }
 }
