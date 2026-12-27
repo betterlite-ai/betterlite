@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
@@ -56,7 +57,15 @@ impl ServerRows for DbServerRows {
             return Ok(Vec::new());
         };
         let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))?;
-        let rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
+        let mut rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
+        // The MCP migration left mcp_access_groups nullable. Prisma reads a null scalar list as empty.
+        for row in &mut rows {
+            if let JsonData::Object(fields) = row
+                && let Some(groups @ JsonData::Null) = fields.get_mut("mcp_access_groups")
+            {
+                *groups = JsonData::Array(Vec::new());
+            }
+        }
         readable_mcp_servers(rows, &self.cipher)
     }
 }

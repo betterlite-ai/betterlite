@@ -119,6 +119,10 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
         .map(|server| server.fields.name.as_str())
         .collect();
     assert_eq!(names.len(), 1, "{names:?}");
+    let configured = registry.config_servers.read().unwrap();
+    let server = configured.values().next().unwrap();
+    assert_eq!(server.fields.alias.as_deref(), Some("gh"));
+    assert_eq!(server.fields.server_name.as_deref(), Some("github"));
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 2);
 }
 
@@ -228,7 +232,7 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
     let loaded = config();
     let registry = registry(&loaded);
     let server: MCPServer = serde_json::from_str(
-        r#"{"server_id":"srv-1","transport":"http","url":"https://mcp.test"}"#,
+        r#"{"server_id":"srv-1","name":"docs","transport":"http","url":"https://mcp.test"}"#,
     )
     .unwrap();
     let missing = registry.lister.list_tools(&server).await.unwrap_err();
@@ -311,4 +315,29 @@ async fn mcp_admin_reload_replaces_the_servers_with_the_database_rows() {
         .unwrap();
     registry.reload().await.unwrap();
     assert!(registered_urls(&registry).await.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_display_names_exclude_database_only_servers() {
+    let registry = registry(&config());
+    registry
+        .add(&server_row("https://db.example.org/mcp"))
+        .await
+        .unwrap();
+    let config_servers: JsonValue = serde_json::from_str(
+        r#"{"docs":{"transport":"http","url":"https://docs.example.org/mcp"}}"#,
+    )
+    .unwrap();
+    registry
+        .load_servers_from_config(&config_servers, None)
+        .await
+        .unwrap();
+    assert_eq!(registry.servers.read().await.get_registry().len(), 2);
+    let names = registry.config_servers.read().unwrap();
+    assert_eq!(names.len(), 1);
+    assert_eq!(
+        names.values().next().unwrap().fields.server_name.as_deref(),
+        Some("docs")
+    );
+    assert!(!names.contains_key("github-id"));
 }
