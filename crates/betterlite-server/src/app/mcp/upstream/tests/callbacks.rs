@@ -3,13 +3,11 @@
 mod elicitation;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{Router, routing::post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::client::sdk_runtime::handler::{
     ElicitationRequest, SamplingRequest, ServerRequestHandlers,
@@ -18,7 +16,6 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
 use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use http::{StatusCode, header::CONTENT_TYPE};
 use rmcp::model::{ElicitationAction, ErrorCode};
 use tokio::net::TcpListener;
@@ -28,7 +25,7 @@ use super::server;
 use crate::app::inference::chat_stream::tests::{booted, config};
 use crate::app::mcp::state::McpState;
 use crate::app::start;
-use crate::routes::tests::{empty_config, executor_and_shared, state_for};
+use crate::routes::tests::{empty_config, state_for};
 use crate::state::{ServerState, logging_wiring};
 
 #[tokio::test]
@@ -95,21 +92,12 @@ fn two_model_state() -> Arc<ServerState> {
     litellm_params: {model: openai/gpt-4o, api_key: sk-test}
   - model_name: second
     litellm_params: {model: openai/gpt-4o-mini, api_key: sk-test}
+litellm_settings:
+  default_mcp_sampling_model: second
 ",
     )
     .unwrap();
-    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
-    let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
-    proxy.litellm_settings.load_yaml(BTreeMap::from([(
-        "default_mcp_sampling_model".to_owned(),
-        JsonValue::String("second".to_owned()),
-    )]));
-    shared.proxy_config = Arc::new(proxy);
-    Arc::new(ServerState::new(
-        &settings,
-        Arc::new(executor),
-        Arc::new(shared),
-    ))
+    state_for(&settings)
 }
 
 #[tokio::test]

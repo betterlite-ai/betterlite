@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::sdk_runtime::handler::{SamplingRequest, ServerRequestHandlers};
 use betterlite_mcp::client::sessions::negotiate::ClientCapabilities as EnabledCallbacks;
 use betterlite_mcp::request_context::legacy_callbacks::{
@@ -184,11 +183,11 @@ struct Catalog {
 impl Catalog {
     fn for_sampling<'names>(&'names self, state: &'names ServerState) -> SamplingCatalog<'names> {
         let default_model = state
-            .shared
-            .proxy_config
-            .litellm_settings
-            .get("default_mcp_sampling_model")
-            .and_then(JsonValue::as_str);
+            .config
+            .sections
+            .mcp_tool_helpers
+            .default_sampling_model
+            .as_deref();
         SamplingCatalog {
             router_model_names: &self.names,
             model_list_names: &[],
