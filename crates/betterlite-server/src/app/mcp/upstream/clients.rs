@@ -11,8 +11,8 @@ use betterlite_db::mcp_user_env_vars::{
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings, error::McpSigV4Error};
-use betterlite_mcp::client::sdk_runtime::convert::DEFAULT_CLIENT_VERSION;
 use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
+use betterlite_mcp::client::sessions::environment::{SAFE_STDIO_KEYS, SDK_DEFAULT_KEYS};
 use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
@@ -33,6 +33,8 @@ use tokio::sync::OnceCell;
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::tokens::McpTokens;
 use crate::state::shared::Shared;
+
+const LITELLM_VERSION: &str = "1.105.1";
 
 pub type CallbackSlot = Arc<OnceCell<Box<dyn CallbackFactory>>>;
 
@@ -123,9 +125,14 @@ pub(super) fn settings(
         stdio: core.payload.stdio.clone(),
         npm_cache_dir,
         timeout,
-        environment: shared.environment.clone(),
+        environment: SAFE_STDIO_KEYS
+            .into_iter()
+            .chain(SDK_DEFAULT_KEYS)
+            .filter_map(|key| shared.environment.get_key_value(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
         tls,
-        client_version: DEFAULT_CLIENT_VERSION.to_owned(),
+        client_version: LITELLM_VERSION.to_owned(),
         scalar_root_path: root.to_owned(),
         proxy_base_url: core.settings.proxy_base_url.clone(),
     }

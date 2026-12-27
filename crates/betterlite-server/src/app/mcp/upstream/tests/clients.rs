@@ -21,7 +21,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::OnceCell;
 
 use crate::app::mcp::state::McpState;
-use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::routes::tests::{empty_config, state_for, state_in, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 
 struct Recording(Arc<OnceCell<ClientCapabilities>>);
@@ -69,6 +69,46 @@ async fn forwards_caller_to_callbacks() {
     assert!(enabled.sampling);
     assert!(!enabled.elicitation);
     assert_eq!(prepared.settings.callbacks.capabilities(), *enabled);
+}
+
+#[tokio::test]
+async fn session_inherits_only_stdio_environment() {
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/bin".to_owned()),
+        ("LANG".to_owned(), "C".to_owned()),
+        ("TERM".to_owned(), "vt100".to_owned()),
+        ("MCP_NPM_CACHE_DIR".to_owned(), "/cache".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "private".to_owned()),
+        ("LITELLM_MASTER_KEY".to_owned(), "private".to_owned()),
+    ]);
+    let state = state_in(&empty_config(), env);
+    let mcp = McpState::shared(&state);
+    let clients = &mcp.upstream.as_ref().unwrap().clients;
+    let (_, server) = user_and_server();
+    let input = ListingRequest::default();
+    let mut request = ClientRequest {
+        server: &server,
+        mcp_auth_header: None,
+        extra_headers: input.extra_headers,
+        stdio_env: None,
+        subject_token: None,
+        caller: input.caller,
+        protocol_override: None,
+    };
+    let prepared = clients
+        .create_client(&mut request, &mut McpContext::default())
+        .await
+        .unwrap();
+    let env_vars = &prepared.settings.environment;
+    assert_eq!(env_vars, &clients.settings.environment);
+    assert_eq!(env_vars["PATH"], "/bin");
+    assert_eq!(env_vars["LANG"], "C");
+    #[cfg(unix)]
+    assert_eq!(env_vars["TERM"], "vt100");
+    assert!(!env_vars.contains_key("OPENAI_API_KEY"));
+    assert!(!env_vars.contains_key("LITELLM_MASTER_KEY"));
+    assert!(!env_vars.contains_key("MCP_NPM_CACHE_DIR"));
+    assert_eq!(prepared.settings.npm_cache_dir, "/cache");
 }
 
 #[tokio::test]

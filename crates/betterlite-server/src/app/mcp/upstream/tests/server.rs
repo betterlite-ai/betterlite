@@ -26,8 +26,8 @@ use betterlite_server_mcp::mcp::tool_listing::fetch::ToolFetcher as _;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
 use http::{HeaderMap, Method, StatusCode, header::AUTHORIZATION};
 use rmcp::model::{
-    ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-    ServerCapabilities, ServerConfig, Tool,
+    ErrorData, InitializeRequestParams, JsonObject, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -35,6 +35,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{RoleServer, ServerHandler};
 use secrecy::SecretString;
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
@@ -43,7 +44,9 @@ use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::state::ServerState;
 
-struct Weather;
+type Handshake = Arc<OnceCell<Arc<InitializeRequestParams>>>;
+
+struct Weather(Handshake);
 
 impl ServerHandler for Weather {
     fn get_info(&self) -> ServerConfig {
@@ -55,8 +58,9 @@ impl ServerHandler for Weather {
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
+        let _first = self.0.set(context.peer.peer_info().unwrap());
         ready(Ok(ListToolsResult::with_all_items(vec![
             Tool::new("forecast", "Future weather", JsonObject::new()),
             Tool::new("history", "Past weather", JsonObject::new()),
@@ -64,21 +68,23 @@ impl ServerHandler for Weather {
     }
 }
 
-fn router() -> Router {
+fn router(handshake: Handshake) -> Router {
     let service: StreamableHttpService<Weather, LocalSessionManager> = StreamableHttpService::new(
-        || Ok(Weather),
+        move || Ok(Weather(Arc::clone(&handshake))),
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
     Router::new().nest_service("/mcp", service)
 }
 
-pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>) {
+pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>, Handshake) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
+    let handshake = Arc::default();
+    let app = router(Arc::clone(&handshake));
     tasks.spawn(async move {
-        axum::serve(listener, router()).await.unwrap();
+        axum::serve(listener, app).await.unwrap();
     });
     let mut server: MCPServer = serde_json::from_str(
         r#"{"server_id":"weather","name":"Weather tools","transport":"http"}"#,
@@ -92,7 +98,7 @@ pub(super) async fn start(mcp: &McpState) -> (MCPServer, JoinSet<()>) {
     };
     *mcp.core.registry.servers.write().await =
         ServerRegistry::new(settings, vec![server.clone()], Vec::new());
-    (server, tasks)
+    (server, tasks, handshake)
 }
 
 pub(super) async fn fetch(upstream: &McpUpstream, server: &MCPServer) -> Vec<String> {
@@ -239,7 +245,7 @@ async fn stall_notification(request: Request, next: Next) -> Response {
 async fn stalled_http_post_is_gateway_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = router().layer(from_fn(stall_notification));
+    let app = router(Arc::default()).layer(from_fn(stall_notification));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         axum::serve(listener, app).await.unwrap();

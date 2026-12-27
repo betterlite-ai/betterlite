@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::tls::{TlsPolicyError, Verification};
+use betterlite_db::mcp_stored_contracts::MCPUpstreamProtocol;
 use betterlite_http::tls::TlsError;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use rcgen::generate_simple_self_signed;
+use rmcp::model::ProtocolVersion;
 use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
 use tokio_util::task::TaskTracker;
@@ -293,9 +295,13 @@ async fn real_clients_and_tool_owners() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
     let upstream = mcp.upstream.as_ref().unwrap();
-    let (record, mut tasks) = server::start(&mcp).await;
+    let (record, mut tasks, handshake) = server::start(&mcp).await;
     let direct = server::fetch(upstream, &record).await;
     assert_eq!(direct, ["forecast", "history"]);
+    let info = handshake.get().unwrap();
+    assert_eq!(info.client_info.version, "0.1.0");
+    assert!(info.capabilities.sampling.is_none());
+    assert!(info.capabilities.elicitation.is_none());
     assert!(!mcp.core.health.instructions_are_ready(&record));
     let tools = Box::pin(upstream.listing.get_tools_for_server("weather")).await;
     assert_eq!(
@@ -314,4 +320,19 @@ async fn real_clients_and_tool_owners() {
     assert_eq!(owners.mapping["history"], "weather");
     assert_eq!(owners.mapping["weather-forecast"], "weather");
     assert_eq!(owners.mapping["weather-history"], "weather");
+}
+
+#[tokio::test]
+async fn explicit_protocol_sends_litellm_version() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let (mut record, mut tasks, handshake) = server::start(&mcp).await;
+    record.fields.protocol_version = Some(MCPUpstreamProtocol::Mar2025);
+    let tools = server::fetch(mcp.upstream.as_ref().unwrap(), &record).await;
+    assert_eq!(tools.len(), 2);
+    let info = handshake.get().unwrap();
+    assert_eq!(info.protocol_version, ProtocolVersion::V_2025_03_26);
+    assert_eq!(info.client_info.name, "litellm");
+    assert_eq!(info.client_info.version, "1.105.1");
+    tasks.shutdown().await;
 }
