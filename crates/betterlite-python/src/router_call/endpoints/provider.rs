@@ -190,12 +190,12 @@ fn collect(fields: &mut RequestMap, names: &str) -> RequestMap {
     }
     params
 }
-pub(super) struct RouteMetadata {
+struct RouteMetadata {
     base: Json,
     id: Json,
 }
 impl RouteMetadata {
-    pub(super) fn from_args(args: &RequestMap, lookup: &RuntimeApiBase) -> Self {
+    fn from_args(args: &RequestMap, lookup: &RuntimeApiBase) -> Self {
         let id = if let Some(Json::Object(info)) = args.get("model_info") {
             info.get("id").cloned().unwrap_or(Json::Null)
         } else {
@@ -212,7 +212,7 @@ impl RouteMetadata {
         Self { base, id }
     }
 
-    pub(super) fn stamp(self, outcome: &mut GenericOutcome) {
+    fn stamp(self, outcome: &mut GenericOutcome) {
         let GenericOutcome::Json(Json::Object(fields)) = outcome else {
             return;
         };
