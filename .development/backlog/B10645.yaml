@@ -1,0 +1,13 @@
+id: B10645
+milestone: R2 bug fixes
+title: The public model groups database override test is red on main
+status: todo
+depends_on: []
+file: tasks/B10645-model-public-settings-red-test.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

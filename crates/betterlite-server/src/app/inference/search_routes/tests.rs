@@ -57,6 +57,8 @@ use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, executor_and_shared, router as server_router, state_for};
 use crate::state::ServerState;
 
+mod live_secrets;
+
 const RESTRICTED_KEY: &str = r#"{"api_key":"hashed-key","key_alias":"search-key","team_id":"team-1","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["allowed-tool"]}}"#;
 
 const RESTRICTED_TEAM: &str = r#"{"team_id":"team-1","object_permission":{"object_permission_id":"perm-team","search_tools":["allowed-tool"]}}"#;
