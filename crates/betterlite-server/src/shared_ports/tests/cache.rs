@@ -503,7 +503,11 @@ async fn reinit_semantic_cache_keeps_one_backend_per_snapshot() {
     let Err(failure) = runtime.init_cache(&invalid) else {
         panic!("missing threshold must fail");
     };
-    assert!(format!("{failure:?}").contains("similarity_threshold must be provided"));
+    assert!(matches!(&failure, CacheReinitError::Semantic(_)));
+    assert_eq!(
+        failure.to_string(),
+        "similarity_threshold must be provided, passed None"
+    );
     assert!(Arc::ptr_eq(&cache, &runtime.slot.get().unwrap()));
     runtime.init_cache(&cache_params("{}")).unwrap();
     let (replacement, current) = runtime.slot.snapshot().unwrap();

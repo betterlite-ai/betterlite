@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::ResponseCacheReinit;
-use super::failure::{build_failure, cache_failure, runtime_missing, settings_failure};
+use super::failure::{build_failure, runtime_missing, settings_failure};
 use super::params::{ParsedParams, RedisTtlUpdate, parse, redis_ttl_update};
 use super::redis_reads::UsageRequest;
 use crate::cache_routes::live::LiveCache;
@@ -70,7 +70,7 @@ impl ResponseCacheReinit {
                     .map_err(settings_failure)?;
                 build_response_cache(params, &self.deps, settings, &environment, &dependencies)
                     .await
-                    .map_err(cache_failure)
+                    .map_err(CacheReinitError::from)
             })
         });
         let (cache, semantic) = opened?;
