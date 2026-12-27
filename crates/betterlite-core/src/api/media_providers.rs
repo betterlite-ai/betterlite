@@ -9,6 +9,7 @@ use crate::api::fal::images::params::map_openai_params as generic_params;
 use crate::api::fal::images::settings::FalImageSettings;
 use crate::api::fal::{bria, gpt_image, ideogram, imagen, nano_banana, recraft, stable_diffusion};
 
+pub(crate) mod fal_artifact_text;
 pub mod native;
 mod tests;
 

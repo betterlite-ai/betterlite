@@ -34,7 +34,7 @@ pub(super) fn decode(
             headers.insert(name, value);
         }
     }
-    let answer = transform_response(
+    let out = transform_response(
         &plan.model,
         &headers,
         &reply.body,
@@ -42,9 +42,7 @@ pub(super) fn decode(
         created,
     )
     .map_err(|error| rejected(&error))?;
-    let response = answer
-        .response
-        .with_reasoning(vec![answer.reasoning_content]);
+    let response = out.response.with_reasoning(vec![out.reasoning_content]);
     if let Some(runtime) = &plan.runtime {
         let (mut logging, env) = state(
             &TracingSink,
@@ -61,10 +59,8 @@ pub(super) fn decode(
         };
         post_call(&mut logging, &call, &env);
     }
-    let result = response.for_client(plan.chat.client_model.as_deref());
-    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        result,
-    ))))
+    let result = Box::new(response.for_client(plan.chat.client_model.as_deref()));
+    Ok(OperationResult::Chat(ChatCompletion::OpenAi(result)))
 }
 
 fn initial(created: u64) -> ChatResponse {

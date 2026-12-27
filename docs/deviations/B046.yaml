@@ -6,9 +6,6 @@ deviations:
   - what: Fal video requests with a non-text input_reference return HTTP 400 naming the field.
     why: The provider requires a public URL. The gateway reports invalid client input directly before LiteLLM's mapper would raise a ValueError.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fal_ai/videos/transformation.py#L308-L310
-  - what: For the timeout check on a Fal video content or artifact error body, betterlite reads the charset label in its quoted and bare forms with case and separator variants and decodes the codecs it maps (utf-8, utf-16le, utf-16be and their aliases). RFC 2231 extended charset parameters (charset*=), codecs outside that table such as UTF-7 or IBM500, and BOM-less bodies under a generic UTF-16 label read as an unknown or undecodable charset, so such a reply keeps its upstream status (or 408 for unmarked generic UTF-16) where LiteLLM can answer 408 or 500.
-    why: LiteLLM decodes the body through httpx and Python's whole codec registry before it maps the "Request timed out" text to 408. Porting that registry and RFC 2231 parsing only for timeout detection on artifact error bodies costs far more than the replies it changes; Fal answers its errors in UTF-8 JSON.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6083
 kept_bugs:
   - what: A black_forest_labs deployment's own api_key and api_base are ignored for image generation; the key comes from BFL_API_KEY, then BLACK_FOREST_LABS_API_KEY, and the base from BFL_API_BASE, else https://api.bfl.ai.
     why: LiteLLM hands the BFL handler litellm_params_dict, built from the call's kwargs without the named api_key and api_base, so a working BFL setup sets its key and base through those variables and a deployment value never reached BFL.

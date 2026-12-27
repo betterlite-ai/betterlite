@@ -13,8 +13,7 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use url::Url;
 
 use crate::operation::{
@@ -205,17 +204,14 @@ fn http(
     body: Vec<u8>,
 ) -> Result<PreparedHttp, OperationError> {
     let settings = FalImageSettings::default();
-    let mut supplied = chat
-        .request
-        .supplied_headers()
-        .map_err(supplied_error)?
-        .or_else(|| {
-            deployment
-                .legacy
-                .as_ref()
-                .map(|inputs| inputs.settings.headers.clone())
-        })
-        .unwrap_or_default();
+    let mut supplied = match chat.request.supplied_headers().map_err(supplied_error)? {
+        Some(headers) => headers,
+        None => deployment
+            .legacy
+            .as_ref()
+            .map(|inputs| inputs.settings.headers.clone())
+            .unwrap_or_default(),
+    };
     supplied.retain(|name, _value| !name.eq_ignore_ascii_case("authorization"));
     let headers = validate_environment(&settings, &supplied, deployment.api_key.as_ref())
         .map_err(|error| rejected(&error))?;

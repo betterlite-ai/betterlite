@@ -1,0 +1,196 @@
+use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+
+mod tables;
+use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
+
+const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs";
+
+pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, DecodeError> {
+    if body.is_empty() {
+        return Ok(String::new());
+    }
+    let Some(module) = resolve_codec(label) else {
+        return body_text(&HeaderMap::new(), body);
+    };
+    decode_module(module, body)
+}
+
+fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
+    match module {
+        "ascii" => Ok(body
+            .iter()
+            .map(|&byte| {
+                if byte.is_ascii() {
+                    char::from(byte)
+                } else {
+                    char::REPLACEMENT_CHARACTER
+                }
+            })
+            .collect()),
+        "latin_1" | "charmap" => Ok(body.iter().map(|&byte| char::from(byte)).collect()),
+        "utf_8" => body_text(&HeaderMap::new(), body),
+        "utf_8_sig" => body_text(&HeaderMap::new(), body)
+            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()),
+        "utf_16" => decode_utf16(body),
+        "utf_16_le" | "utf_16_be" | "utf_32" | "utf_32_le" | "utf_32_be" => {
+            decode_fallback(module, body)
+        }
+        "utf_7" => Ok(decode_utf7(body)),
+        "idna" | "undefined" | "base64_codec" | "bz2_codec" | "hex_codec" | "quopri_codec"
+        | "rot_13" | "uu_codec" | "zlib_codec" => Err(DecodeError::MissingUtf32Bom),
+        _ => decode_fallback(module, body),
+    }
+}
+
+fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {
+    if let Some(text) = decode_single_byte(module, body) {
+        return Ok(text);
+    }
+    let label =
+        table_lookup(CODEC_LABELS, module).map_or_else(|| module.replace('_', "-"), str::to_owned);
+    decode_with_label(&label, body)
+}
+
+fn normalize_encoding(label: &str) -> String {
+    let mut normalized = String::with_capacity(label.len());
+    let mut punct = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' {
+            if punct && !normalized.is_empty() {
+                normalized.push('_');
+            }
+            normalized.push(ch.to_ascii_lowercase());
+            punct = false;
+        } else {
+            punct = true;
+        }
+    }
+    normalized
+}
+
+fn table_lookup(table: &'static str, key: &str) -> Option<&'static str> {
+    table
+        .split_whitespace()
+        .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+}
+
+fn known_module(name: &str) -> Option<&'static str> {
+    CODEC_MODULES
+        .split_whitespace()
+        .find(|module| *module == name)
+}
+
+fn resolve_codec(label: &str) -> Option<&'static str> {
+    let normalized = normalize_encoding(label);
+    let alias = table_lookup(CODEC_ALIASES, &normalized)
+        .or_else(|| table_lookup(CODEC_ALIASES, &normalized.replace('.', "_")));
+    alias.or_else(|| {
+        (!normalized.contains('.'))
+            .then_some(known_module(&normalized))
+            .flatten()
+    })
+}
+
+fn decode_with_label(label: &str, body: &[u8]) -> Result<String, DecodeError> {
+    let Ok(value) = HeaderValue::from_str(&format!("text/plain; charset={label}")) else {
+        return body_text(&HeaderMap::new(), body);
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, value);
+    body_text(&headers, body)
+}
+
+fn decode_utf16(body: &[u8]) -> Result<String, DecodeError> {
+    match body {
+        [0xFF_u8, 0xFE, rest @ ..] => decode_with_label("utf-16le", rest),
+        [0xFE_u8, 0xFF, rest @ ..] => decode_with_label("utf-16be", rest),
+        [_] => Ok(char::REPLACEMENT_CHARACTER.to_string()),
+        _ => Err(DecodeError::MissingUtf32Bom),
+    }
+}
+
+fn decode_single_byte(module: &str, body: &[u8]) -> Option<String> {
+    let offset = SINGLE_BYTE_MODULES
+        .split_whitespace()
+        .position(|name| name == module)?
+        .saturating_mul(256_usize);
+    let mut text = String::new();
+    for &byte in body {
+        text.push(
+            SINGLE_BYTE_TABLES
+                .chars()
+                .nth(offset.saturating_add(usize::from(byte)))
+                .unwrap_or(char::REPLACEMENT_CHARACTER),
+        );
+    }
+    Some(text)
+}
+
+fn base64_value(byte: u8) -> Option<u32> {
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .find(char::from(byte))
+        .and_then(|index| u32::try_from(index).ok())
+}
+
+fn decode_utf7(body: &[u8]) -> String {
+    let mut text = String::new();
+    let mut index = 0_usize;
+    while let Some(&byte) = body.get(index) {
+        index = index.saturating_add(1);
+        if byte != b'+' {
+            if byte < 0x80_u8 {
+                text.push(char::from(byte));
+            } else {
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+            continue;
+        }
+        let start = index;
+        while body
+            .get(index)
+            .is_some_and(|next| base64_value(*next).is_some())
+        {
+            index = index.saturating_add(1);
+        }
+        let slice = body.get(start..index).unwrap_or_default();
+        if body.get(index) == Some(&b'-') {
+            index = index.saturating_add(1);
+            if slice.is_empty() {
+                text.push('+');
+            } else {
+                decode_utf7_block(slice, &mut text);
+            }
+            continue;
+        }
+        if !slice.is_empty() {
+            decode_utf7_block(slice, &mut text);
+        } else if body.get(index).is_some() {
+            text.push(char::REPLACEMENT_CHARACTER);
+            index = index.saturating_add(1);
+        }
+    }
+    text
+}
+
+fn decode_utf7_block(block: &[u8], text: &mut String) {
+    let mut bits = 0_u32;
+    let mut count = 0_u32;
+    let mut units = Vec::new();
+    for &byte in block {
+        bits = bits.wrapping_shl(6) | base64_value(byte).unwrap_or_default();
+        count = count.saturating_add(6);
+        if count >= 16_u32 {
+            let shift = count.saturating_sub(16_u32);
+            units.push(u16::try_from(bits.wrapping_shr(shift) & 0xFFFF_u32).unwrap_or_default());
+            bits &= 1_u32.wrapping_shl(shift).wrapping_sub(1_u32);
+            count = shift;
+        }
+    }
+    if count != 0_u32 && (count > 4_u32 || bits != 0_u32) {
+        units.push(0xFFFD_u16);
+    }
+    for result in char::decode_utf16(units) {
+        text.push(result.unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+}

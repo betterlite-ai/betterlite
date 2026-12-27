@@ -210,3 +210,81 @@ async fn topaz_errors() {
     assert_eq!(local.status_code, None);
     assert_eq!(local.message, "the request could not be built");
 }
+
+use betterlite_http::proxy::limits::body_text::DecodeError;
+
+use super::fal_artifact_text::decode_artifact;
+
+#[rstest]
+#[case::generic_utf16_marked_le(
+    "u16",
+    b"\xff\xfeR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+    "Request timed out"
+)]
+#[case::generic_utf16_marked_be(
+    "utf-16",
+    b"\xfe\xff\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
+    "Request timed out"
+)]
+#[case::explicit_utf16le_unmarked(
+    "utf-16le",
+    b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+    "Request timed out"
+)]
+#[case::utf7_phrase("utf-7", b"+AFI-equest timed out", "Request timed out")]
+#[case::utf7_alias("utf7", b"+AFI-equest timed out", "Request timed out")]
+#[case::utf7_plus("utf-7", b"a+-b", "a+b")]
+#[case::utf7_twobyte("utf-7", b"+AOk-", "\u{e9}")]
+#[case::ibm500_phrase(
+    "ibm500",
+    b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
+    "Request timed out"
+)]
+#[case::ibm500_alias(
+    "csibm500",
+    b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
+    "Request timed out"
+)]
+#[case::latin1("latin-1", b"caf\xe9", "caf\u{e9}")]
+#[case::utf8sig("utf_8_sig", b"\xef\xbb\xbfRequest timed out", "Request timed out")]
+#[case::utf8sig_plain("utf_8_sig", b"Request timed out", "Request timed out")]
+#[case::utf8_direct("utf-8", b"Request timed out", "Request timed out")]
+#[case::ascii("ascii", b"Request timed out", "Request timed out")]
+#[case::ascii_high_byte("ascii", b"R\xffq", "R\u{fffd}q")]
+#[case::unknown_codec("unknown-codec", b"Request timed out", "Request timed out")]
+fn artifact_text_codecs_decode_expected_text(
+    #[case] label: &str,
+    #[case] body: &[u8],
+    #[case] expected: &str,
+) {
+    assert_eq!(decode_artifact(label, body).unwrap(), expected);
+}
+
+#[rstest]
+#[case::u16("u16")]
+#[case::utf16("utf-16")]
+fn generic_utf16_unmarked_artifact_text_is_a_decode_failure(#[case] label: &str) {
+    let body = b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+    let error = decode_artifact(label, body).unwrap_err();
+    assert!(matches!(error, DecodeError::MissingUtf32Bom));
+}
+
+#[test]
+fn generic_utf16_single_byte_artifact_text_is_a_replacement() {
+    assert_eq!(decode_artifact("u16", b"R").unwrap(), "\u{fffd}");
+}
+
+#[test]
+fn empty_artifact_text_is_empty_for_every_codec() {
+    assert_eq!(decode_artifact("utf-16", b"").unwrap(), "");
+}
+
+#[rstest]
+#[case::rot13("rot_13")]
+#[case::hex("hex_codec")]
+#[case::idna("idna")]
+#[case::undefined("undefined")]
+fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
+    let error = decode_artifact(label, b"Request timed out").unwrap_err();
+    assert!(matches!(error, DecodeError::MissingUtf32Bom));
+}

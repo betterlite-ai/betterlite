@@ -114,6 +114,16 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use std::time::Duration;
 
+fn binary_reply(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut answer = format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\ncontent-type: {content_type}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
 fn task(provider: &str, base: &str) -> VideoCallArgs {
     let mut call = args(false);
     let id = encode_video_id_with_provider("a", provider, Some("fal-ai/demo"));
@@ -519,11 +529,65 @@ async fn artifact_timeout_status() {
             "Request timed out",
         ),
         reply("504 Gateway Timeout", &[], "upstream failure"),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset=u16",
+            b"\xff\xfeR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset=u16",
+            b"\xfe\xff\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset=u16",
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset*=UTF-8''utf-16le",
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset*=UTF-8''utf%2D16le",
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset*1=le; charset*0*=UTF-8''utf-16",
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
+        reply(
+            "504 Gateway Timeout",
+            &[("content-type", "text/plain; charset=utf-7")],
+            "+AFI-equest timed out",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset=ibm500",
+            b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
+        ),
+        binary_reply(
+            "504 Gateway Timeout",
+            "text/plain; charset*0=utf-16; charset*1=le",
+            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
+        ),
     ])
     .unwrap();
     let url = format!("http://{}/movie", artifact.address);
     let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
     let queue = serve_each(vec![
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
+        reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
         reply("200 OK", &[], &body),
@@ -609,10 +673,28 @@ async fn artifact_timeout_status() {
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.oneshot(request()).await.unwrap();
+    let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(artifact.finish().unwrap().len(), 19);
-    assert_eq!(queue.finish().unwrap().len(), 19);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(artifact.finish().unwrap().len(), 28);
+    assert_eq!(queue.finish().unwrap().len(), 28);
 }
 
 #[tokio::test]
