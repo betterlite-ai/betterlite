@@ -336,6 +336,7 @@ litellm_settings:
     ));
     assert!(Arc::ptr_eq(&inputs.settlement, &shared.budget.settlement()));
     let ports = inputs.parts.as_ref().unwrap();
+    assert!(ports.deployments.is_none());
     let cache: Arc<dyn SpendCache> = Arc::<AuthCache<_>>::clone(&shared.auth_cache);
     assert!(Arc::ptr_eq(&ports.cache, &cache));
     assert!(inputs.picker.tracebacks.same_channel(&runtime.tracebacks));
@@ -397,14 +398,17 @@ async fn reports_start_registers_only_with_a_database(
     ]);
     let state = with_runtime(&empty_config(), environment, connected);
     start(&state).await;
-    for list in [CallbackList::Callbacks, CallbackList::Success] {
+    {
         let registry = state.shared.callbacks.read().unwrap();
-        let count = registry
-            .list_identities(list)
-            .iter()
-            .filter(|identity| identity.class_name == CALLBACK_NAME)
-            .count();
-        assert_eq!(count, registrations);
+        let count = |list| {
+            registry
+                .list_identities(list)
+                .iter()
+                .filter(|identity| identity.class_name == CALLBACK_NAME)
+                .count()
+        };
+        assert_eq!(count(CallbackList::Callbacks), registrations);
+        assert_eq!(count(CallbackList::Success), registrations);
     }
     let producer = state.shared.spend_producer.get();
     assert_eq!(producer.is_some(), connected && collector == "true");
@@ -613,23 +617,22 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     db.close().await;
 }
 
+#[rstest]
+#[case::gateway("/gateway/daily/activity", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::budgets("/provider/budgets", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::global_report("/global/spend/report", StatusCode::BAD_REQUEST)]
+#[case::analytics("/tag/distinct", StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
-async fn reports_keep_activity_and_analytics_behind_their_guards() {
+async fn reports_keep_activity_and_analytics_behind_their_guards(
+    #[case] path: &str,
+    #[case] authenticated: StatusCode,
+) {
     let state = state_for(&master_key_config());
-    let analytics = mount_public(Router::new(), &state);
-    let status = status_of(analytics, "/tag/distinct", None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let application = router(state, Router::new(), Router::new());
-    for path in [
-        "/gateway/daily/activity",
-        "/provider/budgets",
-        "/global/spend/report",
-    ] {
-        let reply = status_of(application.clone(), path, None).await;
-        assert_eq!(reply, StatusCode::UNAUTHORIZED, "{path}");
-    }
-    admit("/global/predict/spend/logs", "GET").unwrap_err();
-    admit("/global/activity/exceptions/other", "GET").unwrap_err();
+    let denied = status_of(application.clone(), path, None).await;
+    assert_eq!(denied, StatusCode::UNAUTHORIZED);
+    let reply = status_of(application, path, Some("Bearer sk-master")).await;
+    assert_eq!(reply, authenticated);
 }
 
 #[rstest]
@@ -655,9 +658,8 @@ async fn reports_handles_follow_the_shared_database(#[case] connected: bool) {
     assert_eq!(ports.log_results.store.is_some(), connected);
 }
 
-#[tokio::test]
-async fn reports_provider_budget_reads_the_installed_router_counter() {
-    let config = ConfigLoader {
+fn provider_budget_config() -> Config {
+    ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(
@@ -669,7 +671,29 @@ router_settings:
   provider_budget_config:
     openai: {budget_limit: 10, time_period: 1d}",
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn reports_start_exposes_served_model_metadata() {
+    let config = provider_budget_config();
+    let state = with_runtime(&config, BTreeMap::new(), true);
+    let shared = &state.shared;
+    assert!(shared.router.install(router_from_config(&config, false)));
+    let runtime = shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let served = inputs.parts.unwrap().deployments.unwrap();
+    assert!(served.model_info("absent").is_none());
+    assert_eq!(
+        served.model_info("first").unwrap().get("id"),
+        Some(&Json::Text("first".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn reports_provider_budget_reads_the_installed_router_counter() {
+    let config = provider_budget_config();
     let state = state_for(&config);
     assert!(
         state

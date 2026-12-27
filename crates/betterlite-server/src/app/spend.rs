@@ -14,6 +14,7 @@ use betterlite_config::spend_storage::{
 };
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
@@ -33,7 +34,7 @@ use crate::app::inference::response_cache::facade::slot_facade;
 use crate::auth::route_match::spend::{activity_routes, guarded_analytics, handles, report_users};
 use crate::auth::route_match::spend_accounts::{SpendAccounts, accounts, auth_cache};
 use crate::routes::with_request_timeout;
-use crate::spend::activity::deployments::{estimates, served_models};
+use crate::spend::activity::deployments::{ServedModels, estimates};
 use crate::spend::callbacks::ports::{CallbackAlerts, CallbackSpend, CallbackSpendWrite};
 use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::estimates::ports::SystemClock;
@@ -202,6 +203,7 @@ fn tracker(
     let shared = &state.shared;
     let (cache, updates) = auth_cache(state, runtime);
     let access = accounts(state, db, runtime);
+    let router = shared.router.get();
     SpendTrackerParts {
         cache,
         updates,
@@ -212,7 +214,9 @@ fn tracker(
         cache_configured: shared.response_cache.get().is_some(),
         batch: Arc::new(SpendCounterScope::default()),
         counters: Arc::<SpendAccounts>::clone(&access),
-        deployments: served_models(state),
+        deployments: router.map(|live| -> Arc<dyn ServedDeployments> {
+            Arc::new(ServedModels(live.catalog_snapshot()))
+        }),
         identity: Some(access),
     }
 }

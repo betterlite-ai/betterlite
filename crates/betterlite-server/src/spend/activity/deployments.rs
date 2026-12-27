@@ -110,18 +110,13 @@ pub(super) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<Ro
     }
 }
 
-struct ServedModels(Arc<DeploymentCatalog>);
+pub(crate) struct ServedModels(pub(crate) Arc<DeploymentCatalog>);
 
 impl ServedDeployments for ServedModels {
     fn model_info(&self, deployment_id: &str) -> Option<&JsonObject> {
         let index = self.0.id_index.get(deployment_id)?;
         Some(&self.0.models.get(*index)?.model_info)
     }
-}
-
-pub(crate) fn served_models(state: &ServerState) -> Option<Arc<dyn ServedDeployments>> {
-    let router = state.shared.router.get()?;
-    Some(Arc::new(ServedModels(router.catalog_snapshot())))
 }
 
 pub(crate) fn estimates(state: &ServerState) -> Option<Arc<EstimatesState>> {
