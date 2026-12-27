@@ -1,9 +1,9 @@
-use std::error::Error;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_cache::backend::{
-    BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
+    BASE_DEFAULT_TTL_SECONDS, BackendError as Error, CacheBackend, Ttl,
 };
 use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
 use betterlite_cache::envelope::backend::EnvelopeBackend;
@@ -54,14 +54,14 @@ impl Prompt {
     }
 }
 
-fn adapter<E: Error + Send + Sync + 'static>(source: E) -> BackendError {
-    BackendError::Adapter {
+fn adapter<E: StdError + Send + Sync + 'static>(source: E) -> Error {
+    Error::Adapter {
         operation: "access semantic cache",
         source: Box::new(source),
     }
 }
 
-fn encode(value: CacheValue) -> CacheResult<Json> {
+fn encode(value: CacheValue) -> Result<Json, Error> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(adapter)
@@ -105,7 +105,7 @@ impl SemanticBackend {
         &self,
         key: &str,
         metadata: Option<&mut Object>,
-    ) -> CacheResult<Option<CacheValue>> {
+    ) -> Result<Option<CacheValue>, Error> {
         let hit = match self {
             Self::Redis(cache, prompt) => cache
                 .async_get_cache(key, &prompt.redis(None), metadata)
@@ -131,14 +131,15 @@ impl SemanticBackend {
         redis: &'static str,
         valkey: &'static str,
         qdrant: &'static str,
-    ) -> BackendError {
-        BackendError::Unsupported(match self {
+    ) -> Error {
+        Error::Unsupported(match self {
             Self::Redis(_, _) => redis,
             Self::Valkey(_, _) => valkey,
             Self::Qdrant(_, _) => qdrant,
         })
     }
-    async fn write(&self, operation: Write<'_>, ttl: Ttl) -> CacheResult<()> {
+
+    async fn write(&self, operation: Write<'_>, ttl: Ttl) -> Result<(), Error> {
         match self {
             Self::Redis(cache, prompt) => {
                 let kwargs = prompt.redis(ttl);
@@ -179,28 +180,28 @@ impl CacheBackend for SemanticBackend {
         BASE_DEFAULT_TTL_SECONDS
     }
 
-    fn get_cache(&self, _key: &str) -> CacheResult<Option<CacheValue>> {
+    fn get_cache(&self, _key: &str) -> Result<Option<CacheValue>, Error> {
         Err(self.unsupported(
             "redis-semantic get_cache",
             "valkey-semantic get_cache",
             "qdrant-semantic get_cache",
         ))
     }
-    fn set_cache(&self, _key: &str, _value: CacheValue, _ttl: Ttl) -> CacheResult<()> {
+    fn set_cache(&self, _key: &str, _value: CacheValue, _ttl: Ttl) -> Result<(), Error> {
         Err(self.unsupported(
             "redis-semantic set_cache",
             "valkey-semantic set_cache",
             "qdrant-semantic set_cache",
         ))
     }
-    fn delete_cache(&self, _key: &str) -> CacheResult<()> {
+    fn delete_cache(&self, _key: &str) -> Result<(), Error> {
         Err(self.unsupported(
             "redis-semantic delete_cache",
             "valkey-semantic delete_cache",
             "qdrant-semantic delete_cache",
         ))
     }
-    fn flush_cache(&self) -> CacheResult<()> {
+    fn flush_cache(&self) -> Result<(), Error> {
         Err(self.unsupported(
             "redis-semantic flush_cache",
             "valkey-semantic flush_cache",
@@ -208,11 +209,11 @@ impl CacheBackend for SemanticBackend {
         ))
     }
 
-    async fn async_get_cache(&self, key: &str) -> CacheResult<Option<CacheValue>> {
+    async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, Error> {
         self.read(key, None).await
     }
 
-    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
         self.write(Write::Entry(key, encode(value)?), ttl).await
     }
 
@@ -220,19 +221,19 @@ impl CacheBackend for SemanticBackend {
         &self,
         entries: Vec<(String, CacheValue)>,
         ttl: Ttl,
-    ) -> CacheResult<()> {
+    ) -> Result<(), Error> {
         let data = entries
             .into_iter()
             .map(|(key, value)| encode(value).map(|item| (key, item)))
-            .collect::<CacheResult<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         self.write(Write::Pipeline(data), ttl).await
     }
 
-    async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+    async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
         CacheBackend::async_set_cache(self, key, value, ttl).await
     }
 
-    async fn disconnect(&self) -> CacheResult<()> {
+    async fn disconnect(&self) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -240,11 +241,11 @@ impl CacheBackend for SemanticBackend {
 // StoredBackend drops the lookup. A semantic read must return its score to the envelope.
 #[async_trait]
 impl EnvelopeBackend for SemanticBackend {
-    fn get_cache(&self, key: &str, _lookup: &mut CacheLookup) -> CacheResult<Option<CacheValue>> {
+    fn get_cache(&self, key: &str, _lookup: &mut CacheLookup) -> Result<Option<CacheValue>, Error> {
         CacheBackend::get_cache(self, key)
     }
 
-    fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+    fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
         CacheBackend::set_cache(self, key, value, ttl)
     }
 
@@ -252,7 +253,7 @@ impl EnvelopeBackend for SemanticBackend {
         &self,
         key: &str,
         lookup: &mut CacheLookup,
-    ) -> CacheResult<Option<CacheValue>> {
+    ) -> Result<Option<CacheValue>, Error> {
         let mut metadata = Object::new();
         let hit = self.read(key, Some(&mut metadata)).await?;
         if let Some(fields) = &mut lookup.metadata
@@ -266,11 +267,11 @@ impl EnvelopeBackend for SemanticBackend {
         Ok(hit)
     }
 
-    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
         CacheBackend::async_set_cache(self, key, value, ttl).await
     }
 
-    async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
+    async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
         CacheBackend::batch_cache_write(self, key, value, ttl).await
     }
 }
