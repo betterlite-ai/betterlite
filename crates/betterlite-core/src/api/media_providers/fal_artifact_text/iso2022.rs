@@ -1,3 +1,4 @@
+use super::FatalCodecError;
 use super::codecs::Mode;
 use super::tables::{GB2312, bmp, pair_index};
 
@@ -37,11 +38,18 @@ struct Decoder<'a> {
     g2: u8,
     shifted: bool,
     mode: Mode,
+    fatal: bool,
     output: String,
 }
 
-pub(super) fn iso_text(mut body: &[u8], name: &str, mode: Mode) -> Option<String> {
-    let &(_, single, double) = DESIGNATIONS.iter().find(|entry| entry.0 == name)?;
+pub(super) fn iso_text(
+    mut body: &[u8],
+    name: &str,
+    mode: Mode,
+) -> Result<Option<String>, FatalCodecError> {
+    let Some(&(_, single, double)) = DESIGNATIONS.iter().find(|entry| entry.0 == name) else {
+        return Ok(None);
+    };
     let mut decoder = Decoder {
         name,
         single,
@@ -51,13 +59,23 @@ pub(super) fn iso_text(mut body: &[u8], name: &str, mode: Mode) -> Option<String
         g2: b'B',
         shifted: false,
         mode,
+        fatal: false,
         output: String::new(),
     };
     while let Some(&byte) = body.first() {
-        let used = decoder.step(byte, body)?;
-        body = body.get(used..)?;
+        let Some(used) = decoder.step(byte, body) else {
+            return if decoder.fatal {
+                Err(FatalCodecError)
+            } else {
+                Ok(None)
+            };
+        };
+        let Some(rest) = body.get(used..) else {
+            return Ok(None);
+        };
+        body = rest;
     }
-    Some(decoder.output)
+    Ok(Some(decoder.output))
 }
 
 impl Decoder<'_> {
@@ -124,7 +142,10 @@ impl Decoder<'_> {
                     b'B' if byte.is_ascii() => Some(char::from(*byte)),
                     b'F' if byte.is_ascii() => bmp(GREEK, usize::from(*byte)),
                     b'F' => Some(char::from(*byte ^ 0x80_u8)),
-                    b'J' => return None,
+                    b'J' => {
+                        self.fatal = true;
+                        return None;
+                    }
                     _ => None,
                 };
                 self.output.push(ch.or_else(|| self.mode.invalid())?);

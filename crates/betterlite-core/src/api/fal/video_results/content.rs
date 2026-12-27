@@ -9,7 +9,9 @@ use url::Url;
 use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::decode::{FalVideoReply, decode_fal_video_reply};
 use crate::api::fal::video_prepare::error::get_error_class;
-use crate::api::media_providers::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
+use crate::api::media_providers::fal_artifact_text::{
+    FatalCodecError, decode_artifact, parameter, resolve_codec,
+};
 
 use super::UpstreamReply;
 use super::error::VideoResultsError;
@@ -64,12 +66,12 @@ fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError
     if values.is_empty() {
         return body_text(&HeaderMap::new(), body);
     }
-    let Some(charset) = content_type_charset(&values.join(", ")) else {
+    let Some(charset) = content_type_charset(&values.join(", "))? else {
         return body_text(&HeaderMap::new(), body);
     };
     decode_artifact(&charset, body)
 }
-fn content_type_charset(content_type: &str) -> Option<String> {
+fn content_type_charset(content_type: &str) -> Result<Option<String>, DecodeError> {
     let mut rest = Some(content_type);
     let mut first = true;
     let mut chunks: Vec<Continuation> = Vec::new();
@@ -80,14 +82,17 @@ fn content_type_charset(content_type: &str) -> Option<String> {
         let name = raw_name.trim();
         let value = unquote_parameter(raw_value.trim());
         if name.eq_ignore_ascii_case("charset") {
-            return value.is_ascii().then(|| value.to_ascii_lowercase());
+            return Ok(value.is_ascii().then(|| value.to_ascii_lowercase()));
         }
         if !first && let Some((number, encoded)) = parse_continuation(name) {
             chunks.push(Continuation(number, value, encoded));
         }
         first = false;
     }
-    (!chunks.is_empty()).then(|| group_charset(chunks))?
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+    group_charset(chunks)
 }
 fn parse_continuation(name: &str) -> Option<(Option<u32>, bool)> {
     if !name.get(..7)?.eq_ignore_ascii_case("charset") {
@@ -157,7 +162,7 @@ fn unquote_extended(value: &str) -> String {
     }
     result
 }
-fn group_charset(mut entries: Vec<Continuation>) -> Option<String> {
+fn group_charset(mut entries: Vec<Continuation>) -> Result<Option<String>, DecodeError> {
     if entries.iter().any(|entry| entry.0 == Some(0)) {
         entries.retain(|entry| entry.0.is_some());
     }
@@ -174,18 +179,23 @@ fn group_charset(mut entries: Vec<Continuation>) -> Option<String> {
     }
     let plain = joined.is_ascii().then(|| joined.to_ascii_lowercase());
     if !extended {
-        return plain;
+        return Ok(plain);
     }
     let mut parts = joined.splitn(3, '\'');
     let first = parts.next().unwrap_or_default();
     let Some(body) = parts.nth(1) else {
-        return plain;
+        return Ok(plain);
     };
     let pcharset = if first.is_empty() { "us-ascii" } else { first };
-    let decoded = resolve_codec(pcharset)
-        .and_then(|module| parameter::decode(module, &raw_unicode_bytes(body)))
-        .unwrap_or_else(|| body.to_owned());
-    decoded.is_ascii().then(|| decoded.to_ascii_lowercase())
+    let decoded = match resolve_codec(pcharset) {
+        Some(module) => match parameter::decode(module, &raw_unicode_bytes(body)) {
+            Ok(Some(text)) => text,
+            Ok(None) => body.to_owned(),
+            Err(FatalCodecError) => return Err(DecodeError::MissingUtf32Bom),
+        },
+        None => body.to_owned(),
+    };
+    Ok(decoded.is_ascii().then(|| decoded.to_ascii_lowercase()))
 }
 fn raw_unicode_bytes(text: &str) -> Vec<u8> {
     let mut bytes = Vec::new();

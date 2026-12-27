@@ -240,6 +240,43 @@ async fn fal_artifact_pending_buffer_failure_has_no_provider_headers() {
 }
 
 #[tokio::test]
+async fn fal_artifact_fatal_parameter_charset_has_no_provider_headers() {
+    let artifact = serve(
+        reply(
+            "504 Gateway Timeout",
+            &[
+                (
+                    "content-type",
+                    "text/plain; charset*=iso-2022-jp-2''%1B.J%1BN!",
+                ),
+                ("x-request-id", "fal-artifact"),
+                ("x-ratelimit-remaining-requests", "9"),
+            ],
+            "Bad gateway",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let queue = fal_artifact_queue(artifact.address);
+    let app = content_app(&fal_yaml(queue.address));
+    let response = app
+        .oneshot(content_request("fal_ai", "fal-ai/demo"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let headers = response.headers().clone();
+    assert!(headers.contains_key("x-litellm-call-id"));
+    assert!(!headers.contains_key("x-request-id"));
+    assert!(!headers.contains_key("llm_provider-x-request-id"));
+    assert!(!headers.contains_key("x-ratelimit-remaining-requests"));
+    assert_eq!(
+        queue.finish().unwrap().line,
+        "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
+    );
+    assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
+}
+
+#[tokio::test]
 async fn runway_artifact_failure_keeps_provider_headers() {
     let artifact = serve(
         reply(

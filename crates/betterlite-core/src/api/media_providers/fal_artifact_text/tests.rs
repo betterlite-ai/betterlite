@@ -3,7 +3,7 @@
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 
-use super::{decode_artifact, parameter};
+use super::{FatalCodecError, decode_artifact, parameter};
 
 #[rstest]
 #[case::jp("iso2022_jp", b"BJ", b"@B")]
@@ -25,7 +25,7 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
                 "{bytes:?}"
             );
             assert_eq!(
-                parameter::decode(codec, &bytes).as_deref(),
+                parameter::decode(codec, &bytes).unwrap().as_deref(),
                 valid.then_some("")
             );
         });
@@ -122,7 +122,7 @@ fn artifact_and_parameter(#[case] codec: &str, #[case] body: &[u8], #[case] expe
     assert_eq!(decode_artifact(codec, body).unwrap(), expected);
     let valid = !expected.contains(char::REPLACEMENT_CHARACTER);
     assert_eq!(
-        parameter::decode(codec, body).as_deref(),
+        parameter::decode(codec, body).unwrap().as_deref(),
         valid.then_some(expected)
     );
 }
@@ -130,10 +130,19 @@ fn artifact_and_parameter(#[case] codec: &str, #[case] body: &[u8], #[case] expe
 #[rstest]
 #[case::pending_overflow("iso2022_jp", b"\x1b(abcdefg")]
 #[case::revision_overflow("iso2022_jp", b"\x1b&@xxxxxx")]
-#[case::roman_ss2("iso2022_jp_2", b"\x1b.J\x1bN!")]
 fn incremental_decode_errors(#[case] codec: &str, #[case] body: &[u8]) {
     assert!(decode_artifact(codec, body).is_err());
-    assert_eq!(parameter::decode(codec, body), None);
+    assert_eq!(parameter::decode(codec, body), Ok(None));
+}
+
+#[test]
+fn roman_ss2_is_fatal_for_strict_parameter_decode() {
+    let body = b"\x1b.J\x1bN!";
+    assert!(decode_artifact("iso2022_jp_2", body).is_err());
+    assert_eq!(
+        parameter::decode("iso2022_jp_2", body),
+        Err(FatalCodecError)
+    );
 }
 
 #[rstest]

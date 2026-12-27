@@ -220,7 +220,8 @@ use super::fal_artifact_text::punycode::assemble;
 use super::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
 
 fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
-    resolve_codec(label).and_then(|module| parameter::decode(module, body))
+    let module = resolve_codec(label)?;
+    parameter::decode(module, body).unwrap()
 }
 
 #[rstest]

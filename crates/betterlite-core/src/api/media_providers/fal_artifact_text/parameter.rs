@@ -1,3 +1,4 @@
+use super::FatalCodecError;
 use super::codecs;
 use super::gb2312;
 use super::iso2022;
@@ -6,25 +7,33 @@ use super::tables::SINGLE_BYTE_TABLES;
 use super::utf7;
 use super::{CODEC_LABELS, NON_TEXT_NAMES, decode_with_label, single_byte_offset, table_lookup};
 use std::str;
-pub(crate) fn decode(module: &str, body: &[u8]) -> Option<String> {
+pub(crate) fn decode(module: &str, body: &[u8]) -> Result<Option<String>, FatalCodecError> {
     if NON_TEXT_NAMES.split_whitespace().any(|name| name == module) {
-        return None;
+        return Ok(None);
     }
     match module {
-        "ascii" | "johab" => decode_ascii_strict(body),
-        "charmap" | "latin_1" => Some(body.iter().map(|&byte| char::from(byte)).collect()),
-        "utf_16" | "utf_16_le" | "utf_16_be" => decode_utf_strict(module, body, UtfWidth::Two),
-        "utf_32" | "utf_32_le" | "utf_32_be" => decode_utf_strict(module, body, UtfWidth::Four),
-        "utf_7" => utf7::decode_text(body, codecs::Mode::Strict),
-        "utf_8" => str::from_utf8(body).ok().map(str::to_owned),
-        "utf_8_sig" => str::from_utf8(body)
+        "ascii" | "johab" => Ok(decode_ascii_strict(body)),
+        "charmap" | "latin_1" => Ok(Some(body.iter().map(|&byte| char::from(byte)).collect())),
+        "utf_16" | "utf_16_le" | "utf_16_be" => Ok(decode_utf_strict(module, body, UtfWidth::Two)),
+        "utf_32" | "utf_32_le" | "utf_32_be" => Ok(decode_utf_strict(module, body, UtfWidth::Four)),
+        "utf_7" => Ok(utf7::decode_text(body, codecs::Mode::Strict)),
+        "utf_8" => Ok(str::from_utf8(body).ok().map(str::to_owned)),
+        "utf_8_sig" => Ok(str::from_utf8(body)
             .ok()
-            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text).to_owned()),
-        "gb2312" => gb2312::decode(body, gb2312::State::Gb2312, codecs::Mode::Strict),
-        "hz" => gb2312::decode(body, gb2312::State::Ascii, codecs::Mode::Strict),
-        "unicode_escape" => codecs::esc_text(body, false, codecs::Mode::Strict),
-        "raw_unicode_escape" => codecs::esc_text(body, true, codecs::Mode::Strict),
-        "punycode" => punycode::decode_punycode_text(body, codecs::Mode::Strict),
+            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())),
+        "gb2312" => Ok(gb2312::decode(
+            body,
+            gb2312::State::Gb2312,
+            codecs::Mode::Strict,
+        )),
+        "hz" => Ok(gb2312::decode(
+            body,
+            gb2312::State::Ascii,
+            codecs::Mode::Strict,
+        )),
+        "unicode_escape" => Ok(codecs::esc_text(body, false, codecs::Mode::Strict)),
+        "raw_unicode_escape" => Ok(codecs::esc_text(body, true, codecs::Mode::Strict)),
+        "punycode" => Ok(punycode::decode_punycode_text(body, codecs::Mode::Strict)),
         other
             if other == "iso2022_kr"
                 || other == "iso2022_jp"
@@ -32,7 +41,7 @@ pub(crate) fn decode(module: &str, body: &[u8]) -> Option<String> {
         {
             iso2022::iso_text(body, other, codecs::Mode::Strict)
         }
-        _ => decode_fallback(module, body),
+        _ => Ok(decode_fallback(module, body)),
     }
 }
 fn decode_ascii_strict(body: &[u8]) -> Option<String> {

@@ -11,6 +11,8 @@ mod tests;
 mod utf7;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
 const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs euc_jis_2004=euc-jp euc_jisx0213=euc-jp shift_jis_2004=shift-jis shift_jisx0213=shift-jis";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FatalCodecError;
 pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     if body.is_empty() {
         return Ok(String::new());
@@ -59,8 +61,10 @@ fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
         return Err(DecodeError::MissingUtf32Bom);
     }
     if module == "iso2022_kr" || module == "iso2022_jp" || module.starts_with("iso2022_jp_") {
-        return iso2022::iso_text(body, module, codecs::Mode::Replace)
-            .ok_or(DecodeError::MissingUtf32Bom);
+        return match iso2022::iso_text(body, module, codecs::Mode::Replace) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) | Err(FatalCodecError) => Err(DecodeError::MissingUtf32Bom),
+        };
     }
     if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
         return (entry.1)(body);
