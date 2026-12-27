@@ -7,13 +7,9 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::fallback_attempts::engine::Walk;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource, request_integer};
-use betterlite_router::fallback_attempts::metadata::{
-    include_fallback_errors, model_group, request_metadata,
-};
-use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
+use betterlite_router::fallback_attempts::metadata::{include_fallback_errors, model_group};
 use betterlite_router::retry_policy::eligibility::Availability;
 use betterlite_router::router_core::candidates::without_blocked;
 use betterlite_router::router_core::error::RoutingError;
@@ -24,7 +20,6 @@ use betterlite_router::routing_retries::attempt::{
 };
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, NoDeploymentFacts, RouterError, SyncAnswer, SyncAttempt,
 };
@@ -71,17 +66,6 @@ pub(super) enum Answer {
     Sync(SyncAnswer),
 }
 
-// attempted_targets: the keys this request already walked, which the next hop's content-policy gate reads
-pub(super) fn stamp_attempted(request: &mut RequestMap, walk: &Walk<'_, '_>, group: Option<&str>) {
-    let mut keys = walk.state.attempted.keys.clone();
-    let state = request_metadata(request);
-    if let Some(failed) = get_pre_routing_selection(&state).or(group) {
-        keys.insert(failed.to_owned());
-    }
-    let listed = keys.into_iter().map(Json::Text).collect();
-    request.insert(String::from(ATTEMPTED_TARGETS), Json::List(listed));
-}
-
 pub(super) fn retain_failure(error: &mut FallbackError) -> FallbackError {
     // The engine needs the parent's class for events while the caller owns the original error.
     let event = FallbackError::Provider(Box::new(ProviderFailure {
@@ -125,9 +109,6 @@ impl Source {
             && error.context.is_none()
         {
             return;
-        }
-        if error.response_headers.is_some() {
-            tracing::trace!(target: "retained_fallback_headers", "retained a fallback header copy");
         }
         let facts = HeldFacts {
             no_deployment: error.no_deployment.clone(),

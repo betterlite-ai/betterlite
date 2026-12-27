@@ -28,7 +28,7 @@ use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
-use super::fallback_helpers::{retain_failure, stamp_attempted};
+use super::fallback_helpers::retain_failure;
 use super::fallback_support::provider_failure;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::proxy_router::router::ProxyRouter;
@@ -272,7 +272,6 @@ impl FallbackSuccessors for Successors<'_> {
             Next::Ordered(targets, append_client) => (targets, append_client),
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        stamp_attempted(failed.request, walk, failed.group.as_deref());
         let shared = if client { self.client_targets } else { &[] };
         let combined;
         let chain = if targets.is_empty() {

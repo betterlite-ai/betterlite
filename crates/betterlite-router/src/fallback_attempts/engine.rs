@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use rand::Rng;
 
@@ -28,6 +29,8 @@ use crate::routing_retries::headers::install_retry_headers;
 use crate::routing_retries::run::{Retried, RetryRun, run as retried};
 use crate::routing_retries::trail::RetryTrail;
 use crate::routing_timeouts::plan::TimeoutPlan;
+
+use self::attempts::dispatch_request;
 
 pub mod attempts;
 
@@ -59,6 +62,9 @@ pub struct FallbackRun<'run> {
 pub struct AttemptState {
     pub attempted: AttemptedTargets,
     pub tracked: bool,
+    pub deferred: JsonMap,
+    pub attempted_field: Option<&'static str>,
+    pub current_target: Option<String>,
 }
 
 pub struct Walk<'walk, 'run> {
@@ -132,16 +138,9 @@ where
     R: Rng + Send,
 {
     let controls = begin_hop(request, walk)?;
-    let [fallbacks, context_window, content_policy] = mock_chains(request, walk.run.settings);
-    let mock = raise_mock_fallback_error(
-        request,
-        controls.model_group.as_deref(),
-        Some(&fallbacks),
-        Some(&context_window),
-        Some(&content_policy),
-    );
+    let mock = mock_fallback(request, controls.model_group.as_deref(), walk);
     let outcome = match mock {
-        Ok(()) => attempt_hop(source, request, walk.run.retry, random).await,
+        Ok(()) => attempt_hop(source, request, walk, random).await,
         Err(error) => Err(FallbackError::Provider(Box::new(ProviderFailure {
             error,
             deployment_id: None,
@@ -174,31 +173,47 @@ struct HopControls {
     include_fallback_errors: bool,
 }
 
-// the three chains _handle_mock_testing_fallbacks prints, in the order its message names them
-fn mock_chains(request: &JsonMap, settings: &Settings) -> [Json; 3] {
-    [
-        request_chain(request, "fallbacks", &settings.fallbacks),
-        request_chain(
-            request,
+fn mock_fallback(
+    request: &mut JsonMap,
+    group: Option<&str>,
+    walk: &Walk<'_, '_>,
+) -> Result<(), ErrorClass> {
+    let switches = [
+        "mock_testing_fallbacks",
+        "mock_testing_context_fallbacks",
+        "mock_testing_content_policy_fallbacks",
+    ];
+    if !switches.iter().any(|key| request.contains_key(*key)) {
+        return Ok(());
+    }
+    let settings = walk.run.settings;
+    let [fallbacks, window, policy] = [
+        ("fallbacks", &settings.fallbacks),
+        (
             "context_window_fallbacks",
             &settings.context_window_fallbacks,
         ),
-        request_chain(
-            request,
+        (
             "content_policy_fallbacks",
             &settings.content_policy_fallbacks,
         ),
     ]
+    .map(|(key, configured)| {
+        request
+            .get(key)
+            .or_else(|| walk.state.deferred.get(key))
+            .cloned()
+            .unwrap_or_else(|| chain_json(configured))
+    });
+    raise_mock_fallback_error(
+        request,
+        group,
+        Some(&fallbacks),
+        Some(&window),
+        Some(&policy),
+    )
 }
 
-// kwargs.get(name, self.name): a request may carry its own chain, and an explicit null prints as None
-fn request_chain(request: &JsonMap, key: &str, configured: &[FallbackChainEntry]) -> Json {
-    request
-        .get(key)
-        .map_or_else(|| chain_json(configured), Json::clone)
-}
-
-// _handle_mock_testing_fallbacks prints the list the configuration holds, and an empty configuration prints []
 fn chain_json(chain: &[FallbackChainEntry]) -> Json {
     serde_json::to_value(chain)
         .ok()
@@ -245,17 +260,18 @@ fn record_disable(request: &mut JsonMap, disabled: bool) {
 async fn attempt_hop<S, R>(
     source: &mut S,
     request: &JsonMap,
-    retry: RetrySettings<'_>,
+    walk: &Walk<'_, '_>,
     random: &mut R,
 ) -> Result<Response, FallbackError>
 where
     S: HopSource + Send,
     R: Rng + Send,
 {
+    let retry = walk.run.retry;
     let model_group = metadata::model_group(request)?.unwrap_or_default();
     let hop = HopRequest {
         model_group: model_group.clone(),
-        request: request.clone(),
+        request: dispatch_request(request, walk.state),
     };
     let settings = RetryRun {
         model_group: &hop.model_group,

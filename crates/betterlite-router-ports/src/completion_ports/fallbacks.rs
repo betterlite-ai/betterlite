@@ -21,6 +21,7 @@ use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
 };
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::FallbackRuns;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
@@ -187,12 +188,29 @@ impl FallbacksAdapter {
     }
 }
 
-fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
+fn attempt_state(request: &mut RequestMap, resumed: bool) -> AttemptState {
     let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
-    // run_async_fallback hands its targets attempted_targets, so a resumed walk's first target stamps no first-hop counters
+    // Keep inherited inputs and fallback lists in one place until a hop actually dispatches.
+    let deferred = [
+        "fallbacks",
+        "context_window_fallbacks",
+        "content_policy_fallbacks",
+        "messages",
+        "input",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        request
+            .shift_remove(key)
+            .map(|value| (key.to_owned(), value))
+    })
+    .collect();
     AttemptState {
         tracked: carried.is_some() || resumed,
         attempted: carried.unwrap_or_default(),
+        deferred,
+        attempted_field: Some(ATTEMPTED_TARGETS),
+        current_target: None,
     }
 }
 

@@ -70,15 +70,10 @@ use rust_decimal::Decimal;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::alloc::System;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tracing::Event;
-use tracing::instrument::WithSubscriber as _;
-use tracing_subscriber::Registry;
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 #[global_allocator]
 static FALLBACK_ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
-
 fn messages_generic(
     router: Arc<ProxyRouter>,
     source: Arc<dyn RouterSource>,
@@ -871,6 +866,7 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     assert_eq!(details.body_code.as_deref(), Some("primary_code"));
     assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
 }
+#[derive(Default)]
 struct Live(AtomicUsize, AtomicUsize);
 struct TrackedBody(Vec<u8>, Arc<Live>);
 impl AsRef<[u8]> for TrackedBody {
@@ -889,27 +885,42 @@ fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
     let body = TrackedBody(vec![byte; 0x0001_0000], Arc::clone(live));
     GenericError::from(PassthroughCallError::UpstreamStatus {
         status: 429,
-        headers: vec![(String::from("x-detail"), format!("{byte:08192}"))],
+        headers: vec![
+            (String::from("x-detail"), format!("{byte:08192}")),
+            (String::from("retry-after"), "invalid".repeat(16_384_usize)),
+        ],
         body: bytes::Bytes::from_owner(body),
     })
 }
 fn distinct_targets(count: usize, switch: Option<&str>) -> Json {
-    let extra = switch.map_or_else(String::new, |key| {
-        let tag = "m".repeat(256_usize);
-        format!(r#","{key}":true,"tags":["{tag}"]"#)
-    });
+    let padding = "m".repeat(1024_usize);
+    let extra = switch.map_or_else(String::new, |key| format!(r#","{key}":true"#));
     let entries: Vec<String> = (0_usize..count)
-        .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index}}}{extra}}}"#))
+        .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index},"padding":"{padding}"}}{extra}}}"#))
         .collect();
     json(&format!("[{}]", entries.join(",")))
 }
-struct TrackedWalk(Arc<Live>, AtomicUsize);
+#[derive(Default)]
+struct TrackedWalk {
+    bodies: Arc<Live>,
+    calls: AtomicUsize,
+    baseline: OnceLock<usize>,
+    peak_growth: AtomicUsize,
+}
 #[async_trait]
 impl GenericAttempt for TrackedWalk {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        self.1.fetch_add(1, Ordering::SeqCst);
+        assert!(request.contains_key("messages"));
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let stats = FALLBACK_ALLOCATOR.stats();
+        let live = stats
+            .bytes_allocated
+            .saturating_sub(stats.bytes_deallocated);
+        let baseline = self.baseline.get_or_init(|| live);
+        self.peak_growth
+            .fetch_max(live.saturating_sub(*baseline), Ordering::SeqCst);
         let byte = u8::from(request.get("model") != Some(&text("chat")));
-        Err(tracked_upstream(byte, &self.0))
+        Err(tracked_upstream(byte, &self.bodies))
     }
 }
 #[tokio::test]
@@ -917,21 +928,23 @@ async fn wide_chain_drops_completed_siblings() {
     let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
     Arc::get_mut(&mut adapter.config).unwrap().num_retries = 0_i64;
     Arc::get_mut(&mut adapter.config).unwrap().max_fallbacks = 10_000_i64;
-    let live = Arc::new(Live(AtomicUsize::new(0), AtomicUsize::new(0)));
-    let handler = Arc::new(TrackedWalk(Arc::clone(&live), AtomicUsize::new(0)));
+    let handler = Arc::new(TrackedWalk::default());
     let attempt: Arc<dyn GenericAttempt> = Arc::<TrackedWalk>::clone(&handler);
-    let retained = WalkEvents("retained_fallback_headers", Arc::default());
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(64_usize, None);
-    let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
-        .with_subscriber(Registry::default().with(retained.clone()))
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(handler.1.load(Ordering::SeqCst), 65_usize);
-    assert_eq!(retained.1.load(Ordering::Relaxed), 0_usize);
-    assert!(live.1.load(Ordering::SeqCst) <= 2_usize);
-    assert_eq!(live.0.load(Ordering::SeqCst), 1_usize);
+    run.request
+        .insert(String::from("fallbacks"), run.fallbacks.clone());
+    let history = (0_u8..128)
+        .map(|key| text(&format!("{key:01024}")))
+        .collect();
+    run.request
+        .insert(String::from(ATTEMPTED_TARGETS), Json::List(history));
+    let error = adapter.run(Box::new(run), attempt).await.err().unwrap();
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 65_usize);
+    // Compare dispatches to exclude the fixed catalog and chain setup from the walk's growth.
+    assert!(handler.peak_growth.load(Ordering::SeqCst) < 0x0020_0000_usize);
+    assert!(handler.bodies.1.load(Ordering::SeqCst) <= 2_usize);
+    assert_eq!(handler.bodies.0.load(Ordering::SeqCst), 1_usize);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
         status,
         headers,
@@ -944,17 +957,6 @@ async fn wide_chain_drops_completed_siblings() {
     assert!(status == 429_u16 && body.iter().all(|byte| *byte == 0_u8));
     assert!(detail.1.len() == 8192_usize && detail.1.ends_with('0'));
 }
-#[derive(Clone)]
-struct WalkEvents(&'static str, Arc<AtomicUsize>);
-
-impl Layer<Registry> for WalkEvents {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
-        if event.metadata().target() == self.0 {
-            self.1.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-}
-
 async fn primary_allocations(count: usize) -> usize {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
     let attempt = PlannedAttempt::new();
@@ -963,9 +965,7 @@ async fn primary_allocations(count: usize) -> usize {
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(count, Some("mock_testing_fallbacks"));
     let allocations = Region::new(FALLBACK_ALLOCATOR);
-    let answer = GenericFallbacks::run(&adapter, Box::new(run), handed)
-        .await
-        .unwrap();
+    let answer = adapter.run(Box::new(run), handed).await.unwrap();
     let bytes = allocations.change().bytes_allocated;
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
     let seen = lock(&attempt.seen);
