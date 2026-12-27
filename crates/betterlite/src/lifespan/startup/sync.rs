@@ -60,7 +60,6 @@ pub(super) async fn step(
     model: &ModelSyncParts,
 ) -> Result<ConfigSync, LifespanError> {
     let inputs = &*booting.runner.inputs;
-    let settings = &inputs.config.sections.model_public_settings;
     let database = booting.opened.as_ref().map(|open| &open.handle);
     let loaders = Loaders {
         inputs,
@@ -73,7 +72,7 @@ pub(super) async fn step(
     let feed = FileOverlay {
         values: &loaded.values,
         read,
-        store_model_in_db: settings.store_model_in_db,
+        store_model_in_db: inputs.config.sections.cost_adjustments.store_model_in_db,
         secrets: &shared.secrets,
         python_hooks: &shared.python_hooks,
         logging: &shared.proxy_logging,

@@ -163,7 +163,9 @@ impl LiveFlags {
     where
         Project: FnOnce(&SettingsStore) -> T,
     {
-        self.policy.sync_available();
+        if let Ok(current) = self.policy.store.state.config.try_lock() {
+            return project(&current.general_settings);
+        }
         let snapshot = self
             .policy
             .committed

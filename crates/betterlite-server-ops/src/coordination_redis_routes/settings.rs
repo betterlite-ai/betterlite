@@ -50,7 +50,7 @@ pub enum SettingsFailure {
 #[async_trait]
 pub trait CoordinationSettings: Send + Sync {
     async fn storage_enabled(&self, config: &ProxyConfigState) -> bool {
-        config.store_model_in_db_enabled()
+        config.store_model_in_db
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError>;

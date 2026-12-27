@@ -54,6 +54,9 @@ pub async fn patch_defaults(
         audit: state.audit.as_ref(),
     };
     let mut snapshot = state.config.settings_snapshot().await;
+    if !snapshot.store_model_in_db {
+        return Err(SignupError::from(SettingsUpdateError::StorageDisabled));
+    }
     Ok(update_litellm_setting(ports, &mut snapshot, &update).await?)
 }
 

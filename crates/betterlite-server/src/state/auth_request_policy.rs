@@ -11,10 +11,9 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::request_body_safety::Slot as BodySafetySlot;
 use crate::state::shared::Shared;
+use betterlite_server_ops::deployment_sync_port::SettingsObserver;
 
-#[async_trait]
 pub trait PolicySettings: Send + Sync {
-    async fn refresh(&self) {}
     fn current(&self) -> Settings;
 }
 
@@ -24,7 +23,7 @@ impl PolicySettings for Settings {
     }
 }
 
-// Authentication refreshes the snapshot before synchronous gates and settings handlers run.
+// Authentication reads the last commit even while an unrelated field update owns the live lock.
 pub(crate) struct LivePolicy {
     startup: Settings,
     pub(crate) store: Arc<ProxySettingsStore>,
@@ -39,7 +38,7 @@ impl LivePolicy {
             startup: config.sections.auth_request_policy.clone(),
             store: Arc::clone(&shared.general_settings),
             committed: Mutex::new(initial.general_settings.clone()),
-            storage: AtomicBool::new(initial.store_model_in_db_enabled()),
+            storage: AtomicBool::new(config.sections.cost_adjustments.store_model_in_db),
         }
     }
 
@@ -52,13 +51,7 @@ impl LivePolicy {
             snapshot.clone_from(&config.general_settings);
         }
         self.storage
-            .store(config.store_model_in_db_enabled(), Ordering::Release);
-    }
-
-    pub(crate) fn sync_available(&self) {
-        if let Ok(config) = self.store.state.config.try_lock() {
-            self.publish(&config);
-        }
+            .store(config.store_model_in_db, Ordering::Release);
     }
 
     pub(crate) fn slot(self: &Arc<Self>, config: &Config, shared: &Shared) -> Slot {
@@ -70,14 +63,15 @@ impl LivePolicy {
 }
 
 #[async_trait]
-impl PolicySettings for LivePolicy {
-    async fn refresh(&self) {
+impl SettingsObserver for LivePolicy {
+    async fn publish_settings(&self) {
         let config = self.store.state.config.lock().await;
         self.publish(&config);
     }
+}
 
+impl PolicySettings for LivePolicy {
     fn current(&self) -> Settings {
-        self.sync_available();
         let mut settings = self.startup.clone();
         let current = self
             .committed

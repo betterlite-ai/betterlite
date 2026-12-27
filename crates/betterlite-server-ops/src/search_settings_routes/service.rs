@@ -132,6 +132,9 @@ pub(super) async fn update(
         admin: &identity,
     };
     let mut current = state.config.settings_snapshot().await;
+    if !current.store_model_in_db {
+        return Err(SearchError::from(SettingsUpdateError::StorageDisabled));
+    }
     let response = update_litellm_setting(ports, &mut current, &command).await?;
     if kind != SearchKind::ToolSearch
         && state.database.is_some()

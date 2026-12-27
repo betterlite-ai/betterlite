@@ -188,7 +188,6 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub(crate) fn mount_settings_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let slot = &state.settings.routers;
-    let pair = slot.get_or_init(|| settings::routes(state));
+    let pair = settings::routes(state);
     router.merge(with_request_timeout(pair.public.clone()))
 }

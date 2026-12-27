@@ -6,7 +6,7 @@ mod redis;
 mod ui;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
 use axum::{Extension, Router, body::Body, http::Request};
@@ -19,6 +19,7 @@ use betterlite_server_management::{
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::{
     db_settings_reload::SettingsReloadError,
+    deployment_sync_port::SettingsObserver,
     search_settings_routes::{decode::SearchKind, reload::SearchReload, state::SearchState},
     settings_api::{self, ParentRoutes, SettingsRouters, SettingsState},
     signup_defaults_routes::{budgets::TeamBudgets, references::References, state::SignupState},
@@ -36,15 +37,24 @@ use betterlite_config::types::Config;
 
 pub(crate) struct SettingsSlot {
     pub(crate) policy: Arc<LivePolicy>,
-    pub(super) routers: OnceLock<SettingsRouters>,
+    routers: Mutex<Option<Arc<SettingsRouters>>>,
     teams: Arc<Teams>,
 }
 
 impl SettingsSlot {
     pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
+        let policy = Arc::new(LivePolicy::new(config, shared));
+        let observer: Arc<dyn SettingsObserver> = Arc::<LivePolicy>::clone(&policy);
+        shared
+            .model_sync
+            .deployment_sync
+            .observe_settings(Arc::downgrade(&observer));
+        if let Ok(initial) = shared.config_sync.live_config.try_lock() {
+            policy.publish(&initial);
+        }
         Self {
-            policy: Arc::new(LivePolicy::new(config, shared)),
-            routers: OnceLock::new(),
+            policy,
+            routers: Mutex::default(),
             teams: Arc::default(),
         }
     }
@@ -59,16 +69,23 @@ pub(super) fn mount_keyed(router: Router, state: &Arc<ServerState>) -> Router {
         .0
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&app);
-    let pair = state.settings.routers.get_or_init(|| routes(state));
+    let pair = routes(state);
     let keyed = pair.keyed.clone().layer(Extension(app));
     router.merge(with_request_timeout(keyed))
 }
 
-pub(super) fn routes(state: &Arc<ServerState>) -> SettingsRouters {
-    settings_api::routes(
-        build(state),
-        Arc::clone(&state.shared.config_sync.config_overlay),
-    )
+pub(super) fn routes(state: &Arc<ServerState>) -> Arc<SettingsRouters> {
+    let mut slot = state
+        .settings
+        .routers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(slot.get_or_insert_with(|| {
+        Arc::new(settings_api::routes(
+            build(state),
+            Arc::clone(&state.shared.config_sync.config_overlay),
+        ))
+    }))
 }
 
 pub(super) fn build(state: &Arc<ServerState>) -> SettingsState {

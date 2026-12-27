@@ -18,9 +18,9 @@ use betterlite_server_ops::{
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::auth_request_policy::LivePolicy;
 
+// A stored request to enable storage can precede the running flag published by deployment sync.
 impl StoreModelInDbSettings for LivePolicy {
     fn store_model_in_db(&self) -> bool {
-        self.sync_available();
         self.storage.load(Ordering::Acquire)
     }
 }
@@ -41,7 +41,7 @@ pub(super) async fn persist(
     let mut staged = store.state.config.settings_snapshot().await;
     // A reload between the guard and persistence must never redirect a database edit to the file.
     let enabled = staged.store_model_in_db_enabled();
-    if !enabled && require_storage {
+    if !staged.store_model_in_db && require_storage {
         return Err(ConfigStateError::InvalidSetting {
             field: "store_model_in_db",
             expected: "enabled",

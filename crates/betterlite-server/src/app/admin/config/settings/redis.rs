@@ -83,7 +83,7 @@ struct Settings {
 #[async_trait]
 impl CoordinationSettings for Settings {
     async fn storage_enabled(&self, _config: &ProxyConfigState) -> bool {
-        self.config.lock().await.store_model_in_db_enabled()
+        self.config.lock().await.store_model_in_db
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {

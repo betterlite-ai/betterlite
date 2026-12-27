@@ -23,26 +23,25 @@ use betterlite_server_ops::cache_settings_update::route::StoreModelInDbSettings 
 
 use super::super::ConfigCacheInvalidator;
 use super::super::persistence::persist;
-use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::audit_sink::Parts;
 use crate::state::{ServerState, auth_request_policy::LivePolicy};
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
+use betterlite_server_ops::deployment_sync_port::SettingsObserver as _;
 
 pub(super) fn allowed_ips(state: &ServerState) -> AllowedIpState {
     let shared = &state.shared;
     AllowedIpState {
-        overlay: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
+        overlay: Arc::<LivePolicy>::clone(&state.settings.policy),
         general_settings: Arc::<LivePolicy>::clone(&state.settings.policy),
         audit: Arc::<Parts>::clone(&shared.audit),
         database_connected: shared.db.is_some(),
-        store_model_in_db: shared.proxy_config.store_model_in_db_enabled(),
+        store_model_in_db: state.settings.policy.store_model_in_db(),
     }
 }
 
 #[async_trait]
 impl AllowedIpSettings for LivePolicy {
     fn lock(&self) -> SettingsLock<'_> {
-        self.sync_available();
         self.committed.lock()
     }
 
@@ -55,14 +54,15 @@ impl AllowedIpSettings for LivePolicy {
         let mut config = self.store.state.config.lock().await;
         edit_runtime(&mut config.general_settings, ip, edit)?;
         self.publish(&config);
-        Ok(config.store_model_in_db_enabled())
+        Ok(config.store_model_in_db)
     }
 }
 
 #[async_trait]
-impl ConfigOverlayPort for ProxySettingsStore {
+impl ConfigOverlayPort for LivePolicy {
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
-        self.overlay
+        self.store
+            .overlay
             .reload_config()
             .await
             .map(|config| config.values)
@@ -70,9 +70,11 @@ impl ConfigOverlayPort for ProxySettingsStore {
     }
 
     async fn save_config(&self, config: ConfigValues) -> Result<(), ConfigOverlayPortError> {
-        persist(self, ConfigWithBaseline::from_values(config), false)
+        persist(&self.store, ConfigWithBaseline::from_values(config), false)
             .await
-            .map_err(|_error| ConfigOverlayPortError::DatabaseUnavailable)
+            .map_err(|_error| ConfigOverlayPortError::DatabaseUnavailable)?;
+        self.publish_settings().await;
+        Ok(())
     }
 }
 

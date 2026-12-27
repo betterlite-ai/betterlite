@@ -31,11 +31,11 @@ use betterlite_server_ops::{
     hooks::semantic_filter_proxy::SemanticFilterSlot,
     search_settings_routes::reload::Reloads,
 };
-use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, ready};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
-use std::sync::{Arc, OnceLock};
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use axum::{
@@ -115,16 +115,7 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
 
 async fn disable_storage(state: &Arc<ServerState>) {
     let ports = settings::build(state);
-    let change =
-        |enabled| BTreeMap::from([("store_model_in_db".to_owned(), JsonValue::Bool(enabled))]);
     let live = &state.shared.config_sync.live_config;
-    {
-        let mut current = live.lock().await;
-        current.store_model_in_db = false;
-        current
-            .general_settings
-            .apply_db_row(DbRow::GeneralSettings, change(true));
-    }
     assert!(ports.sso.store_model_in_db.enabled());
     assert!(
         ports
@@ -142,10 +133,15 @@ async fn disable_storage(state: &Arc<ServerState>) {
     assert!(ports.ui.config.store_model_in_db());
     assert!(ports.theme.storage.store_model_in_db());
     drop(reading);
-    live.lock()
-        .await
+    let mut updating = live.lock().await;
+    updating.store_model_in_db = false;
+    // A stored request to enable storage has not changed the running flag yet.
+    let pending = BTreeMap::from([("store_model_in_db".to_owned(), JsonValue::Bool(true))]);
+    updating
         .general_settings
-        .apply_db_row(DbRow::GeneralSettings, change(false));
+        .apply_db_row(DbRow::GeneralSettings, pending);
+    state.settings.policy.publish(&updating);
+    drop(updating);
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
     assert!(!ports.theme.storage.store_model_in_db());
@@ -366,7 +362,7 @@ async fn oneshot_ui_flags_wait_for_a_busy_store_before_caching() {
 }
 
 #[derive(Default)]
-struct StoredRows(OnceLock<Arc<dyn ConfigUpdateStore>>);
+struct StoredRows(OnceCell<Arc<dyn ConfigUpdateStore>>);
 
 #[async_trait]
 impl ConfigOverlayPort for StoredRows {
@@ -490,8 +486,10 @@ async fn restrict_sync(startup: &StartupOutputs, kind: &str) {
 async fn with_stored_rows(loaded: &Config, startup: StartupOutputs) -> Arc<ServerState> {
     let overlay = Arc::new(StoredRows::default());
     let (state, _) = with_overlay(loaded, startup, Arc::<StoredRows>::clone(&overlay)).await;
-    let store = update_state(&state.shared).database.unwrap();
-    let _store = overlay.0.get_or_init(|| store);
+    let _store = overlay
+        .0
+        .get_or_init(|| async { update_state(&state.shared).database.unwrap() })
+        .await;
     state
 }
 
@@ -574,7 +572,7 @@ async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
     fixture.close_async().await.unwrap();
 }
 
-async fn ip_request(
+pub(super) async fn ip_request(
     app: &Router,
     from: &str,
     path: &str,
@@ -596,40 +594,6 @@ async fn ip_request(
     let reply = app.clone().oneshot(request).await.unwrap();
     assert_eq!(reply.status(), status, "{from} {path}");
     to_bytes(reply.into_body(), 4096).await.unwrap()
-}
-
-#[tokio::test]
-async fn oneshot_authentication_waits_for_the_current_ip_policy() {
-    let state = state_for(&config(&format!("{MASTER}  use_x_forwarded_for: true\n")));
-    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
-    let live = &state.shared.config_sync.live_config;
-    let reading = live.lock().await;
-    let request = ip_request(&app, "10.0.0.1", GET_ALLOWED_IPS_PATH, None, StatusCode::OK);
-    let mut pending = Box::pin(request);
-    assert!(pending.as_mut().now_or_never().is_none());
-    drop(reading);
-    let _unrestricted = pending.await;
-    let mut updating = live.lock().await;
-    let denied = ip_request(
-        &app,
-        "10.0.0.2",
-        GET_ALLOWED_IPS_PATH,
-        None,
-        StatusCode::FORBIDDEN,
-    );
-    let mut second = Box::pin(denied);
-    assert!(second.as_mut().now_or_never().is_none());
-    let ips = serde_json::from_str(r#"{"allowed_ips":["10.0.0.1"]}"#).unwrap();
-    updating
-        .general_settings
-        .apply_db_row(DbRow::GeneralSettings, ips);
-    drop(updating);
-    let _restricted = second.await;
-    let locked = live.lock().await;
-    let policy = state.auth_request_policy.settings.current();
-    assert_eq!(policy.allowed_ips.unwrap(), ["10.0.0.1"]);
-    assert!(policy.use_x_forwarded_for);
-    drop(locked);
 }
 
 #[tokio::test]
@@ -665,14 +629,11 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         "allowed_ips".to_owned(),
         JsonValue::Array(vec![JsonValue::from(first)]),
     )]);
-    state
-        .shared
-        .config_sync
-        .live_config
-        .lock()
-        .await
-        .general_settings
+    let mut live = state.shared.config_sync.live_config.lock().await;
+    live.general_settings
         .apply_db_row(DbRow::GeneralSettings, row);
+    state.settings.policy.publish(&live);
+    drop(live);
     ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
     let fresh = ip_request(&app, first, get, None, StatusCode::OK).await;
     let stored: BTreeMap<String, Vec<String>> = serde_json::from_slice(&fresh).unwrap();
@@ -862,7 +823,8 @@ async fn with_search(
     let (state, _) = with_overlay(loaded, startup, Arc::<StoredRows>::clone(&rows)).await;
     let _store = rows
         .0
-        .get_or_init(|| update_state(&state.shared).database.unwrap());
+        .get_or_init(|| async { update_state(&state.shared).database.unwrap() })
+        .await;
     (state, logger)
 }
 

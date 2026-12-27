@@ -14,7 +14,10 @@ mod subscribers;
 mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use async_trait::async_trait;
+use betterlite_server_ops::deployment_sync_port::SettingsObserver;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
@@ -35,7 +38,7 @@ use betterlite_server_management::model_team_assignment::types::ModelEviction;
 
 use self::callbacks::CallbackState;
 use self::error::DeploymentSyncError;
-use self::ports::{DatabaseHandle, DeploymentSyncPorts, ReconcileData};
+use self::ports::{DatabaseHandle, DeploymentSyncPorts, NonLlmSync, ReconcileData};
 use self::subscribers::{
     AuthInvalidationTask, ConfigSyncTask, StartedSubscriber, SubscriberSlot,
     build_config_subscriber,
@@ -55,7 +58,25 @@ const PREFETCHED: [&str; 5] = [
 // `pub use betterlite_server_management::model_reload::cache::ReconcileOutcome` cannot pass clippy::pub_use, so this alias names the same type.
 pub type ReconcileOutcome = ServerReconcileOutcome;
 
+// Reconciliation calls this port directly after applying general settings, before slow object loaders.
+pub(crate) struct PublishSettings {
+    pub(crate) observer: Mutex<Option<Weak<dyn SettingsObserver>>>,
+    objects: Arc<dyn NonLlmSync>,
+}
+
+#[async_trait]
+impl NonLlmSync for PublishSettings {
+    async fn sync_non_llm_objects(&self) {
+        let observer = lock(&self.observer).as_ref().and_then(Weak::upgrade);
+        if let Some(policy) = observer {
+            policy.publish_settings().await;
+        }
+        self.objects.sync_non_llm_objects().await;
+    }
+}
+
 pub struct DeploymentSync {
+    pub(crate) settings: Arc<PublishSettings>,
     ports: DeploymentSyncPorts,
     data: ReconcileData,
     master_key_set: bool,
@@ -71,13 +92,19 @@ pub struct DeploymentSync {
 impl DeploymentSync {
     #[must_use]
     pub fn new(
-        ports: DeploymentSyncPorts,
+        mut ports: DeploymentSyncPorts,
         data: ReconcileData,
         master_key_set: bool,
         reconcile_lock: ModelReconcileLock,
     ) -> Self {
         let callbacks = CallbackState::new(Arc::clone(&ports.callbacks));
+        let settings = Arc::new(PublishSettings {
+            observer: Mutex::default(),
+            objects: ports.objects,
+        });
+        ports.objects = Arc::<PublishSettings>::clone(&settings);
         Self {
+            settings,
             ports,
             data,
             master_key_set,
