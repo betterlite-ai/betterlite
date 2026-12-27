@@ -1,5 +1,6 @@
 mod tests;
 
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,12 +10,41 @@ use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::save::save_config;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use betterlite_server_ops::config_fields::ports::{ConfigFieldDatabase, object_entries};
-use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::config_fields::ports::{
+    ConfigFieldDatabase, ConfigFieldRowError, object_entries,
+};
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use thiserror::Error;
 use tokio::sync::Mutex;
 
 const SETTINGS: &str = Section::LitellmSettings.name();
 const PUBLIC: &str = "public_mcp_servers";
+
+#[derive(Debug, Error)]
+enum ReadError {
+    #[error("MCP configuration reload failed: {0}")]
+    Overlay(#[from] ConfigOverlayPortError),
+    #[error("MCP settings read failed: {0}")]
+    Row(#[from] ConfigFieldRowError),
+}
+
+impl From<ReadError> for ConfigStateError {
+    fn from(error: ReadError) -> Self {
+        tracing::error!(%error, "could not load MCP publication settings");
+        let kind = match error {
+            ReadError::Overlay(ConfigOverlayPortError::DatabaseUnavailable)
+            | ReadError::Row(ConfigFieldRowError::Unavailable) => ErrorKind::NotConnected,
+            ReadError::Overlay(
+                ConfigOverlayPortError::Reload | ConfigOverlayPortError::PassThrough,
+            )
+            | ReadError::Row(ConfigFieldRowError::Read) => ErrorKind::Other,
+        };
+        // The config port carries read failures through its JSON reader's I/O source.
+        Self::Decode {
+            source: serde_json::Error::io(io::Error::new(kind, error)),
+        }
+    }
+}
 
 pub(super) struct ProxyConfig {
     pub(super) proxy: Arc<ProxyConfigState>,
@@ -32,10 +62,11 @@ impl ProxyConfig {
             .filter(|_| self.proxy.store_model_in_db_enabled());
         let row = match database {
             Some(backing) => {
-                let value = backing.rows.config_param(SETTINGS).await.map_err(|error| {
-                    tracing::error!(%error, "could not read MCP publication settings");
-                    ConfigStateError::InvalidStoredSection { section: SETTINGS }
-                })?;
+                let value = backing
+                    .rows
+                    .config_param(SETTINGS)
+                    .await
+                    .map_err(ReadError::Row)?;
                 Some(object_entries(value.as_ref()).map_err(|_invalid| {
                     ConfigStateError::InvalidStoredSection { section: SETTINGS }
                 })?)
@@ -82,13 +113,11 @@ impl ProxyConfig {
 impl ConfigStore for ProxyConfig {
     async fn get_config(&self) -> Result<StoredConfig, ConfigStateError> {
         // The overlay refreshes the shared stores and snapshot together before returning its baseline.
-        let loaded = self.overlay.reload_config().await.map_err(|error| {
-            tracing::error!(%error, "could not reload the MCP publication config");
-            ConfigStateError::InvalidSetting {
-                field: "proxy_config",
-                expected: "available for reload",
-            }
-        })?;
+        let loaded = self
+            .overlay
+            .reload_config()
+            .await
+            .map_err(ReadError::Overlay)?;
         if loaded.baseline.is_some() {
             return Ok(loaded.values);
         }

@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::future::pending;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -20,12 +22,14 @@ use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore as _, StoredCo
 use betterlite_server_mcp::proxy_config_state::database::postgres::{
     READ_CONFIG_SQL, decode_section_values,
 };
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_fields::ports::{ConfigFieldRowError, ConfigFieldRows};
 use betterlite_server_ops::config_fields::rows::TableConfigFieldRows;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use futures_util::FutureExt as _;
+use rstest::rstest;
 use tempfile::tempdir;
 use tokio::fs;
 use tokio::sync::Notify;
@@ -198,7 +202,7 @@ async fn assert_cleared(store: &PostgresStore, state: &ServerState) {
 
 enum Reload {
     Loaded(ConfigWithBaseline),
-    Failed,
+    Failed(ConfigOverlayPortError),
     Stalled,
 }
 
@@ -207,7 +211,7 @@ impl ConfigOverlayPort for Reload {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
         match self {
             Self::Loaded(config) => Ok(config.clone()),
-            Self::Failed => Err(ConfigOverlayPortError::Reload),
+            Self::Failed(error) => Err(*error),
             Self::Stalled => pending().await,
         }
     }
@@ -220,8 +224,15 @@ impl ConfigOverlayPort for Reload {
     }
 }
 
+#[rstest]
+#[case::unavailable(ConfigOverlayPortError::DatabaseUnavailable, ErrorKind::NotConnected)]
+#[case::reload(ConfigOverlayPortError::Reload, ErrorKind::Other)]
+#[case::pass_through(ConfigOverlayPortError::PassThrough, ErrorKind::Other)]
 #[tokio::test]
-async fn publication_uses_the_overlay_and_propagates_reload_failure() {
+async fn publication_uses_the_overlay_and_propagates_reload_failure(
+    #[case] failure: ConfigOverlayPortError,
+    #[case] kind: ErrorKind,
+) {
     let state = state_for(&config());
     let loaded: StoredConfig =
         serde_json::from_str(r#"{"litellm_settings":{"public_mcp_servers":["docs"]}}"#).unwrap();
@@ -235,9 +246,93 @@ async fn publication_uses_the_overlay_and_propagates_reload_failure() {
         database: None,
     };
     assert_eq!(port.get_config().await.unwrap(), loaded);
-    port.overlay = Arc::new(Reload::Failed);
+    port.overlay = Arc::new(Reload::Failed(failure));
     let error = port.get_config().await.unwrap_err();
-    assert!(error.to_string().contains("reload"));
+    let cause = error
+        .source()
+        .unwrap()
+        .downcast_ref::<serde_json::Error>()
+        .unwrap();
+    assert_eq!(cause.io_error_kind(), Some(kind));
+    assert_eq!(
+        cause
+            .source()
+            .unwrap()
+            .downcast_ref::<ConfigOverlayPortError>(),
+        Some(&failure)
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BrokenRow {
+    Offline,
+    Failed,
+    Malformed,
+}
+
+#[async_trait]
+impl ConfigFieldRows for BrokenRow {
+    async fn config_param(&self, _name: &str) -> Result<Option<JsonValue>, ConfigFieldRowError> {
+        match self {
+            Self::Offline => Err(ConfigFieldRowError::Unavailable),
+            Self::Failed => Err(ConfigFieldRowError::Read),
+            Self::Malformed => Ok(Some(JsonValue::Bool(true))),
+        }
+    }
+}
+
+#[rstest]
+#[case::offline(BrokenRow::Offline)]
+#[case::failed(BrokenRow::Failed)]
+#[case::malformed(BrokenRow::Malformed)]
+#[tokio::test]
+async fn storage_failures_are_distinct_from_malformed_settings(#[case] row: BrokenRow) {
+    let db = AgentDatabase::start().await;
+    let state = publication_state(Arc::new(db.store()), Some(Arc::new(row)));
+    let port = ProxyConfig {
+        proxy: Arc::clone(&state.shared.proxy_config),
+        live: Arc::clone(&state.shared.config_sync.live_config),
+        overlay: Arc::clone(&state.shared.config_sync.config_overlay),
+        database: state.shared.general_settings.state.database.clone(),
+    };
+    let error = port.get_config().await.unwrap_err();
+    assert_row_error(row, &error);
+    db.close().await;
+}
+
+fn assert_row_error(row: BrokenRow, error: &ConfigStateError) {
+    match row {
+        BrokenRow::Malformed => assert!(matches!(
+            error,
+            ConfigStateError::InvalidStoredSection {
+                section: "litellm_settings"
+            }
+        )),
+        BrokenRow::Offline | BrokenRow::Failed => {
+            let cause = error
+                .source()
+                .unwrap()
+                .downcast_ref::<serde_json::Error>()
+                .unwrap();
+            let source = cause
+                .source()
+                .unwrap()
+                .downcast_ref::<ConfigFieldRowError>()
+                .unwrap();
+            assert!(matches!(
+                (row, cause.io_error_kind(), source),
+                (
+                    BrokenRow::Offline,
+                    Some(ErrorKind::NotConnected),
+                    ConfigFieldRowError::Unavailable
+                ) | (
+                    BrokenRow::Failed,
+                    Some(ErrorKind::Other),
+                    ConfigFieldRowError::Read
+                )
+            ));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
