@@ -19,12 +19,15 @@ use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
+use crate::app::callbacks::telemetry::otel_v2_enabled;
 use crate::state::shared::Shared;
+
+mod tests;
 
 pub struct Slot {
     settings: IntakeSettings,
     request_headers: HeadersSettings,
-    setup: IntakeSetup,
+    setup: Arc<IntakeSetup>,
     overrides: RequestModelOverridesService,
     policies: PolicyRegistry,
     attachments: AttachmentRegistry,
@@ -45,9 +48,13 @@ impl Slot {
                     .request_metadata_safety
                     .missing_session_id
                     .clone(),
-                otel_v2_enabled: false,
+                otel_v2_enabled: otel_v2_enabled(&shared.environment),
                 default_team_settings: Vec::new(),
-                allowed_hosts: Vec::new(),
+                allowed_hosts: config
+                    .sections
+                    .provider_url_destination
+                    .allowed_hosts
+                    .clone(),
             },
             session_ids: RandomSessionIds,
             decryption: PlaintextDecryption,
@@ -56,7 +63,7 @@ impl Slot {
         Self {
             settings,
             request_headers: config.sections.request_headers.clone(),
-            setup,
+            setup: Arc::new(setup),
             overrides: RequestModelOverridesService::default(),
             policies: PolicyRegistry::default(),
             attachments: AttachmentRegistry::default(),
@@ -64,6 +71,25 @@ impl Slot {
             observer: RwLock::new(Arc::new(NoopObserver)),
             runtime_overrides: Arc::clone(&shared.config_sync.runtime_overrides),
         }
+    }
+
+    fn request_setup(&self) -> Arc<IntakeSetup> {
+        let Some(allowed_hosts) = self.runtime_overrides.provider_url_allowed_hosts() else {
+            return Arc::clone(&self.setup);
+        };
+        let startup = &self.setup.settings;
+        Arc::new(RequestSetupOptions {
+            settings: RequestSetupSettings {
+                allowed_hosts,
+                callback_disabling: startup.callback_disabling,
+                missing_session_id: startup.missing_session_id.clone(),
+                otel_v2_enabled: startup.otel_v2_enabled,
+                default_team_settings: startup.default_team_settings.clone(),
+            },
+            session_ids: RandomSessionIds,
+            decryption: PlaintextDecryption,
+            environment: self.setup.environment.clone(),
+        })
     }
 
     pub fn run(
@@ -82,7 +108,7 @@ impl Slot {
         RequestIntake {
             settings: &settings,
             request_headers: &self.request_headers,
-            setup: &self.setup,
+            setup: &self.request_setup(),
             overrides: &self.overrides,
             policies: &self.policies,
             attachments: &self.attachments,
