@@ -45,6 +45,7 @@ use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
+use crate::prepared::deployment::StreamPrices;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -76,6 +77,7 @@ pub struct AnthropicRuntime {
     pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
+    pub(crate) stream_prices: StreamPrices,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
     pub source: RawCatalog,
@@ -136,6 +138,7 @@ impl AnthropicRuntime {
             settings: settings(config),
             beta,
             catalog,
+            stream_prices: StreamPrices::from_config(config),
             map,
             patterns,
             source,

@@ -45,11 +45,11 @@ pub mod fixtures;
 pub mod headers;
 pub mod logging;
 pub mod metadata;
+mod recovery;
 mod system_first;
 mod tests;
 pub mod text;
 pub mod transport;
-
 // the executor's embedding path caps a provider answer at 32 MiB
 const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,9 +93,12 @@ impl Adapter for OpenAi {
         };
         let (mut head, lease, body) = response.into_parts();
         head.headers_mut().remove(CONTENT_LENGTH);
-        let context = deployment.anthropic.clone().map(|runtime| StreamContext {
-            runtime,
-            pricing: None,
+        let context = deployment.anthropic.clone().map(|runtime| {
+            let pricing = runtime.bedrock.as_ref().and_then(|bedrock| {
+                let model_id = deployment.model_id.as_deref();
+                runtime.stream_prices.select(&bedrock.ids, model_id)
+            });
+            StreamContext { runtime, pricing }
         });
         let frames = consolidate(body, &chat.http.body, context);
         Ok(Streaming(StreamResponse::from_stream(head, lease, frames)))
@@ -135,7 +138,6 @@ impl Adapter for OpenAi {
         }
     }
 }
-
 // The proxy preserves the exact wire spelling. The dashboard only displays a usable amount.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -210,7 +212,6 @@ struct ChoiceExtras {
 struct MessageExtras {
     provider_specific_fields: Option<IndexMap<String, JsonValue>>,
 }
-
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
     let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
@@ -310,4 +311,3 @@ fn embedding_request(
         client_model: embedding.request.model.clone(),
     })))
 }
-mod recovery;
