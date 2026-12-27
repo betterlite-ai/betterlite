@@ -295,6 +295,7 @@ pub(crate) fn router(
         .layer(Extension(state));
     let application = base_application()
         .merge(model_routes(&router_state.config.model_list))
+        .merge(agent_discovery::routes(&router_state))
         .merge(chat)
         .merge(embeddings)
         .merge(stub_router!(&router_state))

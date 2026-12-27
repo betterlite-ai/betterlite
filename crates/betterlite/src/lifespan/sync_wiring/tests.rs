@@ -115,6 +115,7 @@ use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, GatewayFlush, PtuRollupJobs, SpendExportKind, SpendExportSetup,
     SpendExports, SpendLockManager, VantageSetup, WorkerHeartbeat,
 };
+use crate::boot_registries::test_support::{loaded_config, mcp_registry};
 use crate::cleanup_schedule::ports::CacheMaxSize;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
@@ -373,6 +374,7 @@ impl World {
 
     fn store(&self) -> DatabaseObjectStore {
         object_store(StoreInputs {
+            mcp: mcp_registry(&loaded_config("{}")),
             values: &self.base.values,
             database: &self.database,
             overlay: &self.overlay.state,

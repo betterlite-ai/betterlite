@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_policy::AgentResponse;
@@ -7,6 +8,7 @@ use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
 use betterlite_openai::api::vector_store_records::records::pydantic::LiteLlmManagedVectorStoreIndex;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRow;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -16,9 +18,32 @@ pub struct DbObjectStoreError {
     pub source: Box<dyn StdError + Send + Sync>,
 }
 
+#[async_trait]
+pub trait McpSync: Send + Sync {
+    fn registry(&self) -> &Arc<McpRegistry>;
+
+    async fn backfill_flows(&self) -> Result<(), DbObjectStoreError>;
+
+    async fn heal_issuers(&self) -> Result<(), DbObjectStoreError>;
+
+    async fn reload(&self) -> Result<(), DbObjectStoreError> {
+        self.registry()
+            .reload_servers_from_database()
+            .await
+            .map_err(|source| DbObjectStoreError {
+                source: Box::new(source),
+            })
+    }
+}
+
 // The components behind each loader live in their own crates, so the sync reaches them through one store the wiring task builds
 #[async_trait]
 pub trait DbObjectStore: Send + Sync {
+    // A partial store may have no MCP tables. The lifespan always installs the registry on its Postgres store.
+    fn mcp(&self) -> Option<&dyn McpSync> {
+        None
+    }
+
     // B3683's poll_database logs its own read and row failures
     async fn sync_guardrails_from_db(&self);
 

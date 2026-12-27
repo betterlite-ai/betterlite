@@ -23,17 +23,19 @@ use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock};
 
+use crate::boot_registries::test_support::{loaded_config, mcp_registry};
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
 use crate::db_config_overlay::state::{OverlayState, RuntimeEffect, RuntimeSink, settings_mapping};
 use crate::db_object_sync::DbObjectSync;
-use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError};
+use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError, McpSync};
 use crate::db_object_sync::prompts::Prompts;
 
 #[must_use]
@@ -62,8 +64,27 @@ pub(crate) struct FakeState {
     pub(crate) param_names: Vec<String>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct FakeStore(Arc<StdMutex<FakeState>>);
+#[derive(Clone)]
+pub(crate) struct FakeStore(Arc<StdMutex<FakeState>>, Arc<McpRegistry>);
+
+#[async_trait]
+impl McpSync for FakeStore {
+    fn registry(&self) -> &Arc<McpRegistry> {
+        &self.1
+    }
+
+    async fn backfill_flows(&self) -> Result<(), DbObjectStoreError> {
+        self.record("mcp_flows")
+    }
+
+    async fn heal_issuers(&self) -> Result<(), DbObjectStoreError> {
+        self.record("mcp_issuers")
+    }
+
+    async fn reload(&self) -> Result<(), DbObjectStoreError> {
+        self.record("mcp_rows")
+    }
+}
 
 impl FakeStore {
     fn state(&self) -> MutexGuard<'_, FakeState> {
@@ -125,6 +146,10 @@ impl FakeStore {
 
 #[async_trait]
 impl DbObjectStore for FakeStore {
+    fn mcp(&self) -> Option<&dyn McpSync> {
+        Some(self)
+    }
+
     async fn sync_guardrails_from_db(&self) {
         let _recorded = self.record("guardrails");
     }
@@ -409,7 +434,7 @@ fn build(general: &JsonValue, wiring: Wiring) -> Fixture {
         Wiring::All | Wiring::WithoutDatabase => Some(Arc::new(SearchToolList::default())),
         Wiring::WithoutRouter => None,
     };
-    let store = FakeStore::default();
+    let store = FakeStore(Arc::default(), mcp_registry(&loaded_config("{}")));
     let database = match wiring {
         Wiring::All | Wiring::WithoutRouter => {
             let port: Arc<dyn DbObjectStore> = Arc::new(store.clone());

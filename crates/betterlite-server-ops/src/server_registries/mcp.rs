@@ -4,7 +4,8 @@ pub mod parts;
 pub mod ports;
 mod tests;
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -26,6 +27,7 @@ use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::registry_reload::reload::RegistryReload as _;
 use betterlite_mcp::server_build::ServerBuilder;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_server_mcp::mcp::upstream_discovery::Lists;
@@ -68,6 +70,8 @@ pub struct McpRegistryInputs<'inputs, L> {
 // LiteLLM's global_mcp_server_manager and global_mcp_tool_registry: one value per process, every reader holds this Arc
 pub struct McpRegistry {
     pub servers: SharedRegistry,
+    // Access group routes mount synchronously after a database reload can already have shadowed a config id.
+    pub config_servers: RwLock<BTreeMap<String, MCPServer>>,
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
     pub oauth_metadata: OAuthMetadataCache,
@@ -93,6 +97,7 @@ impl McpRegistry {
         let parts = collaborators(inputs, fetcher, discovery, &held);
         Ok(Self {
             servers: held.servers,
+            config_servers: RwLock::default(),
             tools: held.tools,
             owners: held.owners,
             oauth_metadata: held.oauth_metadata,
@@ -128,10 +133,9 @@ impl McpRegistry {
     ) -> Result<(), McpRegistryError> {
         let config: IndexMap<String, McpServerConfig> = serde_json::from_value(servers.clone())
             .map_err(|source| McpRegistryError::ServersShape { source })?;
-        let mcp_aliases: Option<IndexMap<String, String>> = aliases
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(|source| McpRegistryError::AliasesShape { source })?;
+        let mcp_aliases: Option<IndexMap<String, String>> =
+            serde_json::from_value(aliases.cloned().unwrap_or(JsonValue::Null))
+                .map_err(|source| McpRegistryError::AliasesShape { source })?;
         let builder = self.builder();
         let parts = &self.parts;
         let loader = ConfigLoader {
@@ -147,9 +151,25 @@ impl McpRegistry {
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
         loader.load(&config, mcp_aliases.as_ref()).await?;
+        self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         self.mutator(&builder).initialize_tool_owners();
         Ok(())
+    }
+
+    async fn snapshot_config_servers(&self) {
+        let held = self.servers.read().await;
+        let configured = held
+            .get_registry()
+            .into_iter()
+            .filter(|server| held.is_config_declared_server(&server.fields.server_id))
+            .map(|server| (server.fields.server_id.clone(), server.clone()))
+            .collect();
+        drop(held);
+        *self
+            .config_servers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = configured;
     }
 
     fn builder(&self) -> McpBuilder<'_> {
