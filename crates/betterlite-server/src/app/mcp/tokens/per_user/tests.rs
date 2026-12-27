@@ -19,6 +19,7 @@ use betterlite_server_mcp::mcp::outbound_credentials::authz_code_refresher::port
 use betterlite_server_mcp::mcp::outbound_credentials::v2_store::{
     CredentialPayload, CredentialReader, CredentialValue,
 };
+use betterlite_server_mcp::mcp::server_writes::TokenCacheInvalidation as _;
 use betterlite_server_mcp::mcp::upstream_discovery::DiscoveryError;
 use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use futures_util::FutureExt as _;
@@ -149,7 +150,7 @@ async fn binding_changes_evict_cached_and_reject_stored_tokens() {
 async fn a_registry_write_cannot_bypass_binding() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
-    drop(install(&mcp, "https://issuer").await);
+    let proof = install(&mcp, "https://issuer").await;
     let caches = build(
         &mcp.core,
         &mcp.tokens.binding,
@@ -162,6 +163,21 @@ async fn a_registry_write_cannot_bypass_binding() {
     assert!(fetch.as_mut().now_or_never().is_none());
     drop(writer);
     assert!(fetch.await.unwrap().is_none());
+    let matching = build(
+        &mcp.core,
+        &mcp.tokens.binding,
+        &mcp.tokens.credentials,
+        &mcp.tokens.assertions.factory,
+        Arc::new(Reader {
+            reads: AtomicUsize::new(0),
+            proof: Some(proof),
+        }),
+    );
+    let next_write = mcp.core.registry.servers.write().await;
+    let mut valid = matching.fetch("amy", "docs");
+    assert!(valid.as_mut().now_or_never().is_none());
+    drop(next_write);
+    assert!(valid.await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -179,7 +195,7 @@ async fn discovery_invalidation_is_scoped_to_the_server() {
         .get(key.clone(), async { Err(DiscoveryError::InvalidEntry) })
         .await
         .unwrap();
-    mcp.tokens.caches.invalidate_discovery_lists("docs");
+    mcp.tokens.caches.invalidate("amy", "docs").await.unwrap();
     assert!(
         cache
             .get(key, async { Err(DiscoveryError::InvalidEntry) })
@@ -212,14 +228,8 @@ async fn redis_attached_after_first_read_supplies_the_resolver() {
         panic!("missing encrypted credential");
     };
     assert!(!blob.contains("secret-bearer"));
-    assert!(
-        mcp.tokens
-            .assertions
-            .factory
-            .codec()
-            .decode("bad")
-            .is_none()
-    );
+    let codec = mcp.tokens.assertions.factory.codec();
+    assert!(codec.decode("bad").is_none());
     let token = store.fetch("amy", "docs").await.unwrap().unwrap();
     assert_eq!(token.access_token.expose_secret(), "secret-bearer");
     mcp.tokens

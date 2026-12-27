@@ -16,15 +16,20 @@ use betterlite_server_ops::cache_routes::live::LiveCache;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
 
-use super::{SessionAccess, redis_backend};
+use super::{SessionAccess, SystemClock, redis_backend};
 use crate::app::inference::response_cache::tests::{cache_over, memory_cache};
 use crate::app::mcp::state::McpState;
 use crate::app::mcp::tokens::redis::tests::fake_cache;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
+use betterlite_server_guardrails::failure_hook::ports::Clock as _;
+use chrono::Utc;
 
 #[tokio::test]
 async fn local_response_cache_keeps_sessions_process_local() {
+    let before = Utc::now();
+    let now = SystemClock.now();
+    assert!(now >= before && now <= Utc::now());
     let state = state_for(&empty_config());
     assert!(redis_backend(&state.shared).is_none());
     *state.shared.response_cache.held.write().unwrap() = Some(LiveCache {

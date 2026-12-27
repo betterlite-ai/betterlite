@@ -102,7 +102,7 @@ async fn both_tiers_must_be_present_on_each_build() {
     let ready = McpTokens::build(&core, &identity, &shared);
     let startup = &ready.assertions.factory;
     assert!(startup.parts().is_some());
-    shared.cache.attach_redis_cache(None, None);
+    *shared.cache.redis_cache.write().unwrap() = None;
     assert!(startup.parts().is_none());
     assert!(startup.coordinator().is_none());
     assert!(!startup.is_available());
