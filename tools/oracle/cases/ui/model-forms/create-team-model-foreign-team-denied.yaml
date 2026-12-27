@@ -1,0 +1,39 @@
+name: ui-model-forms-create-team-model-foreign-team-denied
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  # A nonempty catalog lets LiteLLM reach the team permission check.
+  model_list:
+    - model_name: forms-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+env: {STORE_MODEL_IN_DB: "true"}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ann, user_email: ann@example.org}]
+    keys: [{token: sk-ann, user_id: ann, role: internal_user}]
+    teams:
+      - {team_id: research, team_alias: Research}
+      - {team_id: finance, team_alias: Finance}
+    scim:
+      users: [{user_id: ann, teams: [research]}]
+      teams: [{team_id: research, members_with_roles: [{user_id: ann, role: admin}]}]
+request:
+  method: POST
+  path: /model/new
+  headers: {authorization: Bearer sk-ann, content-type: application/json}
+  body:
+    model_name: forms-team-mini
+    litellm_params: {model: forms-team-mini-upstream, custom_llm_provider: openai, api_key: sk-forms-team}
+    model_info: {team_id: finance, mode: chat, supported_environments: [staging]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  expected_difference:
+    - pointer: /error/code
+      reference: "403"
+      rust: "403"
+      why: Administering Research gives Ann no authority to create a Finance deployment.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_permissions.py#L118-L123

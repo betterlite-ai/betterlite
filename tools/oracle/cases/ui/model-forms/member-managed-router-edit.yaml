@@ -1,0 +1,124 @@
+name: ui-model-forms-member-managed-router-edit
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: forms-simple
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: forms-complex
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+env: {STORE_MODEL_IN_DB: "true"}
+upstream: []
+database:
+  seed:
+    users: [{user_id: member, user_email: member@example.org}]
+    keys: [{token: sk-member, user_id: member, role: internal_user, team_id: research}]
+    teams: [{team_id: research, team_alias: Research, models: [forms-simple, forms-complex]}]
+    memberships: [{team_id: research, user_id: member}]
+    scim:
+      users: [{user_id: member, teams: [research]}]
+      teams: [{team_id: research, members_with_roles: [{user_id: member, role: user}]}]
+steps:
+  # TeamRow has no permissions field, so the proxy admin grants the one permission through the API.
+  - request:
+      method: POST
+      path: /team/permissions_update
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: research, team_member_permissions: [/auto_router/manage]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: The fixtures create their teams on independent clocks.}
+        - {pointer: /updated_at, why: Each permissions update has its own timestamp.}
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: The new team's spend is zero in both float and decimal representations.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+        - pointer: /team_member_permissions
+          reference: [/auto_router/manage]
+          rust: [/auto_router/manage]
+          why: An ordinary member needs this grant before creating a router.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_permissions.py#L121
+  # The member must own the row. A router created by the proxy admin would fail the creator check.
+  - request:
+      method: POST
+      path: /model/new
+      headers: &member {authorization: Bearer sk-member, content-type: application/json}
+      body:
+        model_name: research-router
+        litellm_params:
+          model: auto_router/complexity_router
+          complexity_router_config:
+            tiers: {SIMPLE: [forms-simple], MEDIUM: [forms-simple], COMPLEX: [forms-complex], REASONING: [forms-complex]}
+            default_model: forms-simple
+            classifier_type: heuristic
+            classification_mode: every_request
+            session_affinity: false
+            deployment_affinity: true
+            modality_routing: false
+            modality_pin_override: false
+            escalation_keywords: [LITELLM ESCALATE]
+          complexity_router_default_model: forms-simple
+        model_info: {team_id: research}
+    captures: [{name: router, source: {body: {pointer: /model_id}}}]
+    compare: &stored
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: Each database generates a deployment id.}
+        - {pointer: /model_info/id, why: This repeats the generated deployment id.}
+        - {pointer: /model_name, why: The internal team routing name includes a fresh UUID.}
+        - {pointer: /litellm_params/model, why: Each proxy encrypts the strategy name with a fresh nonce.}
+        - {pointer: /litellm_params/complexity_router_default_model, why: The encrypted default is compared after decryption on read.}
+        - {pointer: /created_at, why: The database assigns the creation time.}
+        - {pointer: /updated_at, why: Each write has its own timestamp.}
+      expected_difference:
+        - pointer: /model_info/member_auto_router
+          reference: true
+          rust: true
+          why: Only an authorized member write stamps this marker.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L2447
+  - request:
+      method: PATCH
+      path: "/model/{{capture:router:query}}/update"
+      headers: *member
+      body:
+        litellm_params:
+          complexity_router_config:
+            tiers: {SIMPLE: [forms-simple], MEDIUM: [forms-complex], COMPLEX: [forms-complex], REASONING: [forms-complex]}
+            default_model: forms-complex
+            classifier_type: heuristic
+            classification_mode: every_request
+            session_affinity: false
+            deployment_affinity: true
+            modality_routing: false
+            modality_pin_override: false
+            escalation_keywords: [LITELLM ESCALATE]
+          complexity_router_default_model: forms-complex
+    compare: *stored
+  - request:
+      method: GET
+      path: "/v2/model/info?modelId={{capture:router:query}}"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /data/0/model_info/id, why: Each proxy returns its own captured id.}]
+      expected_difference:
+        - pointer: /data/0/litellm_params/complexity_router_config/default_model
+          reference: forms-complex
+          rust: forms-complex
+          why: The modal reads the saved pin from the configuration.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/edit_auto_router/edit_auto_router_modal.tsx#L531-L533
+        - pointer: /data/0/litellm_params/complexity_router_default_model
+          reference: forms-complex
+          rust: forms-complex
+          why: The edit must change the served default as well as the pin in the config.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/edit_auto_router/edit_auto_router_modal.tsx#L574
