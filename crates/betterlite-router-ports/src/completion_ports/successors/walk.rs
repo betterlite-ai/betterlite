@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_models::decisions::Json;
-use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
 use betterlite_router::fallback_attempts::engine::{
-    AttemptState, ChainHop, FailedHop, FallbackSuccessors, Walk,
+    AttemptState, ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_predicates::JsonMap;
@@ -91,7 +91,7 @@ impl FallbackSuccessors for Successors {
                 // LiteLLM copies the weighted kwargs. Only an existing attempt set is shared with the caller.
                 let mut fresh = AttemptState {
                     tracked: walk.state.tracked,
-                    ..AttemptState::default()
+                    attempted: AttemptedTargets::default(),
                 };
                 let state = if matches!(retry.request.get(ATTEMPTED_TARGETS), Some(Json::List(_))) {
                     &mut *walk.state
