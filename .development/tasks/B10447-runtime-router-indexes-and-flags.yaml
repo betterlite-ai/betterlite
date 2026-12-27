@@ -63,6 +63,8 @@ description: >-
   added at runtime to its target group.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/model_write.rs"
+    - "crates/betterlite-router-ports/src/router_caches/reads.rs"
     - crates/betterlite-router-ports/src/proxy_router.rs
     - crates/betterlite-router-ports/src/proxy_router/**
     - crates/betterlite-router-ports/src/completion_ports.rs
