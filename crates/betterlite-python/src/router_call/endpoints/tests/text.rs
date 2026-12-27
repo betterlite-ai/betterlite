@@ -28,6 +28,9 @@ fn endpoint_native_text(#[case] allow_override: bool) {
 #[case::response(r#"{"mock_response":"local"}"#)]
 #[case::timeout(r#"{"mock_timeout":true,"timeout":1}"#)]
 #[case::tool_calls(r#"{"mock_tool_calls":[{"id":"call","type":"function","function":{"name":"weather","arguments":"{}"}}]}"#)]
+#[case::with_system_prompt(
+    r#"{"mock_response":"local","litellm_system_prompt":"write in French"}"#
+)]
 fn endpoint_text_mock(#[case] options: &str) {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
     let mut args = arguments(&format!(
@@ -141,11 +144,12 @@ fn endpoint_text_deadline(#[case] explicit: &str, #[case] expires: bool) {
 }
 
 #[rstest]
-#[case::system(true, r#"["write in French","cat"]"#)]
-#[case::merged(false, r#""write in French cat""#)]
-fn endpoint_text_system_prompt(#[case] supported: bool, #[case] expected: &str) {
+#[case::system(r#","supports_system_message":true"#, r#"["write in French","cat"]"#)]
+#[case::default_support("", r#"["write in French","cat"]"#)]
+#[case::merged(r#","supports_system_message":false"#, r#""write in French cat""#)]
+fn endpoint_text_system_prompt(#[case] support: &str, #[case] expected: &str) {
     let args = arguments(&format!(
-        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","litellm_system_prompt":"write in French","supports_system_message":{supported}}}"#,
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","litellm_system_prompt":"write in French"{support}}}"#,
     ));
     let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
     assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
@@ -153,8 +157,8 @@ fn endpoint_text_system_prompt(#[case] supported: bool, #[case] expected: &str) 
     assert_eq!(arguments(&body).get("prompt"), Some(&prompt));
 }
 
-#[test]
-fn endpoint_text_complete() {
+#[rstest]
+fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name: &str) {
     let chunks = concat!(
         "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",",
         "\"choices\":[{\"index\":0,\"text\":\"bon\",\"finish_reason\":null}]}\n\n",
@@ -170,8 +174,7 @@ fn endpoint_text_complete() {
         r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
         server.address
     ));
-    let GenericOutcome::Json(Json::Object(body)) = dispatch("atext_completion", args).unwrap()
-    else {
+    let GenericOutcome::Json(Json::Object(body)) = dispatch(name, args).unwrap() else {
         panic!("expected assembled completion")
     };
     let Some(Json::List(choices)) = body.get("choices") else {

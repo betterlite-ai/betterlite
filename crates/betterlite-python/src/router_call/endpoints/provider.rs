@@ -6,6 +6,7 @@ mod media;
 pub(super) mod relay;
 mod resources;
 pub(super) mod text_options;
+mod text_reply;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};

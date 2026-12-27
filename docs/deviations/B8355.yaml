@@ -42,6 +42,9 @@ deviations:
   - what: Vertex AI file uploads, including batch passthrough, raise ValueError naming the unregistered vertex_ai.acreate_file executor.
     why: This router has no Google Cloud Storage upload executor. An OpenAI multipart request would send the file to the wrong service.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/files/transformation.py#L1071-L1077
+  - what: Async legacy text completion with stream and complete_response enabled returns the assembled text completion.
+    why: LiteLLM attempts synchronous iteration of the asynchronous provider call and raises an APIConnectionError before sending it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1692-L1700
 kept_bugs:
   - what: Video status validates the GET body even on HTTP errors. A valid VideoObject succeeds and an invalid error envelope yields a handled 500.
     why: LiteLLM callers rely on the transformed video status and its validation error class.

@@ -1,4 +1,4 @@
-use super::fields::{take_map, take_text_map};
+use super::fields::{argument, opt_text, take_map, take_text_map};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
@@ -20,6 +20,34 @@ use betterlite_sdk::completion_request::{
     ports::{CompletionTimeout as _, TimeoutRequest},
 };
 use serde_json::Number;
+
+// Chat fallbacks receive the original user message because their request builder
+// also sees litellm_system_prompt and applies its own system-message mapping.
+pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
+    let system = opt_text(args, "litellm_system_prompt")?;
+    let supports_system = match args.shift_remove("supports_system_message") {
+        None | Some(Json::Null) => true,
+        Some(Json::Bool(supports)) => supports,
+        Some(_) => return Err(argument("supports_system_message", "a boolean")),
+    };
+    let Some(system) = system.filter(|prompt| !prompt.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(Json::Text(prompt)) = args.get("prompt") else {
+        return Ok(None);
+    };
+    let provider_prompt = if supports_system {
+        Json::List(vec![Json::Text(system), Json::Text(prompt.clone())])
+    } else {
+        Json::Text(format!("{system} {prompt}"))
+    };
+    let original = Json::Object(RequestMap::from([
+        ("role".to_owned(), Json::Text("user".to_owned())),
+        ("content".to_owned(), Json::Text(prompt.clone())),
+    ]));
+    args.insert("prompt".to_owned(), provider_prompt);
+    Ok(Some(vec![original]))
+}
 
 pub(in crate::router_call::endpoints) fn prepare(
     mut args: RequestMap,

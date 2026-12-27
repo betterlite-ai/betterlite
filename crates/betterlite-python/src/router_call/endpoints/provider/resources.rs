@@ -9,7 +9,7 @@ use super::{
     files,
     relay::Relay,
 };
-use super::{RouteMetadata, RuntimeApiBase, media, text_options};
+use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -104,15 +104,21 @@ impl Resources {
         ]);
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
-    async fn text(&self, args: RequestMap) -> Answer {
+    async fn text(&self, mut args: RequestMap) -> Answer {
+        let complete_response = text_reply::take_complete_response(&mut args)?;
+        let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args)?;
         let answer = text::call(&self.text, wire)
             .await
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
+            TextAnswer::Chunks { chunks } if complete_response => {
+                Ok(GenericOutcome::Json(text_reply::from_buffer(&chunks)?))
+            }
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
-            TextAnswer::Chat { messages } => {
+            TextAnswer::Chat { messages: fallback } => {
+                let messages = original_messages.unwrap_or(fallback);
                 let fields =
                     RequestMap::from([("router_chat_messages".to_owned(), Json::List(messages))]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
