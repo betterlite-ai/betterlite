@@ -191,9 +191,10 @@ async fn eligible(
     if level.same_model_group_only && level.original_model_group.as_deref() != Some(group) {
         return None;
     }
-    let checks = walk.run.access.is_some() || walk.run.budget.is_some();
-    let restored = (checks && walk.state.attempted_field.is_some())
-        .then(|| dispatch_request(request, walk.state));
+    let restored = match (walk.run.access, walk.run.budget, walk.state.attempted_field) {
+        (None, None, _) | (_, _, None) => None,
+        (_, _, Some(_)) => Some(dispatch_request(request, walk.state)),
+    };
     let hop = HopCheck {
         request: restored.as_ref().unwrap_or(request),
         caller: walk.run.caller,
