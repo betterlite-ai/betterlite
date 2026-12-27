@@ -989,8 +989,11 @@ def test_calls_batch_groups() -> None:
         flat = asyncio.run(router.abatch_completion(
             ["public"], [{"role": "user", "content": "first"}],
         ))
-        match flat:
-            case [ModelResponse() as answer]:
-                assert answer.choices[0].message.content == "first"
-            case object():
+        (reply,) = flat
+        match reply:
+            case list():
                 pytest.fail("expected one answer for a single message list")
+            case ModelResponse():
+                assert reply.choices[0].message.content == "first"
+            case Exception():
+                pytest.fail(f"batch completion raised {reply!r}")
