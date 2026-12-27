@@ -68,9 +68,8 @@ use betterlite_server_management::{
     config_override_support::environment::EnvironmentSnapshot,
     ui_theme_routes::ports::ReloadedConfig,
 };
-use betterlite_server_ops::{
-    coordination_redis_routes::audit::{AuditAdmission, CoordinationRedisAuditEntry},
-    search_settings_routes::decode::SearchKind,
+use betterlite_server_ops::coordination_redis_routes::audit::{
+    AuditAdmission, CoordinationRedisAuditEntry,
 };
 use secrecy::SecretString;
 
@@ -808,16 +807,13 @@ async fn oneshot_settings_read_and_save_the_shared_overlay() {
     )
     .await;
     let ports = settings::build(&state);
-    ports
-        .search
-        .reinitialize
-        .reload(SearchKind::ToolSearch)
-        .await
-        .unwrap();
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    patch(&app, "/update/mcp_tool_search_settings", r#"{"top_k":7}"#).await;
+    drop(app);
     let overrides = &state.shared.config_sync.runtime_overrides;
     assert_eq!(
-        overrides.get("mcp_tool_search").unwrap().get("enabled"),
-        Some(&JsonValue::Bool(true))
+        overrides.get("mcp_tool_search").unwrap().get("top_k"),
+        Some(&JsonValue::from(7_i64))
     );
     let overlay = &ports.allowed_ips.overlay;
     let mut values = overlay.reload_config().await.unwrap();

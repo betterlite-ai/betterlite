@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::db_object_sync::settings_reloads::websearch_source;
 use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_server::shared_ports::cache::ResponseCacheReinit;
@@ -12,6 +11,7 @@ use super::failures;
 use crate::db_object_sync::object_rows::DatabaseObjectRows;
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
+use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
@@ -50,11 +50,11 @@ impl Loaders<'_> {
             pass_through: &self.non_llm.pass_through,
             config_params: &self.model.config_params,
             rows,
-            reloads: self.reloads(overlay),
+            reloads: self.reloads(),
         })
     }
 
-    fn reloads(&self, overlay: &OverlayBuild) -> ReloadInputs {
+    fn reloads(&self) -> ReloadInputs {
         let config = &self.inputs.config;
         let logging = &self.shared.proxy_logging;
         let cache = &self.loaded.cache.runtime;
@@ -71,7 +71,7 @@ impl Loaders<'_> {
             clock: Arc::new(SystemWriteClock),
             pause: Arc::new(TokioPause),
             failures: failures(logging),
-            websearch: websearch_source(logging, overlay),
+            websearch: Arc::new(WebsearchCallbacks::new(logging)),
             semantic_filter: Arc::new(SemanticFilterSlotReload::new(logging)),
             semantic_filter_router: self.inputs.semantic_filter_router.clone(),
         }

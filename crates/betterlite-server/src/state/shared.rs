@@ -16,6 +16,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::search_settings_routes::reload::SearchReload;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -127,6 +128,7 @@ pub struct SharedModelSync {
 // the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
 #[derive(Clone)]
 pub struct SharedConfigSync {
+    pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,
     pub runtime_overrides: Arc<RuntimeOverrides>,

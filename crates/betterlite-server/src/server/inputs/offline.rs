@@ -41,6 +41,7 @@ impl SharedConfigSync {
     #[must_use]
     pub fn offline(config_cache: Arc<DualCache<LocalMemoryOps>>) -> Self {
         Self {
+            search_reload: None,
             pass_through: Arc::new(pass_through_state()),
             config_overlay: Arc::new(NoStoredConfig),
             runtime_overrides: Arc::default(),

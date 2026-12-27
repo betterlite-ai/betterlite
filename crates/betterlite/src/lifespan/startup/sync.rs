@@ -129,8 +129,9 @@ fn build_sync(
     ConfigSync {
         overlay: overlay.state,
         route_installer: overlay.installer,
-        object_sync,
+        object_sync: Arc::clone(&object_sync),
         shared: SharedConfigSync {
+            search_reload: Some(object_sync),
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,
             runtime_overrides,

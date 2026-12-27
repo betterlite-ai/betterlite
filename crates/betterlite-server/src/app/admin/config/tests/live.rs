@@ -4,16 +4,33 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, ProxyCallback, ProxyCallbackSource,
 };
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
+use crate::proxy_logging::state::install_semantic_filter;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
+use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_management::{
+    config_override_support::{
+        environment::{EnvironmentSnapshot, RuntimeEnvironment},
+        models::OverrideKind,
+        state::{OverrideRuntimeState, SecretManagerInitError},
+    },
+    db_row_decrypt::warnings::Warnings,
+};
 use betterlite_server_ops::config_update::store::ConfigUpdateStore;
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
-    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterHook, SemanticToolFilterSettings,
-    SemanticToolIndex,
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };
-use betterlite_server_ops::search_settings_routes::reload::LiveWebsearch;
+use betterlite_server_ops::{
+    db_settings_reload::{
+        SettingsReloader,
+        ports::{ConfigReadError, OverrideReadError, SecretManagerSelection, SettingsRows},
+    },
+    hooks::semantic_filter_proxy::SemanticFilterSlot,
+    search_settings_routes::reload::Reloads,
+};
 use futures_util::FutureExt as _;
 use futures_util::future::{BoxFuture, ready};
 use std::collections::{BTreeMap, BTreeSet};
@@ -532,22 +549,10 @@ async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
+    let (state, _) = with_search(&loaded, outputs_with(&started.service)).await;
     let slot = Arc::clone(&state.shared.semantic_filter);
-    let hook = SemanticToolFilterHook {
-        settings: SemanticToolFilterSettings {
-            enabled: true,
-            embedding_model: "old-model".to_owned(),
-            top_k: 2,
-            similarity_threshold: 0.4,
-        },
-        runtime: Arc::new(SearchIndex),
-        index: Arc::new(SearchIndex),
-    };
-    assert!(slot.add(Arc::new(hook)));
     let app = routes::tests::router(state, Router::new(), Router::new());
     let path = "/update/mcp_semantic_filter_settings";
-    patch(&app, path, r#"{"enabled":false}"#).await;
     assert!(slot.current().is_none());
     patch(
         &app,
@@ -562,6 +567,8 @@ async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
         filter.settings.similarity_threshold.to_bits(),
         0.5_f64.to_bits()
     );
+    patch(&app, path, r#"{"enabled":false}"#).await;
+    assert!(slot.current().is_none());
     started.service.shutdown().await;
     drop(app);
     fixture.close_async().await.unwrap();
@@ -761,14 +768,7 @@ async fn oneshot_websearch_patch_reconfigures_the_registered_logger_before_reply
     let url = fixture.options.url.expose_secret();
     let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
-    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
-    let logger = Arc::new(SearchCallback::default());
-    let source = LiveWebsearch {
-        config: Arc::clone(&state.shared.config_sync.live_config),
-        callbacks: Arc::clone(&logger),
-        applied: SyncMutex::default(),
-    };
-    add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(source));
+    let (state, logger) = with_search(&loaded, outputs_with(&started.service)).await;
     let app = routes::tests::router(state, Router::new(), Router::new());
     let path = "/update/websearch_interception_settings";
     patch(
@@ -787,5 +787,122 @@ async fn oneshot_websearch_patch_reconfigures_the_registered_logger_before_reply
     assert!(!websearch_status(&app).await);
     started.service.shutdown().await;
     drop(app);
+    fixture.close_async().await.unwrap();
+}
+
+#[async_trait]
+impl SettingsRows for StoredRows {
+    async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
+        let row = self
+            .0
+            .get()
+            .unwrap()
+            .read_section(Section::LitellmSettings)
+            .await
+            .unwrap();
+        Ok(Some(serde_json::to_value(row).unwrap()))
+    }
+
+    async fn config_override(
+        &self,
+        _kind: OverrideKind,
+    ) -> Result<Option<JsonValue>, OverrideReadError> {
+        panic!("no override read")
+    }
+}
+
+struct UnusedManager;
+
+impl SecretManagerSelection for UnusedManager {
+    fn active_manager(&self) -> Option<KeyManagementSystem> {
+        panic!("no manager lookup")
+    }
+    fn drop_active_manager(&mut self) {
+        panic!("no manager reset")
+    }
+    fn initialize(
+        &mut self,
+        _kind: KeyManagementSystem,
+        _environment: &EnvironmentSnapshot,
+    ) -> Result<(), SecretManagerInitError> {
+        panic!("no manager initialization")
+    }
+}
+
+async fn with_search(
+    loaded: &Config,
+    mut startup: StartupOutputs,
+) -> (Arc<ServerState>, Arc<SearchCallback>) {
+    let rows = Arc::new(StoredRows::default());
+    let logger = Arc::new(SearchCallback::default());
+    add_proxy_callbacks(
+        &startup.proxy_logging,
+        Arc::<SearchCallback>::clone(&logger),
+    );
+    let filter = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(&startup.proxy_logging, Arc::clone(&filter)).unwrap();
+    let runtime: Arc<dyn SemanticFilterRuntime> = Arc::new(SearchIndex);
+    startup.config_sync.search_reload = Some(Arc::new(Reloads {
+        reloader: Mutex::new(SettingsReloader {
+            cipher: Arc::clone(&startup.config_sync.cipher),
+            environment: RuntimeEnvironment::default(),
+            control: Box::new(UnusedManager),
+            warnings: Arc::new(Warnings::default()),
+            state: OverrideRuntimeState::default(),
+            reconnect: None,
+            last_websearch: None,
+            last_semantic_filter: None,
+            semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
+        }),
+        rows: Arc::<StoredRows>::clone(&rows),
+        filter: Some(filter),
+        router: Some(Arc::new(runtime)),
+        websearch: Arc::<SearchCallback>::clone(&logger),
+    }));
+    let (state, _) = with_overlay(loaded, startup, Arc::<StoredRows>::clone(&rows)).await;
+    let _store = rows
+        .0
+        .get_or_init(|| update_state(&state.shared).database.unwrap());
+    (state, logger)
+}
+
+#[tokio::test]
+async fn oneshot_websearch_get_does_not_activate_excluded_database_settings() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let startup = outputs_with(&started.service);
+    restrict_sync(&startup, "models").await;
+    let (state, logger) = with_search(&loaded, startup).await;
+    let row =
+        serde_json::from_str(r#"{"websearch_interception_params":{"enabled":true}}"#).unwrap();
+    let store = update_state(&state.shared).database.unwrap();
+    store
+        .upsert_section(Section::LitellmSettings, &row)
+        .await
+        .unwrap();
+    state
+        .shared
+        .config_sync
+        .live_config
+        .lock()
+        .await
+        .litellm_settings
+        .apply_db_row(DbRow::LitellmSettings, row);
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    assert!(!websearch_status(&app).await);
+    assert!(!logger.is_registered());
+    patch(
+        &app,
+        "/update/websearch_interception_settings",
+        r#"{"enabled":true,"search_tool_name":"catalog"}"#,
+    )
+    .await;
+    assert!(logger.is_registered());
+    assert!(websearch_status(&app).await);
+    started.service.shutdown().await;
+    drop(app);
+    drop(store);
     fixture.close_async().await.unwrap();
 }
