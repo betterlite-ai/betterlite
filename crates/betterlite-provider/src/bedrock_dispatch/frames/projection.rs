@@ -240,8 +240,8 @@ pub fn consolidate(
         }
         if let Some(mut last) = summary {
             if !stream.shaper.progress.sent_last_chunk {
-                let finish = finish_reason_handler(&mut stream.shaper);
-                last.choices = from_slice(&to_vec(&finish.choices)?)?;
+                last.choices = from_slice(&to_vec(&finish_reason_handler(&mut stream.shaper).choices)?)?;
+                last.service_tier = None;
                 yield encode(&last).map_err(io::Error::other)?;
             }
             if stream.decode.options.send_stream_usage {
