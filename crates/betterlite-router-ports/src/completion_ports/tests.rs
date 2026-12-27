@@ -782,6 +782,17 @@ async fn cooldown_changes_between_reads_keep_primary_without_retry_stamps() {
     let details = server_details(error);
     assert!(details.max_retries.is_none() && details.num_retries.is_none());
 }
+#[rstest]
+#[case::mock_only(Vec::new(), "chat:0,chat:0,chat:2,chat:2")]
+#[case::after_backup(vec![text("backup")], SIBLING_MOCK_TAGS)]
+#[tokio::test]
+async fn ordered_mock_raises_policy_error(#[case] mut targets: Vec<Json>, #[case] tags: &str) {
+    targets.push(serde_json::from_str(POLICY_TARGET).unwrap());
+    let run = fallback_run(chat_request("chat"), fallback_chain("chat", targets));
+    let (error, attempt) = scripted(&ordered_adapter(1_i64), ORDERED, run).await;
+    assert_eq!(attempt.tags(), tags);
+    assert_eq!(policy_details(error).status.0, 400_u16);
+}
 #[tokio::test]
 async fn mock_content_policy_failures_survive_fallback_walks() {
     let ordinary = generic_adapter(with_backup());
@@ -793,24 +804,13 @@ async fn mock_content_policy_failures_survive_fallback_walks() {
     assert_eq!(ordinary_attempt.tags(), "backup:0,backup:0");
     let details = policy_details(ordinary_error);
     assert!(details.message.contains("Context_Policy_Fallbacks=[]"));
-    let target: Json = serde_json::from_str(POLICY_TARGET).unwrap();
-    let adapter = ordered_adapter(1_i64);
-    let primary_orders = "chat:0,chat:0,chat:2,chat:2";
-    for (targets, tags) in [
-        (vec![target.clone()], primary_orders),
-        (vec![text("backup"), target.clone()], SIBLING_MOCK_TAGS),
-    ] {
-        let run = fallback_run(chat_request("chat"), fallback_chain("chat", targets));
-        let (error, attempt) = scripted(&adapter, ORDERED, run).await;
-        assert_eq!(attempt.tags(), tags);
-        assert_eq!(policy_details(error).status.0, 400_u16);
-    }
     let nested_source = r#"[{"chat":["backup"]},{"backup":[{"model":"late","mock_testing_content_policy_fallbacks":true}]}]"#;
     let nested: Json = serde_json::from_str(nested_source).unwrap();
     let nested_run = fallback_run(chat_request("chat"), nested);
     let (nested_error, nested_attempt) = scripted(&ordered_adapter(5_i64), CHAIN, nested_run).await;
     assert_eq!(nested_attempt.tags(), SIBLING_MOCK_TAGS);
     assert_upstream_failure(nested_error, 429, b"backup busy");
+    let target = serde_json::from_str(POLICY_TARGET).unwrap();
     let mut policy = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
     policy.content_policy_fallbacks = fallback_chain("backup", vec![text("late")]);
     let (policy_error, policy_attempt) = scripted(&ordered_adapter(5_i64), ORDERED, policy).await;
