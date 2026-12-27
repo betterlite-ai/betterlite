@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use axum::middleware::from_fn_with_state;
+use axum::routing::{get, post};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -15,14 +18,16 @@ use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_server_mcp::mcp::oauth_caches::per_user::PerUserToken;
-use futures_util::stream;
+use futures_util::{FutureExt as _, stream};
 use rstest::rstest;
-use tokio::time::timeout;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt as _;
 
-use super::is_admin_write;
+use super::{guard_write, is_admin_write};
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
@@ -106,6 +111,39 @@ fn deadline_is_scoped_to_admin_writes() {
     assert!(!is_admin_write(SERVER, "GET"));
     assert!(!is_admin_write("/v1/mcp/server/{server_id}", "GET"));
     assert!(!is_admin_write("/v1/mcp/toolsets", "POST"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn authenticated_catalog_reads_keep_their_own_deadline() {
+    let catalog = Router::new().route(
+        SERVER,
+        get(|| async {
+            sleep(Duration::from_secs(31)).await;
+            StatusCode::OK
+        }),
+    );
+    let app = with_key_auth(catalog, &state_for(&config()));
+    send(&app, "GET", SERVER, "", StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn a_busy_publication_writer_only_blocks_publication() {
+    let writer = Arc::new(Semaphore::new(0));
+    let app = Router::new()
+        .route(PUBLIC, post(|| async { StatusCode::ACCEPTED }))
+        .route(SERVER, post(|| async { StatusCode::CREATED }))
+        .route_layer(from_fn_with_state(Arc::clone(&writer), guard_write));
+    let mut waiting = pin!(send(
+        &app,
+        "POST",
+        PUBLIC,
+        "{}",
+        StatusCode::SERVICE_UNAVAILABLE
+    ));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    writer.close();
+    waiting.await;
 }
 
 #[rstest]
