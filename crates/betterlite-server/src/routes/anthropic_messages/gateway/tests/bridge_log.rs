@@ -7,6 +7,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_core::api::messages_compaction::dispatch::{
+    CompactCall, ContextEditor as _, EditCall, EditorOutcome,
+};
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -24,6 +27,7 @@ use betterlite_vertex::gemini_response::logging::transform;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
+use super::super::bridge::ports;
 use super::{
     COMPLETION, GatewayMessagesDispatch, SUMMARY_COMPLETION, answer_of, answering, chat_config,
     clock, error_of, no_interceptors, object, openai_request, summary_config, text_of,
@@ -183,6 +187,25 @@ async fn gateway_bridge_log_failure() {
     assert!(!held.deferred.async_success_scheduled);
 }
 
+#[tokio::test]
+async fn gateway_bridge_log_borrowed() {
+    let upstream = answering(COMPLETION);
+    let base = format!("http://{}/v1", upstream.address);
+    let run = fixture(&chat_config(&base));
+    let dispatch = GatewayMessagesDispatch::new(run.server.as_ref(), no_interceptors(), clock());
+    let outcome = dispatch
+        .dispatch(openai_request(""), Some(Arc::clone(&run.state)))
+        .await
+        .unwrap();
+    assert_eq!(text_of(&answer_of(outcome)), Some("bridged"));
+    upstream.finish().unwrap();
+    assert!(run.logged().await.is_empty());
+    let held = run.state.lock().unwrap();
+    assert_eq!(held.call_type, "anthropic_messages");
+    assert_eq!(held.litellm_call_id, CALL_ID);
+    assert!(!held.deferred.async_success_scheduled);
+}
+
 const FIRST: &str = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1730000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bri\"},\"finish_reason\":null}]}\n\n";
 const TAIL: &str = concat!(
     "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1730000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"dged\"},\"finish_reason\":null}]}\n\n",
@@ -218,13 +241,13 @@ async fn streamed(tail: &str, armed: bool) -> (Fixture, String) {
             panic!("expected an Anthropic SSE frame");
         };
         let text = str::from_utf8(&bytes).unwrap();
-        if text.contains("bri") {
+        if text.contains("message_start") || text.contains("bri") {
             assert!(run.seen.rows.lock().unwrap().is_empty());
             assert!(run.state.lock().unwrap().parked.assembled.is_none());
         }
         frames.push_str(text);
     }
-    assert!(frames.contains("bri"));
+    assert!(frames.contains("message_start"));
     upstream.finish().unwrap();
     (run, frames)
 }
@@ -232,6 +255,7 @@ async fn streamed(tail: &str, armed: bool) -> (Fixture, String) {
 #[tokio::test]
 async fn gateway_bridge_log_stream() {
     let (run, frames) = streamed(TAIL, false).await;
+    assert!(frames.contains("bri"));
     assert!(frames.contains("message_stop"));
     let rows = run.logged().await;
     assert_eq!(rows.len(), 1);
@@ -295,7 +319,7 @@ async fn gateway_bridge_log_summary() {
     let sent = summary.finish().unwrap();
     let wire = object(&sent.body);
     assert_eq!(wire["user"], "end-user");
-    assert_eq!(wire["max_tokens"], 4096);
+    assert_eq!(wire["max_tokens"], 4096_u64);
     assert!(!sent.body.contains("caller-hash"));
     let rows = run.logged().await;
     assert_eq!(rows.len(), 2);
@@ -308,8 +332,16 @@ async fn gateway_bridge_log_summary() {
         .iter()
         .find(|row| row.payload.call_type == "acompletion")
         .unwrap();
+    assert_summary(child);
+}
+
+fn assert_summary(child: &LoggerEvent) {
+    assert_eq!(child.payload.call_type, "acompletion");
     assert_ne!(child.payload.litellm_call_id.as_deref().unwrap(), CALL_ID);
     assert_eq!(child.payload.model, "summary-deployment");
+    assert_eq!(child.payload.prompt_tokens, 123);
+    assert_eq!(child.payload.completion_tokens, 7);
+    assert_eq!(child.payload.total_tokens, 130);
     assert_eq!(
         child.litellm_metadata["user_api_key"],
         Json::Text("caller-hash".to_owned())
@@ -324,4 +356,44 @@ async fn gateway_bridge_log_summary() {
         "<summary>condensed</summary>",
         130,
     );
+}
+
+#[tokio::test]
+async fn gateway_bridge_log_direct() {
+    let summary = answering(SUMMARY_COMPLETION);
+    let base = format!("http://{}/v1", summary.address);
+    let run = fixture(&summary_config("http://127.0.0.1:1/v1", &base));
+    let (_, editor) = ports(&run.dispatch.parts).unwrap();
+    let history = "hello world ".repeat(30_000);
+    let messages =
+        serde_json::from_str(&format!(r#"[{{"role":"user","content":"{history}"}}]"#)).unwrap();
+    let metadata = serde_json::from_str(
+        r#"{"user_api_key":"caller-hash","user_api_key_team_id":"team-1","unrelated":"ignore"}"#,
+    )
+    .unwrap();
+    let call = CompactCall {
+        model: "openai/gpt-4o-mini",
+        messages,
+        tools: None,
+        system: None,
+        edit_spec: serde_json::from_str(
+            r#"{"type":"compact_20260112","trigger":{"type":"input_tokens","value":50000}}"#,
+        )
+        .unwrap(),
+        litellm_metadata: Some(&metadata),
+        llm_router: None,
+        user_api_key_auth: None,
+    };
+    let EditorOutcome::Polyfilled(result) = editor.edit(EditCall::Compact(call)).await.unwrap()
+    else {
+        panic!("expected the direct compact editor");
+    };
+    assert_eq!(
+        result.compaction_block.unwrap().content.as_deref(),
+        Some("condensed")
+    );
+    assert!(!summary.finish().unwrap().body.contains("caller-hash"));
+    let rows = run.logged().await;
+    assert_eq!(rows.len(), 1);
+    assert_summary(&rows[0]);
 }
