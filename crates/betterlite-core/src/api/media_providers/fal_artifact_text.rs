@@ -25,11 +25,12 @@ pub(crate) fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
         Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, NATIVE),
         _ => (1_usize, label),
     };
-    body.len().is_multiple_of(divisor).then(|| {
-        decode_artifact(label, body)
-            .or_else(|_decode| decode_artifact(fallback, body))
-            .ok()
-    })?
+    if !body.len().is_multiple_of(divisor) {
+        return None;
+    }
+    decode_artifact(label, body)
+        .or_else(|_decode| decode_artifact(fallback, body))
+        .ok()
 }
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
 const NON_TEXT_NAMES: &str =

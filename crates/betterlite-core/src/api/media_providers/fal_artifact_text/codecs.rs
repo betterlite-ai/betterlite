@@ -15,9 +15,9 @@ fn digits(body: &[u8], start: usize, count: usize, radix: u32, partial: bool) ->
         .and_then(char::from_u32);
     (start.saturating_add(used), ch.unwrap_or('\u{fffd}'))
 }
-fn named_space(rest: &[u8]) -> bool {
+fn named(rest: &[u8]) -> bool {
     rest.get(..7)
-        .is_some_and(|name| name.eq_ignore_ascii_case(b"{SPACE}"))
+        .is_some_and(|word| word.eq_ignore_ascii_case(b"{SPACE}"))
 }
 pub(super) fn esc(body: &[u8], raw: bool) -> String {
     let (mut text, mut index) = (String::new(), 0_usize);
@@ -38,13 +38,12 @@ pub(super) fn esc(body: &[u8], raw: bool) -> String {
         }
         let position = SIMPLE_KEYS.find(char::from(kind));
         let simple = position.and_then(|slot| SIMPLE_VALUES.chars().nth(slot));
-        let space = !raw && body.get(start..).is_some_and(named_space);
         let (next, ch) = match kind {
             b'x' if !raw => digits(body, start, 2, 16, false),
             b'u' => digits(body, start, 4, 16, false),
             b'U' => digits(body, start, 8, 16, false),
             b'0'..=b'7' if !raw => digits(body, index, 3, 8, true),
-            b'N' if space => (start.saturating_add(7), ' '),
+            b'N' if !raw && body.get(start..).is_some_and(named) => (start.saturating_add(7), ' '),
             _ if !raw && simple.is_some() => (start, simple.unwrap_or_default()),
             _ => {
                 text.extend(['\\', char::from(kind)]);
