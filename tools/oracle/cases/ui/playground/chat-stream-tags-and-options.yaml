@@ -10,6 +10,8 @@ config: |
       litellm_params: {model: openai/brief, api_base: "{{upstream}}", api_key: oracle-brief}
     - model_name: detailed
       litellm_params: {model: openai/long, api_base: "{{upstream}}", api_key: oracle-long}
+    - model_name: multilingual
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-priced}
   guardrails:
     - guardrail_name: word-filter
       litellm_params:
@@ -126,6 +128,25 @@ upstream:
       - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":3,"total_tokens":3}}'
       - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-priced","object":"chat.completion.chunk","created":1700000026,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hello world 世界"},"finish_reason":null}]}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-upload","object":"chat.completion.chunk","created":1700000026,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"reasoning":"hello"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}],"service_tier":"priority","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"server_tool_use":{"web_search_requests":1},"inference_geo":"us","speed":"fast"}}'
+      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":null,"finish_reason":"stop"}],"system_fingerprint":"fp_first"}'
+      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '[DONE]'
 steps:
   - request:
@@ -298,3 +319,36 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: multilingual
+        litellm_trace_id: playground-trace-priced
+        messages: [{role: user, content: Hi}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: multilingual
+        litellm_trace_id: playground-trace-upload
+        messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-metadata
+        messages: [{role: user, content: Hello}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream

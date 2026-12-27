@@ -1,8 +1,19 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Arc;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use std::path::Path;
 use std::str;
+use tokio::sync::Mutex;
 
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{QuotedCost, completion};
@@ -31,7 +42,7 @@ fn replay(root: &Path) -> usize {
             .map(|part| Ok(part.to_vec()))
             .collect::<Vec<_>>();
         let request = br#"{"messages":[{"role":"user","content":"Hi"}],"stream_options":{"include_usage":true}}"#;
-        let output = consolidate(stream::iter(fragments).boxed(), request);
+        let output = consolidate(stream::iter(fragments).boxed(), request, None);
         let frames = block_on(output.try_collect::<Vec<_>>());
         match name {
             b"invalid-truncated" | b"invalid-fields" => {
@@ -40,6 +51,10 @@ fn replay(root: &Path) -> usize {
             b"numeric" | b"quoted" | b"zero" | b"null" | b"breakdown" | b"blank" | b"unknown" => {
                 let body = serde_json::to_string(&buffered.unwrap()).unwrap();
                 check_buffered(name, &body);
+            }
+            b"stream-metadata" => check_metadata(&frames.unwrap()),
+            b"stream-priced" => {
+                frames.unwrap();
             }
             b"stream-correction" | b"stream-empty" | b"stream-content" | b"stream-eof"
             | b"stream-no-report" | b"stream-revised" | b"stream-length" | b"stream-combined" => {
@@ -175,7 +190,11 @@ fn check_cache(summary: &str) {
 fn stream_without_usage_request_ends_after_finish() {
     let source = include_bytes!("../../corpus/openai_chat_reply/stream-combined");
     let input = stream::iter([Ok(source.to_vec())]).boxed();
-    let output = consolidate(input, br#"{"stream_options":{"include_usage":false}}"#);
+    let output = consolidate(
+        input,
+        br#"{"stream_options":{"include_usage":false}}"#,
+        None,
+    );
     let frames = block_on(output.try_collect::<Vec<_>>()).unwrap();
     let [content, finish, done] = frames.as_slice() else {
         panic!("unexpected frame count")
@@ -187,4 +206,86 @@ fn stream_without_usage_request_ends_after_finish() {
             .contains(r#""finish_reason":"stop""#)
     );
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
+}
+
+fn check_metadata(frames: &[Vec<u8>]) {
+    let [thought, content, finish, usage, done] = frames else {
+        panic!("expected reasoning, content, first finish, totals and end")
+    };
+    let initial = str::from_utf8(thought).unwrap();
+    assert!(
+        initial.contains(r#""reasoning_content":"hello""#),
+        "{initial}"
+    );
+    assert!(!initial.contains(r#""reasoning":"#));
+    assert!(
+        str::from_utf8(content)
+            .unwrap()
+            .contains(r#""content":"Hi""#)
+    );
+    let end = str::from_utf8(finish).unwrap();
+    assert!(end.contains(r#""system_fingerprint":"fp_first""#), "{end}");
+    assert!(end.contains(r#""finish_reason":"stop""#));
+    let projected = frame(
+        usage.strip_prefix(b"data: ").unwrap(),
+        "client",
+        true,
+        UsageMode::Typed,
+    )
+    .unwrap()
+    .unwrap();
+    let summary = serde_json::to_string(&projected).unwrap();
+    for field in [
+        r#""service_tier":"priority""#,
+        r#""server_tool_use":{"web_search_requests":1}"#,
+        r#""inference_geo":"us""#,
+        r#""speed":"fast""#,
+        r#""reasoning_tokens":1"#,
+    ] {
+        assert!(summary.contains(field), "{field} in {summary}");
+    }
+    assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
+}
+
+#[tokio::test]
+async fn replays_the_priced_stream() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings: {}\n")
+    .unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(Mutex::new(BTreeMap::new())),
+    };
+    let beta = Arc::new(beta_config(&config, &client));
+    let runtime = AnthropicRuntime::new(
+        &config,
+        &client,
+        BundledCatalog::default().get(),
+        beta,
+        secrets,
+    )
+    .unwrap();
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-priced");
+    let input = stream::iter([Ok(source.to_vec())]).boxed();
+    let request=br#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}],"stream_options":{"include_usage":true}}"#;
+    let frames = consolidate(input, request, Some(Arc::new(runtime)))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let [_, _, usage, _] = frames.as_slice() else {
+        panic!("expected content, finish, totals and end")
+    };
+    let summary = str::from_utf8(usage).unwrap();
+    for field in [
+        r#""prompt_tokens":93"#,
+        r#""completion_tokens":3"#,
+        r#""total_tokens":96"#,
+        r#""cost":0.0002625"#,
+    ] {
+        assert!(summary.contains(field), "{field} in {summary}");
+    }
 }
