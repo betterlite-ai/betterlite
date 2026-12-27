@@ -1,11 +1,16 @@
 use crate::completion_ports::error_classes::context;
+use crate::completion_ports::errors::{object, text};
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
+use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::NoRouter;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::OrderedDeployment;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_router::fallback_plans::groups::get_pre_routing_selection;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -110,4 +115,31 @@ pub(super) fn retry_skip_id(request: &RequestMap) -> Option<String> {
         return None;
     };
     (!id.is_empty()).then(|| id.clone())
+}
+pub(super) fn primary_order_fallback(
+    router: &ProxyRouter,
+    request: &RequestMap,
+    resumed: bool,
+) -> bool {
+    let state = request_metadata(request);
+    let selected = if resumed {
+        get_pre_routing_selection(&state)
+    } else {
+        None
+    };
+    let Some(group) = selected.or_else(|| text(request, "model")) else {
+        return false;
+    };
+    let metadata = object(request, "metadata");
+    let team = text(&metadata, "user_api_key_team_id");
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    let Ok(deployments) = queries.lookup.get_model_list(Some(group), team) else {
+        return false;
+    };
+    let mut orders = deployments.iter().filter_map(OrderedDeployment::order);
+    let Some(first) = orders.next() else {
+        return false;
+    };
+    orders.any(|order| order != first)
 }

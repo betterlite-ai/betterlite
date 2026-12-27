@@ -1,5 +1,6 @@
 use super::errors::{
-    fallback_error, generic_failure_router, generic_from_router, retry_skip_id, same_failure,
+    fallback_error, generic_failure_router, generic_from_router, primary_order_fallback,
+    retry_skip_id, same_failure,
 };
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::router_source::RouterSource;
@@ -46,7 +47,8 @@ struct BridgeAttempt {
     failed: Arc<Mutex<Option<BridgeFailure>>>,
     primary: Arc<Mutex<Option<BridgeFailure>>>,
     primary_depth: i64,
-    primary_model: Option<Json>,
+    order_fallback: bool,
+    skip_order: AtomicBool,
     ordered: AtomicBool,
 }
 impl BridgeAttempt {
@@ -61,42 +63,41 @@ impl BridgeAttempt {
             )),
             GenericError::Failed(failure) => generic_failure_router(failure),
         };
-        let held = is_passthrough(&error).then(|| BridgeFailure {
+        let passthrough = matches!(
+            &error,
+            GenericError::Failed(failure) if matches!(&failure.cause, FailureCause::Passthrough(_))
+        );
+        let held = passthrough.then(|| BridgeFailure {
             original: error,
             mapped: mapped.clone(),
         });
         if depth > self.primary_depth {
             *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = held;
         } else {
+            self.skip_order
+                .store(skips_order(&mapped.class), Ordering::SeqCst);
             *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
             *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = held;
         }
         mapped
     }
     fn restore(&self, error: RouterError, retry_skip: Option<String>) -> GenericError {
-        let fallback = self
-            .failed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let origin = self
-            .primary
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let fallback = failed.take();
+        let mut primary = self.primary.lock().unwrap_or_else(PoisonError::into_inner);
+        let origin = primary.take();
         if self.ordered.load(Ordering::SeqCst) {
             return passthrough_from_failure(error, retry_skip, fallback);
         }
         match origin {
-            Some(origin) => primary_from_failure(origin, retry_skip),
+            Some(BridgeFailure { original, mapped }) => restore_original(
+                original,
+                mapped.failed_deployment_id,
+                retry_skip,
+                mapped.response_headers,
+            ),
             None => passthrough_from_failure(error, retry_skip, fallback),
         }
-    }
-}
-fn is_passthrough(error: &GenericError) -> bool {
-    match error {
-        GenericError::UnknownCallType(_) => false,
-        GenericError::Failed(failure) => matches!(&failure.cause, FailureCause::Passthrough(_)),
     }
 }
 fn request_depth(request: &RequestMap) -> i64 {
@@ -105,6 +106,12 @@ fn request_depth(request: &RequestMap) -> i64 {
         Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => 0_i64,
     }
+}
+const fn skips_order(class: &ErrorClass) -> bool {
+    matches!(
+        class,
+        ErrorClass::ContextWindowExceeded(_) | ErrorClass::ContentPolicyViolation(_)
+    )
 }
 #[async_trait]
 impl AsyncAttempt for BridgeAttempt {
@@ -116,9 +123,11 @@ impl AsyncAttempt for BridgeAttempt {
         if depth <= self.primary_depth {
             *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
-        let primary_ordered = request.contains_key("_target_order")
-            && request.get("model") == self.primary_model.as_ref();
-        if primary_ordered {
+        if depth > self.primary_depth
+            && self.order_fallback
+            && !self.skip_order.load(Ordering::SeqCst)
+            && request.contains_key("_target_order")
+        {
             self.ordered.store(true, Ordering::SeqCst);
         }
         let called = self.attempt.call(request);
@@ -177,15 +186,6 @@ fn passthrough_from_failure(
         error.response_headers,
     )
 }
-fn primary_from_failure(origin: BridgeFailure, retry_skip: Option<String>) -> GenericError {
-    let BridgeFailure { original, mapped } = origin;
-    restore_original(
-        original,
-        mapped.failed_deployment_id,
-        retry_skip,
-        mapped.response_headers,
-    )
-}
 fn finish_run(
     answer: AsyncAnswer,
     stashed: Option<GenericOutcome>,
@@ -195,13 +195,12 @@ fn finish_run(
         AsyncAnswer::Response(body) => stashed.map_or_else(|| Ok(GenericOutcome::Json(*body)), Ok),
         AsyncAnswer::Stream(marker) => {
             drop(marker);
-            let Some(outcome) = stashed else {
-                return Err(generic_from_router(
+            stashed.ok_or_else(|| {
+                generic_from_router(
                     RouterError::from("the fallback walk returned no stream"),
                     retry_skip,
-                ));
-            };
-            Ok(outcome)
+                )
+            })
         }
     }
 }
@@ -213,16 +212,18 @@ impl GenericFallbacksAdapter {
         attempt: Arc<dyn GenericAttempt>,
         failure: Option<ErrorClass>,
     ) -> Result<GenericOutcome, GenericError> {
-        let _router = self.source.current()?;
+        let router = self.source.current()?;
+        let order_fallback = primary_order_fallback(&router, &run.request, failure.is_some());
+        let skip_order = failure.as_ref().is_some_and(skips_order);
         let retry_skip = retry_skip_id(&run.request);
-        let primary_model = run.request.get("model").cloned();
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Arc::new(Mutex::new(None)),
             failed: Arc::new(Mutex::new(None)),
             primary: Arc::new(Mutex::new(None)),
             primary_depth: request_depth(&run.request),
-            primary_model,
+            order_fallback,
+            skip_order: AtomicBool::new(skip_order),
             ordered: AtomicBool::new(false),
         });
         let adapter = FallbacksAdapter {

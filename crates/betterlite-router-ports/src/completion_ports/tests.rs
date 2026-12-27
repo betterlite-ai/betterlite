@@ -37,6 +37,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -767,6 +768,18 @@ fn fallback_run(request: RequestMap, fallbacks: Json) -> FallbackRun {
         caller: None,
     }
 }
+fn fallback_chain(model: &str, targets: Vec<Json>) -> Json {
+    let chain = JsonObject::from([(String::from(model), Json::List(targets))]);
+    Json::List(vec![Json::Object(chain)])
+}
+fn backup_chain() -> Json {
+    fallback_chain("chat", vec![text("backup")])
+}
+fn ordered(mut model: ModelEntry, order: u8) -> ModelEntry {
+    let params = &mut model.litellm_params;
+    params.insert(String::from("order"), Json::Number(Number::from(order)));
+    model
+}
 fn generic_adapter(router: Arc<ProxyRouter>) -> GenericFallbacksAdapter {
     let config = fallbacks_adapter(Arc::clone(&router)).config;
     GenericFallbacksAdapter {
@@ -868,17 +881,6 @@ async fn upstream_status_400_retries_to_next_attempt() {
     };
     assert_eq!(fields.get("ok"), Some(&text("yes")));
 }
-fn seen_models(seen: &[RequestMap]) -> Vec<String> {
-    seen.iter()
-        .filter_map(|request| match request.get("model") {
-            Some(Json::Text(model)) => Some(model.clone()),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => None,
-        })
-        .collect()
-}
 fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_body: &[u8]) {
     let GenericError::Failed(failed) = error else {
         panic!("the walk keeps the generic failure");
@@ -891,48 +893,41 @@ fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_b
     assert_eq!(status, expected_status);
     assert_eq!(&*body, expected_body);
 }
-async fn resumed_walk_failure(
-    adapter: &GenericFallbacksAdapter,
-    run: FallbackRun,
-    attempt: Arc<dyn GenericAttempt>,
-) -> GenericError {
-    adapter
-        .walk(Box::new(run), attempt, Some(server_error()))
-        .await
-        .err()
-        .unwrap()
-}
 #[tokio::test]
 async fn exhausted_fallback_restores_primary_upstream_status() {
     let adapter = generic_adapter(with_backup());
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
-    let chain = Json::Object(JsonObject::from([(
-        String::from("chat"),
-        Json::List(vec![text("backup")]),
-    )]));
-    let run = fallback_run(chat_request("chat"), Json::List(vec![chain]));
+    let run = fallback_run(chat_request("chat"), backup_chain());
     let resumed = run.clone();
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .err()
         .unwrap();
-    let models = seen_models(&lock(&attempt.1));
-    assert!(models.iter().any(|model| model.as_str() == "chat"));
-    assert!(models.iter().any(|model| model.as_str() == "backup"));
+    let seen = lock(&attempt.1);
+    let chats = seen
+        .iter()
+        .any(|req| req.get("model") == Some(&text("chat")));
+    let backups = seen
+        .iter()
+        .any(|req| req.get("model") == Some(&text("backup")));
+    drop(seen);
+    assert!(chats && backups);
     assert_upstream_failure(error, 429, b"primary busy");
-    let failure = resumed_walk_failure(&adapter, resumed, Arc::clone(&attempt)).await;
+    let failure = adapter
+        .walk(
+            Box::new(resumed),
+            Arc::clone(&attempt),
+            Some(server_error()),
+        )
+        .await
+        .err()
+        .unwrap();
     assert_upstream_failure(failure, 503, b"backup down");
 }
 #[tokio::test]
 async fn exhausted_order_fallback_keeps_the_latest_failure() {
-    let mut first = entry("chat", "dep-a", "openai/gpt-4o");
-    first
-        .litellm_params
-        .insert(String::from("order"), Json::Number(Number::from(1_u8)));
-    let mut second = entry("chat", "dep-b", "openai/gpt-4o-mini");
-    second
-        .litellm_params
-        .insert(String::from("order"), Json::Number(Number::from(2_u8)));
+    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
+    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
     let router = ProxyRouter::build(parts(vec![first, second])).unwrap();
     let adapter = generic_adapter(Arc::new(router));
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
@@ -950,24 +945,14 @@ async fn exhausted_order_fallback_keeps_the_latest_failure() {
 }
 #[tokio::test]
 async fn nested_order_fallback_restores_the_primary_upstream_status() {
-    let mut first = entry("backup", "dep-c", "openai/gpt-4.1");
-    first
-        .litellm_params
-        .insert(String::from("order"), Json::Number(Number::from(1_u8)));
-    let mut second = entry("backup", "dep-d", "openai/gpt-4.1-mini");
-    second
-        .litellm_params
-        .insert(String::from("order"), Json::Number(Number::from(2_u8)));
+    let first = ordered(entry("backup", "dep-c", "openai/gpt-4.1"), 1_u8);
+    let second = ordered(entry("backup", "dep-d", "openai/gpt-4.1-mini"), 2_u8);
     let mut entries = vec![entry("chat", "dep-a", "openai/gpt-4o")];
     entries.extend([first, second]);
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let adapter = generic_adapter(router);
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
-    let chain = Json::Object(JsonObject::from([(
-        String::from("chat"),
-        Json::List(vec![text("backup")]),
-    )]));
-    let run = fallback_run(chat_request("chat"), Json::List(vec![chain]));
+    let run = fallback_run(chat_request("chat"), backup_chain());
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .err()
@@ -976,6 +961,23 @@ async fn nested_order_fallback_restores_the_primary_upstream_status() {
         request.get("model") == Some(&text("backup")) && request.contains_key("_target_order")
     }));
     assert_upstream_failure(error, 429, b"primary busy");
+}
+#[tokio::test]
+async fn single_order_group_restores_the_primary_upstream_status() {
+    let primary = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
+    let router = Arc::new(ProxyRouter::build(parts(vec![primary])).unwrap());
+    let adapter = generic_adapter(router);
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
+    let target: Json = serde_json::from_str(r#"{"model":"chat","_target_order":1}"#).unwrap();
+    let run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
+    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
+        .await
+        .err()
+        .unwrap();
+    assert!(lock(&attempt.1).iter().any(|request| {
+        request.get("model") == Some(&text("chat")) && request.contains_key("_target_order")
+    }));
+    assert_upstream_failure(error, 429, b"preferred order busy");
 }
 #[tokio::test]
 async fn retry_timeout_supersedes_a_primary_upstream_failure() {
