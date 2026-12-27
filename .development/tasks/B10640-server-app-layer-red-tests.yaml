@@ -24,8 +24,6 @@ scope:
     - crates/betterlite-server/src/app/agents/a2a_ports.rs
     - crates/betterlite-server/src/app/agents/api/**
     - crates/betterlite-server/src/app/agents/api.rs
-    - crates/betterlite-server/src/app/agents/auth_ports/**
-    - crates/betterlite-server/src/app/agents/auth_ports.rs
     - crates/betterlite-server/src/app/callbacks/hooks/**
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/app/inference/failure_logging/**
@@ -37,7 +35,6 @@ scope:
     - crates/betterlite-server/src/app/inference/limit_parity/**
     - crates/betterlite-server/src/app/inference/limit_parity.rs
     - crates/betterlite-server/src/app/inference/router_calls/**
-    - crates/betterlite-server/src/app/inference/router_calls.rs
     - crates/betterlite-server/src/app/inference/router_completion/**
     - crates/betterlite-server/src/app/inference/router_completion.rs
     - crates/betterlite-server/src/app/inference/sdk_hooks/**
@@ -48,8 +45,6 @@ scope:
     - crates/betterlite-server/src/app/inference/user_router.rs
     - crates/betterlite-server/src/app/mcp/oauth_flows/**
     - crates/betterlite-server/src/app/mcp/oauth_flows.rs
-    - crates/betterlite-server/src/app/mcp/toolsets/**
-    - crates/betterlite-server/src/app/mcp/toolsets.rs
     - crates/betterlite-server/src/app/pass_through/llm_pipeline/**
     - crates/betterlite-server/src/app/pass_through/llm_pipeline.rs
     - docs/deviations/B10640.yaml
@@ -72,6 +67,7 @@ deviations: []
 out_of_scope:
   - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
 pitfalls:
+  - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
   - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
 review_level: standard
 budget:
