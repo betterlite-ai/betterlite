@@ -8,6 +8,8 @@ publish.workspace = true
 [features]
 testing = ["dep:betterlite-postgres-fixture", "dep:clap"]
 
+# Match the oracle's rustix, serde_with and url features so it can reuse the gateway's SDK and
+# config builds. Run 52093139266 timed out compiling the server tests after both builds.
 [dependencies]
 aes = "0.9.3"
 async-stream = "0.3.6"
@@ -81,13 +83,13 @@ quick-xml.workspace = true
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 regex.workspace = true
 rust_decimal.workspace = true
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["fs", "stdio", "termios"] }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 serde_path_to_error = "0.1.20"
-serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "indexmap_2", "macros"] }
 sha2.workspace = true
 soft-canonicalize = "0.5.6"
 speedate = "0.18.0"
@@ -99,7 +101,7 @@ tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower-http = { version = "0.6.11", features = ["cors"] }
 tracing.workspace = true
-url = "2.5.8"
+url = { version = "2.5.8", features = ["serde"] }
 uuid.workspace = true
 
 [dev-dependencies]
