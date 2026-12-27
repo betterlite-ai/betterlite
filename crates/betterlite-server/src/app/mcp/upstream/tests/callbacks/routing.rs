@@ -22,10 +22,12 @@ use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::app::start;
+use crate::proxy_logging::failure_ports::tests::record_failures;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
 use crate::state::{ServerState, logging_wiring};
 
-const ANSWER: &str = r#"{"id":"chatcmpl-sample","object":"chat.completion","created":7,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+const ANSWER: &str = r#"{"id":"chatcmpl-sample","object":"chat.completion","created":7,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+const CONTEXT: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}"#;
 const LIMIT: &str =
     r#"{"error":{"message":"slow down","type":"rate_limit_error","code":"rate_limit_exceeded"}}"#;
 const DENIED: &str =
@@ -52,6 +54,8 @@ async fn gateway(extra: &str) -> Gateway {
             let path = uri.path().to_owned();
             let reply = if path.starts_with("/limited/") {
                 (StatusCode::TOO_MANY_REQUESTS, LIMIT)
+            } else if path.starts_with("/context/") {
+                (StatusCode::BAD_REQUEST, CONTEXT)
             } else if path.starts_with("/v1/messages") {
                 (StatusCode::FORBIDDEN, DENIED)
             } else {
@@ -92,6 +96,9 @@ fn settings(address: SocketAddr, extra: &str) -> String {
   - model_name: limited
     model_info: {{id: limited}}
     litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/limited/v1'}}
+  - model_name: context
+    model_info: {{id: context}}
+    litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/context/v1'}}
   - model_name: claude
     model_info: {{id: claude}}
     litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_key: sk-config, api_base: 'http://{address}'}}
@@ -149,11 +156,12 @@ async fn fallback_logs_usage_once() {
     .await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&server.state, &seen);
+    let failures = record_failures(&server.state);
     let result = server.sample(&[]).await.unwrap();
     let SamplingResponse::Message(message) = result else {
         panic!("expected the fallback completion, got {result:?}");
     };
-    assert_eq!(message.model, "gpt-4o-mini");
+    assert_eq!(message.model, "gpt-4o-mini-2024-07-18");
     assert_eq!(
         server.attempts.try_recv().unwrap().path,
         "/limited/v1/chat/completions"
@@ -164,11 +172,15 @@ async fn fallback_logs_usage_once() {
     );
     assert!(server.attempts.try_recv().is_err());
     drain_tasks(&server.state).await;
+    assert_eq!(failures.call_ids().len(), 1);
+    let counters = &server.state.token_limits.as_ref().unwrap().counters;
+    assert_eq!(counters.failures_for_minute("limited"), 1);
+    assert_eq!(counters.failures_for_minute("sample"), 0);
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     let response = serde_json::to_value(logged[0].response.as_ref().unwrap()).unwrap();
     assert_eq!(response["id"], "chatcmpl-sample");
-    assert_eq!(response["model"], "gpt-4o-mini");
+    assert_eq!(response["model"], "gpt-4o-mini-2024-07-18");
     assert_eq!(response["usage"]["total_tokens"], 7);
     server.stop().await;
 }
@@ -250,11 +262,13 @@ general_settings:
         ),
         ("x-api-key".to_owned(), SecretString::from("sk-sample")),
     ];
+    let failures = record_failures(&server.state);
     let result = server.sample(&headers).await.unwrap();
+    assert_eq!(failures.call_ids().len(), 1);
     let SamplingResponse::Message(message) = result else {
         panic!("expected a sampled reply, got {result:?}");
     };
-    assert_eq!(message.model, "gpt-4o-mini");
+    assert_eq!(message.model, "gpt-4o-mini-2024-07-18");
     let primary = server.attempts.try_recv().unwrap();
     let fallback = server.attempts.try_recv().unwrap();
     assert_eq!(primary.path, "/limited/v1/chat/completions");
@@ -262,5 +276,75 @@ general_settings:
     assert_eq!(primary.headers["authorization"], "Bearer sk-sample");
     assert_eq!(fallback.headers["authorization"], "Bearer sk-sample");
     assert!(!fallback.body.contains("sk-sample"));
+    server.stop().await;
+}
+
+#[rstest]
+#[case::terminal(false)]
+#[case::fallback(true)]
+#[tokio::test]
+async fn context_limit(#[case] fallback: bool) {
+    let extra = if fallback {
+        "  context_window_fallbacks: [{context: [sample]}]\nlitellm_settings: {default_mcp_sampling_model: context}"
+    } else {
+        "litellm_settings: {default_mcp_sampling_model: context}"
+    };
+    let mut server = Box::pin(gateway(extra)).await;
+    let result = server.sample(&[]).await;
+    assert_eq!(
+        server.attempts.try_recv().unwrap().path,
+        "/context/v1/chat/completions"
+    );
+    if fallback {
+        let SamplingResponse::Message(message) = result.unwrap() else {
+            panic!("expected the context-window fallback");
+        };
+        assert_eq!(message.model, "gpt-4o-mini-2024-07-18");
+        assert_eq!(
+            server.attempts.try_recv().unwrap().path,
+            "/sample/v1/chat/completions"
+        );
+    } else {
+        let error = result.unwrap_err();
+        assert_eq!(error.code, ErrorCode(0));
+        assert!(error.message.contains("maximum context length"), "{error}");
+    }
+    assert!(server.attempts.try_recv().is_err());
+    server.stop().await;
+}
+
+#[rstest]
+#[case::forward(true)]
+#[case::disabled(false)]
+#[tokio::test]
+async fn trace_header(#[case] forward: bool) {
+    let extra = format!(
+        "litellm_settings: {{default_mcp_sampling_model: limited}}
+general_settings:
+  forward_client_headers_to_llm_api: {forward}"
+    );
+    let mut server = Box::pin(gateway(&extra)).await;
+    let headers = [("x-trace-id".to_owned(), SecretString::from("mcp-trace"))];
+    let result = server.sample(&headers).await.unwrap();
+    assert!(matches!(result, SamplingResponse::Message(_)));
+    let check = |sent: &Attempt, path: &str| {
+        assert_eq!(sent.path, path);
+        assert_eq!(
+            sent.headers
+                .get("x-trace-id")
+                .map(|value| value.to_str().unwrap()),
+            forward.then_some("mcp-trace")
+        );
+        assert!(!sent.body.contains("mcp-trace"));
+    };
+    check(
+        &server.attempts.try_recv().unwrap(),
+        "/limited/v1/chat/completions",
+    );
+    check(
+        &server.attempts.try_recv().unwrap(),
+        "/sample/v1/chat/completions",
+    );
+    assert!(server.attempts.try_recv().is_err());
     server.stop().await;
 }

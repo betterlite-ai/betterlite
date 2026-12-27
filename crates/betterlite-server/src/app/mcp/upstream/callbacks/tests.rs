@@ -8,6 +8,8 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::promptguard::wire::apply_decision;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::sampling_convert::model_preferences::resolve_model_from_preferences;
@@ -15,15 +17,16 @@ use betterlite_mcp::server_utils::synthetic::build_synthetic_mcp_request;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{
-    SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingEntities as _, SamplingPipeline as _,
+    SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingCallError, SamplingEntities as _,
+    SamplingPipeline as _,
 };
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use super::{Catalog, Gateway, Target, completion};
 use crate::app::inference::chat_stream::tests::{booted, config};
-use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::start;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::tests::{empty_config, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::{ServerState, logging_wiring};
@@ -44,7 +47,7 @@ async fn sampling_keeps_header_tags() {
         build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
     let input = serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs"]}}"#).unwrap();
     let enriched = gateway.enrich(input, &request, &token).await.unwrap();
-    assert!(gateway.target.get().is_none());
+    assert_eq!(gateway.target.get().unwrap().name(), "acompletion");
     let guarded = gateway.guardrails(enriched, &token).await.unwrap();
     let data = serde_json::to_value(guarded).unwrap();
     let expected = serde_json::to_value(["docs", "tools"]).unwrap();
@@ -311,4 +314,33 @@ async fn isolated_transport_overrides(
         .pipeline
         .stop()
         .await;
+}
+
+#[test]
+fn promptguard_block_and_http_refusal() {
+    let response = serde_json::from_str(
+        r#"{"decision":"block","threat_type":"injection","event_id":"e1","confidence":0.9}"#,
+    )
+    .unwrap();
+    let blocked = apply_decision(GuardrailApiInputs::default(), response).unwrap_err();
+    let raised = blocked.raised();
+    let hook = ProxyHookError::GuardrailRaised {
+        message: blocked.to_string(),
+        guardrail_name: Some("promptguard".to_owned()),
+        status: raised.status,
+        blocked_content: raised.blocked_content,
+    };
+    let SamplingCallError::Failed(message) = completion::hook_error(hook) else {
+        panic!("PromptGuard blocks are sampling failures");
+    };
+    assert!(message.contains("injection"));
+    let refusal = ProxyHookError::Http {
+        status: 403,
+        detail: "access denied".to_owned(),
+    };
+    let SamplingCallError::Propagated(error) = completion::hook_error(refusal) else {
+        panic!("HTTP refusals propagate through MCP");
+    };
+    assert_eq!(error.code, "403");
+    assert_eq!(error.message, "access denied");
 }

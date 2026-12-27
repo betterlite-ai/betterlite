@@ -243,7 +243,8 @@ async fn provider_limit_is_propagated() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode(0));
-    assert!(error.message.contains("429"));
+    assert!(error.message.contains("RateLimitError"), "{error}");
+    assert!(error.message.contains("slow down"), "{error}");
     tasks.shutdown().await;
     logging_wiring::Slot::wiring(&state)
         .unwrap()

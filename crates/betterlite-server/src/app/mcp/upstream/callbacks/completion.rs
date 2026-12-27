@@ -14,6 +14,7 @@ use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{SamplingCallError, SamplingPipeline};
 use chrono::Utc;
@@ -26,6 +27,7 @@ use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::app::inference::success_logging::FullReply;
 use crate::auth::master_database_auth::{master_context, project};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception, hook_exception};
 use crate::state::ServerState;
 
@@ -52,6 +54,16 @@ pub(super) fn chat_request(
     request.body(Body::empty())
 }
 
+pub(super) fn hook_error(error: ProxyHookError) -> SamplingCallError {
+    if matches!(
+        error,
+        ProxyHookError::Http { .. } | ProxyHookError::Proxy(_)
+    ) {
+        return SamplingCallError::Propagated(Box::new(hook_exception(error, RaisedAt::Handler)));
+    }
+    SamplingCallError::Failed(error.to_string())
+}
+
 type RequestStep = Result<RequestData, SamplingCallError>;
 
 #[async_trait]
@@ -71,15 +83,12 @@ impl SamplingPipeline for Gateway {
             logging: Arc::clone(&self.state.shared.proxy_logging),
             tasks: self.state.shared.http.tracker.clone(),
         };
-        let propagate = |error| {
-            SamplingCallError::Propagated(Box::new(hook_exception(error, RaisedAt::Handler)))
-        };
-        let mut sent = convert::<RequestData, Object>(&data).map_err(propagate)?;
+        let mut sent = convert::<RequestData, Object>(&data).map_err(hook_error)?;
         hooks
             .pre_call(token, &mut sent, CallType::Acompletion)
             .await
-            .map_err(propagate)?;
-        convert(&sent).map_err(propagate)
+            .map_err(hook_error)?;
+        convert(&sent).map_err(hook_error)
     }
 
     async fn complete(&self, data: RequestData) -> Result<ChatResponse, SamplingCallError> {
@@ -87,7 +96,7 @@ impl SamplingPipeline for Gateway {
         let mut routers = shadow_routers(&self.state)
             .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
         if let Some(target) = self.target.get() {
-            target.bind(&mut routers.completion);
+            bind(target, &mut routers.completion);
         }
         let handle = routers
             .logging
@@ -139,6 +148,31 @@ pub(super) async fn prepare(
         SamplingCallError::Propagated(Box::new(exception(error.message, error.status.as_u16())))
     })?;
     Ok((intake, output))
+}
+
+// Keep the gateway's routing, checks, cooldowns, counters and fallbacks, including for retries.
+fn bind(target: &Arc<Target>, router: &mut RouterCompletion) {
+    let parts = &router.parts;
+    router.parts = Arc::new(RouterCompletionParts {
+        async_target: Arc::<Target>::clone(target),
+        sync_target: Arc::clone(&parts.sync_target),
+        api_base: Arc::clone(&parts.api_base),
+        routing: Arc::clone(&parts.routing),
+        stamps: Arc::clone(&parts.stamps),
+        fallbacks: Arc::clone(&parts.fallbacks),
+        helpers: Arc::clone(&parts.helpers),
+        streams: Arc::clone(&parts.streams),
+        reasoning: Arc::clone(&parts.reasoning),
+        compaction: Arc::clone(&parts.compaction),
+        scheduler: Arc::clone(&parts.scheduler),
+        metrics: Arc::clone(&parts.metrics),
+        clients: Arc::clone(&parts.clients),
+        prompts: Arc::clone(&parts.prompts),
+        silent: parts.silent.clone(),
+        clock: Arc::clone(&parts.clock),
+        metadata: Arc::clone(&parts.metadata),
+        bridge: Arc::clone(&parts.bridge),
+    });
 }
 
 fn classify(error: &RouterError) -> SamplingCallError {
