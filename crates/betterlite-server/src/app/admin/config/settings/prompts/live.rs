@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use axum::{
     Router,
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     response::Response,
 };
 use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView};
@@ -15,6 +15,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::{Catalog, Host, Prices, Resources};
+use crate::proxy_logging::state::callbacks::callbacks;
 use crate::router_views::RouterViews;
 
 pub(super) struct Predictions {
@@ -36,6 +37,10 @@ pub(super) async fn dispatch(
     State(predictions): State<Arc<Predictions>>,
     request: Request,
 ) -> Result<Response, StatusCode> {
+    if request.method() == Method::POST {
+        // The synchronous transform check reads the list published by this enumeration.
+        let _listed = callbacks(&predictions.resources.logging).await;
+    }
     let app = predictions.current().map_err(|error| {
         tracing::error!(%error, "could not read prompt-cache deployment metadata");
         StatusCode::SERVICE_UNAVAILABLE

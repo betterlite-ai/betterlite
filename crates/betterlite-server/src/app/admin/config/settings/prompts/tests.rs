@@ -4,8 +4,9 @@ use super::{Catalog, Host, Prices, Resources, Rows, routes};
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
 };
+use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::proxy_logging::testing::proxy_logging_with_limiter;
 use crate::proxy_router::tests::model_id_of;
 use crate::proxy_router::tests::{load_config, router_from_config};
@@ -42,9 +43,10 @@ use betterlite_server_ops::{
 };
 use chrono::DateTime;
 use chrono::Utc;
+use futures_util::future::{BoxFuture, ready};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tower::ServiceExt as _;
 
 #[tokio::test]
@@ -251,9 +253,18 @@ async fn oneshot_prediction_tracks_catalog_replacements_after_mount() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("unsupported_prompt_shape"));
     let callback: Arc<dyn ProxyCallback> = Arc::new(PromptRewrite);
-    *state.shared.proxy_logging.core.listed.write().unwrap() = Arc::from([Arc::clone(&callback)]);
+    let source = Arc::new(Rewrites(RwLock::new(Some(Arc::clone(&callback)))));
+    add_proxy_callbacks(&state.shared.proxy_logging, Arc::<Rewrites>::clone(&source));
     let transformed = prediction(&app, &id).await;
     assert!(transformed.1.contains("unsupported_request_transform"));
+    *source.0.write().unwrap() = None;
+    assert!(
+        prediction(&app, &id)
+            .await
+            .1
+            .contains("unsupported_prompt_shape")
+    );
+    *source.0.write().unwrap() = Some(Arc::clone(&callback));
     state
         .shared
         .proxy_logging
@@ -269,6 +280,15 @@ async fn oneshot_prediction_tracks_catalog_replacements_after_mount() {
     );
     *live.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
     assert_eq!(prediction(&app, &id).await.0, StatusCode::NOT_FOUND);
+}
+
+struct Rewrites(RwLock<Option<Arc<dyn ProxyCallback>>>);
+
+impl ProxyCallbackSource for Rewrites {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        let active = self.0.read().unwrap();
+        Box::pin(ready(active.iter().cloned().collect()))
+    }
 }
 
 struct PromptRewrite;
