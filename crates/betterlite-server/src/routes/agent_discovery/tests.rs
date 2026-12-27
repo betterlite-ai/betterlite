@@ -114,12 +114,9 @@ async fn uses_shared_transport() {
         &service.client.policy,
         &state.shared.client.policy
     ));
-    state
-        .shared
-        .client
-        .drain(Duration::from_secs(1))
-        .await
-        .unwrap();
+    // Reject new requests without waiting for unrelated work on the shared client.
+    assert!(state.shared.client.tracker.close());
+    assert!(service.client.tracker.is_closed());
     let (status, body) = discover(state, "http://127.0.0.1:1", true).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
