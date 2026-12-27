@@ -66,12 +66,11 @@ impl MessagesHostConfig {
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        let hosts = call.sources.hosts;
         let (environment, global) = match self {
             // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
-            Self::Native(host) => (
-                host.environment(hosts).api_key.as_ref(),
-                hosts.global_api_key.as_ref(),
+            Self::Native(_) => (
+                call.sources.host.api_key.as_ref(),
+                call.sources.hosts.global_api_key.as_ref(),
             ),
             // OpenAILikeAnthropicMessagesConfig reads no environment, so only the caller's key counts
             Self::OpenAiLike { .. } => (None, None),
