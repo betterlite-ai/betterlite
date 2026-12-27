@@ -126,9 +126,9 @@ impl SpendReader for ScriptedSpend {
             .unwrap_or_else(PoisonError::into_inner)
             .push(recorded(query));
         match mode {
-            SpendMode::Failing => Err(CurrentSpendError::Cache(SpendReadFailure {
-                message: SPEND_FAILURE.to_owned(),
-            })),
+            SpendMode::Failing => Err(CurrentSpendError::Cache(SpendReadFailure::Message(
+                SPEND_FAILURE.to_owned(),
+            ))),
             SpendMode::Cold => Ok(query.fallback_spend),
             SpendMode::Stale => Ok(if query.max_budget.is_some() {
                 query.fallback_spend

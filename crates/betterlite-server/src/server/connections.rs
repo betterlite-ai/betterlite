@@ -8,6 +8,7 @@ use axum::extract::ConnectInfo;
 use axum::http::Request;
 use axum::middleware::from_fn_with_state;
 use betterlite_http::proxy::ProxiedClient;
+use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::{GracefulShutdown, Watcher};
@@ -16,6 +17,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt as _, join, split};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -142,12 +144,15 @@ pub(super) async fn serve_connection(
     };
     let peer = Extension(ConnectInfo(remote)).layer(application);
     let gated = from_fn_with_state(listening.gate, admit).layer(peer);
-    let service = gated.map_request(|request: Request<_>| request.map(Body::new));
+    let service = gated.map_request(|request: Request<Incoming>| request.map(Body::new));
     // boxed so hyper does not build its HTTP/1 and HTTP/2 machinery for the whole middleware type
     let handler = TowerToHyperService::new(Extension(scheme).layer(service).boxed_clone());
+    // Upgrade detection ignores http1_only and precedes the header timer. A leading empty line selects HTTP/1 immediately.
+    let (reader, writer) = split(transport);
+    let http1 = join(b"\r\n".as_slice().chain(reader), writer);
     let connection = listening
         .builder
-        .serve_connection(TokioIo::new(transport), handler);
+        .serve_connection_with_upgrades(TokioIo::new(http1), handler);
     if let Err(error) = watcher.watch(connection).await {
         tracing::debug!(address = ?remote, error = ?error, "HTTP connection stopped");
     }

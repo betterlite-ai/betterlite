@@ -101,6 +101,10 @@ description: >-
   served. The /key/update steps ignore the same clock and id pointers the ui keys case ignores.
 scope:
   paths:
+    - "crates/betterlite-server/src/budget_services/shared_spend.rs"
+    - "crates/betterlite-server/src/budget_services/reservation.rs"
+    - "crates/betterlite-server/src/app/inference/pre_call_hooks/tests/support.rs"
+    - "crates/betterlite-server/src/auth/master_database_auth.rs"
     - crates/betterlite-server/src/state/budget_admission_handoff.rs
     - crates/betterlite-server/src/state/budget_admission_handoff/**
     - crates/betterlite-server/src/budget_services.rs
@@ -119,6 +123,10 @@ scope:
     - crates/betterlite-server/src/auth/budget_admission_handoff.rs
     - crates/betterlite-server/src/auth/budget_admission_handoff/tests.rs
     - tools/oracle/cases/auth/budget-reservation/**
+    - crates/betterlite-auth/src/auth_key_budgets/spend.rs
+    - crates/betterlite-auth/src/auth_key_validation/tests/member.rs
+    - crates/betterlite-auth/src/fallback_budget/tests.rs
+    - tools/oracle/src/helpers/oracle/b3008.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3159-L3202
