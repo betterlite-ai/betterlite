@@ -65,7 +65,11 @@ fn endpoint_text_mock(#[case] options: &str) {
     "session"
 )]
 #[case::existing(r#"{"provider_affinity_header":"X-Test","litellm_session_id":"stable","headers":{"x-test":"explicit"}}"#, "explicit")]
-fn endpoint_text_headers(#[case] options: &str, #[case] expected: &str) {
+fn endpoint_text_headers(
+    #[case] options: &str,
+    #[case] expected: &str,
+    #[values("text_completion", "atext_completion")] name: &str,
+) {
     let mut args = arguments(r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#);
     args.extend(arguments(options));
     let headers = args
@@ -75,7 +79,7 @@ fn endpoint_text_headers(#[case] options: &str, #[case] expected: &str) {
         panic!("expected header map")
     };
     base.insert("x-kept".to_owned(), Json::Text("yes".to_owned()));
-    let (result, _line, head, body) = call_server("atext_completion", args, TEXT_REPLY);
+    let (result, _line, head, body) = call_server(name, args, TEXT_REPLY);
     assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
     assert!(head.contains(&format!("x-test: {expected}")));
     assert!(head.contains("x-kept: yes"));
@@ -83,6 +87,111 @@ fn endpoint_text_headers(#[case] options: &str, #[case] expected: &str) {
     assert!(!body.contains("headers"));
     assert!(!body.contains("metadata"));
     assert!(!body.contains("session_id"));
+}
+
+#[test]
+fn endpoint_text_bad_session() {
+    let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}}"#,
+        server.address
+    ));
+    let error = failure("atext_completion", args);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "BadRequestError");
+    assert_eq!(payload.status_code, Some(400));
+}
+
+#[rstest]
+#[case::alias("", true)]
+#[case::explicit(r#","timeout":6"#, false)]
+fn endpoint_text_deadline(#[case] explicit: &str, #[case] expires: bool) {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            TEXT_REPLY,
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","request_timeout":1.5{explicit}}}"#,
+        server.address
+    ));
+    let result = dispatch("text_completion", args);
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/completions ")
+    );
+    if expires {
+        let Err(error) = result else {
+            panic!("expected the request deadline to expire")
+        };
+        let payload = super::NativeErrorPayload::from_generic_error(&error);
+        assert_eq!(payload.kind, "Timeout");
+        assert_eq!(payload.status_code, Some(408));
+    } else {
+        assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
+    }
+}
+
+#[rstest]
+#[case::system(true, r#"["write in French","cat"]"#)]
+#[case::merged(false, r#""write in French cat""#)]
+fn endpoint_text_system_prompt(#[case] supported: bool, #[case] expected: &str) {
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","litellm_system_prompt":"write in French","supports_system_message":{supported}}}"#,
+    ));
+    let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
+    assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
+    let prompt: Json = serde_json::from_str(expected).unwrap();
+    assert_eq!(arguments(&body).get("prompt"), Some(&prompt));
+}
+
+#[test]
+fn endpoint_text_complete() {
+    let chunks = concat!(
+        "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",",
+        "\"choices\":[{\"index\":0,\"text\":\"bon\",\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",",
+        "\"choices\":[{\"index\":0,\"text\":\"jour\",\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    );
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], chunks),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
+        server.address
+    ));
+    let GenericOutcome::Json(Json::Object(body)) = dispatch("atext_completion", args).unwrap()
+    else {
+        panic!("expected assembled completion")
+    };
+    let Some(Json::List(choices)) = body.get("choices") else {
+        panic!("missing completion choices")
+    };
+    let Some(Json::Object(choice)) = choices.first() else {
+        panic!("missing assembled choice")
+    };
+    let Some(Json::Object(message)) = choice.get("message") else {
+        panic!("missing assembled message")
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&Json::Text("bonjour".to_owned()))
+    );
+    let request = server.finish().unwrap();
+    assert_eq!(
+        arguments(&request.body).get("stream"),
+        Some(&Json::Bool(true))
+    );
 }
 
 #[rstest]
