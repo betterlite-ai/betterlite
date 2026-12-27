@@ -1,4 +1,3 @@
-use crate::embeddings::session::header_map;
 use crate::images::error::context;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::error::ErrorClass;
@@ -88,8 +87,7 @@ pub(super) fn upstream(
     }
     let mut error = GenericError::from(provider(details, model, redactor));
     if let GenericError::Failed(failure) = &mut error {
-        let headers = header_map(&response.headers);
-        failure.response_headers = Some(Box::new(ResponseHeaders(headers.into_iter().collect())));
+        failure.response_headers = Some(Box::new(ResponseHeaders::from(&response.headers)));
     }
     error
 }

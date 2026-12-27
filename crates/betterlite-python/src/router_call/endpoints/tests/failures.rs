@@ -52,7 +52,11 @@ fn endpoint_provider_failure(
     let server = serve(
         reply(
             status,
-            &[("content-type", "application/json"), ("x-vendor", "vendor")],
+            &[
+                ("content-type", "application/json"),
+                ("x-vendor", "vendor"),
+                ("x-vendor", "second"),
+            ],
             body,
         ),
         Duration::ZERO,
@@ -69,6 +73,13 @@ fn endpoint_provider_failure(
     assert_eq!(payload.kind, kind);
     assert_eq!(payload.status_code, Some(code));
     assert!(payload.headers.is_empty());
+    if name == "avector_store_search" {
+        let GenericError::Failed(details) = &error else {
+            panic!("expected a provider failure");
+        };
+        let headers = details.response_headers.as_ref().unwrap();
+        assert_eq!(headers.get("x-vendor"), Some("vendor, second"));
+    }
     if code == 429 {
         let Some(Json::Object(fields)) = payload.body else {
             panic!("expected rate limit fields")

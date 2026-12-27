@@ -252,7 +252,9 @@ impl RouteMetadata {
             .entry("_hidden_params".to_owned())
             .or_insert_with(|| Json::Object(RequestMap::new()));
         if let Json::Object(metadata) = entry {
-            metadata.entry("api_base".to_owned()).or_insert(self.base);
+            if matches!(metadata.get("api_base"), None | Some(Json::Null)) {
+                metadata.insert("api_base".to_owned(), self.base);
+            }
             metadata
                 .entry("additional_headers".to_owned())
                 .or_insert_with(|| Json::Object(RequestMap::new()));

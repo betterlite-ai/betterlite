@@ -46,13 +46,18 @@ fn endpoint_embedding_resource_failure() {
 }
 #[rstest]
 #[case::default(
+    "aembedding",
     r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
     "https://api.openai.com"
 )]
-#[case::alias(r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2],"base_url":"https://embedding.example/v1"}"#, "https://embedding.example/v1")]
-fn endpoint_embedding_mock_base(#[case] args: &str, #[case] expected: &str) {
-    let GenericOutcome::Json(Json::Object(fields)) =
-        dispatch("aembedding", arguments(args)).unwrap()
+#[case::alias("aembedding", r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2],"base_url":"https://embedding.example/v1"}"#, "https://embedding.example/v1")]
+#[case::gemini(
+    "embedding",
+    r#"{"model":"gemini/gemini-embedding-001","input":"hi","mock_response":[0.2]}"#,
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:generateContent"
+)]
+fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] expected: &str) {
+    let GenericOutcome::Json(Json::Object(fields)) = dispatch(name, arguments(args)).unwrap()
     else {
         panic!("expected an embedding object");
     };
