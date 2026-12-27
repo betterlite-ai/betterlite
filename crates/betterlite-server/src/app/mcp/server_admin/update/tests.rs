@@ -48,6 +48,14 @@ async fn key_auth_rejects_json_null_before_put_validation() {
     r#"{"server_id":"docs","env_vars":[{"name":"REGION"},{"value":"private"}]}"#,
     r#""env_vars",1,"name""#
 )]
+#[case::missing_after_valid_containers(
+    r#"{
+        "server_id":"docs","credentials":{"scopes":["read"]},
+        "mcp_info":{"protocol_version":"auto"},"static_headers":{"region":"west"},
+        "env_vars":[{},{"name":"REGION"}],"timeout":"NaN"
+    }"#,
+    r#""env_vars",0,"name""#
+)]
 #[tokio::test]
 async fn required_update_fields_are_named_at_their_full_path(
     #[case] body: &'static str,
