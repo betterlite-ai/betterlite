@@ -1,3 +1,4 @@
+mod callbacks;
 mod tests;
 
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
 use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
+use betterlite_server_ops::callback_config;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
 use betterlite_server_ops::config_update::store::{ConfigUpdateStore, PostgresConfigUpdateStore};
@@ -25,11 +27,14 @@ use crate::proxy_logging::state::ProxyLogging;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
-// LiteLLM's route tables carry none of these, so the route gate admits them here; the plugin proxy's empty path has its own pattern
-pub(crate) const PATHS: [&str; 11] = [
+// Paths admitted by the config area. The plugin proxy's empty path has its own pattern.
+pub(crate) const PATHS: [&str; 14] = [
     MODEL_SETTINGS_PATH,
     ALERTING_SETTINGS_PATH,
     "/config/update",
+    "/config/callback/delete",
+    "/get/config/callbacks",
+    "/config/yaml",
     "/config/field/update",
     "/config/field/info",
     "/config/list",
@@ -131,6 +136,10 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
         .merge(config_fields::routes(
             fields,
             Arc::clone(&shared.config_sync.config_overlay),
+        ))
+        .merge(callback_config::routes(
+            callbacks::settings(state),
+            Arc::clone(&shared.model_sync.deployment_sync),
         ))
         .merge(plugin_routes::router::router(plugins))
 }

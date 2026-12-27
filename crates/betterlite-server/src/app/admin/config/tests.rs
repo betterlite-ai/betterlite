@@ -1,26 +1,47 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
+use betterlite_server_ops::plugin_routes::claim::{SALT_VARIABLE, verify_plugin_session_claim};
+use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::mount_config;
+use super::{callbacks, mount_config};
 use crate::admin_settings_views::{ALERTING_SETTINGS_PATH, MODEL_SETTINGS_PATH};
+use crate::alerting::runtime::update::RuntimeUpdate;
+use crate::app::callbacks::audit_startup::tests::support::RecordingLogger;
 use crate::app::spend::cli_writer_store;
 use crate::auth::route_match::admit;
+use crate::proxy_router::tests::router_from_config;
 use crate::routes;
-use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::routes::tests::{empty_config, state_for, state_from, state_over};
+use crate::server::inputs::StartupOutputs;
+use crate::state::ServerState;
+use crate::state::audit_sink::tests::{outputs_with, started_service};
 use crate::state::auth_key_lookup::tests::database;
 
 const MASTER_KEY: &str = "sk-config-master";
@@ -43,6 +64,7 @@ struct ErrorText {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct ListedPlugin {
     name: String,
     display_name: String,
@@ -93,9 +115,18 @@ fn booted() -> Router {
 #[case::field_info(Method::GET, "/config/field/info?field_name=max_parallel_requests")]
 #[case::config_list(Method::GET, "/config/list?config_type=general_settings")]
 #[case::field_delete(Method::POST, "/config/field/delete")]
+#[case::delete_callback(Method::POST, "/config/callback/delete")]
+#[case::get_callbacks(Method::GET, "/get/config/callbacks")]
+#[case::yaml(Method::GET, "/config/yaml")]
 #[case::plugin_list(Method::GET, "/api/plugins")]
 #[case::plugin_token(Method::GET, "/api/plugins/auth-token")]
 #[case::plugin_proxy(Method::POST, "/plugin-proxy/docs/health")]
+#[case::proxy_get(Method::GET, "/plugin-proxy/docs/health")]
+#[case::proxy_put(Method::PUT, "/plugin-proxy/docs/health")]
+#[case::proxy_delete(Method::DELETE, "/plugin-proxy/docs/health")]
+#[case::proxy_patch(Method::PATCH, "/plugin-proxy/docs/health")]
+#[case::proxy_options(Method::OPTIONS, "/plugin-proxy/docs/health")]
+#[case::proxy_head(Method::HEAD, "/plugin-proxy/docs/health")]
 #[case::plugin_proxy_root(Method::HEAD, "/plugin-proxy/docs/")]
 #[tokio::test]
 async fn oneshot_every_path_is_mounted_and_admitted(#[case] method: Method, #[case] path: &str) {
@@ -114,10 +145,120 @@ async fn oneshot_every_path_is_mounted_and_admitted(#[case] method: Method, #[ca
 #[case::config_update(Method::POST, "/config/update")]
 #[case::field_info(Method::GET, "/config/field/info?field_name=max_parallel_requests")]
 #[case::plugin_list(Method::GET, "/api/plugins")]
+#[case::plugin_token(Method::GET, "/api/plugins/auth-token")]
+#[case::plugin_proxy(Method::POST, "/plugin-proxy/docs/health")]
+#[case::callbacks(Method::GET, "/get/config/callbacks")]
+#[case::delete_callback(Method::POST, "/config/callback/delete")]
 #[tokio::test]
 async fn oneshot_the_booted_proxy_asks_for_a_key(#[case] method: Method, #[case] path: &str) {
     let (status, _body) = send(&booted(), method, path, None, "").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+}
+
+#[rstest]
+#[case::public(None)]
+#[case::admin(Some(MASTER_KEY))]
+#[tokio::test]
+async fn oneshot_yaml_requires_a_body_even_for_public_access(#[case] key: Option<&str>) {
+    let app = booted();
+    let path = "/config/yaml";
+    let (missing, _) = send(&app, Method::GET, path, key, "").await;
+    assert_eq!(missing, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = send(&app, Method::GET, path, key, "{}").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_slice(), br#"{"hello":"world"}"#);
+}
+
+#[tokio::test]
+async fn oneshot_callback_delete_requires_a_database() {
+    let (status, body) = send(
+        &booted(),
+        Method::POST,
+        "/config/callback/delete",
+        Some(MASTER_KEY),
+        r#"{"callback_name":"langfuse"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reply: ErrorDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        reply.detail.error,
+        CommonProxyErrors::DbNotConnectedError.as_str()
+    );
+}
+
+#[derive(Deserialize)]
+struct CallbackReply {
+    router_settings: BTreeMap<String, JsonValue>,
+    callbacks: Vec<CallbackView>,
+    alerts: Vec<AlertView>,
+}
+
+#[derive(Deserialize)]
+struct AlertView {
+    name: String,
+    active_alerts: Option<Vec<String>>,
+    alerts_to_webhook: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+struct CallbackView {
+    name: String,
+    read_only: Option<bool>,
+}
+
+async fn callback_reply(app: &Router) -> CallbackReply {
+    let (status, body) = send(
+        app,
+        Method::GET,
+        "/get/config/callbacks",
+        Some(MASTER_KEY),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn oneshot_callbacks_read_live_router_settings() {
+    let loaded = config(&format!(
+        "{MASTER}router_settings:\n  num_retries: 4\n  enable_weighted_failover: true\n  tag_routing_prefix: group-\n"
+    ));
+    let state = state_for(&loaded);
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    assert!(callback_reply(&app).await.router_settings.is_empty());
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    let reply = callback_reply(&app).await;
+    assert_eq!(
+        reply.router_settings.get("num_retries"),
+        Some(&JsonValue::from(4_i64))
+    );
+    assert_eq!(
+        reply.router_settings.get("enable_weighted_failover"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        reply.router_settings.get("tag_routing_prefix"),
+        Some(&JsonValue::from("group-"))
+    );
+    assert_eq!(
+        reply.router_settings.get("model_group_retry_policy"),
+        Some(&JsonValue::Null)
+    );
+    let router = state.shared.router.get().unwrap();
+    let values = BTreeMap::from([("num_retries".to_owned(), JsonValue::from(0_i64))]);
+    *router.applied.write().unwrap() = Arc::new(AppliedSettings::from_values(&values).unwrap());
+    let updated = callback_reply(&app).await;
+    assert_eq!(
+        updated.router_settings.get("num_retries"),
+        values.get("num_retries")
+    );
 }
 
 #[tokio::test]
@@ -183,4 +324,228 @@ async fn oneshot_a_plugin_saved_through_the_field_update_is_listed() {
     drop(state);
     drop(store);
     fixture.close_async().await.unwrap();
+}
+
+fn register_logger(registry: &RwLock<CallbackRegistry>, name: &str) {
+    let identity = CallbackIdentity {
+        class_name: name.to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let logger = RecordingLogger {
+        name: name.to_owned(),
+        delivered: Mutex::new(Vec::new()),
+    };
+    let sink = CallbackSink::Logger(Arc::new(logger));
+    let registration = registry
+        .write()
+        .unwrap()
+        .register(identity, sink, CallbackList::Success);
+    assert_eq!(registration, Registration::Registered);
+}
+
+struct SavedCallbacks;
+
+#[async_trait]
+impl ConfigOverlayPort for SavedCallbacks {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        let values: BTreeMap<String, JsonValue> = serde_json::from_str(
+            r#"{"litellm_settings":{"success_callback":["langfuse","otel"]},"general_settings":{"alerting":["slack"]}}"#,
+        ).unwrap();
+        Ok(ConfigWithBaseline::with_baseline(values.clone(), values))
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        _db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        Err(ConfigOverlayPortError::PassThrough)
+    }
+}
+
+struct DeploymentRefresh(AtomicUsize);
+
+impl DeploymentSyncPort for DeploymentRefresh {
+    fn add_deployment(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test]
+async fn oneshot_callbacks_read_slack_changes_on_the_next_request() {
+    let started = started_service(true);
+    let mut startup = outputs_with(&started.service);
+    startup.config_sync.config_overlay = Arc::new(SavedCallbacks);
+    let state = state_from(&config(MASTER), startup).await;
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let update: RuntimeUpdate = serde_json::from_str(
+        r#"{"alert_types":["budget_alerts"],"alert_to_webhook_url":{"budget_alerts":"https://example.test/alerts"}}"#,
+    ).unwrap();
+    state
+        .shared
+        .proxy_logging
+        .slack_alerting()
+        .update_values(update)
+        .unwrap();
+    let reply = callback_reply(&app).await;
+    let slack = reply.alerts.iter().find(|row| row.name == "slack").unwrap();
+    assert_eq!(slack.active_alerts.as_ref().unwrap(), &["budget_alerts"]);
+    let webhooks = slack.alerts_to_webhook.as_ref().unwrap();
+    assert_eq!(
+        webhooks.get("budget_alerts").unwrap(),
+        "https://example.test/alerts"
+    );
+    started.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_delete_persists_audits_and_refreshes_deployments() {
+    let fixture = database().await;
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {}\n",
+        fixture.options.url.expose_secret()
+    ));
+    let started = started_service(true);
+    let (state, refresh) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/config/callback/delete",
+        Some(MASTER_KEY),
+        r#"{"callback_name":"langfuse"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fields = &state.shared.general_settings.state;
+    let storage = fields.database.as_ref().unwrap();
+    let saved = storage
+        .rows
+        .config_param("litellm_settings")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.get("success_callback"),
+        Some(&JsonValue::Array(vec![JsonValue::from("otel")]))
+    );
+    assert_eq!(refresh.0.load(Ordering::SeqCst), 1);
+    started.service.shutdown().await;
+    let delivered = started.logger.delivered.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered.first().unwrap().object_id, "litellm_settings");
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn oneshot_callbacks_show_integrations_and_hide_native_loggers() {
+    let state = state_for(&config(MASTER));
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    register_logger(&state.shared.callbacks, "langfuse");
+    register_logger(&state.shared.callbacks, "ProxyInternal");
+    let registry = callbacks::settings(&state).callbacks;
+    assert_eq!(
+        registry.class_str_for_name("langfuse").as_deref(),
+        Some("langfuse")
+    );
+    assert_eq!(registry.class_str_for_name("ProxyInternal"), None);
+    let reply = callback_reply(&app).await;
+    assert!(
+        !reply
+            .callbacks
+            .iter()
+            .any(|entry| entry.name == "ProxyInternal")
+    );
+    assert!(
+        reply
+            .callbacks
+            .iter()
+            .any(|row| row.name == "langfuse" && row.read_only == Some(true))
+    );
+}
+
+#[tokio::test]
+async fn oneshot_latency_arguments_include_the_router_defaults() {
+    let loaded = config(&format!(
+        "{MASTER}router_settings:\n  routing_strategy: latency-based-routing\n  routing_strategy_args: {{max_latency_list_size: 3}}\n"
+    ));
+    let state = state_for(&loaded);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let reply = callback_reply(&app).await;
+    let args = reply
+        .router_settings
+        .get("routing_strategy_args")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let values: BTreeMap<String, JsonValue> = serde_json::from_str(args).unwrap();
+    assert_eq!(values.len(), 4);
+    assert_eq!(
+        values.get("max_latency_list_size"),
+        Some(&JsonValue::from(3_i64))
+    );
+    assert_eq!(values.get("ttl"), Some(&JsonValue::from(3_600.0_f64)));
+    assert_eq!(values.get("ttft_percentile"), Some(&JsonValue::Null));
+}
+
+async fn deletion_state(
+    loaded: &Config,
+    mut startup: StartupOutputs,
+) -> (Arc<ServerState>, Arc<DeploymentRefresh>) {
+    let store = cli_writer_store(&state_for(loaded)).unwrap();
+    let refresh = Arc::new(DeploymentRefresh(AtomicUsize::new(0)));
+    startup.db = Some(Arc::clone(&store));
+    startup.routed_db = Some(RoutedStores::writer_only(store));
+    startup.model_sync.deployment_sync = Arc::<DeploymentRefresh>::clone(&refresh);
+    startup.config_sync.config_overlay = Arc::new(SavedCallbacks);
+    startup
+        .config_sync
+        .live_config
+        .lock()
+        .await
+        .store_model_in_db = true;
+    Arc::get_mut(&mut startup.proxy_config)
+        .unwrap()
+        .store_model_in_db = true;
+    (state_from(loaded, startup).await, refresh)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginSession {
+    session_claim: String,
+}
+
+#[tokio::test]
+async fn oneshot_plugin_token_uses_the_live_registry_and_default_audience() {
+    temp_env::async_with_vars([(SALT_VARIABLE, Some("test-salt"))], async {
+        let state = state_for(&config(MASTER));
+        let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+        let path = "/api/plugins/auth-token";
+        let (unknown, _) = send(&app, Method::GET, path, Some(MASTER_KEY), "").await;
+        assert_eq!(unknown, StatusCode::NOT_FOUND);
+        let settings = serde_json::from_str(
+            r#"{"plugins":[{"name":"litellm-platform-plugin","url":"http://plugin.test","plugin_key":"sk-ignored","display_name":"Platform"}]}"#,
+        ).unwrap();
+        state.shared.plugins.replace_from_settings(&settings).unwrap();
+        let (status, body) = send(&app, Method::GET, path, Some(MASTER_KEY), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let reply: PluginSession = serde_json::from_slice(&body).unwrap();
+        let claim = verify_plugin_session_claim("litellm-platform-plugin", &reply.session_claim).unwrap();
+        assert_eq!(claim.plugin, "litellm-platform-plugin");
+        assert_eq!(claim.user_role, "proxy_admin");
+        let (listed, bytes) = send(&app, Method::GET, "/api/plugins", Some(MASTER_KEY), "").await;
+        assert_eq!(listed, StatusCode::OK);
+        let plugins: Vec<ListedPlugin> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(plugins.first().unwrap().display_name, "Platform");
+    }).await;
 }
