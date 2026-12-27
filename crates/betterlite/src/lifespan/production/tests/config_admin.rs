@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::net::SocketAddr;
 use std::str::from_utf8;
 use std::sync::Arc;
@@ -27,14 +26,19 @@ use betterlite_server_ops::config_fields::rows::{OwnedConfigDatabase, RedisParam
 use betterlite_server_ops::search_settings_routes::decode::SearchKind;
 use futures_util::future::{Either, select};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tempfile::TempDir;
+use tokio::fs;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::lifespan_cases::{lifespan_inputs, run_shutdown, startup_database_environment};
+use super::lifespan_cases::{
+    close_database, lifespan_inputs, open_seeded_database, run_shutdown,
+    startup_database_environment,
+};
 use super::support::{
     detached_startup, environment_map, load_config, provision, set_general_settings,
 };
@@ -77,15 +81,18 @@ struct Gateway {
 
 impl Gateway {
     async fn start(yaml: &str, extra: &[(&str, &str)]) -> Self {
-        let fixture = provision().await;
+        Self::with_database(provision().await, yaml, extra).await
+    }
+
+    async fn with_database(fixture: PostgresFixture, yaml: &str, extra: &[(&str, &str)]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("config.yaml");
-        fs::write(&file, yaml).unwrap();
+        fs::write(&file, yaml).await.unwrap();
         let mut env = startup_database_environment(&fixture);
         env.extend(environment_map(extra));
         env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
         env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
-        let config = load_config(yaml, extra);
+        let config = load_config("", &[]);
         let mut launch = lifespan_inputs(config, env, Arc::new(detached_startup()));
         let startup::Startup { chat, started } =
             Box::pin(startup::start(&mut launch)).await.unwrap();
@@ -240,7 +247,9 @@ async fn oneshot_reload_stops_trusting_forwarded_ips_when_yaml_removes_the_flag(
     overlay.reload_config().await.unwrap();
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     let yaml = CONFIG.replace("  use_x_forwarded_for: true\n", "");
-    fs::write(app.directory.path().join("config.yaml"), yaml).unwrap();
+    fs::write(app.directory.path().join("config.yaml"), yaml)
+        .await
+        .unwrap();
     overlay.reload_config().await.unwrap();
     app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
     app.stop().await;
@@ -255,7 +264,9 @@ async fn oneshot_reload_removes_the_yaml_allowlist() {
     let app = Gateway::start(&yaml, &[]).await;
     app.request(SECOND, PLUGINS, "", StatusCode::FORBIDDEN)
         .await;
-    fs::write(app.directory.path().join("config.yaml"), CONFIG).unwrap();
+    fs::write(app.directory.path().join("config.yaml"), CONFIG)
+        .await
+        .unwrap();
     let overlay = &app.started.config_sync.shared.config_overlay;
     overlay.reload_config().await.unwrap();
     app.request(SECOND, PLUGINS, "", StatusCode::OK).await;
@@ -297,6 +308,10 @@ async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
 
 #[rstest]
 #[case::overlaid_environment("", "environment_variables:\n  STORE_MODEL_IN_DB: \"True\"\n")]
+#[case::storage_reference(
+    "",
+    "environment_variables:\n  STORE_MODEL_IN_DB: os.environ/ENABLE_STORAGE\n"
+)]
 #[case::text_flag("", "environment_variables:\n  STORE_MODEL_IN_DB: \"yes\"\n")]
 #[case::general_reference("  store_model_in_db: os.environ/ENABLE_STORAGE\n", "")]
 #[tokio::test]
@@ -337,6 +352,139 @@ async fn oneshot_storage_reference_uses_the_process_environment(
     } else {
         app.disabled().await;
     }
+    app.stop().await;
+}
+
+#[rstest]
+#[case::enable("True", "False", true)]
+#[case::disable("False", "True", false)]
+#[tokio::test]
+async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
+    #[case] referenced: &str,
+    #[case] original: &str,
+    #[case] enabled: bool,
+) {
+    let base = CONFIG.replace("  store_model_in_db: true\n", "");
+    let yaml = format!(
+        "{base}environment_variables:\n  ENABLE_STORAGE: \"{original}\"\n  STORE_MODEL_IN_DB: os.environ/ENABLE_STORAGE\n"
+    );
+    let env = [
+        ("ENABLE_STORAGE", referenced),
+        ("STORE_MODEL_IN_DB", original),
+    ];
+    let app = Gateway::start(&yaml, &env).await;
+    assert_eq!(
+        app.launch.environment.get("STORE_MODEL_IN_DB").unwrap(),
+        referenced
+    );
+    if enabled {
+        app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    } else {
+        app.disabled().await;
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_server_uses_the_exported_master_key_when_general_omits_it() {
+    let base = CONFIG.replace("  master_key: sk-config-master\n", "");
+    let yaml =
+        format!("{base}environment_variables:\n  LITELLM_MASTER_KEY: os.environ/ADMIN_KEY\n");
+    let app = Gateway::start(&yaml, &[("ADMIN_KEY", "sk-config-master")]).await;
+    assert!(app.launch.config.general_settings.master_key.is_some());
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_settings_cipher_uses_the_exported_salt() {
+    let yaml =
+        format!("{CONFIG}environment_variables:\n  LITELLM_SALT_KEY: os.environ/ADMIN_SALT\n");
+    let app = Gateway::start(
+        &yaml,
+        &[("ADMIN_SALT", "fixture-salt"), ("LITELLM_SALT_KEY", "old")],
+    )
+    .await;
+    let cipher = &app.started.config_sync.shared.cipher;
+    let key = cipher.settings.signing_key.as_ref().unwrap();
+    assert!(key.expose_secret() == "fixture-salt");
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_file_cannot_change_its_own_config_source() {
+    let yaml = format!("{CONFIG}environment_variables:\n  LITELLM_CONFIG_BUCKET_NAME: later\n");
+    let app = Gateway::start(&yaml, &[]).await;
+    assert_eq!(
+        app.launch
+            .environment
+            .get("LITELLM_CONFIG_BUCKET_NAME")
+            .map(String::as_str),
+        Some("later")
+    );
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    assert!(overlay.reload_config().await.is_err());
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_storage_bootstraps_from_the_existing_general_row() {
+    let fixture = provision().await;
+    let opened = open_seeded_database(&startup_database_environment(&fixture)).await;
+    set_general_settings(&opened.handle.store, r#"{"store_model_in_db":true}"#).await;
+    close_database(opened).await;
+    let yaml = CONFIG.replace("  store_model_in_db: true\n", "");
+    let app = Gateway::with_database(fixture, &yaml, &[]).await;
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_file_flags_use_process_references_until_the_next_reload() {
+    let base = CONFIG.replace("  use_x_forwarded_for: true", "  use_x_forwarded_for: os.environ/TRUST_PROXY\n  allowed_ips: [10.0.0.1]\n  allow_public_health_readiness_details: os.environ/DETAILS");
+    let yaml =
+        format!("{base}environment_variables:\n  TRUST_PROXY: \"False\"\n  DETAILS: \"True\"\n");
+    let app = Gateway::start(&yaml, &[("TRUST_PROXY", "True"), ("DETAILS", "False")]).await;
+    assert!(
+        !app.launch
+            .config
+            .sections
+            .health_readiness
+            .allow_public_details
+    );
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    fs::write(app.directory.path().join("config.yaml"), base)
+        .await
+        .unwrap();
+    let reload = overlay.reload_config().await.unwrap();
+    let general = reload.values.get("general_settings").unwrap();
+    assert_eq!(
+        general.get("allow_public_health_readiness_details"),
+        Some(&JsonValue::Bool(true))
+    );
+    app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_redis_ownership_follows_file_reloads() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    let path = "/coordination_redis/settings";
+    let change = r#"{"settings":{"host":"replacement"}}"#;
+    let yaml = CONFIG.replace(
+        "general_settings:",
+        "general_settings:\n  coordination_redis: {host: configured}",
+    );
+    let file = app.directory.path().join("config.yaml");
+    fs::write(&file, yaml).await.unwrap();
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, path, change, StatusCode::BAD_REQUEST)
+        .await;
+    fs::write(&file, CONFIG).await.unwrap();
+    overlay.reload_config().await.unwrap();
+    app.request(FIRST, path, change, StatusCode::OK).await;
     app.stop().await;
 }
 

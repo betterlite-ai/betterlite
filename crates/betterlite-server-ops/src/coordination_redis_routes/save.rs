@@ -27,7 +27,7 @@ pub async fn save(
     let Some(database) = state.database.as_deref() else {
         return Err(RouteError::NoDatabase);
     };
-    if !state.settings.storage_enabled(&state.config).await {
+    if !state.config.lock().await.store_model_in_db {
         return Err(RouteError::StorageDisabled);
     }
     let saved = state.settings.current().await.map_err(RouteError::Read)?;
@@ -37,18 +37,20 @@ pub async fn save(
         .validated_params(&settings)
         .await
         .map_err(RouteError::from_validation)?;
-    reject_owned(state, &settings)?;
+    reject_owned(state, &settings).await?;
     store_and_audit(state, database, principal, &settings, litellm_changed_by).await
 }
 
 // reject_config_owned_writes over general_settings.coordination_redis, before any row is read.
-fn reject_owned(
+async fn reject_owned(
     state: &CoordinationRedisRoutesState,
     settings: &JsonValue,
 ) -> Result<(), RouteError> {
     let changed = BTreeMap::from([(COORDINATION_REDIS_KEY.to_owned(), settings.clone())]);
     match state
         .config
+        .lock()
+        .await
         .reject_config_owned_writes(Section::GeneralSettings, &changed)
     {
         Ok(()) => Ok(()),

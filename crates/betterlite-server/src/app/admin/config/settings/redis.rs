@@ -35,7 +35,7 @@ pub(super) fn coordination(
     shared: &Shared,
     audit: Arc<dyn CoordinationRedisAudit>,
 ) -> CoordinationRedisRoutesState {
-    let environment = Arc::new(shared.environment.clone());
+    let environment = Arc::clone(&shared.live_secrets.environment);
     let settings = Settings {
         cache: Arc::clone(&shared.response_cache),
         config: Arc::clone(&shared.config_sync.live_config),
@@ -66,7 +66,7 @@ pub(super) fn coordination(
             environment: Arc::clone(&environment),
         }),
         audit,
-        config: Arc::clone(&shared.proxy_config),
+        config: Arc::clone(&shared.config_sync.live_config),
         cache_is_redis: false,
         environment,
     }
@@ -77,15 +77,11 @@ struct Settings {
     config: Arc<Mutex<ProxyConfigState>>,
     store: Option<DatabaseGeneralSettingsStore>,
     secrets: Arc<SecretLookup>,
-    environment: Arc<BTreeMap<String, String>>,
+    environment: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 #[async_trait]
 impl CoordinationSettings for Settings {
-    async fn storage_enabled(&self, _config: &ProxyConfigState) -> bool {
-        self.config.lock().await.store_model_in_db
-    }
-
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         decode_coordination_settings(bytes).map_err(|error| match error {
             DecodeError::Bounded(_) => SettingsDecodeError::InvalidJson,
@@ -114,9 +110,10 @@ impl CoordinationSettings for Settings {
         &self,
         settings: &JsonValue,
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
+        let environment = self.environment.lock().await.clone();
         let context = ResolveContext {
             secrets: &self.secrets,
-            env: &self.environment,
+            env: &environment,
         };
         validated_params(settings, &context)
             .await

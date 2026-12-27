@@ -33,7 +33,6 @@ use betterlite_server_management::{
 };
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
 };
@@ -54,9 +53,12 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             invalidation: Arc::<Ports>::clone(&ports),
             probe: Arc::<Ports>::clone(&ports),
             audit: Arc::<Ports>::clone(&ports),
-            config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
+            config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
+                PathBuf::from("unused"),
+                false,
+            ))),
             cache_is_redis: false,
-            environment: Arc::new(BTreeMap::new()),
+            environment: Arc::default(),
         },
         search: SearchState {
             config: Arc::clone(&signup.config),

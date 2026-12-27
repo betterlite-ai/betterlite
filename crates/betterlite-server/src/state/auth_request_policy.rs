@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use betterlite_auth::request_body_safety::{ModelGrantLookup, ModelGrants};
 use betterlite_config::sections::auth_request_policy::Settings;
@@ -23,6 +23,7 @@ impl PolicySettings for Settings {
 
 // Authentication reads the last commit even while an unrelated field update owns the live lock.
 pub struct RunningSettings {
+    pub(crate) seed: Once,
     pub(crate) committed: Mutex<SettingsStore>,
     pub(crate) storage: AtomicBool,
 }
@@ -30,6 +31,7 @@ pub struct RunningSettings {
 impl From<&ProxyConfigState> for RunningSettings {
     fn from(config: &ProxyConfigState) -> Self {
         Self {
+            seed: Once::new(),
             committed: Mutex::new(config.general_settings.clone()),
             storage: AtomicBool::new(config.store_model_in_db),
         }
@@ -52,7 +54,6 @@ impl RunningSettings {
 }
 
 pub(crate) struct LivePolicy {
-    pub(crate) startup: Settings,
     pub(crate) store: Arc<ProxySettingsStore>,
     pub(crate) snapshot: Arc<RunningSettings>,
 }
@@ -60,15 +61,21 @@ pub(crate) struct LivePolicy {
 impl PolicySettings for LivePolicy {
     fn current(&self) -> Settings {
         let current = self.snapshot.general();
-        let allowed_ips = current.get("allowed_ips").and_then(|value| {
-            serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()))
-        });
+        let list = |key: &str| {
+            current.get(key).and_then(|value| {
+                serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()))
+            })
+        };
         Settings {
-            allowed_ips,
+            allowed_ips: list("allowed_ips"),
             use_x_forwarded_for: current.get("use_x_forwarded_for") == Some(&JsonValue::Bool(true)),
-            max_request_size_mb: self.startup.max_request_size_mb,
-            max_response_size_mb: self.startup.max_response_size_mb,
-            allowed_routes: self.startup.allowed_routes.clone(),
+            max_request_size_mb: current
+                .get("max_request_size_mb")
+                .and_then(JsonValue::as_f64),
+            max_response_size_mb: current
+                .get("max_response_size_mb")
+                .and_then(JsonValue::as_f64),
+            allowed_routes: list("allowed_routes"),
         }
     }
 }

@@ -58,7 +58,8 @@ impl Booting<'_, '_> {
         self.runner.early(prometheus_directory.as_deref()).await?;
         let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
-        shared::settle_config(self.runner).await?;
+        let inputs = &*self.runner.inputs;
+        inputs.startup.configure_timezones(&inputs.config).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         self.semantic_filter(&shared)?;
@@ -69,9 +70,8 @@ impl Booting<'_, '_> {
             worker_prompt,
         };
         let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
-        let config = &self.runner.inputs.config;
         let pending = non_llm::load(
-            config,
+            &self.runner.inputs.config,
             config_path.as_deref(),
             &resolved,
             &shared.python_hooks,

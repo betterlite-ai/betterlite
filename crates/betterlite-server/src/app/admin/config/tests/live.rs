@@ -119,13 +119,7 @@ async fn disable_storage(state: &Arc<ServerState>) {
     let ports = settings::build(state);
     let live = &state.shared.config_sync.live_config;
     assert!(ports.sso.store_model_in_db.enabled());
-    assert!(
-        ports
-            .coordination
-            .settings
-            .storage_enabled(&ports.coordination.config)
-            .await
-    );
+    assert!(ports.coordination.config.lock().await.store_model_in_db);
     assert!(ports.ui.config.store_model_in_db());
     assert!(ports.theme.storage.store_model_in_db());
     let callback = callbacks::settings(state);
@@ -273,20 +267,7 @@ impl ConfigStateDatabase for ConcurrentSave {
     }
 }
 
-#[tokio::test]
-async fn oneshot_saver_preserves_changes_during_database_io() {
-    let fixture = database().await;
-    let loaded = config(&format!(
-        "{MASTER}  database_url: {}\n",
-        fixture.options.url.expose_secret()
-    ));
-    let started = started_service(true);
-    let (state, _) = with_overlay(
-        &loaded,
-        outputs_with(&started.service),
-        Arc::new(SavedCallbacks),
-    )
-    .await;
+async fn concurrent_save(state: &ServerState) -> LivePolicy {
     let shared = &state.shared.general_settings;
     let mut fields = shared.state.clone();
     fields.database.as_mut().unwrap().store = Arc::new(ConcurrentSave(Arc::clone(&fields.config)));
@@ -307,7 +288,6 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
     let config_values =
         serde_json::from_str(r#"{"general_settings":{"ui_theme":"dark","kept":11}}"#).unwrap();
     let policy = LivePolicy {
-        startup: loaded.sections.auth_request_policy.clone(),
         store: Arc::new(store),
         snapshot: Arc::clone(&state.shared.config_sync.policy),
     };
@@ -317,25 +297,45 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
     )
     .await
     .unwrap();
-    {
-        let current = policy.store.state.config.lock().await;
-        let settings = &current.general_settings;
-        let snapshot = current.snapshot.get("general_settings").unwrap();
-        assert_eq!(
-            settings.get("max_parallel_requests"),
-            Some(&JsonValue::from(9_i64))
-        );
-        assert_eq!(
-            snapshot.get("max_parallel_requests"),
-            settings.get("max_parallel_requests")
-        );
-        assert_eq!(settings.get("ui_theme"), Some(&JsonValue::from("dark")));
-        assert_eq!(snapshot.get("ui_theme"), settings.get("ui_theme"));
-        assert_eq!(snapshot.get("removed"), None);
-        assert_eq!(settings.get("removed"), None);
-        assert_eq!(settings.get("kept"), snapshot.get("kept"));
-        assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
-    }
+    policy
+}
+
+async fn check_saved_values(policy: &LivePolicy) {
+    let current = policy.store.state.config.lock().await;
+    let settings = &current.general_settings;
+    let snapshot = current.snapshot.get("general_settings").unwrap();
+    assert_eq!(
+        settings.get("max_parallel_requests"),
+        Some(&JsonValue::from(9_i64))
+    );
+    assert_eq!(
+        snapshot.get("max_parallel_requests"),
+        settings.get("max_parallel_requests")
+    );
+    assert_eq!(settings.get("ui_theme"), Some(&JsonValue::from("dark")));
+    assert_eq!(snapshot.get("ui_theme"), settings.get("ui_theme"));
+    assert_eq!(snapshot.get("removed"), None);
+    assert_eq!(settings.get("removed"), None);
+    assert_eq!(settings.get("kept"), snapshot.get("kept"));
+    assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
+}
+
+#[tokio::test]
+async fn oneshot_saver_preserves_changes_during_database_io() {
+    let fixture = database().await;
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {}\n",
+        fixture.options.url.expose_secret()
+    ));
+    let started = started_service(true);
+    let (state, _) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
+    let policy = concurrent_save(&state).await;
+    check_saved_values(&policy).await;
     let updates = BTreeMap::from([("UI_LOGO_URL".to_owned(), Some("logo".to_owned()))]);
     policy.save_environment_variables(updates).await.unwrap();
     drop(policy);

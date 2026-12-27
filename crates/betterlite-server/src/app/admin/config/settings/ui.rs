@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{FieldSource, JsonValue};
 use betterlite_config::ui_settings::{UiSettingsDict, ui_settings_from_store};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::{SecretValue, text_to_bool};
 use betterlite_server_management::{
-    jobs::ptu::attribution::EnvironmentAttribution,
+    jobs::ptu::attribution::PtuAttribution,
     ui_settings_routes::{
         cache::DualUiSettingsCache,
         database::DatabaseUiSettingsStore,
@@ -36,6 +40,7 @@ use betterlite_server_mcp::proxy_config_state::{
 };
 use betterlite_server_ops::cache_settings_update::route::StoreModelInDbSettings;
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -63,10 +68,44 @@ pub(super) fn flags(state: &ServerState, audit: Arc<dyn UiSettingsAudit>) -> UiS
         config: Arc::<LiveFlags>::clone(&flags),
         cache: flags,
         audit,
-        ptu: Arc::new(EnvironmentAttribution {
-            configured: state.config.environment_variables.clone(),
-            secrets: Arc::clone(&shared.secrets),
+        ptu: Arc::new(LiveAttribution {
+            configured: AtomicBool::new(
+                shared
+                    .environment
+                    .contains_key(PTU_COST_ATTRIBUTION_ENV_VAR),
+            ),
+            secrets: shared.live_secrets.clone(),
         }),
+    }
+}
+
+struct LiveAttribution {
+    configured: AtomicBool,
+    secrets: LiveSecrets,
+}
+
+#[async_trait]
+impl PtuAttribution for LiveAttribution {
+    async fn enabled(&self) -> bool {
+        let value = self
+            .secrets
+            .secret(PTU_COST_ATTRIBUTION_ENV_VAR)
+            .await
+            .ok()
+            .flatten();
+        // The synchronous source label follows the same secret read, including explicit false.
+        self.configured.store(value.is_some(), Ordering::Release);
+        match value {
+            Some(SecretValue::Bool(flag)) => flag,
+            Some(SecretValue::Text(text)) => text_to_bool(text.expose_secret()) == Some(true),
+            None => false,
+        }
+    }
+}
+
+impl PtuCostFlag for LiveAttribution {
+    fn configured(&self) -> bool {
+        self.configured.load(Ordering::Acquire)
     }
 }
 

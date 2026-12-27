@@ -8,17 +8,21 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
 use betterlite_server_mcp::proxy_config_state::database::SectionWrite;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::coordination_redis_routes::read::settings_response;
+use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
 use futures_util::future::{Either, select};
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::super::persistence;
-use super::super::settings::SettingsSlot;
+use super::super::settings::{self, SettingsSlot};
 use super::live::ip_request;
 use super::{
     MASTER, MASTER_KEY, ServerState, config, database, outputs_with, routes, send, started_service,
@@ -174,4 +178,89 @@ async fn oneshot_field_writer_keeps_non_general_rows_separate() {
     drop(state);
     service.service.shutdown().await;
     fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::request_size("max_request_size_mb", "1.5", "2")]
+#[case::response_size("max_response_size_mb", "3", "0")]
+#[case::routes("allowed_routes", r#"["/api/plugins"]"#, "[]")]
+#[tokio::test]
+async fn oneshot_auth_policy_follows_yaml_then_database_then_defaults(
+    #[case] key: &str,
+    #[case] yaml: &str,
+    #[case] stored: &str,
+) {
+    let loaded = config(&format!("{MASTER}  {key}: {yaml}\n"));
+    let state = routes::tests::state_for(&loaded);
+    let expected = config(&format!("{MASTER}  {key}: {stored}\n"));
+    let policy = &state.auth_request_policy.settings;
+    let sync = &state.shared.config_sync;
+    let mut live = sync.live_config.lock().await;
+    let row = BTreeMap::from([(key.to_owned(), serde_json::from_str(stored).unwrap())]);
+    live.general_settings
+        .apply_db_row(DbRow::GeneralSettings, row);
+    sync.policy.publish(&live);
+    assert_eq!(policy.current(), loaded.sections.auth_request_policy);
+    live.general_settings.load_yaml(BTreeMap::new());
+    sync.policy.publish(&live);
+    assert_eq!(policy.current(), expected.sections.auth_request_policy);
+    live.general_settings
+        .apply_db_row(DbRow::GeneralSettings, BTreeMap::new());
+    sync.policy.publish(&live);
+    drop(live);
+    assert_eq!(
+        policy.current(),
+        config(MASTER).sections.auth_request_policy
+    );
+}
+
+#[tokio::test]
+async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
+    let state = routes::tests::state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    let redis = &ports.coordination.settings;
+    let ptu = ports.ui.ptu;
+    let environment = &state.shared.live_secrets.environment;
+    assert!(!ptu.enabled().await);
+    let mut live = environment.lock().await;
+    live.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned());
+    live.insert("REDIS_HOST".to_owned(), "cache".to_owned());
+    drop(live);
+    assert!(ptu.enabled().await);
+    assert!(ptu.configured());
+    let saved = redis
+        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST"}}"#)
+        .unwrap();
+    let params = redis.validated_params(&saved).await.unwrap();
+    assert_eq!(params.host.as_deref(), Some("cache"));
+    let reply = settings_response(&ports.coordination).await.unwrap();
+    assert_eq!(reply.source, Some("environment"));
+    environment
+        .lock()
+        .await
+        .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "False".to_owned());
+    assert!(!ptu.enabled().await);
+    assert!(ptu.configured());
+}
+
+#[tokio::test]
+async fn oneshot_plugin_header_tracks_replacement_and_removal() {
+    let loaded = config(&format!("{MASTER}  litellm_key_header_name: x-first\n"));
+    let state = routes::tests::state_for(&loaded);
+    let sync = &state.shared.config_sync;
+    let header = || sync.policy.litellm_key_header_name();
+    assert_eq!(header().as_deref(), Some("x-first"));
+    let mut live = sync.live_config.lock().await;
+    let replacement = BTreeMap::from([(
+        "litellm_key_header_name".to_owned(),
+        JsonValue::from("x-next"),
+    )]);
+    live.general_settings.load_yaml(replacement);
+    sync.policy.publish(&live);
+    assert_eq!(header().as_deref(), Some("x-next"));
+    live.general_settings.load_yaml(BTreeMap::new());
+    sync.policy.publish(&live);
+    drop(live);
+    let remount = SettingsSlot::new(&loaded, &state.shared);
+    assert_eq!(remount.policy.snapshot.litellm_key_header_name(), None);
 }

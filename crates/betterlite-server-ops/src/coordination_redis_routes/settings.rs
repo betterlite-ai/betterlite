@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use thiserror::Error;
 
 // LiteLLM's LiteLLM_Config row and the block the coordination Redis settings live under.
@@ -49,10 +48,6 @@ pub enum SettingsFailure {
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
 #[async_trait]
 pub trait CoordinationSettings: Send + Sync {
-    async fn storage_enabled(&self, config: &ProxyConfigState) -> bool {
-        config.store_model_in_db
-    }
-
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError>;
 
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure>;

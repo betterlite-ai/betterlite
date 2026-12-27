@@ -27,6 +27,7 @@ use crate::db_config_overlay::runtime_sink::{
     DatabaseConfigRows, LiveRuntimeSink, ProxyLoggingFailureSink,
 };
 use crate::db_object_sync::prompts::Prompts;
+use crate::deployment_sync::config_params::storage_override;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
 use crate::lifespan::error::{LifespanError, StepError};
@@ -70,18 +71,8 @@ pub(super) async fn step(
         non_llm,
     };
     let config_path = read.config_file_path.take();
-    let feed = FileOverlay {
-        values: &loaded.values,
-        read,
-        store_model_in_db: loaded.proxy_config.store_model_in_db,
-        secrets: &shared.secrets,
-        python_hooks: &shared.python_hooks,
-        logging: &shared.proxy_logging,
-        environment: &shared.environment,
-        database,
-    };
     let runtime_overrides = Arc::new(RuntimeOverrides::default());
-    let overlay = file_overlay(feed, &non_llm.pass_through, &runtime_overrides)?;
+    let overlay = loaders.overlay(read, database, &runtime_overrides).await?;
     install_routes(
         &overlay,
         &non_llm.pass_through,
@@ -99,6 +90,29 @@ pub(super) async fn step(
         runtime_overrides,
         live,
     ))
+}
+
+impl Loaders<'_> {
+    async fn overlay(
+        &self,
+        read: ConfigRead,
+        database: Option<&DatabaseHandle>,
+        overrides: &Arc<RuntimeOverrides>,
+    ) -> Result<OverlayBuild, SyncWiringError> {
+        let enabled = self.loaded.proxy_config.store_model_in_db
+            || (database.is_some() && storage_override(self.model.config_params.as_ref()).await);
+        let feed = FileOverlay {
+            values: &self.loaded.values,
+            read,
+            store_model_in_db: enabled,
+            secrets: &self.shared.secrets,
+            python_hooks: &self.shared.python_hooks,
+            logging: &self.shared.proxy_logging,
+            environment: &self.shared.environment,
+            database,
+        };
+        file_overlay(feed, &self.non_llm.pass_through, overrides)
+    }
 }
 
 fn build_sync(

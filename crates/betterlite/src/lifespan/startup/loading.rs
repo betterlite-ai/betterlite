@@ -200,7 +200,7 @@ async fn file_state(
         config_file_path: path.clone(),
         bucket_reader: None,
     };
-    let raw = read_config(&source, &runner.inputs.environment, &values.workers)
+    let raw = read_config(&source, reference_environment, &values.workers)
         .await
         .map_err(|error| StepError::new("proxy_config", error))?;
     // start has no database-owned values yet, so the reload scrub gets an empty set

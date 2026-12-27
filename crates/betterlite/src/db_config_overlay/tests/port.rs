@@ -11,6 +11,7 @@ use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{Semaphore, watch};
@@ -386,4 +387,29 @@ async fn port_exports_the_row_when_the_environment_changes_while_the_state_lock_
     );
     let published = served.environment.lock().await;
     assert_eq!(published.get("SHARED").map(String::as_str), Some("old"));
+}
+
+#[tokio::test]
+async fn port_publishes_policy_only_after_database_environment_references_resolve() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("config.yaml");
+    tokio::fs::write(&path, OIDC_CONFIG).await.unwrap();
+    let rows = database(&[
+        (
+            "general_settings",
+            json!({"litellm_key_header_name": "os.environ/HEADER"}),
+        ),
+        ("environment_variables", json!({"header": "x-live"})),
+    ]);
+    let (oidc, started, release) = blocking_oidc();
+    let served = port_with_oidc(&path, Some(rows), RecordingInstaller::default(), Some(oidc));
+    let policy = Arc::clone(&served.state.lock().await.policy);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { served.overlay.reload_config().await.map(|_config| ()) });
+    started.await.unwrap();
+    let during = policy.litellm_key_header_name();
+    release.send(()).unwrap();
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(during, None);
+    assert_eq!(policy.litellm_key_header_name().as_deref(), Some("x-live"));
 }

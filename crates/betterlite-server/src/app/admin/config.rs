@@ -5,10 +5,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Router, extract::Request};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
 use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
 use betterlite_server_ops::callback_config;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
@@ -18,6 +17,7 @@ use betterlite_server_ops::config_update::{self, ConfigUpdateState};
 use betterlite_server_ops::plugin_routes;
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName;
 use betterlite_server_ops::plugin_routes::proxy::PluginState;
+use tower::ServiceBuilder;
 
 use crate::admin_settings_views::{
     self, ALERTING_SETTINGS_PATH, AdminSettingsState, MODEL_SETTINGS_PATH,
@@ -28,6 +28,7 @@ use crate::config_fields::rows::{RedisParamChangePublisher, TableConfigFieldRows
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
+use crate::state::auth_request_policy::RunningSettings;
 use crate::state::shared::Shared;
 
 // Paths admitted by the config area. The plugin proxy's empty path has its own pattern.
@@ -117,15 +118,33 @@ impl ConfigParamInvalidator for ConfigCacheInvalidator {
     }
 }
 
-// the header the auth stage takes the key from, so the plugin proxy strips that same header before it forwards
-struct AuthKeyHeader {
-    settings: Arc<AuthHeaderSettings>,
+impl KeyHeaderName for RunningSettings {
+    fn litellm_key_header_name(&self) -> Option<String> {
+        self.general()
+            .get("litellm_key_header_name")?
+            .as_str()
+            .map(str::to_owned)
+    }
 }
 
-impl KeyHeaderName for AuthKeyHeader {
-    fn litellm_key_header_name(&self) -> Option<String> {
-        self.settings.custom_key_header_name.clone()
-    }
+fn plugin_router(state: &ServerState) -> Router {
+    let shared = &state.shared;
+    let plugins = PluginState::production(
+        Arc::clone(&shared.plugins),
+        &shared.environment,
+        Some(Arc::<RunningSettings>::clone(&shared.config_sync.policy)),
+    );
+    let router = plugin_routes::router::router(plugins);
+    // The auth stage still accepts its startup header. Never forward that credential after a rename.
+    let Some(header) = state.auth_headers.settings.custom_key_header_name.clone() else {
+        return router;
+    };
+    router.layer(
+        ServiceBuilder::new().map_request(move |mut request: Request| {
+            request.headers_mut().remove(header.as_str());
+            request
+        }),
+    )
 }
 
 // update_config writes through prisma_client, records through the one audit pipeline and ends with add_deployment
@@ -154,14 +173,6 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
     // the field routes hold the registry /api/plugins lists, so a saved general_settings.plugins shows on the next list
     let fields = persistence::fields(state);
-    let key_header = AuthKeyHeader {
-        settings: Arc::clone(&state.auth_headers.settings),
-    };
-    let plugins = PluginState::production(
-        Arc::clone(&shared.plugins),
-        &shared.environment,
-        Some(Arc::new(key_header)),
-    );
     // the config file as loaded, the LiteLLM_Config rows behind prisma_client and the live Slack alerting arguments
     let views = AdminSettingsState {
         config: Arc::clone(&shared.proxy_config),
@@ -184,5 +195,5 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
             callbacks::settings(state),
             Arc::clone(&shared.model_sync.deployment_sync),
         )))
-        .merge(plugin_routes::router::router(plugins))
+        .merge(plugin_router(state))
 }
