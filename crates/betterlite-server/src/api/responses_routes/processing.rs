@@ -10,8 +10,7 @@ use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHe
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::step_port::PreCallOutput;
-use crate::sse_error_frames::SseFailure;
+use crate::{pre_call::step_port::PreCallOutput, sse_error_frames::SseFailure};
 use axum::{http::HeaderValue, response::Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
@@ -22,10 +21,9 @@ use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFailure};
-use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
-use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_core::{cost::special::request::LoggingView, operation::responses::ResponsesResult};
 use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
@@ -118,32 +116,34 @@ pub(super) async fn priced(
         return created;
     };
     let hidden = &mut stamped.hidden;
-    let usage = stamped.response.usage.as_ref();
-    let rates = pricing.rates.as_ref();
-    let id = pricing.deployment.model_id.as_str();
     // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
     if text(hidden.get(CUSTOM_LLM_PROVIDER)) == Some("edenai") {
-        set_response_cost(hidden, usage.and_then(|value| value.cost));
+        let reported = stamped.response.usage.as_ref().and_then(|usage| usage.cost);
+        set_response_cost(hidden, reported);
     }
-    if matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
-        if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
-            hidden.insert("response_cost".to_owned(), decimal_json(cost));
-        } else if let Ok(service) = &state.server.cost_service.service
-            && let Ok(inputs) = CostInputs::read(data, &stamped.response, hidden)
-            && let Ok(scoped) = rates
-                .map(|entry| deployment_service(state, service, id, entry))
-                .transpose()
-                .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
-        {
-            let empty = JsonObject::new();
-            let request = cost_request(pricing, hidden, &inputs, &empty);
-            let calculator = ServiceCost {
-                service: scoped.as_ref().unwrap_or(service),
-                counter: &NeverCounts,
-            };
-            if let Ok(charge) = calculator.calculate(&request).await {
-                hidden.insert("response_cost".to_owned(), decimal_json(charge.amount));
-            }
+    if !matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
+        return created;
+    }
+    if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
+        hidden.insert("response_cost".to_owned(), decimal_json(cost));
+        return created;
+    }
+    let rates = pricing.rates.as_ref();
+    if let Ok(service) = &state.server.cost_service.service
+        && let Ok(inputs) = CostInputs::read(data, &stamped.response, hidden)
+        && let Ok(scoped) = rates
+            .map(|row| deployment_service(state, service, &pricing.deployment.model_id, row))
+            .transpose()
+            .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
+    {
+        let empty = JsonObject::new();
+        let request = cost_request(pricing, hidden, &inputs, &empty);
+        let calculator = ServiceCost {
+            service: scoped.as_ref().unwrap_or(service),
+            counter: &NeverCounts,
+        };
+        if let Ok(charge) = calculator.calculate(&request).await {
+            hidden.insert("response_cost".to_owned(), decimal_json(charge.amount));
         }
     }
     created
