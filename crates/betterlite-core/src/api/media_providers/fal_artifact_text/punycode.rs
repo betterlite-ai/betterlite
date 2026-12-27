@@ -1,8 +1,15 @@
 use super::codecs::Mode;
-#[derive(Clone, Copy)]
+mod rope;
+mod wide;
+use rope::TextRope;
+use wide::Sci35;
+struct OverflowDelta {
+    residue: u128,
+    magnitude: Sci35,
+}
 enum DeltaValue {
     Exact(u128),
-    Overflow(u128),
+    Overflow(Box<OverflowDelta>),
 }
 enum NumberResult {
     Complete { next: usize, delta: DeltaValue },
@@ -10,7 +17,7 @@ enum NumberResult {
     Malformed,
 }
 struct PunycodeDecoder {
-    base: Vec<char>,
+    base: TextRope,
     mode: Mode,
     bias_value: u32,
     ext_position: usize,
@@ -19,7 +26,8 @@ struct PunycodeDecoder {
 }
 pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
     let (base_bytes, extended) = punycode_parts(body);
-    let base = decode_punycode_base(base_bytes, mode)?;
+    let base_chars = decode_punycode_base(base_bytes, mode)?;
+    let base = TextRope::from_chars(base_chars);
     let mut decoder = PunycodeDecoder {
         base,
         mode,
@@ -29,7 +37,7 @@ pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
         codepoint: 0x80_u128,
     };
     decoder.run(extended)?;
-    Some(decoder.base.into_iter().collect())
+    Some(decoder.base.into_string())
 }
 fn punycode_parts(body: &[u8]) -> (&[u8], &[u8]) {
     let Some(split) = body.iter().rposition(|&byte| byte == b'-') else {
@@ -59,7 +67,7 @@ impl PunycodeDecoder {
     fn run(&mut self, extended: &[u8]) -> Option<()> {
         while self.ext_position < extended.len() {
             let start = self.ext_position;
-            let length = self.base.len().checked_add(1_usize)?;
+            let length = self.base.length.checked_add(1_usize)?;
             let modulus = u128::try_from(length).ok()?;
             let outcome = decode_generalized(extended, start, self.bias_value, modulus);
             let NumberResult::Complete { next, delta } = outcome else {
@@ -73,9 +81,9 @@ impl PunycodeDecoder {
         Some(())
     }
     fn apply(&mut self, start: usize, next: usize, delta: DeltaValue) -> Option<()> {
-        let length = self.base.len().checked_add(1_usize)?;
+        let length = self.base.length.checked_add(1_usize)?;
         let modulus = u128::try_from(length).ok()?;
-        let (exact_total, overflow_modulo) = total_position(self.previous_pos, delta, modulus);
+        let (exact_total, overflow_modulo) = total_position(self.previous_pos, &delta, modulus);
         let insert_at = match exact_total {
             Some(total) => total.rem_euclid(modulus),
             None => overflow_modulo,
@@ -85,13 +93,14 @@ impl PunycodeDecoder {
             None => self.recover_codepoint()?,
         };
         let index = usize::try_from(insert_at).ok()?;
-        self.base.insert(index, codepoint);
+        self.base.insert(index, codepoint)?;
         self.previous_pos = Some(insert_at);
-        let adapt_delta = match delta {
-            DeltaValue::Exact(value) => value,
-            DeltaValue::Overflow(_) => u128::MAX,
+        self.bias_value = match delta {
+            DeltaValue::Exact(value) => adapt(value, start == 0_usize, modulus),
+            DeltaValue::Overflow(overflow) => {
+                overflow.magnitude.adapt_bias(start == 0_usize, modulus)
+            }
         };
-        self.bias_value = adapt(adapt_delta, start == 0_usize, modulus);
         self.ext_position = next;
         Some(())
     }
@@ -124,29 +133,35 @@ impl PunycodeDecoder {
 }
 fn total_position(
     previous: Option<u128>,
-    delta: DeltaValue,
+    delta: &DeltaValue,
     modulus: u128,
 ) -> (Option<u128>, u128) {
     let offset = previous.map_or(0_u128, |value| value.saturating_add(1_u128));
     match delta {
         DeltaValue::Exact(value) => {
+            let exact_value = *value;
             let exact = match previous {
-                None => Some(value),
+                None => Some(exact_value),
                 Some(prior) => prior
                     .checked_add(1_u128)
-                    .and_then(|shifted| shifted.checked_add(value)),
+                    .and_then(|shifted| shifted.checked_add(exact_value)),
             };
             let residue = offset
-                .wrapping_add(value.rem_euclid(modulus))
+                .wrapping_add(exact_value.rem_euclid(modulus))
                 .rem_euclid(modulus);
             (exact, residue)
         }
-        DeltaValue::Overflow(residue) => (None, offset.wrapping_add(residue).rem_euclid(modulus)),
+        DeltaValue::Overflow(overflow) => (
+            None,
+            offset.wrapping_add(overflow.residue).rem_euclid(modulus),
+        ),
     }
 }
 fn decode_generalized(extended: &[u8], start: usize, bias: u32, modulus: u128) -> NumberResult {
     let mut result = Some(0_u128);
     let mut weight = Some(1_u128);
+    let mut result_sci = Sci35::ZERO;
+    let mut weight_sci = Sci35::ONE;
     let mut result_mod = 0_u128;
     let mut weight_mod = 1_u128.rem_euclid(modulus);
     let mut step = 0_u32;
@@ -166,25 +181,36 @@ fn decode_generalized(extended: &[u8], start: usize, bias: u32, modulus: u128) -
         let amount = u128::from(digit);
         let term_mod = amount.wrapping_mul(weight_mod).rem_euclid(modulus);
         result_mod = result_mod.wrapping_add(term_mod).rem_euclid(modulus);
-        result = match (result, weight) {
-            (Some(left), Some(right)) => amount
-                .checked_mul(right)
-                .and_then(|term| left.checked_add(term)),
-            (Some(_left), None) | (None, _right) => None,
-        };
+        result_sci = result_sci.plus(weight_sci.mul_small(amount));
+        result = add_term(result, weight, amount);
         if digit < cutoff {
-            return complete_delta(result, result_mod, position);
+            return complete_delta(result, result_mod, result_sci, position);
         }
         let multiplier = u128::from(36_u32.saturating_sub(cutoff));
         weight_mod = weight_mod.wrapping_mul(multiplier).rem_euclid(modulus);
         weight = weight.and_then(|value| value.checked_mul(multiplier));
+        weight_sci = weight_sci.mul_small(multiplier);
         step = step.saturating_add(1_u32);
     }
 }
-const fn complete_delta(result: Option<u128>, residue: u128, next: usize) -> NumberResult {
+fn add_term(result: Option<u128>, weight: Option<u128>, amount: u128) -> Option<u128> {
+    match (result, weight) {
+        (Some(left), Some(right)) => amount
+            .checked_mul(right)
+            .and_then(|term| left.checked_add(term)),
+        (Some(left), None) if amount == 0_u128 => Some(left),
+        (Some(_left), None) | (None, _right) => None,
+    }
+}
+fn complete_delta(
+    result: Option<u128>,
+    residue: u128,
+    magnitude: Sci35,
+    next: usize,
+) -> NumberResult {
     let delta = match result {
         Some(value) => DeltaValue::Exact(value),
-        None => DeltaValue::Overflow(residue),
+        None => DeltaValue::Overflow(Box::new(OverflowDelta { residue, magnitude })),
     };
     NumberResult::Complete { next, delta }
 }

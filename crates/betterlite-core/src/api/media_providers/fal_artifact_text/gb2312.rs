@@ -1,0 +1,19 @@
+pub(super) const fn valid_pair(lead: u8, trail: u8) -> bool {
+    match lead {
+        0x21_u8 | 0x23_u8 | 0x30_u8..=0x56_u8 | 0x58_u8..=0x77_u8 => {
+            matches!(trail, 0x21_u8..=0x7e_u8)
+        }
+        0x22_u8 => matches!(
+            trail,
+            0x31_u8..=0x62_u8 | 0x65_u8..=0x6e_u8 | 0x71_u8..=0x7c_u8
+        ),
+        0x24_u8 => matches!(trail, 0x21_u8..=0x73_u8),
+        0x25_u8 => matches!(trail, 0x21_u8..=0x76_u8),
+        0x26_u8 => matches!(trail, 0x21_u8..=0x38_u8 | 0x41_u8..=0x58_u8),
+        0x27_u8 => matches!(trail, 0x21_u8..=0x41_u8 | 0x51_u8..=0x71_u8),
+        0x28_u8 => matches!(trail, 0x21_u8..=0x3a_u8 | 0x45_u8..=0x69_u8),
+        0x29_u8 => matches!(trail, 0x24_u8..=0x6f_u8),
+        0x57_u8 => matches!(trail, 0x21_u8..=0x79_u8),
+        _ => false,
+    }
+}

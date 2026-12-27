@@ -709,6 +709,41 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request timed out-\xff",
     StatusCode::REQUEST_TIMEOUT
 )]
+#[case::punycode_after_invalid(
+    "text/plain; charset=punycode",
+    b"Request timed out-!dtb",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::hz_unassigned_parameter(
+    "text/plain; charset*=hz''utf7%7E%7B%2A%21%7E%7D",
+    b"+AFI-\x65quest timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::hz_unassigned_replacement(
+    "text/plain; charset=hz",
+    b"~{*~}Request timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_parameter_shifts(
+    "text/plain; charset*=iso-2022-jp''h%1B%28J%1B%28Bz",
+    b"Request ~\ntimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_parameter_katakana(
+    "text/plain; charset*=iso-2022-jp''h%1B%28I%1B%28Bz",
+    b"Request ~\ntimed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[case::iso2022_jp_body_shifts(
+    "text/plain; charset=iso2022_jp",
+    b"Request\x1b(J\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_body_katakana(
+    "text/plain; charset=iso2022_jp",
+    b"Request\x1b(I\x1b(B timed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
 #[case::jp_shift(
     "text/plain; charset=iso2022_jp_2",
     b"Request \x0e\x0ftimed out",
@@ -737,6 +772,18 @@ async fn artifact_punycode_long_valid_body_keeps_gateway_timeout() {
     body.extend_from_slice(b"-k0411187a");
     let answer = timeout_reply("text/plain; charset=punycode", &body);
     assert_eq!(artifact_status(answer).await, StatusCode::GATEWAY_TIMEOUT);
+}
+
+#[tokio::test]
+async fn artifact_punycode_overflow_bias_returns_request_timeout() {
+    let mut body = b"Request timed out-".to_vec();
+    let start = body.len();
+    body.resize(start.saturating_add(39_usize), b'9');
+    body.push(b'a');
+    let suffix_start = body.len();
+    body.resize(suffix_start.saturating_add(23_usize), b'b');
+    let answer = timeout_reply("text/plain; charset=punycode", &body);
+    assert_eq!(artifact_status(answer).await, StatusCode::REQUEST_TIMEOUT);
 }
 
 #[tokio::test]

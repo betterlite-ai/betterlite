@@ -1,4 +1,5 @@
 use super::codecs;
+use super::iso2022;
 use super::punycode;
 use super::tables::SINGLE_BYTE_TABLES;
 use super::utf7;
@@ -22,8 +23,12 @@ pub(crate) fn decode(module: &str, body: &[u8]) -> Option<String> {
         "unicode_escape" => codecs::esc_text(body, false, codecs::Mode::Strict),
         "raw_unicode_escape" => codecs::esc_text(body, true, codecs::Mode::Strict),
         "punycode" => punycode::decode_punycode_text(body, codecs::Mode::Strict),
-        other if other == "iso2022_kr" || other.starts_with("iso2022_jp_") => {
-            codecs::iso_text(body, other, codecs::Mode::Strict)
+        other
+            if other == "iso2022_kr"
+                || other == "iso2022_jp"
+                || other.starts_with("iso2022_jp_") =>
+        {
+            iso2022::iso_text(body, other, codecs::Mode::Strict)
         }
         _ => decode_fallback(module, body),
     }

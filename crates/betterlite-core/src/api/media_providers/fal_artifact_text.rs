@@ -2,6 +2,8 @@ use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use std::str;
 mod codecs;
+mod gb2312;
+mod iso2022;
 pub(crate) mod parameter;
 mod punycode;
 mod tables;
@@ -52,8 +54,8 @@ fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     if NON_TEXT_NAMES.split_whitespace().any(|name| name == module) {
         return Err(DecodeError::MissingUtf32Bom);
     }
-    if module == "iso2022_kr" || module.starts_with("iso2022_jp_") {
-        return Ok(codecs::iso_text(body, module, codecs::Mode::Replace).unwrap_or_default());
+    if module == "iso2022_kr" || module == "iso2022_jp" || module.starts_with("iso2022_jp_") {
+        return Ok(iso2022::iso_text(body, module, codecs::Mode::Replace).unwrap_or_default());
     }
     if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
         return (entry.1)(body);

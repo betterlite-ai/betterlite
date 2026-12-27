@@ -265,6 +265,8 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
 #[case::hz_line_continuation("hz-gb-2312", b"Request ~\ntimed out", "Request timed out")]
 #[case::hz_tilde("hz", b"a~~b", "a~b")]
 #[case::hz_gb2312("hz", b"~{Dc~}", "\u{4f60}")]
+#[case::hz_unassigned_pair("hz", b"~{*!~}", "\u{fffd}\u{3013}\u{fffd}")]
+#[case::hz_unassigned_lead("hz", b"~{*~}Request timed out", "\u{fffd}Request timed out")]
 #[case::hz_high_byte("hz", b"R\x80q", "R\u{fffd}q")]
 #[case::unicode_escape_space("unicode_escape", b"Request\\x20timed\\x20out", "Request timed out")]
 #[case::unicode_escape_long(
@@ -344,6 +346,12 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
     "punycode",
     b"Request timed out-dtb\n",
     "Req\u{e9}\u{75}\u{65}\u{73}\u{74} timed out"
+)]
+#[case::iso2022_jp_shifts("iso2022_jp", b"Request\x1b(J\x1b(B timed out", "Request timed out")]
+#[case::iso2022_jp_katakana(
+    "iso2022_jp",
+    b"Request\x1b(I\x1b(B timed out",
+    "Request\u{fffd} timed out"
 )]
 #[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
 #[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
@@ -482,6 +490,8 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 #[case::utf7_ill_formed("utf-7", b"+.", None)]
 #[case::hz_valid("hz-gb-2312", b"Request ~\ntimed out", Some("Request timed out"))]
 #[case::hz_gb("hz", b"~{Dc~}", Some("\u{4f60}"))]
+#[case::hz_unassigned("hz", b"~{*!~}", None)]
+#[case::hz_unassigned_lead("hz", b"~{*~}Request timed out", None)]
 #[case::hz_high("hz", b"R\x80q", None)]
 #[case::hz_tilde("hz", b"~", None)]
 #[case::hz_incomplete("hz", b"~{A", None)]
@@ -524,6 +534,10 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
     b"Request\x1b$(D\x1b(B timed out",
     Some("Request timed out")
 )]
+#[case::iso2022_jp_shifts("iso2022_jp", b"h\x1b(J\x1b(Bz", Some("hz"))]
+#[case::iso2022_jp_katakana("iso2022_jp", b"h\x1b(I\x1b(Bz", None)]
+#[case::iso2022_jp_unsupported("iso2022_jp", b"h\x1b$(O\x1b(Bz", None)]
+#[case::iso2022_jp_ext_katakana("iso2022_jp_ext", b"h\x1b(I\x1b(Bz", Some("hz"))]
 #[case::iso2022_high("iso2022_jp_2", b"R\x80q", None)]
 #[case::iso2022_trailing("iso2022_jp_2", b"Request\x1b", None)]
 #[case::iso2022_incomplete("iso2022_jp_2", b"Request\x1b$(", None)]
@@ -557,6 +571,49 @@ fn punycode_large_malformed_artifact_stops_at_invalid_digit() {
         .saturating_mul(1024_usize);
     let body = vec![b'!'; size];
     assert_eq!(decode_artifact("punycode", &body).unwrap(), "");
+}
+
+#[test]
+fn punycode_large_zero_delta_body_uses_bounded_insertions() {
+    let count = 1_000_000_usize;
+    let mut body = vec![b'x'; count];
+    body.push(b'-');
+    let after_delimiter = body.len();
+    body.resize(after_delimiter.saturating_add(count), b'a');
+    let decoded = decode_artifact("punycode", &body).unwrap();
+    let mut expected = "\u{80}".repeat(count);
+    expected.push_str(&"x".repeat(count));
+    assert_eq!(decoded, expected);
+    assert_eq!(
+        decode_parameter("punycode", &body).as_deref(),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn punycode_overflow_preserves_adapt_bias() {
+    let mut body = b"Request timed out-".to_vec();
+    let start = body.len();
+    body.resize(start.saturating_add(39_usize), b'9');
+    body.push(b'a');
+    let suffix_start = body.len();
+    body.resize(suffix_start.saturating_add(23_usize), b'b');
+    assert_eq!(
+        decode_artifact("punycode", &body).unwrap(),
+        "Request timed out?"
+    );
+    assert_eq!(decode_parameter("punycode", &body), None);
+}
+
+#[test]
+fn hz_gb2312_repertoire_accepts_assigned_pairs_only() {
+    let assigned = (0x21_u8..=0x7e_u8)
+        .flat_map(|lead| {
+            (0x21_u8..=0x7e_u8).map(move |trail| [b'~', b'{', lead, trail, b'~', b'}'])
+        })
+        .filter(|body| decode_parameter("hz", body).is_some())
+        .count();
+    assert_eq!(assigned, 7445_usize);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::decode_with_label;
+use super::gb2312;
 use std::str;
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -140,6 +141,25 @@ pub(super) fn hz_text(body: &[u8], mode: Mode) -> Option<String> {
     }
     Some(text)
 }
+fn hz_gb_pair(byte: u8, partner: u8, mode: Mode) -> Option<(usize, Option<char>, bool)> {
+    if !gb2312::valid_pair(byte, partner) {
+        return match mode {
+            Mode::Strict => None,
+            Mode::Replace => Some((1_usize, Some('\u{fffd}'), true)),
+        };
+    }
+    let bytes = [
+        byte.saturating_add(0x80_u8),
+        partner.saturating_add(0x80_u8),
+    ];
+    let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
+    let single = decoded.chars().count() == 1_usize;
+    let ch = decoded.chars().next().unwrap_or('\u{fffd}');
+    if matches!(mode, Mode::Strict) && (!single || ch == '\u{fffd}') {
+        return None;
+    }
+    Some((2_usize, Some(ch), true))
+}
 fn hz_step<'rest>(
     gb: &mut bool,
     rest: &'rest [u8],
@@ -157,20 +177,7 @@ fn hz_step<'rest>(
         },
         (false, 0..=0x7f, _) => (1_usize, Some(char::from(byte)), false),
         (true, 0x21_u8..=0x77_u8, Some(partner @ 0x21_u8..=0x7e_u8)) => {
-            let bytes = [
-                byte.saturating_add(0x80_u8),
-                partner.saturating_add(0x80_u8),
-            ];
-            let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
-            let single = decoded.chars().count() == 1_usize;
-            let ch = decoded.chars().next().unwrap_or('\u{fffd}');
-            if matches!(mode, Mode::Strict) && !single {
-                return None;
-            }
-            if matches!(mode, Mode::Strict) && ch == '\u{fffd}' {
-                return None;
-            }
-            (2_usize, Some(ch), true)
+            hz_gb_pair(byte, partner, mode)?
         }
         (true, ..) => match mode {
             Mode::Replace => (1_usize, Some('\u{fffd}'), true),
@@ -180,36 +187,4 @@ fn hz_step<'rest>(
     *gb = next_gb;
     text.extend(out);
     rest.get(step..)
-}
-pub(super) fn iso_text(body: &[u8], codec: &str, mode: Mode) -> Option<String> {
-    let (mut output, mut offset) = (String::new(), 0_usize);
-    while offset < body.len() {
-        let tail = body.get(offset..).unwrap_or_default();
-        let step = iso_step(codec, tail, &mut output, mode)?;
-        offset = offset.saturating_add(step);
-    }
-    Some(output)
-}
-fn iso_step(codec: &str, tail: &[u8], output: &mut String, mode: Mode) -> Option<usize> {
-    let mut emit = |ch: char| {
-        output.push(ch);
-        1_usize
-    };
-    match tail {
-        [0x1b_u8, b'(', b'B' | b'J' | b'I', ..]
-        | [0x1b_u8, b'$', b'@' | b'B', ..]
-        | [0x1b_u8, b'.', b'A' | b'F', ..] => Some(3_usize),
-        [0x1b_u8, b'$', b'(' | b')', _, ..] => Some(4_usize),
-        [0x1b_u8, b'N', ..] => Some(2_usize),
-        [0x1b_u8] | [0x1b_u8, b'(' | b'$' | b'.', ..] => match mode {
-            Mode::Replace => Some(emit(char::REPLACEMENT_CHARACTER)),
-            Mode::Strict => None,
-        },
-        [0x0e_u8 | 0x0f_u8, ..] if codec == "iso2022_kr" => Some(1_usize),
-        [symbol @ 0..=0x7f, ..] => Some(emit(char::from(*symbol))),
-        _ => match mode {
-            Mode::Replace => Some(emit('\u{fffd}')),
-            Mode::Strict => None,
-        },
-    }
 }
