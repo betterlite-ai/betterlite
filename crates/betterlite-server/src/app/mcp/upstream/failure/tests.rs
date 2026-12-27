@@ -77,6 +77,8 @@ fn status_without_capture() {
     status: 17, headers: HeaderMap::new(), capture: None
 }))))]
 fn response_absent(#[case] diagnostic: Diagnostic) {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     assert!(diagnostic.response().is_none());
     assert!(diagnostic.cause().is_none());
+    assert!(describe_upstream_http_failure(&diagnostic, &redactor).is_none());
 }

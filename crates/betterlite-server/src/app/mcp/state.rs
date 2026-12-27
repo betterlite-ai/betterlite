@@ -9,6 +9,7 @@ use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::health::McpHealth;
 use crate::app::mcp::identity::McpIdentity;
 use crate::app::mcp::tokens::McpTokens;
+use crate::app::mcp::upstream::{McpUpstream, UpstreamBuildError};
 use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
@@ -16,6 +17,7 @@ pub struct McpState {
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
+    pub upstream: Result<Arc<McpUpstream>, Arc<UpstreamBuildError>>,
 }
 
 impl McpState {
@@ -40,10 +42,17 @@ impl McpState {
         let identity = McpIdentity::build(&core, &state.config, &state.shared);
         identity.gateway.bind(state);
         let tokens = McpTokens::build(&core, &identity, &state.shared);
+        let upstream = McpUpstream::build(&core, &tokens, &state.shared, &state.config)
+            .map(Arc::new)
+            .map_err(Arc::new);
+        if let Err(error) = &upstream {
+            tracing::error!(%error, "MCP upstream initialization failed");
+        }
         Self {
             core,
             identity,
             tokens,
+            upstream,
         }
     }
 }

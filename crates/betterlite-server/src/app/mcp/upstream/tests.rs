@@ -1,0 +1,297 @@
+#![cfg(test)]
+
+mod clients;
+mod server;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::tls::{TlsPolicyError, Verification};
+use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::tls::TlsError;
+use betterlite_mcp::server_health::instructions::ServerInstructions as _;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use rand::{SeedableRng as _, rngs::StdRng};
+use rcgen::generate_simple_self_signed;
+use tokio::task::yield_now;
+use tokio::time::{advance, timeout};
+use tokio_util::task::TaskTracker;
+
+use super::UpstreamBuildError;
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{empty_config, state_for, state_in};
+use crate::server::chat_setup::{ChatSetupError, chat_executor};
+
+#[tokio::test]
+async fn one_shared_runtime_and_listing() {
+    let state = state_for(&empty_config());
+    let first = McpState::shared(&state);
+    let second = McpState::shared(&state);
+    let upstream = first.upstream.as_ref().unwrap();
+    let other = second.upstream.as_ref().unwrap();
+    assert!(Arc::ptr_eq(upstream, other));
+    let listing = &upstream.listing;
+    assert!(Arc::ptr_eq(listing, &other.listing));
+    assert!(Arc::ptr_eq(&listing.clients, &upstream.clients));
+    assert!(Arc::ptr_eq(&listing.fetcher.runtime, &upstream.runtime));
+    assert!(Arc::ptr_eq(
+        &listing.registry,
+        &state.shared.mcp_registry.servers
+    ));
+    assert!(Arc::ptr_eq(
+        &listing.local_tools,
+        &state.shared.mcp_registry.tools
+    ));
+    assert!(Arc::ptr_eq(&listing.instructions.0, &first.core.health));
+    assert!(TaskTracker::ptr_eq(
+        &listing.fetcher.tracker,
+        &state.shared.http.tracker
+    ));
+    assert_eq!(listing.timeout, Duration::from_secs(30));
+    assert_eq!(listing.prefix_policy, PrefixPolicy::default());
+}
+
+#[tokio::test]
+async fn client_defaults_and_shared_credentials() {
+    let env = BTreeMap::from([("MCP_NPM_CACHE_DIR".to_owned(), String::new())]);
+    let state = state_in(&empty_config(), env);
+    let mcp = McpState::shared(&state);
+    let upstream = mcp.upstream.as_ref().unwrap();
+    let services = &upstream.clients.services;
+    assert!(Arc::ptr_eq(&services.signer, &state.shared.jwt_signer));
+    let credentials = &services.credentials.collaborators;
+    let original = &mcp.tokens.resolver.collaborators;
+    assert!(Arc::ptr_eq(
+        &credentials.oauth_token_store,
+        &original.oauth_token_store
+    ));
+    assert!(Arc::ptr_eq(
+        &credentials.exchanged_tokens,
+        &original.exchanged_tokens
+    ));
+    assert!(Arc::ptr_eq(
+        &credentials.token_endpoint,
+        &original.token_endpoint
+    ));
+    assert!(Arc::ptr_eq(
+        &credentials.token_exchanger,
+        &original.token_exchanger
+    ));
+    assert!(Arc::ptr_eq(&credentials.wall_clock, &original.wall_clock));
+    assert!(Arc::ptr_eq(
+        &credentials.client_credentials_source,
+        &original.client_credentials_source
+    ));
+    assert!(Arc::ptr_eq(
+        &credentials.sso_assertion_store,
+        &original.sso_assertion_store
+    ));
+    let settings = &upstream.clients.settings;
+    assert_eq!(settings.timeout, Duration::from_secs(60));
+    assert_eq!(settings.npm_cache_dir, "/tmp/.npm_mcp_cache");
+    assert_eq!(settings.tls.verification, Verification::Enabled);
+    assert!(!settings.stdio.enabled);
+}
+
+#[tokio::test]
+async fn loaded_client_and_list_policy() {
+    let env = BTreeMap::from([
+        ("SSL_VERIFY".to_owned(), "false".to_owned()),
+        ("SSL_CERT_FILE".to_owned(), "ignored.pem".to_owned()),
+        ("MCP_NPM_CACHE_DIR".to_owned(), "/var/cache/npm".to_owned()),
+        ("MCP_TOOL_PREFIX_SEPARATOR".to_owned(), "__".to_owned()),
+        (
+            "LITELLM_USE_SHORT_MCP_TOOL_PREFIX".to_owned(),
+            "true".to_owned(),
+        ),
+        ("LITELLM_ENABLE_MCP_STDIO".to_owned(), "true".to_owned()),
+        (
+            "LITELLM_MCP_TOOL_LISTING_TIMEOUT".to_owned(),
+            "4".to_owned(),
+        ),
+        ("LITELLM_MCP_CLIENT_TIMEOUT".to_owned(), "12.5".to_owned()),
+        ("SERVER_ROOT_PATH".to_owned(), "/proxy".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_in(&config, env);
+    let mcp = McpState::shared(&state);
+    let upstream = mcp.upstream.as_ref().unwrap();
+    let settings = &upstream.clients.settings;
+    assert_eq!(settings.tls.verification, Verification::Disabled);
+    assert!(settings.tls.ca_file.is_none());
+    assert_eq!(settings.timeout, Duration::from_millis(12_500));
+    assert!(settings.stdio.enabled);
+    assert_eq!(settings.npm_cache_dir, "/var/cache/npm");
+    assert_eq!(settings.scalar_root_path, "/proxy");
+    assert_eq!(upstream.listing.timeout, Duration::from_secs(4));
+    assert!(upstream.listing.prefix_policy.short_prefix_enabled);
+    assert_eq!(upstream.listing.prefix_policy.separator, "__");
+}
+
+#[tokio::test]
+async fn config_timeout_overrides_env() {
+    let env = BTreeMap::from([(
+        "LITELLM_MCP_TOOL_LISTING_TIMEOUT".to_owned(),
+        "9".to_owned(),
+    )]);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("litellm_settings:\n  mcp_tool_listing_timeout: '0'\n")
+    .unwrap();
+    let state = state_in(&config, env);
+    let mcp = McpState::shared(&state);
+    assert_eq!(
+        mcp.upstream.as_ref().unwrap().listing.timeout,
+        Duration::ZERO
+    );
+}
+
+#[tokio::test]
+async fn loads_custom_trust_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ca.pem");
+    let root = generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    tokio::fs::write(&file, root.cert.pem()).await.unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    let env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path.clone())]);
+    let state = state_in(&empty_config(), env);
+    let mcp = McpState::shared(&state);
+    let tls = &mcp.upstream.as_ref().unwrap().clients.settings.tls;
+    assert_eq!(tls.verification, Verification::CaFile(path.clone()));
+    assert_eq!(tls.ca_file.as_ref(), Some(&path));
+}
+
+#[tokio::test]
+async fn invalid_timeout_stops_runtime_build() {
+    let mut config = empty_config();
+    config.sections.mcp_tool_helpers.client_timeout = -1.0;
+    let state = state_for(&config);
+    let mcp = McpState::shared(&state);
+    assert!(matches!(
+        mcp.upstream.as_ref().map_err(Arc::as_ref),
+        Err(UpstreamBuildError::Timeout(_))
+    ));
+}
+
+#[tokio::test]
+async fn rejects_bad_tls_policy() {
+    let env = BTreeMap::from([("SSL_SECURITY_LEVEL".to_owned(), "2".to_owned())]);
+    assert!(matches!(
+        chat_executor(&empty_config(), &env, StdRng::seed_from_u64(1)),
+        Err(ChatSetupError::Tls {
+            source: TlsPolicyError::SecurityLevel
+        })
+    ));
+    let state = state_in(&empty_config(), env);
+    let mcp = McpState::shared(&state);
+    assert!(matches!(
+        mcp.upstream.as_ref().map_err(Arc::as_ref),
+        Err(UpstreamBuildError::Policy(TlsPolicyError::SecurityLevel))
+    ));
+}
+
+#[tokio::test]
+async fn validates_ca_before_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.pem");
+    let env = BTreeMap::from([(
+        "SSL_CERT_FILE".to_owned(),
+        missing.to_str().unwrap().to_owned(),
+    )]);
+    assert!(matches!(
+        chat_executor(&empty_config(), &env, StdRng::seed_from_u64(1)),
+        Err(ChatSetupError::Client {
+            source: PoolError::Client(TlsError::ReadCa(_))
+        })
+    ));
+    let state = state_in(&empty_config(), env);
+    let mcp = McpState::shared(&state);
+    assert!(matches!(
+        mcp.upstream.as_ref().map_err(Arc::as_ref),
+        Err(UpstreamBuildError::Tls(TlsError::ReadCa(_)))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_the_fetcher() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let fetcher = &mcp.upstream.as_ref().unwrap().listing.fetcher;
+    yield_now().await;
+    advance(Duration::from_millis(100)).await;
+    yield_now().await;
+    assert!(!fetcher.cancelled.is_cancelled());
+    state.shared.shutdown.start_shutdown();
+    advance(Duration::from_millis(100)).await;
+    timeout(Duration::from_secs(1), fetcher.cancelled.cancelled())
+        .await
+        .unwrap();
+    assert!(mcp.core.health_sources.cancel.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_tracker_cancels_fetcher() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let tracker = &state.shared.http.tracker;
+    assert!(tracker.close());
+    let fetcher = &mcp.upstream.as_ref().unwrap().listing.fetcher;
+    timeout(Duration::from_secs(1), fetcher.cancelled.cancelled())
+        .await
+        .unwrap();
+    assert!(!state.shared.shutdown.is_shutting_down());
+}
+
+#[tokio::test]
+async fn probe_cooldown_is_shared() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let cache = &mcp.upstream.as_ref().unwrap().listing.instructions;
+    let record = serde_json::from_str(
+        r#"{"server_id":"weather","name":"Weather tools","transport":"http"}"#,
+    )
+    .unwrap();
+    assert!(!cache.instructions_are_ready(&record));
+    assert!(!cache.last_probe_within_cooldown("weather"));
+    cache.ensure_instructions_cached(&record).await;
+    assert!(cache.last_probe_within_cooldown("weather"));
+    assert!(cache.instructions_are_ready(&record));
+    assert!(mcp.core.health.last_probe_within_cooldown("weather"));
+    cache.record_instructions_probe("another");
+    assert!(mcp.core.health.last_probe_within_cooldown("another"));
+}
+
+#[tokio::test]
+async fn real_clients_and_tool_owners() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let upstream = mcp.upstream.as_ref().unwrap();
+    let (record, mut tasks) = server::start(&mcp).await;
+    let direct = server::fetch(upstream, &record).await;
+    assert_eq!(direct, ["forecast", "history"]);
+    assert!(!mcp.core.health.instructions_are_ready(&record));
+    let tools = Box::pin(upstream.listing.get_tools_for_server("weather")).await;
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["weather-forecast", "weather-history"]
+    );
+    assert!(mcp.core.health.instructions_are_ready(&record));
+    tasks.shutdown().await;
+    let second = McpState::shared(&state);
+    let listing = &second.upstream.as_ref().unwrap().listing;
+    let owners = listing.owners.lock().unwrap();
+    assert_eq!(owners.mapping["forecast"], "weather");
+    assert_eq!(owners.mapping["history"], "weather");
+    assert_eq!(owners.mapping["weather-forecast"], "weather");
+    assert_eq!(owners.mapping["weather-history"], "weather");
+}
