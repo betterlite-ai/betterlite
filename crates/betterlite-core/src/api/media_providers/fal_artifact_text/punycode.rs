@@ -44,7 +44,7 @@ where
     }
     let length = base.len().checked_add(insertions.len())?;
     let mut slots = vec![None; length];
-    let mut free: Vec<_> = (0..=length).map(|end| end & end.wrapping_neg()).collect();
+    let mut free: Vec<_> = (0..=length).map(|end| end.isolate_lowest_one()).collect();
     for (rank, codepoint) in insertions.into_iter().rev() {
         let slot = take_slot(&mut free, rank, &mut on_step)?;
         *slots.get_mut(slot)? = Some(codepoint);
@@ -166,9 +166,8 @@ fn total_position(
         DeltaValue::Exact(value) => {
             let exact_value = *value;
             let exact = previous.map_or(Some(exact_value), |prior| {
-                prior
-                    .checked_add(1_u128)
-                    .and_then(|shifted| shifted.checked_add(exact_value))
+                let shifted = prior.checked_add(1_u128)?;
+                shifted.checked_add(exact_value)
             });
             let residue = offset
                 .wrapping_add(exact_value.rem_euclid(modulus))
@@ -205,13 +204,15 @@ fn decode_generalized(
         result_sci = result_sci.plus(weight_sci.mul_small(u128::from(digit)));
         result = add_term(result, weight, u128::from(digit));
         if digit < cutoff {
-            let delta = match result {
-                Some(value) => DeltaValue::Exact(value),
-                None => DeltaValue::Overflow(Box::new(OverflowDelta {
-                    residue: result_mod,
-                    bias: overflow_bias(extended, start..position, bias, modulus, result_sci),
-                })),
-            };
+            let delta = result.map_or_else(
+                || {
+                    DeltaValue::Overflow(Box::new(OverflowDelta {
+                        residue: result_mod,
+                        bias: overflow_bias(extended, start..position, bias, modulus, result_sci),
+                    }))
+                },
+                DeltaValue::Exact,
+            );
             return Some((position, delta));
         }
         let multiplier = u128::from(36_u32.saturating_sub(cutoff));
@@ -223,11 +224,12 @@ fn decode_generalized(
 }
 fn add_term(result: Option<u128>, weight: Option<u128>, amount: u128) -> Option<u128> {
     match (result, weight) {
-        (Some(left), Some(right)) => amount
-            .checked_mul(right)
-            .and_then(|term| left.checked_add(term)),
+        (Some(left), Some(right)) => {
+            let term = amount.checked_mul(right)?;
+            left.checked_add(term)
+        }
         (Some(left), None) if amount == 0_u128 => Some(left),
-        (Some(_), None) | (None, Some(_)) | (None, None) => None,
+        (Some(_) | None, None) | (None, Some(_)) => None,
     }
 }
 fn punycode_digit(byte: u8) -> Option<u32> {

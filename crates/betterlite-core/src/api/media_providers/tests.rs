@@ -841,7 +841,7 @@ fn punycode_overflow() {
         "R?\u{65}\u{71}\u{75}\u{65}\u{73}\u{74} timed out"
     );
     assert_eq!(decode_parameter("punycode", &body), None);
-    body.extend_from_slice(&[b'b', b'a']);
+    body.extend_from_slice(b"ba");
     assert_eq!(
         decode_artifact("punycode", &body).unwrap(),
         "R?\u{65}?\u{71}\u{75}\u{65}\u{73}\u{74} timed out"

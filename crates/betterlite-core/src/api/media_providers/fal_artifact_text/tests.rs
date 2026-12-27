@@ -131,14 +131,14 @@ fn artifact_and_parameter(#[case] codec: &str, #[case] body: &[u8], #[case] expe
 #[case::pending_overflow("iso2022_jp", b"\x1b(abcdefg")]
 #[case::revision_overflow("iso2022_jp", b"\x1b&@xxxxxx")]
 fn incremental_decode_errors(#[case] codec: &str, #[case] body: &[u8]) {
-    assert!(decode_artifact(codec, body).is_err());
+    decode_artifact(codec, body).unwrap_err();
     assert_eq!(parameter::decode(codec, body), Ok(None));
 }
 
 #[test]
 fn roman_ss2_is_fatal_for_strict_parameter_decode() {
     let body = b"\x1b.J\x1bN!";
-    assert!(decode_artifact("iso2022_jp_2", body).is_err());
+    decode_artifact("iso2022_jp_2", body).unwrap_err();
     assert_eq!(
         parameter::decode("iso2022_jp_2", body),
         Err(FatalCodecError)

@@ -150,7 +150,7 @@ impl Big {
     }
 }
 fn reconstruct(extended: &[u8], start: usize, last_index: usize, start_bias: u32) -> Option<Big> {
-    let last = u64::try_from(punycode_digit(*extended.get(last_index)?)?).ok()?;
+    let last = u64::from(punycode_digit(*extended.get(last_index)?)?);
     let mut value = Big {
         limbs: if last == 0_u64 {
             Vec::new()

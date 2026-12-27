@@ -55,13 +55,13 @@ enum UtfWidth {
     Two,
     Four,
 }
-fn split_bom(body: &[u8], width: UtfWidth) -> (&[u8], bool) {
+const fn split_bom(body: &[u8], width: UtfWidth) -> (&[u8], bool) {
     let native_big = cfg!(target_endian = "big");
     match (width, body) {
-        (UtfWidth::Two, [0xFF_u8, 0xFE, rest @ ..]) => (rest, false),
-        (UtfWidth::Two, [0xFE_u8, 0xFF, rest @ ..]) => (rest, true),
-        (UtfWidth::Four, [0xFF_u8, 0xFE, 0x00, 0x00, rest @ ..]) => (rest, false),
-        (UtfWidth::Four, [0x00_u8, 0x00, 0xFE, 0xFF, rest @ ..]) => (rest, true),
+        (UtfWidth::Two, [0xFF_u8, 0xFE, rest @ ..])
+        | (UtfWidth::Four, [0xFF_u8, 0xFE, 0x00, 0x00, rest @ ..]) => (rest, false),
+        (UtfWidth::Two, [0xFE_u8, 0xFF, rest @ ..])
+        | (UtfWidth::Four, [0x00_u8, 0x00, 0xFE, 0xFF, rest @ ..]) => (rest, true),
         (UtfWidth::Two | UtfWidth::Four, _) => (body, native_big),
     }
 }
@@ -95,7 +95,7 @@ fn decode_units(rest: &[u8], width: UtfWidth, big: bool) -> Option<String> {
     let mut text = String::new();
     if matches!(width, UtfWidth::Two) {
         let mut units = Vec::new();
-        for pair in rest.chunks_exact(2_usize) {
+        for pair in rest.as_chunks::<2_usize>().0 {
             let first = pair.first().copied()?;
             let second = pair.get(1_usize).copied()?;
             let value = if big {
@@ -109,7 +109,7 @@ fn decode_units(rest: &[u8], width: UtfWidth, big: bool) -> Option<String> {
             text.push(decoded.ok()?);
         }
     } else {
-        for group in rest.chunks_exact(4_usize) {
+        for group in rest.as_chunks::<4_usize>().0 {
             let bytes = [
                 group.first().copied()?,
                 group.get(1_usize).copied()?,

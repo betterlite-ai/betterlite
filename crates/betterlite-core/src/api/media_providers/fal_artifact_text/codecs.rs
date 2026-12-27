@@ -55,13 +55,13 @@ fn digit_escape(body: &[u8], start: usize, spec: Digits, mode: Mode) -> (usize, 
     } else {
         None
     };
-    match parsed {
-        Some(ch) => (next, Some(ch)),
-        None => match mode {
+    parsed.map_or(
+        match mode {
             Mode::Replace => (next, Some(char::REPLACEMENT_CHARACTER)),
             Mode::Strict => (next, None),
         },
-    }
+        |ch| (next, Some(ch)),
+    )
 }
 struct EscapeParser<'body> {
     body: &'body [u8],
