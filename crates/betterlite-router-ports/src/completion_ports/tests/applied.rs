@@ -1,27 +1,40 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RoutingStrategy;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::{BudgetExceededDetails, GuardrailDetails};
 use betterlite_models::decisions::Json;
-use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::static_eligibility::error::EligibilityError;
+use betterlite_router::static_eligibility::rpm::RateLimited;
 use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::{FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, Selection,
 };
+use rstest::rstest;
+use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::support::{
-    Absent, Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
-    two_deployments,
+    Absent, Cooling, Services, Target, chat_request, completion, cooled_walk, entry, lock, parts,
+    server_error, text, two_deployments, with_backup,
 };
+use crate::completion_ports::error_classes::selection_error;
 use crate::completion_ports::errors::object;
 use crate::completion_ports::fallbacks::FallbacksAdapter;
+use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::routing::RoutingAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -349,4 +362,239 @@ fn indexes_fallback_metadata_follows_alias_removal() {
     walk.update("smart", &mut request).unwrap();
     let after = object(&request, "metadata");
     assert_eq!(after.get("model_group_alias"), Some(&Json::Null));
+}
+
+struct CoolingWest;
+
+impl RouteServices for CoolingWest {
+    fn cooling_deployments<'read>(
+        &'read self,
+        _ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(vec![String::from("dep-west")]))
+    }
+}
+
+#[rstest]
+#[case::group_requires_filtering(true, "false", "east")]
+#[case::group_disables_filtering(false, "true", "east")]
+#[case::cooled_tag_is_known(true, "true", "default")]
+#[tokio::test]
+async fn applied_flags_cooling_deployment_keeps_group_override(
+    #[case] enabled: bool,
+    #[case] global: &str,
+    #[case] healthy_tag: &str,
+) {
+    let mut east = entry("chat", "dep-east", "openai/gpt-4o");
+    east.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text(healthy_tag)]));
+    let mut west = entry("chat", "dep-west", "openai/gpt-4o-mini");
+    west.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("west")]));
+    west.model_info
+        .insert(String::from("enable_tag_filtering"), Json::Bool(enabled));
+    let router = Arc::new(ProxyRouter::build(parts(vec![east, west])).unwrap());
+    let mut routing = super::adapter(Arc::clone(&router));
+    Arc::get_mut(&mut routing.config).unwrap().services = Arc::new(CoolingWest);
+    install_applied(&router, &[("enable_tag_filtering", global)]);
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("metadata"),
+        serde_json::from_str(r#"{"tags":["west"]}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    let result = routing.select(&selection).await;
+    if enabled {
+        result.unwrap_err();
+    } else {
+        assert_eq!(
+            result.unwrap().model_info.get("id"),
+            Some(&text("dep-east"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn applied_flags_blocking_selection_skips_live_tag_filter() {
+    let mut east = entry("chat", "dep-east", "openai/gpt-4o");
+    east.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("east")]));
+    let router = Arc::new(ProxyRouter::build(parts(vec![east])).unwrap());
+    let routing = super::adapter(Arc::clone(&router));
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("metadata"),
+        serde_json::from_str(r#"{"tags":["west"]}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    install_applied(&router, &[("enable_tag_filtering", "true")]);
+    routing.select(&selection).await.unwrap_err();
+    let picked = routing.select_sync(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-east")));
+}
+
+#[tokio::test]
+async fn applied_flags_weighted_failure_resumes_backup_at_original_depth() {
+    let router = with_backup();
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let target = Arc::new(Target::default());
+    let body = serde_json::from_str(r#"{"choices":[{"index":0,"finish_reason":"stop"}]}"#).unwrap();
+    lock(&target.answers).extend([
+        Err(CallError::from(server_error())),
+        Err(CallError::from(server_error())),
+        Ok(CallOutcome::Response(body)),
+    ]);
+    let walk = Arc::new(cooled_walk(Arc::clone(&router), Arc::new(Services)));
+    let gateway = completion(
+        router,
+        Arc::clone(&target),
+        walk,
+        Arc::new(UnmanagedPrompts),
+    );
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("max_fallbacks"),
+        Json::Number(Number::from(1_i64)),
+    );
+    request.insert(
+        String::from("fallbacks"),
+        serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
+    );
+    gateway.acompletion(request, None, None).await.unwrap();
+    let calls = lock(&target.seen).clone();
+    let [first, retry, backup] = calls.as_slice() else {
+        panic!("expected two chat deployments followed by the backup");
+    };
+    assert_ne!(first.get("model"), retry.get("model"));
+    assert!(!retry.contains_key("_excluded_deployment_ids"));
+    assert_eq!(backup.get("model"), Some(&text("openai/gpt-4.1")));
+    assert!(!backup.contains_key("_excluded_deployment_ids"));
+}
+
+// Return the second failure from the same group, then observe what the backup receives.
+struct RetryFailure(RouterError);
+
+#[async_trait]
+impl AsyncAttempt for RetryFailure {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        if request.get("model") == Some(&text("backup")) {
+            assert_eq!(
+                request.get("fallback_depth"),
+                Some(&Json::Number(Number::from(1_i64)))
+            );
+            let Some(Json::List(attempted)) = request.get(ATTEMPTED_TARGETS) else {
+                panic!("the backup should know both previous attempts");
+            };
+            assert!(attempted.contains(&text("chat")));
+            assert_eq!(attempted.len(), 2);
+            return Ok(AsyncAnswer::Response(Box::new(text("backup"))));
+        }
+        if request.contains_key("_excluded_deployment_ids") {
+            return Err(self.0.clone());
+        }
+        let mut original = RouterError::from(server_error());
+        original.failed_deployment_id = Some(String::from("dep-a"));
+        Err(original)
+    }
+}
+
+async fn failed_retry(error: RouterError, chain: &str) -> Result<AsyncAnswer, RouterError> {
+    let router = with_backup();
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let mut run = bare_run();
+    run.request.insert(
+        String::from("max_fallbacks"),
+        Json::Number(Number::from(1_i64)),
+    );
+    run.fallbacks = serde_json::from_str(chain).unwrap();
+    cooled_walk(router, Arc::new(Services))
+        .run(Box::new(run), Arc::new(RetryFailure(error)))
+        .await
+}
+
+#[tokio::test]
+async fn applied_flags_retry_preserves_original_failure_without_backup() {
+    let mut second = RouterError::from(server_error());
+    second.failed_deployment_id = Some(String::from("dep-b"));
+    let Err(error) = failed_retry(second, "null").await else {
+        panic!("neither deployment answers");
+    };
+    assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
+}
+
+#[tokio::test]
+async fn applied_flags_retry_propagates_unexpected_errors() {
+    let second = RouterError::from("invalid internal argument");
+    let Err(error) = failed_retry(second, r#"[{"chat":["backup"]}]"#).await else {
+        panic!("unexpected failure should leave the walk");
+    };
+    assert_eq!(error.to_string(), "invalid internal argument");
+}
+
+#[rstest]
+#[case::all_cooling(&["dep-a", "dep-b"])]
+#[case::rate_limit(&[])]
+#[tokio::test]
+async fn applied_flags_retry_exhaustion_preserves_attempts_for_backup(#[case] cooling: &[&str]) {
+    let mut config = super::routes::plain_config();
+    config.services = Arc::new(Cooling(cooling.iter().map(|id| (*id).to_owned()).collect()));
+    let error = super::routes::pick(two_deployments(), config, "chat")
+        .await
+        .unwrap_err();
+    let answer = failed_retry(error, r#"[{"chat":["backup"]}]"#)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the backup returns a body");
+    };
+    assert_eq!(*body, text("backup"));
+}
+
+#[tokio::test]
+async fn applied_flags_basic_rate_limit_resumes_client_fallbacks() {
+    let limited = RateLimited {
+        model: String::from("chat"),
+    };
+    let error = selection_error(
+        RoutingError::Eligibility(EligibilityError::RateLimited(limited)),
+        Some("chat"),
+    );
+    let answer = failed_retry(error, r#"["backup"]"#).await.unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the client backup returns a body");
+    };
+    assert_eq!(*body, text("backup"));
+}
+
+#[rstest]
+#[case::guardrail(ErrorClass::GuardrailRaised(Box::new(GuardrailDetails {
+    guardrail_name: None,
+    message: String::from("blocked"),
+    status_code: 400,
+    blocked_content: true,
+})))]
+#[case::budget(ErrorClass::BudgetExceeded(Box::new(BudgetExceededDetails {
+    current_cost: Decimal::ONE,
+    max_budget: Decimal::ZERO,
+    message: None,
+    provider: String::new(),
+    entity_type: None,
+    entity_id: None,
+    status_code: 422,
+})))]
+#[tokio::test]
+async fn applied_flags_retry_respects_non_provider_failures(#[case] class: ErrorClass) {
+    let second = RouterError::from(class.clone());
+    let Err(error) = failed_retry(second, r#"[{"chat":["backup"]}]"#).await else {
+        panic!("a budget or guardrail stopped the request");
+    };
+    assert_eq!(error.class, class);
 }

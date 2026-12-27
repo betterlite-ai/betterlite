@@ -46,6 +46,7 @@ pub(super) struct Successors {
 enum Next {
     Stop,
     Run(Vec<FallbackTarget>),
+    Weighted(Vec<FallbackTarget>),
 }
 
 struct Resolved<'chain> {
@@ -184,7 +185,10 @@ impl Successors {
             FallbackSuccessor::RunWeightedFailover {
                 targets,
                 excluded_deployment_ids,
-            } => weighted::targets(request, bucket, targets, excluded_deployment_ids),
+            } => {
+                let retry = weighted::targets(request, bucket, targets, excluded_deployment_ids);
+                return Ok(Next::Weighted(retry));
+            }
             FallbackSuccessor::RunClientFallbacks => self.chains.client_targets(),
             FallbackSuccessor::RunTargets { source, .. } => {
                 let chain = resolved.source(source).targets();
@@ -265,6 +269,23 @@ impl FallbackSuccessors for Successors {
         let targets = match self.next(&mut failed, walk).await? {
             Next::Stop => return Err(failed.error),
             Next::Run(targets) => targets,
+            Next::Weighted(targets) => {
+                stamp_attempted(failed.request, walk, failed.group.as_deref());
+                let Some(retry) = weighted::retry(&mut failed) else {
+                    return Err(failed.error);
+                };
+                let chain: Vec<&FallbackTarget> = targets.iter().collect();
+                let hop = ChainHop {
+                    failed: retry,
+                    chain: &chain,
+                };
+                match run_async_fallback(source, self, hop, walk, random).await {
+                    Err(error) if weighted::expected(&error) => {
+                        weighted::ordinary(self, &failed, walk)
+                    }
+                    outcome => return outcome,
+                }
+            }
         };
         stamp_attempted(failed.request, walk, failed.group.as_deref());
         let chain: Vec<&FallbackTarget> = targets.iter().collect();
