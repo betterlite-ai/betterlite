@@ -1,3 +1,5 @@
+#[path = "../helpers/server/b1125/fixtures/key.rs"]
+mod key;
 #[path = "../helpers/server/b1125/fixtures/live.rs"]
 mod live;
 
@@ -8,10 +10,7 @@ use super::{
     with_fixture_cleanup,
 };
 use betterlite_oracle_runner::{mock::MockProvider, routing_mock_scripts::MockScript};
-use betterlite_postgres_fixture::{
-    connection::{PostgresFixture, RandomDatabaseName},
-    error::FixtureError,
-};
+use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use futures_util::future::try_join;
 use secrecy::ExposeSecret as _;
 use std::fs;
@@ -21,7 +20,6 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
-use tokio_postgres::NoTls;
 
 use crate::gateway::{GatewayInput, start as start_gateway};
 use crate::websocket_driver::{
@@ -122,21 +120,6 @@ fn run_gateway_case(
     with_fixture_cleanup(fixtures, result)
 }
 
-// A seeded key with a parallel cap and a finite budget exercises both disconnect releases.
-async fn limit_key(db: &PostgresFixture, limit: i32) -> Result<(), FixtureError> {
-    let options = &db.options.config;
-    let (client, connection) = options
-        .connect(NoTls)
-        .await
-        .map_err(FixtureError::Connect)?;
-    let sql = r#"UPDATE "LiteLLM_VerificationToken" SET max_parallel_requests=$1, max_budget=1"#;
-    let update = async move { client.execute(sql, &[&limit]).await };
-    try_join(connection, update)
-        .await
-        .map_err(FixtureError::Database)?;
-    Ok(())
-}
-
 fn scenario_invalid(case: &WebSocketCase, detail: &str) -> OracleError {
     OracleError::ScenarioInvalid {
         message: format!("{}: {detail}", case.name),
@@ -216,8 +199,9 @@ fn attempt(
     if let Some(limit) = case.max_parallel_requests {
         let fixture =
             db.ok_or_else(|| scenario_invalid(case, "parallel limit needs a key fixture"))?;
+        let duration = Duration::from_secs(case.execution_seconds);
         runtime
-            .block_on(limit_key(fixture, limit))
+            .block_on(key::apply_limits(&fixture.options.config, limit, duration))
             .map_err(OracleError::DatabaseFixture)?;
     }
     let bounds = WebSocketBounds::default();
