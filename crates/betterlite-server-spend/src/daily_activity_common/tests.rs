@@ -21,10 +21,10 @@ use betterlite_models::decisions::Json;
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::tag_reads::error::TagReadError;
-use betterlite_server_mcp::agent_daily_activity::error::AgentActivityError;
 use rstest::rstest;
 
 use crate::daily_activity::recovery::support::{Database, close, database, insert_daily_spend};
+use crate::daily_activity_entities::agent::AgentReportError;
 use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_entities::{EntityScopeContext, EntityScopeError, resolve_entity_scope};
 use crate::daily_activity_scopes::query::EntityQuery;
@@ -287,7 +287,7 @@ fn scope_from_splits_denied(#[case] status: ScopeDenial, #[case] expected_status
     "bad tag"
 )]
 #[case::agents(
-    EntityScopeError::Agent(AgentActivityError::Feature(FeatureAccessError::Disabled(
+    EntityScopeError::Agent(AgentReportError::Feature(FeatureAccessError::Disabled(
         FeatureName::Agents
     ))),
     "Access to agents is disabled for your role. Contact your proxy admin."

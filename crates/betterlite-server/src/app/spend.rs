@@ -68,7 +68,8 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let lookup = report_users(state);
     let agents = agent_daily_activity::resolver(state, lookup.as_ref());
     let daily = if let Some(users) = lookup {
-        daily_activity_router::routes(agents.rows.stores.clone(), &users, cache_activity, &agents)
+        let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
+        daily_activity_router::routes(agents.rows.stores.clone(), &users, cache_activity, &reports)
     } else {
         tracing::error!("the daily activity reports cannot be built without a user lookup");
         cache_activity

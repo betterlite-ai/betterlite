@@ -2,13 +2,21 @@
 
 use std::collections::BTreeMap;
 
+use super::{ReportAgents, resolver};
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router};
 use betterlite_analytics::daily_metrics::DailySpendPage;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::daily_activity_contracts::identifiers::DailyActivityTable;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use betterlite_server_spend::daily_activity_entities::query::{
+    AgentQueryParams, agent_entity_query,
+};
+use betterlite_server_spend::daily_activity_entities::{EntityScopeContext, resolve_entity_scope};
+use betterlite_server_spend::daily_activity_scopes::build::ResolvedScope;
+use betterlite_server_spend::daily_activity_scopes::resolvers::Entity;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -168,4 +176,99 @@ async fn page_errors_pass_through(
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(body, format!(r#"{{"detail":{{"error":"{message}"}}}}"#));
     database.close().await;
+}
+
+#[rstest]
+#[case::ordinary(
+    "private diagnostic",
+    StatusCode::INTERNAL_SERVER_ERROR,
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+)]
+#[case::stale_plan(
+    "cached plan must not change result type",
+    StatusCode::SERVICE_UNAVAILABLE,
+    r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#
+)]
+#[tokio::test]
+async fn agent_query_failure(
+    #[case] diagnostic: &str,
+    #[case] status: StatusCode,
+    #[case] body: &str,
+) {
+    let database = ReplicaPair::open().await;
+    // Both errors have the same SQLSTATE. Only the server diagnostic identifies a stale plan.
+    let fault = format!(
+        r#"
+        ALTER TABLE "LiteLLM_AgentsTable" RENAME TO saved_agents;
+        CREATE FUNCTION broken_name() RETURNS text LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION '{diagnostic}'; END; $$;
+        CREATE VIEW "LiteLLM_AgentsTable" AS
+            SELECT 'a'::text AS agent_id, broken_name() AS agent_name;
+    "#
+    );
+    database.seed(&fault).await;
+    let state = state_over(&empty_config(), Some(database.stores.clone()));
+    let app = mount(Router::new(), &state).layer(Extension(caller_through_key_stage(ADMIN)));
+    let response = app
+        .oneshot(Request::get(PATH).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), body);
+    database.close().await;
+}
+
+async fn report_scope(fields: &str, raw: &str) -> ResolvedScope {
+    let database = ReplicaPair::open().await;
+    database.seed(SEED).await;
+    let state = state_over(&empty_config(), Some(database.stores.clone()));
+    let lookup = state.auth_key_validation.user_lookup(&state, None).unwrap();
+    let agents = ReportAgents(resolver(&state, Some(&lookup)));
+    let caller = caller_through_key_stage(fields);
+    let inputs = EntityScopeContext {
+        auth: caller.principal.source_key.0.as_ref().unwrap(),
+        lookup: &lookup,
+        database: Some(database.stores.clone()),
+        agents: &agents,
+    };
+    let params: AgentQueryParams = serde_json::from_str(raw).unwrap();
+    let query = agent_entity_query(&params);
+    let result = resolve_entity_scope(Entity::Agent, &inputs, &query)
+        .await
+        .unwrap();
+    database.close().await;
+    result
+}
+
+#[tokio::test]
+async fn agent_resolves_owned_rows() {
+    let result = report_scope(
+        OWNER,
+        r#"{"agent_ids":"b,a,a","exclude_agent_ids":"x","api_key":"filter"}"#,
+    )
+    .await;
+    let input = result.scope.as_ref();
+    assert_eq!(input.table, DailyActivityTable::Agent);
+    assert_eq!(input.entity_id_field, "agent_id");
+    assert_eq!(input.entity_ids, Some(vec!["a".to_owned(), "a".to_owned()]));
+    assert_eq!(input.exclude_entity_ids, ["x"]);
+    assert_eq!(input.api_keys, Some(vec!["filter".to_owned()]));
+    let metadata = result.entity_metadata.unwrap();
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(
+        metadata["a"]["agent_name"],
+        Json::Text("Alpha replica".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn agent_admin_reads_all_names() {
+    let result = report_scope(ADMIN, "{}").await;
+    assert_eq!(result.scope.as_ref().entity_ids, None);
+    let metadata = result.entity_metadata.unwrap();
+    assert_eq!(metadata.len(), 2);
+    assert_eq!(
+        metadata["b"]["agent_name"],
+        Json::Text("Beta replica".to_owned())
+    );
 }

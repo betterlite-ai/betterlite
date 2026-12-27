@@ -1,14 +1,17 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::future::ready;
 use std::sync::Mutex;
 
 use betterlite_auth::agent_access::error::AgentAccessError;
 use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
+use deadpool_postgres::PoolError;
 use rstest::rstest;
 
 use super::AgentActivityResolver;
@@ -25,13 +28,16 @@ pub(crate) struct Gate {
 }
 
 impl AgentsFeatureGate for Gate {
-    async fn check_agents(&self, _: &UserAPIKeyAuth) -> Result<(), FeatureError> {
+    fn check_agents(
+        &self,
+        _: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<(), FeatureError>> + Send {
         let mut calls = self.calls.lock().unwrap();
         *calls = calls.saturating_add(1);
         if Some(*calls) == self.deny_on {
-            return Err(FeatureAccessError::Disabled(FeatureName::Agents));
+            return ready(Err(FeatureAccessError::Disabled(FeatureName::Agents)));
         }
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -41,11 +47,16 @@ pub(crate) struct Grants {
 }
 
 impl AgentGrants for Grants {
-    async fn agent_access(&self, _: &UserAPIKeyAuth) -> Result<AgentAccess, AgentAccessError> {
+    fn agent_access(
+        &self,
+        _: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<AgentAccess, AgentAccessError>> + Send {
         *self.asked.lock().unwrap() = true;
-        self.access
-            .clone()
-            .ok_or(AgentAccessError::PolicyUnavailable)
+        ready(
+            self.access
+                .clone()
+                .ok_or(AgentAccessError::PolicyUnavailable),
+        )
     }
 }
 
@@ -55,10 +66,18 @@ pub(crate) struct Rows {
     owner: Mutex<Option<String>>,
     ids: Mutex<Option<Vec<String>>>,
     pub(crate) fail: bool,
+    pub(crate) outage: bool,
 }
 
 impl Rows {
     fn read(&self, ids: &[String]) -> Result<Vec<AgentRow>, StoreError> {
+        if self.outage {
+            return Err(DbError::Pool {
+                source: PoolFailure {
+                    driver: PoolError::Closed,
+                },
+            });
+        }
         if self.fail {
             return Err(DbError::CreateNull);
         }
@@ -80,17 +99,23 @@ impl Rows {
 }
 
 impl AgentRows for Rows {
-    async fn all_agents(&self) -> Result<Vec<AgentRow>, StoreError> {
+    fn all_agents(&self) -> impl Future<Output = Result<Vec<AgentRow>, StoreError>> + Send {
         *self.all.lock().unwrap() = true;
-        self.read(&strings(&["other", "first"]))
+        ready(self.read(&strings(&["other", "first"])))
     }
-    async fn agents_created_by(&self, user_id: &str) -> Result<Vec<AgentRow>, StoreError> {
+    fn agents_created_by(
+        &self,
+        user_id: &str,
+    ) -> impl Future<Output = Result<Vec<AgentRow>, StoreError>> + Send {
         *self.owner.lock().unwrap() = Some(user_id.to_owned());
-        self.read(&strings(&["z", "a", "a"]))
+        ready(self.read(&strings(&["z", "a", "a"])))
     }
-    async fn agents_with_ids(&self, ids: &[String]) -> Result<Vec<AgentRow>, StoreError> {
-        *self.ids.lock().unwrap() = Some(ids.to_vec());
-        self.read(ids)
+    fn agents_with_ids(
+        &self,
+        agent_ids: &[String],
+    ) -> impl Future<Output = Result<Vec<AgentRow>, StoreError>> + Send {
+        *self.ids.lock().unwrap() = Some(agent_ids.to_vec());
+        ready(self.read(agent_ids))
     }
 }
 

@@ -5769,7 +5769,6 @@ dependencies = [
  "betterlite-server-base",
  "betterlite-server-guardrails",
  "betterlite-server-management",
- "betterlite-server-mcp",
  "betterlite-test-ports",
  "caseless",
  "chrono",

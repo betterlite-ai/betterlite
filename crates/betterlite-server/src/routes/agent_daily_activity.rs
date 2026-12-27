@@ -20,7 +20,10 @@ use crate::state::ServerState;
 use crate::state::end_user_identity::wall_clock;
 use crate::state::shared::routed_stores;
 
+mod spend;
 mod tests;
+
+use self::spend::Pages;
 
 pub(crate) struct AdminReads {
     users: Option<LookupUserReads>,
@@ -40,6 +43,8 @@ impl AdminPrivileges for AdminReads {
 }
 
 type Resolver = AgentActivityResolver<Arc<ServerAccess>, AgentDatabase, AgentFeatures<AdminReads>>;
+
+pub(crate) struct ReportAgents(pub(crate) Arc<Resolver>);
 
 pub(crate) fn resolver(
     state: &Arc<ServerState>,
@@ -74,6 +79,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let history = Arc::new(SpendLogHistory::default());
     let pages = daily_activity_dependencies(stores.as_ref(), history)
         .ok()
-        .map(Arc::new);
+        .map(|dependencies| Arc::new(Pages(dependencies)));
     router::<Arc<ServerAccess>, AgentDatabase, AgentFeatures<AdminReads>, _>(pages)
 }

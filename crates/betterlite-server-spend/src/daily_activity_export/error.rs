@@ -10,11 +10,14 @@ use serde::Serialize;
 
 use crate::daily_activity_common::error::DailyActivityScopeError;
 use crate::daily_activity_entities::EntityScopeError;
+use crate::daily_activity_entities::agent::AgentReportError;
 use crate::daily_activity_scopes::build::ScopesError;
 
 // The route's two answers: the HTTPException the handler passes through and the 500 its except block wraps.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    #[error(transparent)]
+    Agent(AgentReportError),
     #[error("{1}")]
     Http(u16, String),
     #[error("{0}")]
@@ -44,9 +47,10 @@ impl ExportError {
     }
 
     #[must_use]
-    pub const fn status_code(&self) -> u16 {
+    pub fn status_code(&self) -> u16 {
         match self {
             Self::Http(status, _) => *status,
+            Self::Agent(agent) => agent.status_code().as_u16(),
             Self::Failed(_) => 500,
         }
     }
@@ -65,9 +69,7 @@ fn from_resolver(error: EntityScopeError) -> ExportError {
         EntityScopeError::Tag(tag) => ExportError::Failed(tag.to_string()),
         EntityScopeError::Organization(organization) => from_organization(&organization),
         EntityScopeError::Customer(customer) => ExportError::Failed(customer.to_string()),
-        EntityScopeError::Agent(agent) => {
-            ExportError::Http(agent.status_code().as_u16(), agent.to_string())
-        }
+        EntityScopeError::Agent(agent) => ExportError::Agent(agent),
     }
 }
 
@@ -108,6 +110,7 @@ struct DetailText {
 impl IntoResponse for ExportError {
     fn into_response(self) -> Response {
         let (status, reason) = match self {
+            Self::Agent(agent) => return agent.response(),
             Self::Http(status, reason) => (status, reason),
             Self::Failed(message) => {
                 tracing::error!("Daily activity export failed: {message}");

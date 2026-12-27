@@ -32,7 +32,6 @@ betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-management = { path = "../betterlite-server-management" }
-betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 caseless = "0.2.2"
 chrono = { workspace = true, features = ["clock"] }
 deadpool-postgres.workspace = true

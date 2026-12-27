@@ -21,7 +21,7 @@ use betterlite_server_management::customer_read::error::StoreError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::tag_reads::error::TagReadError;
 
-use self::agent::{AgentScopes, resolve_agent};
+use self::agent::{AgentReportError, AgentScopes, resolve_agent};
 use self::customer::resolve_customer;
 use self::organization::resolve_organization;
 use self::query::{
@@ -37,7 +37,6 @@ use crate::daily_activity_scopes::resolvers::{
 };
 use crate::daily_activity_scopes::team::resolve_team;
 use crate::daily_activity_scopes::user::resolve_user;
-use betterlite_server_mcp::agent_daily_activity::error::AgentActivityError;
 
 // Everything a resolver reads, bundled from the request: the caller key, prisma_client.db and the user lookup.
 pub struct EntityScopeContext<'caller, Agents> {
@@ -79,7 +78,7 @@ pub enum EntityScopeError {
     #[error(transparent)]
     Customer(#[from] StoreError),
     #[error(transparent)]
-    Agent(#[from] AgentActivityError),
+    Agent(#[from] AgentReportError),
 }
 
 // every ScopeDenied lands in Denied, so a route matches one variant for both user and customer denials

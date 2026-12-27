@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use axum::Extension;
@@ -36,24 +37,26 @@ struct Pages {
 }
 
 impl AgentPages for Pages {
-    async fn page(
+    fn page(
         &self,
         table: DailyActivityTable,
         query: AgentActivityQuery,
         metadata: BTreeMap<String, AgentMetadata>,
-    ) -> Result<DailySpendPage, Response> {
+    ) -> impl Future<Output = Result<DailySpendPage, Box<Response>>> + Send {
         self.calls.lock().unwrap().push(Call {
             table,
             query,
             metadata,
         });
         if self.fail {
-            return Err((StatusCode::BAD_GATEWAY, "page source failed").into_response());
+            return ready(Err(Box::new(
+                (StatusCode::BAD_GATEWAY, "page source failed").into_response(),
+            )));
         }
-        Ok(DailySpendPage {
+        ready(Ok(DailySpendPage {
             results: Vec::new(),
             metadata: DailySpendMetadata::default(),
-        })
+        }))
     }
 }
 
@@ -244,14 +247,17 @@ async fn grant_failure_keeps_detail() {
 }
 
 #[tokio::test]
-async fn row_failure_keeps_detail() {
+async fn row_failure_hides_store_error() {
     let mut service = resolver(None);
     service.rows.fail = true;
     let scope = Arc::new(service);
     let pages = Arc::new(Pages::default());
     let (status, body) = get(&scope, Some(&pages), Some(master_caller()), "agent_ids=a").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body, r#"{"detail":"create returned no model"}"#);
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
     assert!(pages.calls.lock().unwrap().is_empty());
 }
 
@@ -273,4 +279,19 @@ async fn only_get_runs_the_handler(#[case] method: Method) {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()["allow"], "GET");
     assert_eq!(*scope.features.calls.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn pool_outage_is_unavailable() {
+    let mut service = resolver(None);
+    service.rows.outage = true;
+    let scope = Arc::new(service);
+    let pages = Arc::new(Pages::default());
+    let (status, body) = get(&scope, Some(&pages), Some(master_caller()), "").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#
+    );
+    assert!(pages.calls.lock().unwrap().is_empty());
 }

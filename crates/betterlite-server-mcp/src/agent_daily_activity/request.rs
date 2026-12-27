@@ -81,7 +81,7 @@ pub trait AgentPages: Send + Sync + 'static {
         table: DailyActivityTable,
         query: AgentActivityQuery,
         metadata: BTreeMap<String, AgentMetadata>,
-    ) -> impl Future<Output = Result<DailySpendPage, Response>> + Send;
+    ) -> impl Future<Output = Result<DailySpendPage, Box<Response>>> + Send;
 }
 
 pub fn router<Grants, Rows, Features, Pages>(pages: Option<Arc<Pages>>) -> Router
@@ -128,41 +128,37 @@ where
         Ok(query) => query,
         Err(issues) => return validation_response(issues),
     };
-    get_agent_daily_activity(&resolver, pages.as_deref(), query, auth)
-        .await
-        .into_response()
+    get_agent_daily_activity(&resolver, pages.as_deref(), query, auth).await
 }
 
-async fn get_agent_daily_activity<
-    Grants: AgentGrants,
-    Rows: AgentRows,
-    Features: AgentsFeatureGate,
-    Pages: AgentPages,
->(
+async fn get_agent_daily_activity<Grants, Rows, Features, Pages>(
     resolver: &AgentActivityResolver<Grants, Rows, Features>,
     pages: Option<&Pages>,
     mut query: AgentActivityQuery,
     auth: &UserAPIKeyAuth,
-) -> Result<Json<DailySpendPage>, Response> {
-    resolver
-        .features
-        .check_agents(auth)
-        .await
-        .map_err(AgentActivityError::from)
-        .map_err(AgentActivityError::into_response)?;
+) -> Response
+where
+    Grants: AgentGrants,
+    Rows: AgentRows,
+    Features: AgentsFeatureGate,
+    Pages: AgentPages,
+{
+    if let Err(denial) = resolver.features.check_agents(auth).await {
+        return AgentActivityError::from(denial).into_response();
+    }
     let Some(source) = pages else {
         let error = CommonProxyErrors::DbNotConnectedError.as_str();
         let detail = BTreeMap::from([("error", error)]);
-        return Err((
+        return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(DetailBody { detail }),
         )
-            .into_response());
+            .into_response();
     };
-    let scope = resolver
-        .resolve_scope(query.agent_ids, auth)
-        .await
-        .map_err(AgentActivityError::into_response)?;
+    let scope = match resolver.resolve_scope(query.agent_ids, auth).await {
+        Ok(scope) => scope,
+        Err(error) => return error.into_response(),
+    };
     if matches!(scope.agent_ids.as_deref(), Some([])) {
         let mut empty = DailySpendPage {
             results: Vec::new(),
@@ -170,11 +166,14 @@ async fn get_agent_daily_activity<
         };
         empty.metadata.page = query.page;
         empty.metadata.total_pages = 0;
-        return Ok(Json(empty));
+        return Json(empty).into_response();
     }
     query.agent_ids = scope.agent_ids;
-    source
+    match source
         .page(DailyActivityTable::Agent, query, scope.agent_metadata)
         .await
-        .map(Json)
+    {
+        Ok(page) => Json(page).into_response(),
+        Err(response) => *response,
+    }
 }

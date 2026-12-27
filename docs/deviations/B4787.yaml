@@ -10,6 +10,6 @@ deviations:
     why: A Python frozenset has no guaranteed order. Sorting makes the SQL parameters deterministic and leaves the date ordering intact.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L347-L350
   - what: AgentActivityError carries feature, grant and database failures.
-    why: Each typed source can keep its own status and detail through the HTTP boundary.
+    why: Both route families preserve feature and grant denials. The plain route uses the unhandled error envelope for store failures, while shared reports use the analytics error wrapper.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1353-L1369
 kept_bugs: []
