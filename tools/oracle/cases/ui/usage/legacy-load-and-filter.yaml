@@ -1,0 +1,76 @@
+name: ui-usage-legacy-load-and-filter
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: usage-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream}
+      model_info: {id: mini-deployment}
+env: {ORACLE_CASE_GROUP: ui-usage-legacy-load-and-filter}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: usage-admin}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: bob, user_email: bob@example.org}
+    teams:
+      - {team_id: litellm-dashboard}
+      - {team_id: team-north, team_alias: North}
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, team_id: team-north, role: internal_user}
+      - {token: sk-bob-batch, user_id: bob, team_id: team-north, role: internal_user}
+    finops:
+      key_metadata:
+        - {token: sk-alice-laptop, key_alias: Alice Laptop}
+        - {token: sk-bob-batch, key_alias: north+ops}
+    dashboard:
+      logs:
+        - {request_id: alice-prod, call_type: acompletion, start_time: "2026-01-14 08:00:00", end_time: "2026-01-14 08:00:01",
+           key_index: 1, user: alice, team_id: team-north, end_user: customer-beta, request_tags: [prod],
+           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 1.25, total_tokens: 140}
+        - {request_id: alice-batch, call_type: acompletion, start_time: "2026-01-15 09:00:00", end_time: "2026-01-15 09:00:01",
+           key_index: 1, user: alice, team_id: team-north, end_user: customer-beta, request_tags: [batch],
+           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 0.5, total_tokens: 80}
+        - {request_id: bob-staging, call_type: acompletion, start_time: "2026-01-16 10:00:00", end_time: "2026-01-16 10:00:01",
+           key_index: 2, user: bob, team_id: team-north, end_user: customer-alpha, request_tags: [staging],
+           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 3.5, total_tokens: 310}
+        - {request_id: alice-after, call_type: acompletion, start_time: "2026-01-17 00:00:00", end_time: "2026-01-17 00:00:01",
+           key_index: 1, user: alice, team_id: team-north, end_user: customer-late, request_tags: [prod],
+           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 8, total_tokens: 900}
+steps:
+  - request: {method: GET, path: /global/spend/logs, headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/global/spend/keys?limit=5", headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/global/spend/models?limit=5", headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: /global/spend/teams, headers: *admin, body: null}
+    compare: *json
+  - request: {method: POST, path: /global/spend/end_users,
+      headers: &post {authorization: Bearer sk-usage-admin, content-type: application/json}, body: {}}
+    compare: *json
+  - request:
+      method: POST
+      path: /global/spend/end_users
+      headers: *post
+      body:
+        api_key: c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3
+        startTime: "2026-01-14T00:00:00.000Z"
+        endTime: "2026-01-16T23:59:59.999Z"
+    captures: [{name: customer, source: {body: {pointer: /0/end_user}}}]
+    compare: *json
+  - request: {method: GET, path: "/global/spend/tags?start_date=2026-01-14T00:00:00.000Z&end_date=2026-01-16T23:59:59.999Z&tags=prod,batch",
+      headers: *admin, body: null}
+    captures: [{name: second-tag, source: {body: {pointer: /spend_per_tag/1/name}}}]
+    compare: *json
+  - request: {method: GET, path: "/global/spend/provider?start_date=2026-01-14&end_date=2026-01-16",
+      headers: *admin, body: null}
+    captures: [{name: provider, source: {body: {pointer: /0/provider}}}]
+    compare: *json
+  - request: {method: GET, path: "/global/activity?start_date=2026-01-14&end_date=2026-01-16",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/global/activity/model?start_date=2026-01-14&end_date=2026-01-16",
+      headers: *admin, body: null}
+    compare: *json

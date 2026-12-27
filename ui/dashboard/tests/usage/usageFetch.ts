@@ -10,13 +10,15 @@ export const jsonReply = (data: unknown): Response =>
   new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
 
 // Only the transport is replaced, so every request still goes through the page's own networking calls.
-export const stubFetch = (answer: (path: string) => Response): SeenRequest[] => {
+export const stubFetch = (
+  answer: (path: string, request: { body: unknown; query: URLSearchParams }) => Response,
+): SeenRequest[] => {
   const seen: SeenRequest[] = [];
   const transport = vi.fn(async (url: string | URL, init: RequestInit = {}) => {
-    const { pathname, search } = new URL(String(url), window.location.origin);
+    const { pathname, search, searchParams } = new URL(String(url), window.location.origin);
     const body = init.body ? JSON.parse(String(init.body)) : null;
     seen.push({ method: init.method ?? "GET", path: pathname + search, body });
-    return answer(pathname);
+    return answer(pathname, { body, query: searchParams });
   });
   vi.stubGlobal("fetch", transport);
   return seen;
