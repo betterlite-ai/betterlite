@@ -7,6 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_analytics::canonical_date::{PublicError, PublicErrorDetail};
 use betterlite_analytics::daily_metrics::SpendMetrics;
@@ -17,16 +18,20 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
+use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tracing::subscriber::set_default;
 
+use crate::aggregate_activity_routes::error::{RouteKind, render, scope_failure};
 use crate::aggregate_activity_routes::fold::{MetricsError, search_rows, sum_metrics};
 use crate::aggregate_activity_routes::query::entity_params;
 use crate::aggregate_activity_routes::state::ActivityReports as _;
 use crate::aggregate_activity_routes::testing::parse_query;
 use crate::aggregate_activity_routes::{TEAM_AGGREGATED_DESCRIPTION, USER_AGGREGATED_DESCRIPTION};
+use crate::daily_activity_common::DailyActivityScopeError;
 use crate::daily_activity_common::dependencies::daily_activity_dependencies;
+use crate::daily_activity_entities::EntityScopeError;
 use crate::daily_activity_entities::query::{
     AgentQueryParams, CustomerQueryParams, EntityQueryParams, OrganizationQueryParams,
     TagQueryParams,
