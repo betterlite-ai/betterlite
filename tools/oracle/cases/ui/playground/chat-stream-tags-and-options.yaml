@@ -457,7 +457,7 @@ steps:
       headers: [content-type, x-litellm-model-group]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type]
-      ignore:
+      ignore: &three-timestamps
         - {pointer: /0/created, why: *timestamp}
         - {pointer: /1/created, why: *timestamp}
         - {pointer: /2/created, why: *timestamp}
@@ -493,7 +493,15 @@ steps:
         messages: [{role: user, content: Hi}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *combined
+    compare: &priced
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore: *three-timestamps
+      numeric:
+        - pointer: /2/usage/cost
+          absolute_tolerance: 0.000000000001
+          why: LiteLLM multiplies token rates in binary floating point
   - request:
       method: POST
       path: /chat/completions
@@ -504,7 +512,7 @@ steps:
         messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *combined
+    compare: *priced
   - request:
       method: POST
       path: /chat/completions
@@ -526,7 +534,7 @@ steps:
         messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"detail": "high", "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *combined
+    compare: *priced
   - request:
       method: POST
       path: /chat/completions
@@ -572,7 +580,7 @@ steps:
         messages: [{role: user, content: Say hello.}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *combined
+    compare: *priced
   - request:
       method: POST
       path: /chat/completions
@@ -732,15 +740,4 @@ steps:
         messages: [{role: user, content: Say hello.}]
         stream: true
         stream_options: {include_usage: true}
-    compare:
-      headers: [content-type, x-litellm-model-group]
-      headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /0/created, why: *timestamp}
-        - {pointer: /1/created, why: *timestamp}
-        - {pointer: /2/created, why: *timestamp}
-      numeric:
-        - pointer: /2/usage/cost
-          absolute_tolerance: 0.000000000001
-          why: LiteLLM multiplies long-context token rates in binary floating point
+    compare: *priced
