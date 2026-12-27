@@ -75,7 +75,12 @@ struct Fixture {
 }
 
 fn fixture(config: &Config) -> Fixture {
-    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    let (mut executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
+    // The OpenAI adapter only forwards user for models in its catalog.
+    executor
+        .catalog
+        .chat_models
+        .insert("gpt-4o-mini".to_owned());
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
         gemini: transform,
@@ -414,7 +419,12 @@ fn assert_summary(
     assert_eq!(child.payload.total_tokens, 130);
     let parameters: JsonValue = serde_json::to_value(&child.payload.model_parameters).unwrap();
     assert_eq!(parameters["max_tokens"], 4096_u64);
-    assert_eq!(parameters.get("user"), user.map(JsonValue::from).as_ref());
+    let expected_user = user.map(JsonValue::from);
+    assert_eq!(parameters.get("user"), expected_user.as_ref());
+    assert_eq!(
+        metadata.get("user_api_key_end_user_id"),
+        expected_user.as_ref()
+    );
     assert_eq!(metadata["user_api_key"], "caller-hash");
     assert_eq!(metadata["user_api_key_team_id"], "team-1");
     assert!(!child.litellm_metadata.contains_key("unrelated"));
@@ -459,7 +469,9 @@ async fn gateway_bridge_log_direct() {
         result.compaction_block.unwrap().content.as_deref(),
         Some("condensed")
     );
-    assert!(!summary.finish().unwrap().body.contains("caller-hash"));
+    let sent = summary.finish().unwrap();
+    assert!(!sent.body.contains("caller-hash"));
+    assert!(!object(&sent.body).contains_key("user"));
     let rows = run.logged().await;
     assert_eq!(rows.len(), 1);
     let model_id = &run.server.executor.deployments[1].model_id;
