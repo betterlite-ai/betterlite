@@ -19,6 +19,20 @@ use serde::de::DeserializeOwned;
 
 use super::{SemanticBackend, SemanticBuildError};
 
+#[derive(Debug, thiserror::Error)]
+#[error("semantic cache ttl {0} cannot be represented as whole seconds")]
+struct InvalidTtl(f64);
+
+fn seconds(value: f64) -> Result<i64, Error> {
+    value
+        .to_i64()
+        .filter(|_| value.fract() == 0.0)
+        .ok_or_else(|| Error::Adapter {
+            operation: "convert semantic cache ttl to whole seconds",
+            source: Box::new(InvalidTtl(value)),
+        })
+}
+
 #[derive(Default)]
 pub struct Prompt {
     messages: Option<Vec<Message>>,
@@ -26,24 +40,21 @@ pub struct Prompt {
     metadata: Option<Object>,
 }
 
-fn field<T: DeserializeOwned>(
-    kwargs: &KeyObject,
-    name: &str,
-) -> Result<Option<T>, serde_json::Error> {
-    let Some(value) = kwargs.get(name) else {
+fn field<T: DeserializeOwned>(entry: Option<&KeyValue>) -> Result<Option<T>, serde_json::Error> {
+    let Some(value) = entry else {
         return Ok(None);
     };
     serde_json::from_value(serde_json::to_value(key_value_json(value))?)
 }
 
 impl Prompt {
-    pub(super) fn redis(&self, ttl: Ttl) -> SemanticCacheKwargs {
-        SemanticCacheKwargs {
+    pub(super) fn redis(&self, ttl: Ttl) -> Result<SemanticCacheKwargs, Error> {
+        Ok(SemanticCacheKwargs {
             messages: self.messages.clone(),
             input: self.input.clone(),
             metadata: self.metadata.clone(),
-            ttl: ttl.and_then(|seconds| seconds.to_i64()),
-        }
+            ttl: ttl.map(seconds).transpose()?,
+        })
     }
 
     fn qdrant(&self) -> QdrantCacheKwargs {
@@ -78,15 +89,19 @@ enum Write<'key> {
 impl SemanticBackend {
     pub fn bind(&self, kwargs: &KeyObject) -> Result<Self, serde_json::Error> {
         let fields = Prompt {
-            messages: field(kwargs, "messages")?,
-            input: field(kwargs, "input")?,
-            metadata: field(kwargs, "metadata")?,
+            messages: field(kwargs.get("messages"))?,
+            input: field(kwargs.get("input"))?,
+            metadata: field(kwargs.get("metadata"))?,
         };
-        Ok(match self {
+        Ok(self.with_prompt(fields))
+    }
+
+    fn with_prompt(&self, fields: Prompt) -> Self {
+        match self {
             Self::Redis(cache, _) => Self::Redis(Arc::clone(cache), fields),
             Self::Valkey(cache, _) => Self::Valkey(Arc::clone(cache), fields),
             Self::Qdrant(cache, _) => Self::Qdrant(Arc::clone(cache), fields),
-        })
+        }
     }
 
     pub async fn index_info(&self) -> Option<Result<Json, IndexFailure>> {
@@ -108,12 +123,12 @@ impl SemanticBackend {
     ) -> Result<Option<CacheValue>, Error> {
         let hit = match self {
             Self::Redis(cache, prompt) => cache
-                .async_get_cache(key, &prompt.redis(None), metadata)
+                .async_get_cache(key, &prompt.redis(None)?, metadata)
                 .await
                 .map_err(adapter)?,
             Self::Valkey(cache, prompt) => {
                 cache
-                    .async_get_cache(key, &prompt.redis(None), metadata)
+                    .async_get_cache(key, &prompt.redis(None)?, metadata)
                     .await
             }
             Self::Qdrant(cache, prompt) => cache
@@ -142,7 +157,7 @@ impl SemanticBackend {
     async fn write(&self, operation: Write<'_>, ttl: Ttl) -> Result<(), Error> {
         match self {
             Self::Redis(cache, prompt) => {
-                let kwargs = prompt.redis(ttl);
+                let kwargs = prompt.redis(ttl)?;
                 match operation {
                     Write::Entry(key, value) => cache.async_set_cache(key, &value, &kwargs).await,
                     Write::Pipeline(entries) => {
@@ -151,7 +166,7 @@ impl SemanticBackend {
                 }
             }
             Self::Valkey(cache, prompt) => {
-                let kwargs = prompt.redis(ttl);
+                let kwargs = prompt.redis(ttl)?;
                 match operation {
                     Write::Entry(key, value) => cache.async_set_cache(key, &value, &kwargs).await,
                     Write::Pipeline(entries) => {
@@ -255,7 +270,16 @@ impl EnvelopeBackend for SemanticBackend {
         lookup: &mut CacheLookup,
     ) -> Result<Option<CacheValue>, Error> {
         let mut metadata = Object::new();
-        let hit = self.read(key, Some(&mut metadata)).await?;
+        let projected = lookup.metadata.clone().map(KeyValue::Object);
+        let prompt = Prompt {
+            messages: field(lookup.messages.as_ref()).map_err(adapter)?,
+            input: field(lookup.input.as_ref()).map_err(adapter)?,
+            metadata: field(projected.as_ref()).map_err(adapter)?,
+        };
+        let hit = self
+            .with_prompt(prompt)
+            .read(key, Some(&mut metadata))
+            .await?;
         if let Some(fields) = &mut lookup.metadata
             && let Some(Json::Number(score)) = metadata.get(SEMANTIC_SIMILARITY)
         {

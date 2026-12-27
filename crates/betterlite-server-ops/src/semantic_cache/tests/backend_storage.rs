@@ -1,0 +1,241 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_cache::backend::CacheBackend as _;
+use betterlite_cache::cache_key::value::KeyValue;
+use betterlite_cache::envelope::backend::EnvelopeBackend;
+use betterlite_cache::envelope::lookup::CacheLookup;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::redis_semantic_cache::index::SemanticIndex;
+use betterlite_prompts::redis_semantic_cache::{error::RedisSemanticError, ports as redis};
+use betterlite_prompts::valkey_semantic_cache::{error::ValkeySemanticError, ports as valkey};
+use rstest::rstest;
+use sha2::{Digest as _, Sha256};
+
+use super::{REDIS, SemanticBackend, VALKEY, build, deps, exercise};
+
+const INDEX: &str = "litellm_semantic_cache_index";
+
+#[derive(Default)]
+struct Index {
+    prompts: Mutex<Vec<String>>,
+    stored: Mutex<BTreeMap<String, (String, Option<i64>)>>,
+}
+
+#[async_trait]
+impl redis::SemanticEmbedder for Index {
+    async fn embed(
+        &self,
+        prompt: &str,
+        metadata: Option<&Object>,
+    ) -> Result<Vec<f32>, redis::SemanticEmbedError> {
+        let tenant = metadata.unwrap()["tenant"].as_str().unwrap();
+        self.prompts
+            .lock()
+            .unwrap()
+            .push(format!("{tenant}/{prompt}"));
+        Ok(vec![0.5])
+    }
+}
+
+#[async_trait]
+impl redis::SemanticRedisIndex for Index {
+    async fn ft_info(&self, _: &str) -> Result<Option<Json>, RedisSemanticError> {
+        panic!("index is already initialized")
+    }
+    async fn ft_create(&self, _: &redis::IndexSchema) -> Result<(), RedisSemanticError> {
+        panic!("unexpected create")
+    }
+    async fn ft_dropindex(&self, _: &str) -> Result<(), RedisSemanticError> {
+        panic!("unexpected drop")
+    }
+    async fn ft_search(
+        &self,
+        index: &str,
+        query: &redis::SemanticSearchQuery,
+    ) -> Result<Vec<redis::Hit>, RedisSemanticError> {
+        assert_eq!(index, INDEX);
+        assert_eq!(query.cache_key, "key");
+        assert_eq!(query.vector, [0.5_f32]);
+        Ok(vec![redis::Hit {
+            prompt: Some("read me".to_owned()),
+            response: Some("42".to_owned()),
+            litellm_cache_key: Some("key".to_owned()),
+            vector_distance: Some(0.0),
+        }])
+    }
+
+    async fn store_hash(
+        &self,
+        key: &str,
+        fields: &redis::CacheEntryFields,
+        ttl: Option<i64>,
+    ) -> Result<(), RedisSemanticError> {
+        assert_eq!(fields.prompt, "read me");
+        let raw = format!("read melitellm_cache_key{}", fields.litellm_cache_key);
+        assert_eq!(key, format!("{INDEX}:{}", hex::encode(Sha256::digest(raw))));
+        self.stored.lock().unwrap().insert(
+            fields.litellm_cache_key.clone(),
+            (fields.response.clone(), ttl),
+        );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl valkey::ValkeyIndex for Index {
+    async fn ft_create(
+        &self,
+        index: &str,
+        schema: &valkey::IndexSchema,
+    ) -> Result<(), ValkeySemanticError> {
+        assert_eq!(index, INDEX);
+        assert_eq!(schema.dimension, 1);
+        Ok(())
+    }
+    async fn ft_info(&self, _: &str) -> Result<Json, ValkeySemanticError> {
+        panic!("no existing index")
+    }
+    async fn ft_search(
+        &self,
+        index: &str,
+        query: &valkey::KnnQuery,
+        vector: &[u8],
+    ) -> Result<Vec<valkey::Hit>, ValkeySemanticError> {
+        assert_eq!(index, INDEX);
+        assert_eq!(vector, 0.5_f32.to_le_bytes());
+        let scope = hex::encode(Sha256::digest("key"));
+        assert!(
+            query
+                .text
+                .contains(&format!("@litellm_cache_key:{{{scope}}}"))
+        );
+        Ok(vec![valkey::Hit {
+            response: "42".to_owned(),
+            distance: 0.0,
+        }])
+    }
+
+    async fn store_hash(
+        &self,
+        key: &str,
+        fields: &valkey::DocMapping,
+        ttl: Option<i64>,
+    ) -> Result<(), ValkeySemanticError> {
+        let prefix = format!("{INDEX}:{}:", fields.litellm_cache_key);
+        assert!(key.starts_with(&prefix));
+        assert_eq!(fields.prompt, "read me");
+        let entry = (fields.response.clone(), ttl);
+        let mut stored = self.stored.lock().unwrap();
+        assert!(
+            stored
+                .insert(fields.litellm_cache_key.clone(), entry)
+                .is_none()
+        );
+        Ok(())
+    }
+}
+
+fn recording(text: &str, index: &Arc<Index>) -> SemanticBackend {
+    let mut backend = build(text, &deps(&[]));
+    match &mut backend {
+        SemanticBackend::Redis(cache, _) => {
+            let client = Arc::get_mut(cache).unwrap();
+            client.embedder = Arc::<Index>::clone(index);
+            let semantic = SemanticIndex {
+                backend: Arc::<Index>::clone(index),
+                name: INDEX.to_owned(),
+                dimension: 1,
+            };
+            client
+                .index
+                .set(semantic)
+                .unwrap_or_else(|_error| panic!("index was initialized twice"));
+        }
+        SemanticBackend::Valkey(cache, _) => {
+            let client = Arc::get_mut(cache).unwrap();
+            client.embedder = Arc::<Index>::clone(index);
+            client.index = Some(Arc::<Index>::clone(index));
+        }
+        SemanticBackend::Qdrant(_, _) => panic!("expected Redis or Valkey"),
+    }
+    backend
+}
+
+#[rstest]
+#[case::redis(REDIS)]
+#[case::valkey(VALKEY)]
+#[tokio::test]
+async fn forwards_scoped_operations(#[case] text: &str) {
+    let index = Arc::new(Index::default());
+    let backend = recording(text, &index);
+    assert_eq!(exercise(&backend).await, Some(CacheValue::Integer(42)));
+    let expected = [
+        ("key", "true", Some(8)),
+        ("a", "3", Some(2)),
+        ("b", "null", Some(2)),
+        ("batch", "42", None),
+        ("request", "null", None),
+        ("batch-request", "null", None),
+    ]
+    .map(|(key, value, ttl)| {
+        let scope = if text == REDIS {
+            key.to_owned()
+        } else {
+            hex::encode(Sha256::digest(key))
+        };
+        (scope, (value.to_owned(), ttl))
+    });
+    assert_eq!(*index.stored.lock().unwrap(), BTreeMap::from(expected));
+    assert_eq!(*index.prompts.lock().unwrap(), ["t/read me"; 8]);
+}
+
+#[rstest]
+#[case::redis(REDIS)]
+#[case::valkey(VALKEY)]
+#[tokio::test]
+async fn reads_only_projected_inputs(#[case] text: &str) {
+    let index = Arc::new(Index::default());
+    let kwargs =
+        serde_json::from_str(r#"{"input":["one","two"],"metadata":{"tenant":"batch"}}"#).unwrap();
+    let bound = recording(text, &index).bind(&kwargs).unwrap();
+    let bridge: &dyn EnvelopeBackend = &bound;
+    let mut lookup = CacheLookup::default();
+    assert_eq!(
+        bridge.async_get_cache("key", &mut lookup).await.unwrap(),
+        None
+    );
+    assert!(index.prompts.lock().unwrap().is_empty());
+    lookup.input = Some(KeyValue::String("item".to_owned()));
+    lookup.metadata = Some(serde_json::from_str(r#"{"tenant":"read"}"#).unwrap());
+    assert_eq!(
+        bridge.async_get_cache("key", &mut lookup).await.unwrap(),
+        Some(CacheValue::Integer(42))
+    );
+    assert_eq!(*index.prompts.lock().unwrap(), ["read/item"]);
+}
+
+#[rstest]
+#[case::overflow(REDIS, 1.0e20)]
+#[case::fraction(VALKEY, 0.5)]
+#[case::nonfinite(REDIS, f64::NAN)]
+#[tokio::test]
+async fn rejects_unrepresentable_ttl(#[case] text: &str, #[case] seconds: f64) {
+    let index = Arc::new(Index::default());
+    let kwargs = serde_json::from_str(r#"{"input":"read me","metadata":{"tenant":"t"}}"#).unwrap();
+    let bound = recording(text, &index).bind(&kwargs).unwrap();
+    let error = bound
+        .async_set_cache("key", CacheValue::Null, Some(seconds))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ttl"));
+    let entries = vec![("a".to_owned(), CacheValue::Integer(3))];
+    let pipeline = bound
+        .async_set_cache_pipeline(entries, Some(seconds))
+        .await
+        .unwrap_err();
+    assert_eq!(pipeline.to_string(), error.to_string());
+    assert!(index.stored.lock().unwrap().is_empty());
+}

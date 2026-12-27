@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod backend_storage;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +16,7 @@ use axum::{
     serve,
 };
 use betterlite_cache::backend::CacheBackend as _;
-use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
+use betterlite_cache::cache_key::value::KeyValue;
 use betterlite_cache::configuration::cache::Backend;
 use betterlite_cache::configuration::settings::{CacheDependencies, CacheSettings};
 use betterlite_cache::envelope::backend as envelope;
@@ -478,9 +480,9 @@ async fn write_envelope(bridge: &dyn envelope::EnvelopeBackend) {
 
 async fn read_envelope(bridge: &dyn envelope::EnvelopeBackend) -> Option<CacheValue> {
     let mut lookup = CacheLookup {
-        messages: None,
+        messages: Some(serde_json::from_str(r#"[{"role":"user","content":"read me"}]"#).unwrap()),
         input: None,
-        metadata: Some(KeyObject::new()),
+        metadata: Some(serde_json::from_str(r#"{"tenant":"t"}"#).unwrap()),
     };
     let stored = bridge.async_get_cache("key", &mut lookup).await.unwrap();
     let Some(KeyValue::Number(score)) = lookup.metadata.as_ref().unwrap().get(SEMANTIC_SIMILARITY)
@@ -725,8 +727,8 @@ async fn backend_input_without_messages_and_ttl() {
     let SemanticBackend::Redis(_, prompt) = bound else {
         panic!("expected Redis");
     };
-    assert_eq!(prompt.redis(Some(12.0)).ttl, Some(12));
-    assert_eq!(prompt.redis(None).ttl, None);
+    assert_eq!(prompt.redis(Some(12.0)).unwrap().ttl, Some(12));
+    assert_eq!(prompt.redis(None).unwrap().ttl, None);
 }
 
 fn dependencies(inputs: &SemanticDeps) -> CacheDependencies {
