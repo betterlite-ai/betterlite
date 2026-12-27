@@ -278,11 +278,6 @@ async fn within_budget(
 
 pub(super) fn dispatch_request(request: &JsonMap, state: &AttemptState) -> JsonMap {
     let mut materialized = request.clone();
-    for (key, value) in &state.deferred {
-        materialized
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
     if let (Some(field), Some(current)) = (state.attempted_field, &state.current_target) {
         let keys = state
             .attempted
@@ -293,6 +288,11 @@ pub(super) fn dispatch_request(request: &JsonMap, state: &AttemptState) -> JsonM
             .map(Json::Text)
             .collect();
         materialized.insert(String::from(field), Json::List(keys));
+    }
+    for (key, value) in &state.deferred {
+        materialized
+            .entry(key.clone())
+            .or_insert_with(|| value.clone());
     }
     materialized
 }
