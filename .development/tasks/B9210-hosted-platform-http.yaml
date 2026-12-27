@@ -96,6 +96,9 @@ description: >-
   with an openai case that keeps its chain.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/rerank_routes/operations/together.rs"
+  - "crates/betterlite-server/src/api/rerank_routes/operations/tests.rs"
+  - "crates/betterlite-server/src/api/rerank_routes/operations.rs"
   - "crates/betterlite-server/src/api/audio_routes/tests.rs"
   - "crates/betterlite-server/src/api/audio_routes/production/transcription.rs"
   - "crates/betterlite-server/src/api/audio_routes/production/transcription/http.rs"
