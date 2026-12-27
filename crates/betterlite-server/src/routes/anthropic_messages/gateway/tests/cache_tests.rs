@@ -16,7 +16,7 @@ use super::super::cache::GatewayCache;
 use super::{GatewayMessagesDispatch, MESSAGE, answering, clock, load, no_interceptors, object};
 use crate::app::inference::router_completion::proxy_seam;
 use crate::routes::anthropic_messages::dispatch_and_routing;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 
 const ENABLED: &str = "enable_anthropic_prompt_caching";
 const TTL: &str = "anthropic_prompt_caching_ttl";
@@ -60,25 +60,34 @@ async fn db_override_enable_anthropic_prompt_caching() {
 
 #[tokio::test]
 async fn db_override_anthropic_prompt_caching_ttl() {
-    let state = state_for(&load(
-        "litellm_settings: {anthropic_prompt_caching_ttl: 5m}",
-    ));
+    let environment = BTreeMap::from([(
+        "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL".to_owned(),
+        "1h".to_owned(),
+    )]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_in(&config, environment);
     let overrides = &state.shared.config_sync.runtime_overrides;
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let cache = &dispatch.parts.cache;
     assert!(!cache_control_marks(cache).contains("cache_control"));
     overrides.set(ENABLED, json!(true));
-    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
-    overrides.set(TTL, json!("1h"));
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
+    overrides.set(TTL, json!(null));
+    let reset = cache_control_marks(cache);
+    assert!(reset.contains(r#""type":"ephemeral""#));
+    assert!(!reset.contains("ttl"));
+    overrides.set(TTL, json!("5m"));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
     overrides.set(TTL, json!("1H"));
     let bare = cache_control_marks(cache);
     assert!(bare.contains(r#""type":"ephemeral""#));
     assert!(!bare.contains("ttl"));
-    overrides.set(TTL, json!(null));
-    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
-    overrides.set(TTL, json!("5m"));
-    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
+    overrides.set(TTL, json!("1h"));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
 }
 
 #[tokio::test]

@@ -42,12 +42,18 @@ impl GatewayCache {
     }
 
     fn policy(&self) -> CachePolicy<'static> {
-        let stored = |key| self.overrides.get(key).filter(|value| !value.is_null());
-        let global_enabled = stored("enable_anthropic_prompt_caching")
+        let global_enabled = self
+            .overrides
+            .get("enable_anthropic_prompt_caching")
+            .filter(|value| !value.is_null())
             .map_or(self.startup.enabled, |value| value.as_bool() == Some(true));
-        let ttl = stored("anthropic_prompt_caching_ttl").map_or(self.startup.ttl, |value| {
-            value.as_str().and_then(ttl_from_setting)
-        });
+        // Deleting the field stores null, clearing even an environment-provided TTL.
+        let ttl = self
+            .overrides
+            .get("anthropic_prompt_caching_ttl")
+            .map_or(self.startup.ttl, |value| {
+                value.as_str().and_then(ttl_from_setting)
+            });
         CachePolicy {
             global_enabled,
             ttl: ttl.map(CacheTtl::as_str),
