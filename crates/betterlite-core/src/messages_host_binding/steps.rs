@@ -17,7 +17,7 @@ use super::json::{credentials, passed_base};
 use super::native::base_exception;
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostException, MessagesHostPrepared,
-    MessagesHostReply, MessagesHostStream, PreparedHostRequest, eden,
+    MessagesHostReply, MessagesHostSources, MessagesHostStream, PreparedHostRequest, eden,
 };
 
 impl MessagesHostCall<'_> {
@@ -86,22 +86,23 @@ impl MessagesHostConfig {
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        let mut keys = KeySources {
-            explicit: call.api_key,
-            environment: None,
-            global: None,
-        };
-        match self {
-            Self::Native(_) => {
-                keys.environment = call.sources.host.api_key.as_ref();
-                keys.global = call.sources.hosts.global_api_key.as_ref();
-            }
+        let MessagesHostSources {
+            host,
+            hosts: settings,
+            ..
+        } = call.sources;
+        let (environment, global) = match self {
+            Self::Native(_) => (host.api_key.as_ref(), settings.global_api_key.as_ref()),
             // The generic pass-through accepts only the caller's key.
-            Self::OpenAiLike { .. } => {}
+            Self::OpenAiLike { .. } => (None, None),
             Self::Json(policy) => return Ok(policy.resolve_api_key(&credentials(call, None))),
             Self::EdenAi(_) => return eden::api_key(call),
-        }
-        Ok(resolve_key(keys))
+        };
+        Ok(resolve_key(KeySources {
+            explicit: call.api_key,
+            environment,
+            global,
+        }))
     }
 
     pub fn complete_url(
@@ -109,13 +110,14 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> Result<String, MessagesHostError> {
-        Ok(match self {
-            Self::Native(host) => host.complete_url(call, api_base),
+        match self {
+            Self::Native(host) => Ok(host.complete_url(call, api_base)),
+            // the JSON parent's get_complete_url: the caller's base, then the descriptor's api_base_env, then its default
             Self::EdenAi(policy) | Self::Json(policy) => {
-                policy.complete_url(&credentials(call, api_base))?
+                Ok(policy.complete_url(&credentials(call, api_base))?)
             }
-            Self::OpenAiLike { .. } => generic_complete_url(api_base)?,
-        })
+            Self::OpenAiLike { .. } => Ok(generic_complete_url(api_base)?),
+        }
     }
 
     // the environment step returns the headers to send and the base the URL step then reads
