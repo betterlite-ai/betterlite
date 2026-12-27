@@ -15,9 +15,9 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime = RegionalRuntime::with_media(
+        let runtime = RegionalRuntime::new(
             config,
-            shared.media_client(config),
+            shared,
             Arc::clone(&shared.model_cost.load().catalog),
             shared.live_secrets.clone(),
         )

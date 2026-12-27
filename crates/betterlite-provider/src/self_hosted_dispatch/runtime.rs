@@ -26,6 +26,29 @@ pub struct MediaClient {
     pub urls: UserUrlFetcher<SystemResolver>,
 }
 
+// The server supplies a live policy. Standalone clients use the policy from their config.
+pub trait MediaSource {
+    fn media_client(&self, config: &Config) -> MediaClient;
+}
+
+impl MediaSource for ProxiedClient {
+    fn media_client(&self, config: &Config) -> MediaClient {
+        MediaClient {
+            client: Arc::new(self.clone()),
+            urls: user_urls(config),
+        }
+    }
+}
+
+impl MediaSource for Arc<ProxiedClient> {
+    fn media_client(&self, config: &Config) -> MediaClient {
+        MediaClient {
+            client: Arc::clone(self),
+            urls: user_urls(config),
+        }
+    }
+}
+
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
     pub settings: SectionSettings,
@@ -50,22 +73,10 @@ impl SelfHostedRuntime {
     pub fn new(
         config: &Config,
         environment: BTreeMap<String, String>,
-        client: &Arc<ProxiedClient>,
+        media_source: &dyn MediaSource,
         catalog: &Arc<ModelCatalog>,
     ) -> Result<Self, SelfHostedRuntimeError> {
-        let media = MediaClient {
-            client: Arc::clone(client),
-            urls: user_urls(config),
-        };
-        Self::with_media(config, environment, media, catalog)
-    }
-
-    pub fn with_media(
-        config: &Config,
-        environment: BTreeMap<String, String>,
-        media: MediaClient,
-        catalog: &Arc<ModelCatalog>,
-    ) -> Result<Self, SelfHostedRuntimeError> {
+        let media = media_source.media_client(config);
         Ok(Self {
             settings: config.sections.self_hosted_dispatch.clone(),
             environment,

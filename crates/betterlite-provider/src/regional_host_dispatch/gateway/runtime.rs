@@ -22,13 +22,12 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
-use crate::bedrock_dispatch::runtime::user_urls;
 use crate::embedding_rerank_providers::FamilySettings;
 use crate::hosted_platform_dispatch::gateway::HostedSettings;
 use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
 };
-use crate::self_hosted_dispatch::runtime::MediaClient;
+use crate::self_hosted_dispatch::runtime::MediaSource;
 
 // The image upload cache LiteLLM keeps in one process-wide dict becomes one map per deployment.
 const UPLOADER_CAPACITY: usize = 1024;
@@ -70,23 +69,11 @@ impl fmt::Debug for RegionalRuntime {
 impl RegionalRuntime {
     pub fn new(
         config: &Config,
-        client: &ProxiedClient,
+        media_source: &dyn MediaSource,
         catalog: Arc<ModelCatalog>,
         secrets: LiveSecrets,
     ) -> Result<Self, RegionalRuntimeError> {
-        let media = MediaClient {
-            client: Arc::new(client.clone()),
-            urls: user_urls(config),
-        };
-        Self::with_media(config, media, catalog, secrets)
-    }
-
-    pub fn with_media(
-        config: &Config,
-        media: MediaClient,
-        catalog: Arc<ModelCatalog>,
-        secrets: LiveSecrets,
-    ) -> Result<Self, RegionalRuntimeError> {
+        let media = media_source.media_client(config);
         let client = Arc::unwrap_or_clone(media.client);
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
             secrets.clone(),

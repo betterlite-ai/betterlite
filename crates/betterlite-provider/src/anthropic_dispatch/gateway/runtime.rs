@@ -41,10 +41,10 @@ use uuid::Uuid;
 use super::context;
 use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
-use crate::self_hosted_dispatch::runtime::MediaClient;
+use crate::self_hosted_dispatch::runtime::MediaSource;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -121,25 +121,12 @@ impl AnthropicRuntime {
 
     pub fn new(
         config: &Config,
-        client: &ProxiedClient,
+        media_source: &dyn MediaSource,
         catalog: Arc<ModelCatalog>,
         beta: Arc<BetaConfigLoader>,
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
-        let media = MediaClient {
-            client: Arc::new(client.clone()),
-            urls: user_urls(config),
-        };
-        Self::with_media(config, media, catalog, beta, secrets)
-    }
-
-    pub fn with_media(
-        config: &Config,
-        media: MediaClient,
-        catalog: Arc<ModelCatalog>,
-        beta: Arc<BetaConfigLoader>,
-        secrets: LiveSecrets,
-    ) -> Result<Self, RuntimeError> {
+        let media = media_source.media_client(config);
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);

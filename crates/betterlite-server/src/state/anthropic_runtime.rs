@@ -13,9 +13,9 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
-        let runtime = AnthropicRuntime::with_media(
+        let runtime = AnthropicRuntime::new(
             config,
-            shared.media_client(config),
+            shared,
             Arc::clone(&shared.model_cost.load().catalog),
             Arc::clone(&shared.model_sync.beta_headers),
             shared.live_secrets.clone(),

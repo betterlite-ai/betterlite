@@ -21,7 +21,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::self_hosted_dispatch::runtime::MediaClient;
+use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
@@ -189,8 +189,8 @@ fn unix_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-impl Shared {
-    pub(crate) fn media_client(&self, config: &Config) -> MediaClient {
+impl MediaSource for Shared {
+    fn media_client(&self, config: &Config) -> MediaClient {
         MediaClient {
             client: Arc::new(self.client.clone()),
             urls: self

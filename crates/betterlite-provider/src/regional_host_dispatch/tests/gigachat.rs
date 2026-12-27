@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::regional_host_keys::{Environment, Settings as RegionalKeys};
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
@@ -19,6 +20,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::regional_host_dispatch::gigachat::{
     GigachatTokenBearer, chat_config, completion_key, image_downloader,
 };
+use crate::self_hosted_dispatch::runtime::MediaSource as _;
 
 use super::support::{FailingTokens, FakeTokens, FakeTransport, proxy_policy, secret};
 
@@ -108,6 +110,29 @@ fn the_image_downloader_reads_a_policy_with_validation_on() {
     let (client, policy) = outbound_client();
     let downloader = image_downloader(&client, &policy);
     assert!(downloader.urls.validation);
+}
+
+#[tokio::test]
+async fn fixed_media_clients_keep_the_configured_policy() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings: {user_url_validation: false, user_url_allowed_hosts: ['127.0.0.1:443']}",
+    )
+    .unwrap();
+    let (client, _) = outbound_client();
+    let direct = client.media_client(&config);
+    let shared = Arc::new(client);
+    let reused = shared.media_client(&config);
+    assert!(Arc::ptr_eq(&reused.client, &shared));
+    for media in [direct, reused] {
+        assert!(Arc::ptr_eq(&media.client.policy, &shared.policy));
+        assert!(!media.urls.validation);
+        let validator = media.urls.validator;
+        validator.validate_url("https://127.0.0.1/").await.unwrap();
+        assert!(validator.validate_url("http://127.0.0.1/").await.is_err());
+    }
 }
 
 struct RecordingUploader;
