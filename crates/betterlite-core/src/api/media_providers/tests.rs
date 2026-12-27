@@ -332,6 +332,7 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
 #[case::punycode_non_utf8_suffix("punycode", b"Request timed out-\xff", "Request timed out")]
 #[case::punycode_base_non_utf8("punycode", b"R\xff-", "R\u{fffd}")]
 #[case::punycode_invalid_extended("punycode", b"Request timed out-!", "Request timed out")]
+#[case::punycode_stops_at_invalid("punycode", b"Request timed out-!dtb", "Request timed out")]
 #[case::punycode_overflow_digit(
     "punycode",
     b"Request timed out-9999999999a",
