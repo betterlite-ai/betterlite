@@ -84,6 +84,9 @@ description: >-
   its type string kept, and that other types reach the constructor unchanged.
 scope:
   paths:
+    - crates/betterlite-prompts/src/redis_semantic_cache/live.rs
+    - crates/betterlite-prompts/src/valkey_semantic_cache/live.rs
+    - crates/betterlite-server-ops/src/cache_settings_update/manager.rs
     - "crates/betterlite/src/lifespan/startup/loading.rs"
     - "crates/betterlite/src/lifespan/production/tests/support.rs"
     - "crates/betterlite-server/src/server/inputs/memory/cache.rs"
