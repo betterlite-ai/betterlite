@@ -30,6 +30,7 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::result_conversion::{GatewayTool, to_gateway_tool};
 use betterlite_redact::secret::Redactor;
 use futures_util::future::join_all;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -80,12 +81,13 @@ impl Default for ListingRequest<'_> {
     }
 }
 
-pub struct ToolListing<F, I> {
-    pub clients: UpstreamClients,
+// The gateway shares its clients. An isolated listing can own them and change its stdio policy.
+pub struct ToolListing<F, I, Clients = Arc<UpstreamClients>> {
+    pub clients: Clients,
     pub fetcher: F,
     pub instructions: I,
     pub registry: SharedRegistry,
-    pub local_tools: ToolRegistry,
+    pub local_tools: Arc<ToolRegistry>,
     pub owners: Mutex<ToolOwners>,
     pub prefix_policy: PrefixPolicy,
     pub timeout: Duration,
@@ -93,7 +95,12 @@ pub struct ToolListing<F, I> {
     pub redactor: Redactor,
 }
 
-impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
+impl<F, I, Clients> ToolListing<F, I, Clients>
+where
+    F: ToolFetcher,
+    I: ServerInstructions + Sync,
+    Clients: Borrow<UpstreamClients> + Sync,
+{
     pub async fn list_tools(
         &self,
         allowed_servers: &[String],
@@ -174,7 +181,7 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         request: &ListingRequest<'_>,
         context: &mut McpContext,
     ) -> Result<Vec<GatewayTool>, ListingError> {
-        if self.clients.skip_blocked_stdio(server, "tool") {
+        if self.clients.borrow().skip_blocked_stdio(server, "tool") {
             return Ok(Vec::new());
         }
         self.list_server(server, request, context)
@@ -192,7 +199,7 @@ impl<F: ToolFetcher, I: ServerInstructions + Sync> ToolListing<F, I> {
         context: &mut McpContext,
     ) -> Result<Vec<GatewayTool>, Failure> {
         let client = prepare(
-            &self.clients,
+            self.clients.borrow(),
             server,
             request,
             context,
