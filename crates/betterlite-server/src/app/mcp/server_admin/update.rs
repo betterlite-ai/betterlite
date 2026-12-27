@@ -1,5 +1,6 @@
 mod fields;
 mod keys;
+mod metadata;
 mod scalar;
 mod tests;
 
@@ -12,10 +13,11 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::mcp_env_values::StdioPolicy;
+use betterlite_config::sections::mcp_env_values::{PayloadRules, StdioPolicy};
 use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::json_error;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 use serde::Serialize;
@@ -203,7 +205,23 @@ fn ignored_location(mut path: &Path<'_>) -> Vec<Location> {
     loc
 }
 
-pub fn validate_update_fields(bytes: &[u8], stdio: &StdioPolicy) -> Result<Vec<u8>, UpdateError> {
+pub struct ValidatedUpdate {
+    body: Vec<u8>,
+    preflight: Option<metadata::Preflight>,
+}
+
+impl Debug for ValidatedUpdate {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ValidatedUpdate")
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn validate_update_fields(
+    bytes: &[u8],
+    stdio: &StdioPolicy,
+) -> Result<ValidatedUpdate, UpdateError> {
     let raw: Box<RawValue> = decode_body(bytes)?;
     let mut loc = vec![Location::Field("body".to_owned())];
     let mut value = keys::decode(&raw, &mut loc)?;
@@ -218,31 +236,58 @@ pub fn validate_update_fields(bytes: &[u8], stdio: &StdioPolicy) -> Result<Vec<u
         return Err(UpdateError::Fields { detail, source });
     }
     // Preserve the supplied keys for partial updates. Serializing the typed model would add defaults.
-    let normalized = serde_json::to_vec(&value).map_err(UpdateError::Encoding)?;
-    let mut decoder = Deserializer::from_slice(&normalized);
+    let body = serde_json::to_vec(&value).map_err(UpdateError::Encoding)?;
+    let preflight = metadata::preflight(value)?;
+    let payload = supported_fields(preflight.as_deref().unwrap_or(&body))?;
+    Ok(ValidatedUpdate {
+        body,
+        preflight: preflight.map(|checks| metadata::Preflight {
+            checks,
+            payload: Box::new(payload),
+        }),
+    })
+}
+
+fn supported_fields(bytes: &[u8]) -> Result<UpdateMCPServerRequest, UpdateError> {
+    let mut decoder = Deserializer::from_slice(bytes);
     let mut unsupported = None;
-    let _payload: UpdateMCPServerRequest = serde_ignored::deserialize(&mut decoder, |path| {
+    let payload: UpdateMCPServerRequest = serde_ignored::deserialize(&mut decoder, |path| {
         unsupported.get_or_insert_with(|| ignored_location(&path));
     })
-    .map_err(UpdateError::Encoding)?;
+    .map_err(|source| UpdateError::Invalid {
+        kind: IssueKind::ValueError,
+        loc: vec![Location::Field("body".to_owned())],
+        source,
+    })?;
     if let Some(location) = unsupported {
         return Err(UpdateError::Unsupported { loc: location });
     }
-    Ok(normalized)
+    Ok(payload)
 }
 
 // The handler maps every store error to a generic 500, so name unsupported fields at the body boundary.
 pub(super) async fn check_update_fields(
     request: Request,
     next: Next,
-    stdio: &StdioPolicy,
+    rules: &PayloadRules,
+    has_database: bool,
 ) -> Response {
     let (parts, bytes) = match <(Parts, Bytes)>::from_request(request, &()).await {
         Ok(buffered) => buffered,
         Err(response) => return response,
     };
-    match validate_update_fields(&bytes, stdio) {
-        Ok(body) => next.run(Request::from_parts(parts, Body::from(body))).await,
-        Err(error) => error.into_response(),
-    }
+    let update = match validate_update_fields(&bytes, &rules.stdio) {
+        Ok(validated) => validated,
+        Err(error) => return error.into_response(),
+    };
+    let body = match update.preflight {
+        Some(checks) => {
+            match checks.into_body(parts.extensions.get::<AuthContext>(), rules, has_database) {
+                Ok(checked) => checked,
+                Err(error) => return error.into_response(),
+            }
+        }
+        None => update.body,
+    };
+    next.run(Request::from_parts(parts, Body::from(body))).await
 }
