@@ -964,21 +964,23 @@ fn wide_chain_drops_completed_siblings() {
     let run = fallback_run(chat_request("chat"), "null");
     let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
     let live = Arc::new(AtomicUsize::new(0));
-    let mut latest = None;
-    for index in 0_u8..128 {
-        let depth = index.saturating_add(1);
-        let mut request = fallback_request(&chat_request("chat"), depth);
-        request.insert(String::from("model"), text("backup"));
-        request.insert(String::from("max_fallbacks"), json("10000"));
-        let metadata =
-            JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
-        request.insert(String::from("metadata"), Json::Object(metadata));
-        let frame = state.begin(&request, None);
-        latest = Some(state.record_failed(frame, tracked_upstream(index, &live)));
-        assert_eq!(state.frames.len(), 1_usize);
-        assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    }
-    let restored = state.restore(latest.unwrap(), None);
+    let latest = (0_u8..128)
+        .fold(None, |_, index| {
+            let depth = index.saturating_add(1);
+            let mut request = fallback_request(&chat_request("chat"), depth);
+            request.insert(String::from("model"), text("backup"));
+            request.insert(String::from("max_fallbacks"), json("10000"));
+            let metadata =
+                JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
+            request.insert(String::from("metadata"), Json::Object(metadata));
+            let frame = state.begin(&request, None);
+            let failure = state.record_failed(frame, tracked_upstream(index, &live));
+            assert_eq!(state.frames.len(), 1_usize);
+            assert_eq!(live.load(Ordering::SeqCst), 1_usize);
+            Some(failure)
+        })
+        .unwrap();
+    let restored = state.restore(latest, None);
     drop(state);
     assert_eq!(live.load(Ordering::SeqCst), 1_usize);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { headers, body, .. }) =
