@@ -15,6 +15,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::shutdown_ports::{BoundedGatewayRequests, drain_logs, flush_spend};
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::job_scheduler::env::ShutdownTimeouts;
 use crate::job_scheduler::shutdown::{
     pause_scheduled_jobs as pause_jobs, stop_in_flight_jobs as stop_jobs,
@@ -27,7 +28,7 @@ use crate::lifespan::ports::{
 use crate::lifespan::production::LANGFUSE_FLUSH_MS;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
-const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
+pub(super) const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
 enum DeploymentSyncStop {
     Config,
@@ -178,9 +179,12 @@ impl ShutdownSteps for ProductionShutdown {
             Ok(())
         })
     }
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
         Box::pin(async move {
-            running.stop_heartbeat().await;
+            heartbeat.deregister().await;
             Ok::<(), StepError>(())
         })
     }

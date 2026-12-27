@@ -375,7 +375,6 @@ pub(super) fn empty_running() -> Running {
     Running {
         state,
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: None,
     }

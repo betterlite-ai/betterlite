@@ -31,6 +31,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
@@ -51,7 +52,7 @@ use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
     StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
-use super::handoff_support::{address, address_of};
+use super::handoff_support::{address, address_of, registered_jobs};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
@@ -146,8 +147,8 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
-    // what register_jobs hands back, taken once; None answers as a proxy without background jobs
-    pub(super) jobs: Mutex<Option<RegisteredJobs>>,
+    pub(super) schedule: Answer,
+    pub(super) job_inputs: Mutex<Option<BackgroundJobInputs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -170,7 +171,8 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
-            jobs: Mutex::new(None),
+            schedule: Answer::No,
+            job_inputs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -455,28 +457,12 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> BoxFuture<'_, Result<RegisteredJobs, StepError>> {
-        Box::pin(async {
-            Err(StepError::new(
-                "register_jobs",
-                io::Error::other("background job inputs are not built yet"),
-            ))
-        })
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, Option<RegisteredJobs>> {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
-            let registered = self
-                .jobs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            Ok(registered)
+            *self.job_inputs.lock().unwrap() = Some(inputs);
+            Ok(self.schedule.is_yes().then(registered_jobs))
         })
     }
 
@@ -685,8 +671,11 @@ impl ShutdownSteps for RecordingShutdown {
         })
     }
 
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, heartbeat.deregister())
     }
 
     fn flush_gateway_requests<'run>(

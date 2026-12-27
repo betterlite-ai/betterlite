@@ -1,0 +1,92 @@
+#![cfg(test)]
+
+use std::ptr::addr_eq;
+use std::sync::Arc;
+
+use betterlite_config::sections::settings::JsonValue;
+
+use crate::background_jobs::ports::VantageSetup;
+use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, count, start_handoff};
+use crate::lifespan::tests::position;
+
+#[tokio::test]
+async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
+    let handoff = start_handoff(HandoffSetup {
+        extras: &[Extra::Database, Extra::Jobs],
+        ..PLAIN
+    })
+    .await;
+    let started = handoff.started();
+    let entries = handoff.entries();
+    assert_eq!(count(&entries, "step BackgroundJobs"), 1);
+    let registration = position(&entries, "step BackgroundJobs");
+    assert!(position(&entries, "step PromptInjection") < registration);
+    assert!(registration < position(&entries, "step DefaultTeamBudgets"));
+    let inputs = handoff.take_job_inputs().unwrap();
+    let sync = &started.model_sync;
+    // Deployment completion builds this cleanup job and binds it to the same leases before registration.
+    assert!(Arc::ptr_eq(&inputs.handles.cleanup, &sync.cleanup_job));
+    assert!(addr_eq(
+        Arc::as_ptr(&inputs.spend_lock),
+        Arc::as_ptr(&sync.spend_leases.manager)
+    ));
+    assert!(Arc::ptr_eq(
+        &inputs.gateway_requests,
+        &started.gateway_requests
+    ));
+    assert!(Arc::ptr_eq(&inputs.router, &started.router));
+    assert!(inputs.slack_alerting.is_none());
+    inputs
+        .gateway_requests
+        .record("completion", "/v1/chat/completions", 200);
+    (inputs.gateway_flush)(Arc::clone(&inputs.gateway_requests)).await;
+    let session = inputs.database.store.session().await.unwrap();
+    let sql = r#"SELECT successful_requests FROM "LiteLLM_DailyGatewayRequests" WHERE category = 'completion'"#;
+    let row = session.query_one(sql, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
+    drop(session);
+    drop(inputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting() {
+    let handoff = start_handoff(HandoffSetup {
+        config: "general_settings:\n  master_key: sk-test\n  alerting: [slack]\n",
+        environment: &[("APSCHEDULER_MAX_INSTANCES", "7")],
+        extras: &[Extra::Database, Extra::Jobs],
+    })
+    .await;
+    let inputs = handoff.take_job_inputs().unwrap();
+    assert!(inputs.slack_alerting.is_some());
+    assert_eq!(inputs.defaults.max_instances, 7);
+    let exports = &inputs.spend_exports;
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
+    let overlay = &handoff.started().config_sync.overlay;
+    let live = overlay.lock().await.live_config();
+    let vantage = JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]);
+    let cloudzero = JsonValue::String("cloudzero".to_owned());
+    for (value, expected, enabled) in [
+        (vantage, VantageSetup::InConfig, false),
+        (cloudzero, VantageSetup::Absent, true),
+        (JsonValue::Null, VantageSetup::Absent, false),
+    ] {
+        let mut config = live.lock().await;
+        config.litellm_settings.insert("callbacks", value).unwrap();
+        drop(config);
+        let setup = exports.setup().await;
+        assert_eq!(setup.vantage, expected);
+        assert_eq!(setup.cloudzero, enabled);
+    }
+    drop(inputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_jobs_skip_registration_without_a_database() {
+    let handoff = start_handoff(PLAIN).await;
+    assert!(handoff.started().stop.scheduler.is_none());
+    assert_eq!(count(&handoff.entries(), "step BackgroundJobs"), 0);
+    assert!(handoff.take_job_inputs().is_none());
+    handoff.stop().await;
+}

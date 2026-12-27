@@ -447,7 +447,7 @@ fn database_harness() -> Harness {
     harness.startup.database = Answer::Yes;
     harness.startup.model_info = Answer::Yes;
     // a database start registers the background jobs, and the ROI step needs their scheduler
-    *harness.startup.jobs.lock().unwrap() = Some(handoff_support::registered_jobs());
+    harness.startup.schedule = Answer::Yes;
     harness
         .environment
         .insert("DATABASE_URL".to_owned(), "postgres://example".to_owned());
