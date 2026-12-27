@@ -5,6 +5,7 @@ mod health_filter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -13,6 +14,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -45,12 +47,17 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_router::usage_routing::window::{Counts, UsageWindows, WindowError};
-use betterlite_sdk::router_completion::types::Selection;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::{FallbackRun, Selection};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
 use super::{RouteInputs, RouterServices, route};
 use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::cooldown_selection::{cool, weighted_walk};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::io_token_limits::Runtime;
@@ -669,4 +676,50 @@ router_settings:
     assert!(!policy.match_any);
     assert!(services.weighted_failover());
     assert!(!router_services(&[]).weighted_failover());
+}
+
+struct Down(AtomicUsize);
+
+#[async_trait]
+impl GenericAttempt for Down {
+    async fn call(&self, _request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let class = ErrorClass::InternalServer(Box::new(ErrorContext {
+            message: String::from("first deployment failed"),
+            model: Some(String::from("chat")),
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        }));
+        let mut error = GenericError::from(class);
+        if let GenericError::Failed(failure) = &mut error {
+            failure.failed_deployment_id = Some(String::from("dep-one-weighted"));
+        }
+        Err(error)
+    }
+}
+
+#[tokio::test]
+async fn indexes_generic_weighted_walk_skips_the_only_cooling_alternative() {
+    let (state, walk) = weighted_walk();
+    let run = || {
+        Box::new(FallbackRun {
+            request: chat_request(),
+            fallbacks: Json::Null,
+            context_window_fallbacks: Json::Null,
+            content_policy_fallbacks: Json::Null,
+            include_fallback_errors: false,
+            caller: None,
+        })
+    };
+    let calls = Arc::new(Down(AtomicUsize::new(0)));
+    let attempt: Arc<dyn GenericAttempt> = Arc::<Down>::clone(&calls);
+    assert!(walk.run(run(), Arc::clone(&attempt)).await.is_err());
+    assert_eq!(calls.0.swap(0, Ordering::Relaxed), 2);
+    cool(&state, "dep-two-weighted", 30.0_f64).await;
+    assert!(walk.run(run(), attempt).await.is_err());
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
 }
