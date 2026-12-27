@@ -1,8 +1,12 @@
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::request::Parts;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_logging::callback_logger::error::LoggerError;
 
 use super::dates::DetailDateError;
+use crate::api::proxy_diagnostics::BugReportNotices;
+use crate::error_handlers::request::ErrorRequest;
+use crate::error_handlers::unhandled::{UnhandledFailure, unhandled_error_response};
 use crate::spend::totals::responses::detail_error;
 use crate::spend::visibility::error::VisibilityError;
 
@@ -22,16 +26,31 @@ pub enum LogPayloadError {
     Callback(#[source] LoggerError),
 }
 
-// the 403s are HTTPExceptions; a bad date or a failing callback is unhandled in LiteLLM, so it is a bare 500
-impl IntoResponse for LogPayloadError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::NoDatabase => detail_error(StatusCode::FORBIDDEN, &self.to_string()),
-            Self::Visibility(refused) => refused.into_response(),
-            Self::Caller(_) | Self::Dates(_) | Self::Callback(_) => {
-                tracing::error!(error = %self, "the spend log payload could not be served");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
-            }
-        }
+impl LogPayloadError {
+    pub(super) fn response(self, parts: &Parts, notices: &BugReportNotices) -> Response {
+        let exception_type = match self {
+            Self::NoDatabase => return detail_error(StatusCode::FORBIDDEN, &self.to_string()),
+            Self::Visibility(refused) => return refused.into_response(),
+            Self::Dates(_) => "ValueError",
+            Self::Caller(_) | Self::Callback(_) => "Exception",
+        };
+        let request = ErrorRequest {
+            method: &parts.method,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices,
+            include_call_id_in_error_body: false,
+        };
+        unhandled_error_response(
+            request,
+            &UnhandledFailure {
+                exception_type,
+                message: &self.to_string(),
+                cause: Some(&self),
+            },
+        )
     }
 }

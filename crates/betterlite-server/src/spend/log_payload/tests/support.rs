@@ -23,6 +23,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::empty_config;
 use crate::spend::log_payload::cold_storage::ColdStorageHandler;
 use crate::spend::log_payload::dates::DetailDates;
 use crate::spend::log_payload::ports::{ActiveLoggers, ColdStorageReader, PayloadLogger};
@@ -32,6 +33,7 @@ use crate::spend::visibility::owners::OwnerPair;
 use crate::spend::visibility::query::{PayloadBinds, PayloadQuery};
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::spend::visibility::store::{PayloadRow, VisibilityStore};
+use crate::state::proxy_diagnostics::Slot;
 
 pub(super) type Events = Arc<Mutex<Vec<String>>>;
 
@@ -366,6 +368,7 @@ impl Fixture {
         let events = Arc::clone(&self.events);
         let loggers = Arc::new(self.loggers);
         let state = LogPayloadState {
+            notices: Slot::new(&empty_config()).notices,
             visibility: self
                 .table
                 .map(|rows| Arc::new(visibility(FakeTable { rows, events }))),

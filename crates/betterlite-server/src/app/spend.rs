@@ -158,6 +158,7 @@ fn payload_state(
         loggers: Arc::clone(&loggers),
     });
     LogPayloadState {
+        notices: Arc::clone(&state.proxy_diagnostics.notices),
         visibility,
         loggers,
         cold_storage,

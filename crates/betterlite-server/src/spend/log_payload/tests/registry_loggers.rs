@@ -20,11 +20,13 @@ use tower::ServiceExt as _;
 
 use super::support::{Events, admin, fields, json, object, record, seen};
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::empty_config;
 use crate::spend::log_payload::cold_storage::ColdStorageHandler;
 use crate::spend::log_payload::dates::DetailDates;
 use crate::spend::log_payload::ports::{ActiveLoggers as _, ColdStorageReader, PayloadLogger};
 use crate::spend::log_payload::registry_loggers::RegistryLoggers;
 use crate::spend::log_payload::{LogPayloadState, routes};
+use crate::state::proxy_diagnostics::Slot;
 
 const STORED: &str =
     r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"response_cost":0.25}"#;
@@ -243,6 +245,7 @@ async fn registry_loggers_serve_the_detail_route() {
     register(&registry, "gcs_bucket", gcs, CallbackList::Success);
     let loggers = Arc::new(RegistryLoggers { registry });
     let state = LogPayloadState {
+        notices: Slot::new(&empty_config()).notices,
         visibility: None,
         loggers: Arc::<RegistryLoggers>::clone(&loggers),
         cold_storage: Arc::new(ColdStorageHandler {

@@ -7,6 +7,8 @@ use rstest::rstest;
 use super::support::{Answer, FakeKind, Fixture, admin, internal, json, seen, stored_row, viewer};
 
 const OWN_PAYLOAD: &str = r#"{"messages":"own","metadata":{"user_api_key_user_id":"alice"}}"#;
+const INTERNAL_ERROR: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
 const FOREIGN_PAYLOAD: &str =
     r#"{"messages":"foreign","metadata":{"user_api_key_user_id":"mallory"}}"#;
 const NO_DATABASE: &str = "Cannot authorize spend log access without a database connection. Connect a database or use a proxy admin key.";
@@ -85,6 +87,7 @@ async fn an_authorized_bad_date_is_a_server_error(#[case] caller: Principal, #[c
         .call(&format!("/spend/logs/ui/req-1?{query}"), Some(&caller))
         .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.json(), json(INTERNAL_ERROR));
     assert!(
         seen(&events)
             .iter()
@@ -140,6 +143,7 @@ async fn a_failing_callback_is_a_server_error() {
         .call("/spend/logs/ui/req-1", Some(&internal("alice")))
         .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.json(), json(INTERNAL_ERROR));
 }
 
 #[tokio::test]
