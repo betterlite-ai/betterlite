@@ -30,8 +30,7 @@ impl AgentScopes for ReportAgents {
         ids: Option<Vec<String>>,
         auth: &UserAPIKeyAuth,
     ) -> Result<AgentSelection, AgentReportError> {
-        // The concrete resolver future exceeds 18 KiB. Box it here so other entity
-        // reports sharing the same dispatch future don't carry that much state.
+        // Boxing the agent resolver keeps the shared report future small for every entity.
         let scope = Box::pin(self.0.resolve_scope(ids, auth))
             .await
             .map_err(report_failure)?;
