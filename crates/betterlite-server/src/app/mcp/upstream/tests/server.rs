@@ -24,6 +24,7 @@ use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
 use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError};
 use betterlite_server_mcp::mcp::tool_listing::fetch::ToolFetcher as _;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::{HeaderMap, Method, StatusCode, header::AUTHORIZATION};
 use rmcp::model::{
     ErrorData, InitializeRequestParams, JsonObject, ListToolsResult, PaginatedRequestParams,
@@ -77,10 +78,13 @@ fn router(handshake: Handshake) -> Router {
     Router::new().nest_service("/mcp", service)
 }
 
-pub(super) async fn start(
+pub(super) async fn start<Configure>(
     mcp: &McpState,
-    configure: impl FnOnce(&mut MCPServer),
-) -> (MCPServer, JoinSet<()>, Handshake) {
+    configure: Configure,
+) -> (MCPServer, JoinSet<()>, Handshake)
+where
+    Configure: FnOnce(&mut MCPServer),
+{
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -225,11 +229,9 @@ async fn native_failure(
 
 #[tokio::test]
 async fn refused_connection_maps_to_502() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let refused = RefusedPort::bind().unwrap();
     let error = native_failure(
-        format!("http://{address}/mcp"),
+        format!("http://{}/mcp", refused.address),
         ListFaultCategory::Unreachable,
         502,
     )
