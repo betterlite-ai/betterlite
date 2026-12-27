@@ -1,3 +1,4 @@
+mod encrypted;
 mod fields;
 mod keys;
 mod scalar;
@@ -18,6 +19,7 @@ use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
 use betterlite_prompts::arguments::json::{Json as RequestJson, Object};
+use betterlite_secrets::secret_codec::Algorithm;
 use betterlite_server_base::error_body::json_error;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 use betterlite_server_mcp::mcp::server_admin::ports::ValidatedUpdate;
@@ -255,15 +257,22 @@ pub(super) async fn check_update_fields(
     request: Request,
     next: Next,
     stdio: &StdioPolicy,
+    algorithm: Algorithm,
 ) -> Response {
     let (mut parts, bytes) = match <(Parts, Bytes)>::from_request(request, &()).await {
         Ok(buffered) => buffered,
         Err(response) => return response,
     };
-    let update = match validate_update_fields(&bytes, stdio) {
+    let mut update = match validate_update_fields(&bytes, stdio) {
         Ok(validated) => validated,
         Err(error) => return error.into_response(),
     };
+    if update.oversized.is_none() {
+        update.oversized = match encrypted::oversized(&update.payload, algorithm) {
+            Ok(name) => name.map(str::to_owned),
+            Err(error) => return error.into_response(),
+        };
+    }
     parts.extensions.insert(update);
     next.run(Request::from_parts(parts, Body::empty())).await
 }

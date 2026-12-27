@@ -15,6 +15,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secrets::secret_codec::Algorithm;
 use betterlite_server_mcp::mcp::server_admin::{ServerAdmin, routes as admin_routes};
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use tokio::sync::Semaphore;
@@ -60,6 +61,7 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
     let guard = WriteGuard {
         writer: Arc::new(Semaphore::new(1)),
         rules: Arc::clone(&mcp.core.payload),
+        algorithm: mcp.tokens.credentials.cipher.settings.algorithm,
     };
     admin_routes(ServerAdmin {
         database: shared.db.clone(),
@@ -86,6 +88,7 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
 struct WriteGuard {
     writer: Arc<Semaphore>,
     rules: Arc<PayloadRules>,
+    algorithm: Algorithm,
 }
 
 async fn guard_write(State(guard): State<WriteGuard>, request: Request, next: Next) -> Response {
@@ -97,7 +100,9 @@ async fn guard_write(State(guard): State<WriteGuard>, request: Request, next: Ne
             };
             next.run(request).await
         }
-        ("PUT", "/v1/mcp/server") => check_update_fields(request, next, &guard.rules.stdio).await,
+        ("PUT", "/v1/mcp/server") => {
+            check_update_fields(request, next, &guard.rules.stdio, guard.algorithm).await
+        }
         _ => next.run(request).await,
     }
 }

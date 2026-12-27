@@ -133,6 +133,7 @@ async fn a_busy_publication_writer_only_blocks_publication() {
     let guard = WriteGuard {
         writer: Arc::clone(&writer),
         rules: Arc::new(PayloadRules::default()),
+        algorithm: config().general_settings.cipher.algorithm,
     };
     let app = Router::new()
         .route(PUBLIC, post(|| async { StatusCode::ACCEPTED }))
