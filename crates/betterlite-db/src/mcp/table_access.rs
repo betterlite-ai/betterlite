@@ -4,7 +4,8 @@ use chrono::{SecondsFormat, Utc};
 
 use crate::budget_permission_rows::JsonData;
 use crate::managed_resource_rows::ManagedRowsDecodeError;
-use crate::managed_resource_rows::mcp::McpServerTable;
+use crate::managed_resource_rows::mcp::{McpServerTable, decode_server};
+use crate::mcp_server_encoding::env_vars::decrypt_global_env_var_values;
 use crate::mcp_stored_contracts::PinnedMCPTool;
 use crate::stored_cipher::DbCipher;
 
@@ -73,20 +74,33 @@ where
     table.find_servers(&request).await
 }
 
-// Mirrors LiteLLM's fn _readable_mcp_servers: a row whose secret map cannot be decrypted is warned about and skipped
 pub fn readable_mcp_servers(
+    rows: Vec<JsonData>,
+    cipher: &DbCipher,
+) -> Result<Vec<McpServerTable>, McpTableError> {
+    let mut servers = stored_mcp_servers(rows, cipher)?;
+    for server in &mut servers {
+        if let Some(env_vars) = server.env_vars.as_mut() {
+            decrypt_global_env_var_values(env_vars, cipher);
+        }
+    }
+    Ok(servers)
+}
+
+// The registry builder needs the stored global values so it can decrypt them when it builds.
+pub fn stored_mcp_servers(
     rows: Vec<JsonData>,
     cipher: &DbCipher,
 ) -> Result<Vec<McpServerTable>, McpTableError> {
     let mut servers = Vec::with_capacity(rows.len());
     for mut row in rows {
-        match rows::readable_server(&mut row, cipher) {
+        match decode_server(&mut row, cipher) {
             Ok(server) => servers.push(server),
-            Err(McpTableError::Decode(ManagedRowsDecodeError::SecretMap(error))) => {
+            Err(ManagedRowsDecodeError::SecretMap(error)) => {
                 let server_id = server_id_of(&row).unwrap_or_default();
                 tracing::warn!(%error, "Skipping MCP server {server_id}: cannot decrypt secret map");
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(McpTableError::Decode(error)),
         }
     }
     Ok(servers)

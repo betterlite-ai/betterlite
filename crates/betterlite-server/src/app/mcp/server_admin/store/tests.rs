@@ -364,7 +364,15 @@ async fn fresh_registry_decrypts_stored_globals_once() {
     let stored = stored_variables(&db).await;
     assert!(!stored.contains("implicit global"));
     assert!(!stored.contains("explicit global"));
+    let expected = ["implicit global", "explicit global", "user placeholder"];
     let fresh = database_state(&db);
+    let mut listed = store_for(&fresh).get_all_servers().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let listed_vars = listed.pop().unwrap().env_vars.unwrap();
+    assert_eq!(listed_vars.len(), expected.len());
+    for (entry, value) in listed_vars.iter().zip(expected) {
+        assert_eq!(entry.value, value);
+    }
     let registry = &fresh.shared.mcp_registry;
     assert!(registry.servers.read().await.get_registry().is_empty());
     registry.reload_servers_from_database().await.unwrap();
@@ -372,13 +380,12 @@ async fn fresh_registry_decrypts_stored_globals_once() {
         let live = registry.servers.read().await;
         let server = live.server_by_id("docs", None).unwrap();
         let entries = server.fields.env_vars.as_ref().unwrap();
-        assert_eq!(entries.len(), 3);
-        for (entry, expected) in
-            entries
-                .iter()
-                .zip(["implicit global", "explicit global", "user placeholder"])
-        {
-            assert_eq!(entry["value"], JsonValue::String(expected.to_owned()));
+        assert_eq!(entries.len(), expected.len());
+        for (entry, value) in entries.iter().zip(expected) {
+            assert_eq!(
+                entry.get("value"),
+                Some(&JsonValue::String(value.to_owned()))
+            );
         }
     }
     db.close().await;
