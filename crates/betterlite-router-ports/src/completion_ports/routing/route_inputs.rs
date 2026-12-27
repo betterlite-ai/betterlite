@@ -235,12 +235,3 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
             ))
         })
 }
-pub(crate) fn retry_skip_id(request: &RequestMap) -> Option<String> {
-    let Json::Object(info) = request.get("model_info")? else {
-        return None;
-    };
-    let Json::Text(id) = info.get("id")? else {
-        return None;
-    };
-    (!id.is_empty()).then(|| id.clone())
-}

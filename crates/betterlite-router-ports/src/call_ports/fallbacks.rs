@@ -1,7 +1,6 @@
-use super::errors::{fallback_error, generic_from_router, router_from_generic};
-use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
+use super::errors::{fallback_error, generic_from_router, retry_skip_id, router_from_generic};
+use crate::completion_ports::fallbacks::{AsyncWalkOptions, FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::routing::generic_failure_router;
-use crate::completion_ports::routing::route_inputs::retry_skip_id;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
@@ -213,7 +212,16 @@ impl GenericFallbacksAdapter {
             config: Arc::clone(&self.config),
         };
         let target = Arc::clone(&bridge);
-        let walked = adapter.run_generic(run, target, failure, &errors).await;
+        let walked = adapter
+            .run_async(
+                run,
+                target,
+                AsyncWalkOptions {
+                    failure,
+                    errors: Some(&errors),
+                },
+            )
+            .await;
         match walked {
             Ok(answer) => {
                 let mut slot = bridge.slot.lock().unwrap_or_else(PoisonError::into_inner);

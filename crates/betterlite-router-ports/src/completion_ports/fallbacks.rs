@@ -58,6 +58,12 @@ pub struct FallbacksAdapter {
     pub config: Arc<FallbacksConfig>,
 }
 
+#[derive(Default)]
+pub(crate) struct AsyncWalkOptions<'walk> {
+    pub(crate) failure: Option<ErrorClass>,
+    pub(crate) errors: Option<&'walk Mutex<WalkErrors>>,
+}
+
 impl FallbacksAdapter {
     pub async fn run_after_failure(
         &self,
@@ -65,25 +71,29 @@ impl FallbacksAdapter {
         attempt: Arc<dyn AsyncAttempt>,
         failure: ErrorClass,
     ) -> Result<AsyncAnswer, RouterError> {
-        let resumed = Resumed::new(&run.request, failure, self.config.max_fallbacks)?;
-        into_async(
-            self.execute(*run, AttemptKind::Async(attempt), Some(resumed), None)
-                .await?,
+        self.run_async(
+            run,
+            attempt,
+            AsyncWalkOptions {
+                failure: Some(failure),
+                errors: None,
+            },
         )
+        .await
     }
 
-    pub(crate) async fn run_generic(
+    pub(crate) async fn run_async(
         &self,
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
-        failure: Option<ErrorClass>,
-        errors: &Mutex<WalkErrors>,
+        options: AsyncWalkOptions<'_>,
     ) -> Result<AsyncAnswer, RouterError> {
-        let resumed = failure
+        let resumed = options
+            .failure
             .map(|class| Resumed::new(&run.request, class, self.config.max_fallbacks))
             .transpose()?;
         into_async(
-            self.execute(*run, AttemptKind::Async(attempt), resumed, Some(errors))
+            self.execute(*run, AttemptKind::Async(attempt), resumed, options.errors)
                 .await?,
         )
     }
@@ -246,10 +256,8 @@ impl FallbackRuns for FallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        into_async(
-            self.execute(*run, AttemptKind::Async(attempt), None, None)
-                .await?,
-        )
+        self.run_async(run, attempt, AsyncWalkOptions::default())
+            .await
     }
 
     async fn run_sync(
