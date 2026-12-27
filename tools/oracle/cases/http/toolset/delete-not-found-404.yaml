@@ -1,4 +1,5 @@
-# B4725's toolset_delete_not_found_404: deleting an id with no row is the 404, and a deleted toolset is gone for the next delete
+# Check the missing row after DELETE. A second DELETE diverges in Prisma 0.11.
+# See docs/deviations/B8701.yaml and put_and_delete_report_the_missing_toolset_after_deletion.
 name: mcp-toolset-delete-not-found-404
 config: |-
   model_list: []
@@ -8,14 +9,6 @@ env: {ORACLE_CASE_GROUP: mcp-toolset-delete-not-found-404}
 upstream: []
 database: {}
 steps:
-  - request:
-      method: DELETE
-      path: /v1/mcp/toolset/missing-toolset
-      headers: {authorization: Bearer sk-test-master}
-      body: null
-    captures:
-      - {name: error_detail, source: {body: {pointer: /detail/error}}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request:
       method: POST
       path: /v1/mcp/toolset
@@ -38,7 +31,7 @@ steps:
       body: null
     compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
   - request:
-      method: DELETE
+      method: GET
       path: "/v1/mcp/toolset/{{capture:toolset_id:query}}"
       headers: {authorization: Bearer sk-test-master}
       body: null

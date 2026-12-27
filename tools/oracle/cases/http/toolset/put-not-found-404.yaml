@@ -1,4 +1,6 @@
-# B4725's toolset_put_not_found_404: an update of an id with no row is the 404 naming it
+# A PUT changes the name but only the original ID identifies the row.
+# Missing PUT itself diverges in Prisma 0.11. See docs/deviations/B8701.yaml
+# and put_and_delete_report_the_missing_toolset_after_deletion.
 name: mcp-toolset-put-not-found-404
 config: |-
   model_list: []
@@ -9,10 +11,41 @@ upstream: []
 database: {}
 steps:
   - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: original, tools: []}
+    captures:
+      - {name: id, source: {body: {pointer: /toolset_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
       method: PUT
       path: /v1/mcp/toolset
       headers: {authorization: Bearer sk-test-master, content-type: application/json}
-      body: {toolset_id: missing-toolset, toolset_name: renamed}
+      body: {toolset_id: "{{capture:id:raw}}", toolset_name: renamed}
+    captures:
+      - {name: updated_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row
+  - request:
+      method: GET
+      path: /v1/mcp/toolset/renamed
+      headers: {authorization: Bearer sk-test-master}
+      body: null
     captures:
       - {name: error_detail, source: {body: {pointer: /detail/error}}}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/v1/mcp/toolset/{{capture:id:query}}"
+      headers: {authorization: Bearer sk-test-master}
+      body: null
+    captures:
+      - {name: detail_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row
