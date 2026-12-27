@@ -8,6 +8,8 @@ description: >-
   Capture rate cases use B069's capture_billing_fixture (success, zero_bill, provider_failure): the Rust test server injects B173's recording transport, and B069's LiteLLM startup hook swaps only organization_costs.py's httpx client. Pick the fixture value in each case as B069 describes; do not add another fixture. Every case runs with B860's Postgres fixtures and compares status, body and the error type, param and code.
 scope:
   paths:
+    - "crates/betterlite-server/src/spend/spend_routes.rs"
+    - "crates/betterlite-server/src/app/spend.rs"
     - tools/oracle/cases/http/spend-log-payload/**
     - tools/oracle/cases/http/legacy-spend-logs/**
     - tools/oracle/cases/http/spend-session/**
