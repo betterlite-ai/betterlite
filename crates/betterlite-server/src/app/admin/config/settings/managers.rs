@@ -13,7 +13,6 @@ use betterlite_secret_managers::{
         SecretManagerClient,
         conjur_http::ConjurHttpTransport,
         http_transport::{HttpExchange, TlsVerification},
-        protocols::SyncSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
         vault_http::VaultHttpTransport,
@@ -81,10 +80,7 @@ pub(super) fn overrides(
     (vault, cyber)
 }
 
-enum Client {
-    Vault(Arc<Vault>),
-    Cyber(Arc<Cyber>),
-}
+type ManagerPorts = (SecretManagerClient, Arc<dyn StoredKeyWriter>);
 
 // A probe needs the typed client only while its manager remains selected.
 #[derive(Clone)]
@@ -117,7 +113,7 @@ impl Control {
         &self,
         kind: KeyManagementSystem,
         env: &EnvironmentSnapshot,
-    ) -> Result<Client, SecretManagerInitError> {
+    ) -> Result<ManagerPorts, SecretManagerInitError> {
         let exchange = Arc::clone(&self.exchange);
         let clock = Arc::new(Instant::now);
         match kind {
@@ -126,18 +122,23 @@ impl Control {
                     exchange,
                     tls: self.tls.clone(),
                 };
-                Vault::new(&env.values, transport, clock)
-                    .map(|manager| Client::Vault(Arc::new(manager)))
-                    .map_err(|error| SecretManagerInitError {
+                let manager = Vault::new(&env.values, transport, clock).map_err(|error| {
+                    SecretManagerInitError {
                         message: error.to_string(),
-                    })
+                    }
+                })?;
+                let vault = Arc::new(manager);
+                let client = SecretManagerClient::Vault(Arc::<Vault>::clone(&vault));
+                Ok((client, vault))
             }
             KeyManagementSystem::Cyberark => {
-                Cyber::new(&env.values, ConjurHttpTransport { exchange }, clock)
-                    .map(|manager| Client::Cyber(Arc::new(manager)))
+                let manager = Cyber::new(&env.values, ConjurHttpTransport { exchange }, clock)
                     .map_err(|error| SecretManagerInitError {
                         message: error.to_string(),
-                    })
+                    })?;
+                let cyber = Arc::new(manager);
+                let client = SecretManagerClient::CyberArk(Arc::<Cyber>::clone(&cyber));
+                Ok((client, cyber))
             }
             KeyManagementSystem::AwsKms
             | KeyManagementSystem::AwsSecretManager
@@ -151,18 +152,12 @@ impl Control {
         }
     }
 
-    fn current(&self) -> Option<Client> {
-        let active = self.manager.read().unwrap_or_else(PoisonError::into_inner);
-        let selected = active.as_ref()?;
-        if let SecretManagerClient::Vault(reader) = &selected.client {
-            let client: Arc<dyn Any + Send + Sync> = Arc::<dyn SyncSecretReader>::clone(reader);
-            return client.downcast::<Vault>().ok().map(Client::Vault);
-        }
-        if let SecretManagerClient::CyberArk(reader) = &selected.client {
-            let client: Arc<dyn Any + Send + Sync> = Arc::<dyn SyncSecretReader>::clone(reader);
-            return client.downcast::<Cyber>().ok().map(Client::Cyber);
-        }
-        None
+    fn current(&self) -> Option<SecretManagerClient> {
+        self.manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|selected| selected.client.clone())
     }
 }
 
@@ -181,17 +176,7 @@ impl SecretManagerSelection for Control {
         kind: KeyManagementSystem,
         env: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        let typed = self.build(kind, env)?;
-        let (client, writer): (SecretManagerClient, Arc<dyn StoredKeyWriter>) = match &typed {
-            Client::Vault(vault) => (
-                SecretManagerClient::Vault(Arc::<Vault>::clone(vault)),
-                Arc::<Vault>::clone(vault),
-            ),
-            Client::Cyber(cyber) => (
-                SecretManagerClient::CyberArk(Arc::<Cyber>::clone(cyber)),
-                Arc::<Cyber>::clone(cyber),
-            ),
-        };
+        let (client, writer) = self.build(kind, env)?;
         let selected = Arc::new(ManagerState {
             client,
             settings: Some(SecretManagerSettings {
@@ -210,18 +195,20 @@ impl SecretManagerSelection for Control {
 
 impl VaultControl for Control {
     fn vault_client(&self) -> Option<Arc<Vault>> {
-        match self.current()? {
-            Client::Vault(client) => Some(client),
-            Client::Cyber(_) => None,
-        }
+        let SecretManagerClient::Vault(reader) = self.current()? else {
+            return None;
+        };
+        let client: Arc<dyn Any + Send + Sync> = reader;
+        client.downcast().ok()
     }
 }
 
 impl CyberArkControl for Control {
     fn cyberark_client(&self) -> Option<Arc<Cyber>> {
-        match self.current()? {
-            Client::Cyber(client) => Some(client),
-            Client::Vault(_) => None,
-        }
+        let SecretManagerClient::CyberArk(reader) = self.current()? else {
+            return None;
+        };
+        let client: Arc<dyn Any + Send + Sync> = reader;
+        client.downcast().ok()
     }
 }

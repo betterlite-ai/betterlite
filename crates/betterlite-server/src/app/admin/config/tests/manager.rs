@@ -6,6 +6,7 @@ use axum::{
     http::{Method, StatusCode},
 };
 use betterlite_secret_managers::{
+    secret_contracts::stored_keys::StoredKeyWriter,
     secret_read_dispatch::http_transport::{
         ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
     },
@@ -15,7 +16,7 @@ use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::vault_config_routes::{self, PROBE_PATH};
 
-use super::{MASTER, config, send, settings, state_for};
+use super::{MASTER, ServerState, config, send, settings, state_for};
 
 struct Probe;
 impl HttpExchange for Probe {
@@ -31,6 +32,12 @@ impl HttpExchange for Probe {
     fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
         panic!("probe should use the async transport")
     }
+}
+
+fn assert_selected_writer(state: &ServerState, client: &Arc<dyn StoredKeyWriter>) {
+    let active = state.shared.secrets.manager.read().unwrap();
+    let writer = active.as_ref().unwrap().writer.as_ref().unwrap();
+    assert!(Arc::ptr_eq(writer, client));
 }
 
 #[tokio::test]
@@ -62,6 +69,8 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
         .vault_client()
         .unwrap();
     assert!(Arc::ptr_eq(&installed, &active));
+    let vault_writer: Arc<dyn StoredKeyWriter> = installed;
+    assert_selected_writer(&state, &vault_writer);
     mounted.vault.exchange = Arc::new(Probe);
     let app = vault_config_routes::router(mounted.vault).layer(Extension(master_caller()));
     let (status, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
@@ -83,6 +92,8 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
         .cyberark_client()
         .unwrap();
     assert!(Arc::ptr_eq(&replaced, &current));
+    let cyberark_writer: Arc<dyn StoredKeyWriter> = replaced;
+    assert_selected_writer(&state, &cyberark_writer);
     let (again, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
     assert_eq!(again, StatusCode::BAD_REQUEST);
 }
