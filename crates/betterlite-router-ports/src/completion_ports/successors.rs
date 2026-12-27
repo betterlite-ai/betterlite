@@ -36,7 +36,7 @@ type Targets<'walk> = Arc<[&'walk FallbackTarget]>;
 
 pub(super) struct Successors<'walk, 'plan> {
     pub(super) source: &'plan Source,
-    pub(super) errors: &'walk Mutex<WalkErrors>,
+    pub(super) errors: Arc<Mutex<WalkErrors>>,
     pub(super) client_targets: &'walk Targets<'plan>,
     pub(super) groups: &'walk mut Vec<Targets<'plan>>,
 }
@@ -280,7 +280,7 @@ impl FallbackSuccessors for Successors<'_, '_> {
     {
         let decision = self.next(&failed, walk);
         let retain = matches!(&decision, Ok(Next::Run(_)));
-        let was_retaining = self.source.select(self.errors, &failed.error, retain);
+        let was_retaining = self.source.select(&self.errors, &failed.error, retain);
         let (targets, shared) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::WeightedFailover => {
@@ -295,6 +295,6 @@ impl FallbackSuccessors for Successors<'_, '_> {
         let chain = walk_targets(&targets, &shared);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
-        WalkErrors::finish_chain(self.errors, result, original, was_retaining)
+        WalkErrors::finish_chain(&self.errors, result, original, was_retaining)
     }
 }

@@ -190,12 +190,11 @@ fn execute_walk<'walk>(
             .then(|| source.chains.client_targets())
             .unwrap_or_default();
         let retain_facts = errors.is_none();
-        let store = errors.unwrap_or_default();
         let targets = client_targets.iter().collect();
         let mut groups = Vec::new();
         let mut next = Successors {
             source: &source,
-            errors: &store,
+            errors: errors.unwrap_or_default(),
             client_targets: &targets,
             groups: &mut groups,
         };
@@ -203,10 +202,10 @@ fn execute_walk<'walk>(
             source: &source,
             retain_facts,
         };
-        let walked = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed);
-        walked.await.map_err(|mut error| {
+        let outcome = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed).await;
+        outcome.map_err(|mut error| {
             if retain_facts {
-                let mut selected = store.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut selected = next.errors.lock().unwrap_or_else(PoisonError::into_inner);
                 drop(selected.restore_facts(&mut error));
             }
             error
