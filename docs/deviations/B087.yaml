@@ -1,0 +1,9 @@
+task: B087
+deviations:
+  - what: An unrouted legacy managed ID returns 500 internal_server_error with "Managed files hook not found" and leaves stored metadata and content untouched.
+    why: The MIT proxy has no managed-files hook. The route preserves its failure without adding an enterprise dependency or a license check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1561-L1569
+  - what: Gemini file bytes are sent only to a same-origin resumable session URL without user information.
+    why: A compromised start response could otherwise send the uploaded file to another origin.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L158-L174
+kept_bugs: []
