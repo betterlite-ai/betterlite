@@ -11,6 +11,7 @@ use super::super::{
 use super::{check_provider, choose, field_parts, headers, json_body, media_part};
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
+use betterlite_http::proxy::multipart::MultipartPart as HttpPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
 use betterlite_openai::video_edits::character::transform_video_create_character_request as create_character_request; // ast-grep-ignore: no-long-names
@@ -204,15 +205,7 @@ fn create_character(mut context: Build<'_>) -> WireResult<Built> {
         .ok_or_else(|| argument("video", "a file reference"))?;
     let form = create_character_request(&name, media, context.base);
     let parts = character_parts(form.files, upload.as_ref())?;
-    Ok((
-        Method::POST,
-        form.url,
-        query,
-        RequestBody::Multipart {
-            boundary: context.boundary,
-            parts,
-        },
-    ))
+    Ok(multipart(form.url, query, context.boundary, parts))
 }
 fn get_character(mut context: Build<'_>) -> WireResult<Built> {
     let query = query_pairs(context.extra_query.take())?;
@@ -276,4 +269,18 @@ fn remix_data(
     let _user = opt_text(fields, "user")?;
     let extra: VideoOptions = convert(body)?;
     Ok((video_id, prompt, extra))
+}
+
+fn multipart(
+    url: String,
+    query: Vec<(String, String)>,
+    boundary: String,
+    parts: Vec<HttpPart>,
+) -> Built {
+    (
+        Method::POST,
+        url,
+        query,
+        RequestBody::Multipart { boundary, parts },
+    )
 }
