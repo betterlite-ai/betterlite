@@ -15,6 +15,8 @@ use betterlite_auth::end_user_registry::REGISTRY_ERROR_TTL;
 use betterlite_auth::rejection_provider::{
     PROXY_LLM_PROVIDER_FALLBACK, resolve_llm_provider_for_rate_limit,
 };
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
@@ -24,6 +26,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
+use betterlite_rate_limit::dynamic_limits::ports::DynamicLimitRouter as _;
 use betterlite_rate_limit::limiter_records::TagRateLimitResolver as _;
 use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::ResponsesInputRequest;
@@ -34,10 +37,13 @@ use tokio::time::{Instant, pause, resume, timeout};
 use super::estimation_ports::OwnedTranslation;
 use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
+use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
+use crate::router_views::RouterViews;
 use crate::routes::tests::empty_config;
+use crate::state::end_user_identity::wall_clock;
 
 use self::fixtures::{
     DELETE_SQL, FailingTagCache, RecordingTagCache, SEED_SQL, base_inputs, count_messages,
@@ -757,4 +763,32 @@ async fn hook_ports_input_tokens_count_through_counter() {
         .count_tokens(&token_request(Some(&messages), Some(&text)))
         .await;
     assert_eq!(failed, None);
+}
+
+#[tokio::test]
+async fn indexes_usage_sees_alias_replacements() {
+    let handle = Arc::new(RouterHandle::default());
+    let memory = LocalMemoryOps::new(1024, wall_clock()).unwrap();
+    let settings = DualCacheSettings::from_environment(&BTreeMap::<String, String>::new());
+    let ports = LiveRouterPorts {
+        views: Arc::new(RouterViews {
+            handle: Arc::clone(&handle),
+        }),
+        counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+    };
+    ports.get_model_group_usage("chat-alias").await.unwrap_err();
+    assert!(handle.install(router_from_config(&router_config(), false)));
+    let usage = ports.get_model_group_usage("chat-alias").await.unwrap();
+    assert_eq!(usage, ports.get_model_group_usage("chat").await.unwrap());
+    let live = handle.get().unwrap();
+    let mut next = live.indexes_snapshot();
+    Arc::make_mut(&mut next).aliases.insert(
+        String::from("chat-alias"),
+        AliasTarget::Item {
+            model: Some(Json::Text(String::from("chat"))),
+            hidden: None,
+        },
+    );
+    *live.indexes.write().unwrap() = next;
+    ports.get_model_group_usage("chat-alias").await.unwrap_err();
 }

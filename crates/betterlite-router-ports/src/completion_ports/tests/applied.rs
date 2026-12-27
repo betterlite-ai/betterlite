@@ -125,6 +125,7 @@ fn applied_router_chains_are_empty_without_a_router() {
 
 #[tokio::test]
 async fn applied_flags_route_only_the_matching_prefixed_tag() {
+    assert!(Services.tag_policy().is_none());
     let mut east = entry("chat", "dep-a", "openai/gpt-4o");
     east.litellm_params
         .insert(String::from("tags"), Json::List(vec![text("east")]));
@@ -334,4 +335,18 @@ async fn applied_flags_tag_override_preserves_the_startup_match_mode() {
     request.insert(String::from("enable_tag_filtering"), Json::Bool(true));
     let forced = Selection("chat", &messages, None, &request, None, None);
     routing.select(&forced).await.unwrap_err();
+}
+
+#[test]
+fn indexes_fallback_metadata_follows_alias_removal() {
+    let router = super::aliased_router();
+    let walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
+    let mut request = chat_request("smart");
+    walk.update("smart", &mut request).unwrap();
+    let before = object(&request, "metadata");
+    assert_eq!(before.get("model_group_alias"), Some(&text("smart")));
+    *router.indexes.write().unwrap() = two_deployments().indexes_snapshot();
+    walk.update("smart", &mut request).unwrap();
+    let after = object(&request, "metadata");
+    assert_eq!(after.get("model_group_alias"), Some(&Json::Null));
 }
