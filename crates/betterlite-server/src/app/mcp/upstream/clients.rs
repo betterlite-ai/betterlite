@@ -1,6 +1,7 @@
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::tokens::McpTokens;
 use crate::app::mcp::tokens::per_user::Credentials;
+use crate::routes::team_create::engine::fresh_cipher;
 use crate::state::shared::Shared;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::CacheError;
@@ -8,14 +9,12 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::mcp_user_env_vars::{
     error::UserEnvVarsError, postgres::postgres_user_env_vars_store, store::UserEnvVars,
 };
-use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings, error::McpSigV4Error};
 use betterlite_mcp::client::sessions::environment::{SAFE_STDIO_KEYS, SDK_DEFAULT_KEYS};
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::outbound_credentials::resolver::{Collaborators, UpstreamCredentialProvider};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_secrets::secret_codec::{OsNonces, diagnostics::TracingDiagnostics};
 use betterlite_server_mcp::mcp::oauth_caches::MCPOAuth2TokenCache;
 use betterlite_server_mcp::mcp::outbound_credentials::{
     SystemWallClock, client_credentials::token_post::HttpGrantPost,
@@ -50,11 +49,7 @@ impl UserEnvReader for Credentials {
             let store = postgres_user_env_vars_store(
                 self.stores.as_ref().map(RoutedStores::client),
                 redis_config_change_publisher(None),
-                DbCipher {
-                    settings: self.cipher.settings.clone(),
-                    nonces: OsNonces,
-                    diagnostics: TracingDiagnostics,
-                },
+                fresh_cipher(&self.cipher.settings),
             )?;
             store.get_user_env_vars(user_id, server_id).await
         })

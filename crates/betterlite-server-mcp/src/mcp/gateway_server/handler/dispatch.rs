@@ -69,7 +69,7 @@ where
     Ok(operation_context(&server.auth, &server.context, &version))
 }
 
-// Upstream callbacks need the initiating peer even when the host sent no progress token.
+// the port call both dispatchers share, with the progress sink of the request that carried the token
 pub(super) async fn execute<Operations>(
     server: &GatewayServer<Operations>,
     context: &RequestContext<RoleServer>,
