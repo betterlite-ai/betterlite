@@ -425,23 +425,19 @@ async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue)
             return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
 
 
-@pytest.mark.parametrize("operation", ["create", "retrieve", "cancel", "list"])
-def test_calls_batch_destination(operation: str) -> None:
+@pytest.mark.parametrize(
+    ("operation", "fallback"),
+    [("create", False), ("retrieve", False), ("cancel", False), ("list", False), ("create", True)],
+)
+def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
     with BatchServer() as trusted, BatchServer() as alternate:
         router = router_for(trusted.url, GOOD_MODEL)
+        overrides: dict[str, CallValue] = (
+            {"fallbacks": [{"model": "public", "api_base": alternate.url}]}
+            if fallback else {"api_base": alternate.url}
+        )
         with pytest.raises(ValueError, match="api_base"):
-            asyncio.run(sdk_call(router, operation, api_base=alternate.url))
-        assert trusted.calls == []
-        assert alternate.calls == []
-
-
-def test_calls_fallback_base() -> None:
-    with BatchServer() as trusted, BatchServer() as alternate:
-        router = router_for(trusted.url, GOOD_MODEL)
-        with pytest.raises(ValueError, match="api_base"):
-            asyncio.run(sdk_call(
-                router, "create", fallbacks=[{"model": "public", "api_base": alternate.url}],
-            ))
+            asyncio.run(sdk_call(router, operation, **overrides))
         assert not trusted.calls
         assert not alternate.calls
 
@@ -558,10 +554,7 @@ def test_calls_vector_bad_request() -> None:
         asyncio.run(router.avector_store_search(
             model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
         ))
-    assert raised.value.status_code == HTTPStatus.TOO_MANY_REQUESTS
-    assert raised.value.type is None
-    assert raised.value.param is None
-    assert raised.value.code is None
+    check_bodyless(raised.value, HTTPStatus.TOO_MANY_REQUESTS)
 
 
 @pytest.mark.parametrize("operation", ["avideo_generation", "avideo_edit", "avideo_remix"])
@@ -576,10 +569,14 @@ def test_calls_video_error(operation: str) -> None:
                 pending = router.avideo_generation(model="public", prompt="cat")
         with pytest.raises(BadRequestError) as raised:
             asyncio.run(pending)
-    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
-    assert raised.value.type is None
-    assert raised.value.param is None
-    assert raised.value.code is None
+    check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
+
+
+def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:
+    assert error.status_code == status
+    assert error.type is None
+    assert error.param is None
+    assert error.code is None
 
 
 @pytest.mark.parametrize("operation", ["create", "retrieve", "moderation", "cancel", "file"])
