@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution, SnapshotError};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -13,6 +14,7 @@ use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 
+use crate::proxy_logging::adapters::limiter::legacy::catalog::HandleDeploymentLimitCatalog;
 use crate::proxy_router::handle::RouterHandle;
 
 pub(super) struct HandleDeploymentHealth {
@@ -105,11 +107,10 @@ impl DeploymentSnapshot for HandleDeploymentSnapshot {
     }
 }
 
-pub(crate) struct HandleModelGroups {
-    pub(crate) router: Arc<RouterHandle>,
-}
+// Aliases and deployment defaults must follow the same live router handle.
+pub(crate) type HandleModelGroups = HandleDeploymentLimitCatalog;
 
-impl ModelGroupResolver for HandleModelGroups {
+impl ModelGroupResolver for HandleDeploymentLimitCatalog {
     fn resolve(&self, model: &str) -> Option<String> {
         let router = self.router.get()?;
         router
@@ -118,5 +119,9 @@ impl ModelGroupResolver for HandleModelGroups {
             .get(model)
             .and_then(AliasTarget::resolved)
             .map(str::to_owned)
+    }
+
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        Some(self)
     }
 }

@@ -17,7 +17,9 @@ use betterlite_auth::rejection_provider::{
 };
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::managed_resource_rows::tag::TagTable;
@@ -33,12 +35,15 @@ use betterlite_rate_limit::token_estimation::services::ResponsesInputRequest;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, pause, resume, timeout};
+use tokio_util::task::TaskTracker;
 
 use super::estimation_ports::OwnedTranslation;
 use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
 use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
+use crate::proxy_logging::testing::proxy_logging;
+use crate::proxy_logging::v3_limiter::{V3LimiterInputs, v3_limiter};
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
@@ -88,6 +93,55 @@ async fn hook_ports_without_router_answers_empty_router_ports() {
         Err(ResolutionError::MissingProvider { model }) if model == "openai/gpt-4o-mini"
     ));
     assert_eq!(ports.model_groups.resolve("chat-alias"), None);
+}
+
+const LIMITED_MODEL: &str = "
+model_list:
+  - model_name: moderation
+    litellm_params:
+      model: openai/omni-moderation-latest
+      default_api_key_rpm_limit: 0
+      default_api_key_tpm_limit: 120
+router_settings:
+  model_group_alias: {alias: moderation}
+";
+
+#[tokio::test]
+async fn v3_pre_call_reads_deployment_defaults_after_router_installation() {
+    let handle = Arc::new(RouterHandle::default());
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(LIMITED_MODEL)
+    .unwrap();
+    let limiter = v3_limiter(V3LimiterInputs {
+        settings: config.sections.rate_limiter_settings,
+        health_settings: config.sections.dynamic_rate_limit_health.clone(),
+        usage_cache: proxy_logging().unwrap().logging.internal_usage_cache(),
+        tasks: Arc::new(TaskTracker::new()),
+        ports: installed_ports(Arc::clone(&handle)),
+    });
+    let groups = &limiter.hook.assembly.model_groups;
+    let catalog = groups.deployment_catalog().unwrap();
+    assert_eq!(catalog.model_list("moderation"), None);
+    assert!(
+        handle
+            .install_from_config(&config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    assert_eq!(catalog.model_list("moderation").unwrap().len(), 1);
+    let data = serde_json::from_str(r#"{"model":"alias"}"#).unwrap();
+    let descriptors = limiter
+        .hook
+        .build_request_rate_limit_descriptors(&key_auth("sk-test"), &data, Some("moderation"))
+        .await
+        .unwrap();
+    assert_eq!(descriptors.len(), 1);
+    assert_eq!(descriptors[0].key, "model_per_key");
+    assert!(descriptors[0].value.ends_with(":moderation"));
+    let limits = descriptors[0].rate_limit.as_ref().unwrap();
+    assert_eq!(limits.requests_per_unit, Some(0));
+    assert_eq!(limits.tokens_per_unit, Some(120));
 }
 
 #[tokio::test]

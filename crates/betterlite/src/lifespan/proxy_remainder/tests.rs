@@ -1,13 +1,23 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use axum::Router;
 use axum::http::{HeaderMap, header};
 use axum::routing::get;
+use betterlite_server::app::mcp::{mount, mount_public};
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::shared_state::shared_from_process;
+use betterlite_server::state::ServerState;
 use betterlite_server_management::audit::callbacks::AuditCallbackEntry;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use crate::lifespan::tests::handoff_support::{HandoffSetup, address, count, start_handoff};
+use crate::boot_registries::test_support::loaded_config;
+use crate::lifespan::tests::handoff_support::{HandoffSetup, PLAIN, address, count, start_handoff};
 
 #[tokio::test]
 async fn audit_disabled_dotted_config_updates_the_shared_service_once() {
@@ -72,4 +82,30 @@ async fn manager_bootstraps_before_reference_resolution() {
     );
     handoff.stop().await;
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_tools_load_once_before_both_mounts() {
+    let source = "general_settings:\n  master_key: sk-test\nmcp_tools:\n  - {name: encode, description: Encode JSON, handler: json.dumps}\n";
+    let handoff = start_handoff(HandoffSetup {
+        config: source,
+        ..PLAIN
+    })
+    .await;
+    let started = handoff.started();
+    let tools = &started.mcp_registry.tools;
+    let loaded = tools.get_tool("encode").unwrap();
+    let config = loaded_config(source);
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7_u64)).unwrap();
+    let mut shared =
+        shared_from_process(&config, &chat, Arc::clone(&started.python_hooks)).unwrap();
+    Arc::get_mut(&mut shared).unwrap().mcp_registry = Arc::clone(&started.mcp_registry);
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), shared));
+    drop(mount(Router::new(), &state));
+    drop(mount_public(Router::new(), &state));
+    let after = tools.get_tool("encode").unwrap();
+    assert!(Arc::ptr_eq(&loaded.handler, &after.handler));
+    assert_eq!(tools.list_tools(None).len(), 1);
+    drop(state);
+    handoff.stop().await;
 }
