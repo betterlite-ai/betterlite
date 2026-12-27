@@ -227,5 +227,40 @@ general_settings:
     assert!(!body.contains_key("api_key"));
     assert!(!body.contains_key("organization"));
     assert!(!body.contains_key("timeout"));
+    let again = server.sample(&[]).await.unwrap();
+    assert!(matches!(again, SamplingResponse::Message(_)));
+    let regular = server.attempts.try_recv().unwrap();
+    assert_eq!(regular.headers["authorization"], "Bearer sk-config");
+    assert!(!regular.headers.contains_key("openai-organization"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn fallback_keeps_provider_auth() {
+    let mut server = Box::pin(gateway(
+        "litellm_settings: {default_mcp_sampling_model: limited}
+general_settings:
+  forward_llm_provider_auth_headers: true",
+    ))
+    .await;
+    let headers = [
+        (
+            "x-litellm-api-key".to_owned(),
+            SecretString::from("sk-proxy"),
+        ),
+        ("x-api-key".to_owned(), SecretString::from("sk-sample")),
+    ];
+    let result = server.sample(&headers).await.unwrap();
+    let SamplingResponse::Message(message) = result else {
+        panic!("expected a sampled reply, got {result:?}");
+    };
+    assert_eq!(message.model, "gpt-4o-mini");
+    let primary = server.attempts.try_recv().unwrap();
+    let fallback = server.attempts.try_recv().unwrap();
+    assert_eq!(primary.path, "/limited/v1/chat/completions");
+    assert_eq!(fallback.path, "/sample/v1/chat/completions");
+    assert_eq!(primary.headers["authorization"], "Bearer sk-sample");
+    assert_eq!(fallback.headers["authorization"], "Bearer sk-sample");
+    assert!(!fallback.body.contains("sk-sample"));
     server.stop().await;
 }

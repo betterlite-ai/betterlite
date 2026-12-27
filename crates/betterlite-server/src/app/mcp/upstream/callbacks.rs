@@ -6,7 +6,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
@@ -30,6 +30,7 @@ use betterlite_server_mcp::mcp::upstream_client::{
 use rmcp::model::{ErrorCode, ErrorData};
 use tokio_util::task::TaskTracker;
 
+use super::transport::Target;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::shared::shared_stores;
@@ -113,6 +114,7 @@ struct Gateway {
     headers: Vec<(String, String)>,
     exclusions: Vec<String>,
     client_ip: Option<String>,
+    target: OnceLock<Arc<Target>>,
 }
 
 impl Gateway {
@@ -138,6 +140,7 @@ impl Gateway {
             headers,
             exclusions,
             client_ip: caller.client_ip,
+            target: OnceLock::new(),
         })
     }
     async fn run(

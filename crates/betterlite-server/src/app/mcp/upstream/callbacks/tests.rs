@@ -1,21 +1,28 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::sampling_convert::model_preferences::resolve_model_from_preferences;
 use betterlite_mcp::server_utils::synthetic::build_synthetic_mcp_request;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{
     SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingEntities as _, SamplingPipeline as _,
 };
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
-use super::{Catalog, Gateway, completion};
+use super::{Catalog, Gateway, Target, completion};
 use crate::app::inference::chat_stream::tests::{booted, config};
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::start;
 use crate::routes::tests::{empty_config, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -37,6 +44,7 @@ async fn sampling_keeps_header_tags() {
         build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
     let input = serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs"]}}"#).unwrap();
     let enriched = gateway.enrich(input, &request, &token).await.unwrap();
+    assert!(gateway.target.get().is_none());
     let guarded = gateway.guardrails(enriched, &token).await.unwrap();
     let data = serde_json::to_value(guarded).unwrap();
     let expected = serde_json::to_value(["docs", "tools"]).unwrap();
@@ -205,10 +213,23 @@ async fn sampling_metadata() {
     assert!(!intake.headers.contains_key("x-proxy-key"));
     assert!(!intake.headers.contains_key("x-client-key"));
     assert!(!intake.headers.contains_key("host"));
-    let guarded = gateway.guardrails(output.data, &token).await.unwrap();
+    let data_for_hooks = Target::take(&state, output, &gateway.target).unwrap();
+    let chosen = gateway
+        .target
+        .get()
+        .unwrap()
+        .pick(&attempt("new-row"))
+        .unwrap();
+    assert_eq!(
+        chosen.api_key.as_ref().unwrap().expose_secret(),
+        "sk-provider"
+    );
+    assert_eq!(chosen.organization.as_deref(), Some("org-sample"));
+    assert_eq!(chosen.timeout, Duration::from_secs(17));
+    let guarded = gateway.guardrails(data_for_hooks, &token).await.unwrap();
     let prepared = serde_json::to_value(guarded).unwrap();
-    assert_eq!(prepared["api_key"], "sk-provider");
-    assert_eq!(prepared["organization"], "org-sample");
+    assert!(prepared.get("api_key").is_none());
+    assert!(prepared.get("secret_fields").is_none());
     assert_eq!(prepared["timeout"].as_f64(), Some(17.0_f64));
     let proxy = &prepared["proxy_server_request"];
     assert_eq!(
@@ -225,8 +246,66 @@ async fn sampling_metadata() {
     );
     assert_eq!(metadata["requester_ip_address"], "192.0.2.1");
     assert!(!prepared.to_string().contains("orchid"));
-    assert!(!metadata.to_string().contains("sk-provider"));
-    assert!(!proxy["headers"].to_string().contains("sk-provider"));
+    assert!(!prepared.to_string().contains("sk-provider"));
+    assert!(!prepared.to_string().contains("sk-proxy"));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+fn attempt(id: &str) -> RequestData {
+    let mut request: RequestData = serde_json::from_str(
+        r#"{"model":"openai/gpt-4o-mini","api_base":"https://docs.example.org/v1","api_key":"sk-row","metadata":{"model_group":"chat"},"timeout":9,"stream_timeout":15}"#,
+    )
+    .unwrap();
+    let info = RequestData::from([("id".to_owned(), Json::Text(id.to_owned()))]);
+    request.insert("model_info".to_owned(), Json::Object(info));
+    request
+}
+
+#[rstest]
+#[case::organization("OpenAI-Organization", "org-caller", Some("org-caller"), None)]
+#[case::timeout("X-LiteLLM-Timeout", "23", None, Some(23))]
+#[tokio::test]
+async fn isolated_transport_overrides(
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] organization: Option<&str>,
+    #[case] seconds: Option<u64>,
+) {
+    let state = Box::pin(sampling_state()).await;
+    let token = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let headers = [(name.to_owned(), value.to_owned())];
+    let request =
+        build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
+    let data = serde_json::from_str(r#"{"model":"chat","messages":[]}"#).unwrap();
+    let (_, output) = completion::prepare(&state, &token, &request, &data)
+        .await
+        .unwrap();
+    let target = OnceLock::new();
+    let _data = Target::take(&state, output, &target).unwrap();
+    let original = &state.executor.deployments[0];
+    let scoped = target.get().unwrap();
+    assert_eq!(scoped.name(), "acompletion");
+    let chosen = scoped.pick(&attempt(&original.model_id)).unwrap();
+    assert_eq!(chosen.api_base, original.api_base);
+    assert_eq!(chosen.organization.as_deref(), organization);
+    assert_eq!(
+        chosen.timeout,
+        seconds.map_or(original.timeout, Duration::from_secs)
+    );
+    assert_eq!(chosen.api_key.as_ref().unwrap().expose_secret(), "sk-test");
+    let added = scoped.pick(&attempt("added")).unwrap();
+    assert_eq!(added.model_id, "added");
+    assert_eq!(added.model_group, "chat");
+    assert_eq!(added.api_key.as_ref().unwrap().expose_secret(), "sk-row");
+    assert_eq!(added.timeout, Duration::from_secs(seconds.unwrap_or(9)));
+    let Err(error) = scoped.retry(RequestData::new(), None).await else {
+        panic!("a retry without a model cannot identify a deployment");
+    };
+    assert!(error.to_string().contains("model"));
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline

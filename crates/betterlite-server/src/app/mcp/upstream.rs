@@ -4,8 +4,9 @@ pub mod clients;
 pub mod failure;
 pub mod listing;
 mod tests;
+mod transport;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_context::local_ttl_cache::CacheError;
@@ -49,6 +50,7 @@ pub struct McpUpstream {
     pub clients: Arc<UpstreamClients>,
     pub listing: Arc<Listing>,
     validation: OnceCell<Result<(), Arc<UpstreamBuildError>>>,
+    transport: OnceLock<Arc<transport::Services>>,
     _shutdown: DropGuard,
 }
 
@@ -95,6 +97,7 @@ impl McpUpstream {
             clients,
             listing,
             validation: OnceCell::new(),
+            transport: OnceLock::new(),
             _shutdown: guard,
         })
     }
