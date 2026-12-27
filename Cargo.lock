@@ -5187,6 +5187,7 @@ dependencies = [
  "betterlite-core",
  "betterlite-db",
  "betterlite-models",
+ "betterlite-openai",
  "betterlite-prompts",
  "betterlite-server",
  "betterlite-server-base",
@@ -5197,6 +5198,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
