@@ -25,6 +25,9 @@ scope:
     - crates/betterlite-server/src/spend/log_list/**
     - crates/betterlite-server/src/spend/capture_route.rs
     - crates/betterlite-server/src/spend/capture_route/**
+    - tools/oracle/src/runner/native_feature_eligibility.rs
+    - tools/oracle/src/process.rs
+    - tools/oracle/src/http/capture_billing/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19979
