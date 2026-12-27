@@ -8,6 +8,7 @@ use betterlite_core::api::speech_chat_bridge::{
 };
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
+use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -18,7 +19,7 @@ use futures_util::stream;
 use indexmap::IndexMap;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
-use super::support::{Routing, call_logging};
+use super::support::{Routing, call_logging, has_slug};
 use crate::state::ServerState;
 
 pub(super) async fn speech(
@@ -52,7 +53,7 @@ pub(super) async fn speech(
     let audio = dispatch
         .speech(&request, &mut logging, &state.executor.redactor)
         .await
-        .map_err(failure)?;
+        .map_err(|error| failure(error, &deployment.litellm_model))?;
     Ok(served(audio, deployment))
 }
 
@@ -111,18 +112,30 @@ fn content_type(headers: &IndexMap<String, String>) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-fn failure(exception: SpeechException) -> AudioFailure {
-    let status = match &exception.failure {
-        SpeechFailure::Mapped(class) => class.metadata().status_code,
-        SpeechFailure::Class { .. } => 500,
+fn failure(exception: SpeechException, model: &str) -> AudioFailure {
+    let (status, error_type, param) = match &exception.failure {
+        SpeechFailure::Mapped(class) => {
+            let metadata = class.metadata();
+            (metadata.status_code, metadata.error_type, metadata.param)
+        }
+        // aspeech wraps a provider exception without a status in APIConnectionError.
+        SpeechFailure::Class { .. } => (500, WireField::Null, WireField::Null),
     };
-    AudioFailure::Other(generic_failure(
-        exception.message,
-        None,
-        None,
-        Some(status),
-        None,
-    ))
+    let mut response = generic_failure(exception.message, None, None, Some(status), None);
+    if has_slug(model, &["minimax", "runwayml"]) {
+        // The shared audio renderer carries an explicit null type as an empty string.
+        response.error_type = match error_type {
+            WireField::Text(value) => value,
+            WireField::Null => String::new(),
+            WireField::Missing(_) => String::from("None"),
+        };
+        response.param = match param {
+            WireField::Text(value) => Some(value),
+            WireField::Null => None,
+            WireField::Missing(_) => Some(String::from("None")),
+        };
+    }
+    AudioFailure::Other(response)
 }
 
 struct NoCompletions;

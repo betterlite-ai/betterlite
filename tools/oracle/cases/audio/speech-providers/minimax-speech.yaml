@@ -25,7 +25,23 @@ steps:
         body: {status: 0, data: {audio: "524946462d617564696f"}}
     compare:
       headers: [content-type]
-      headers_present: [x-litellm-call-id]
+      headers_present: [x-litellm-version]
       upstream_headers: [authorization, content-type]
       body: whole
       ignore: []
+  - name: rate-limited
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: alloy}
+    upstream:
+      - status: 429
+        headers: {content-type: application/json}
+        body: {detail: quota}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the upstream quota error with its own provider context}
