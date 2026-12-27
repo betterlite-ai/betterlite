@@ -1,5 +1,4 @@
-use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
+use opentelemetry::{Context, context::FutureExt as _};
 use rmcp::RoleServer;
 use rmcp::model::{ErrorData, GetPromptRequestParams, ReadResourceRequestParams};
 use rmcp::service::RequestContext;
@@ -70,7 +69,8 @@ where
     Ok(operation_context(&server.auth, &server.context, &version))
 }
 
-pub(super) async fn execute<Operations>(
+// the port call both dispatchers share, with the progress sink of the request that carried the token
+async fn execute<Operations>(
     server: &GatewayServer<Operations>,
     context: &RequestContext<RoleServer>,
     operation: GatewayOperation,
@@ -79,15 +79,9 @@ pub(super) async fn execute<Operations>(
 where
     Operations: OperationsPort,
 {
-    let progress = if matches!(operation, GatewayOperation::Discover) {
-        None
-    } else {
-        host_progress(context)
-    };
-    // Upstream callbacks need the initiating peer even when the client sent no progress token.
     server
         .operations
-        .execute(operation, operation_context, progress)
+        .execute(operation, operation_context, host_progress(context))
         .with_context(Context::current_with_value(context.clone()))
         .await
 }

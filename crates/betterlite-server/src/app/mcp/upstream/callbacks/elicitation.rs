@@ -4,10 +4,7 @@ use betterlite_mcp::request_context::elicitation::{
     DownstreamElicitSession, ElicitRequestParams, ElicitResult,
 };
 use betterlite_mcp::request_context::legacy_callbacks::CapturedElicitation;
-use betterlite_mcp::wire_compat::capabilities::policy::{
-    ClientCapabilities, ElicitationCapability,
-};
-use betterlite_prompts::arguments::json::Object;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use opentelemetry::Context;
 use rmcp::model::{ClientResult, ElicitRequest, ElicitRequestParams as Params, ServerRequest};
 use rmcp::service::{OriginatingRequestId, PeerRequestOptions, RequestContext};
@@ -39,22 +36,9 @@ pub(super) fn capture(
     });
     let capabilities = session
         .as_ref()
-        .and_then(|host| host.peer.peer_info())
-        .map(|info| ClientCapabilities {
-            elicitation: info.capabilities.elicitation.as_ref().map(|modes| {
-                ElicitationCapability {
-                    form: modes.form.as_ref().map(|_| Object::new()),
-                    url: modes.url.as_ref().map(|_| Object::new()),
-                }
-            }),
-            experimental: None,
-            extensions: None,
-            sampling: None,
-            roots: None,
-            tasks: None,
-        });
+        .and_then(|host| convert(&host.peer.peer_info()?.capabilities).ok());
     CapturedElicitation {
-        session,
+        session: session.filter(|_| capabilities.is_some()),
         capabilities,
     }
 }
