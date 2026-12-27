@@ -80,6 +80,7 @@ async fn required_update_fields_are_named_at_their_full_path(
 )]
 #[case::dcr(r#"{"auth_type":"private","dcr_bridge":true}"#)]
 #[case::overflow_discovery(r#"{"auth_type":"none","per_server_oauth_discovery":1e400}"#)]
+#[case::numeric_discovery(r#"{"auth_type":"none","per_server_oauth_discovery":1}"#)]
 #[case::raw_flag(r#"{"auth_type":"oauth2","dcr_bridge":"false"}"#)]
 #[case::object_flag(r#"{"auth_type":"oauth2","dcr_bridge":{"$serde_json::private::Number":"0"}}"#)]
 #[case::discovery(r#"{"auth_type":"private","per_server_oauth_discovery":true}"#)]
@@ -392,6 +393,17 @@ async fn json_integer_limit_excludes_the_sign(
     } else {
         assert!(message.contains("Database not connected"));
     }
+}
+
+#[tokio::test]
+async fn an_integer_outside_float_range_is_a_timeout_type_error() {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let body = format!(r#"{{"server_id":"docs","timeout":{}}}"#, "9".repeat(400));
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        str::from_utf8(&reply).unwrap(),
+        r#"{"detail":[{"type":"float_type","loc":["body","timeout"],"msg":"Input should be a valid number"}]}"#
+    );
 }
 
 #[tokio::test]
