@@ -207,6 +207,18 @@ async fn late_registration_cannot_keep_the_server_alive() {
 }
 
 #[tokio::test]
+async fn detached_router_cannot_edit_the_stopped_runtime() {
+    let (state, tasks) = installed_at(ENABLED).await;
+    let router = Arc::clone(&state.shared.router);
+    shutdown(&tasks).await;
+    drop(state);
+    router.budgets.registered(&budgeted("late"));
+    let installed = router.budgets.current().unwrap();
+    assert!(installed.runtime.windows.load().deployment.is_none());
+    assert!(tasks.is_empty());
+}
+
+#[tokio::test]
 async fn invalid_duration_warns_and_removes_only_the_updated_budget() {
     let (state, tasks) = installed_at(ENABLED).await;
     let slot = &state.routing_budgets;

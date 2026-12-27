@@ -1,6 +1,7 @@
 use std::fmt::{self, Debug, Formatter};
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
+use betterlite_config::sections::budget_windows::DeploymentBudgetConfig;
 use betterlite_router::budget_windows::budget::DeploymentLimits;
 use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -16,12 +17,8 @@ use super::{Installed, Providers, Runtime, Slot, fill, period_inputs};
 use crate::routing::budget_windows::{PeriodParser, deployment_limit};
 use crate::state::ServerState;
 
-pub(super) struct Owner {
-    state: Weak<ServerState>,
-    tasks: TaskTracker,
-    clock: Clock,
-    runtime: Handle,
-}
+// Keeping the weak server in the callback breaks the recursive Send/Sync proof through RouterHandle.
+pub(super) type OnRegister = dyn Fn(&str, &DeploymentBudgetConfig) + Send + Sync;
 
 // Keep the last edit per id, including removals that may still appear in the published catalog.
 pub(super) type Changes = IndexMap<String, DeploymentLimits>;
@@ -78,13 +75,23 @@ impl Slot {
     }
 
     pub(super) fn attach(&self, state: &Arc<ServerState>, tasks: &TaskTracker, clock: Clock) {
-        let owner = Arc::new(Owner {
-            state: Arc::downgrade(state),
-            tasks: tasks.clone(),
-            clock,
-            runtime: Handle::current(),
-        });
-        self.owner.store(Some(owner));
+        let owner = Arc::downgrade(state);
+        let tracker = tasks.clone();
+        let runtime = Handle::current();
+        let mut on_register = self
+            .on_register
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *on_register = Some(Arc::new(move |id, budget| {
+            let Some(server) = owner.upgrade() else {
+                return;
+            };
+            let limits = read_limits(&server, id, budget);
+            if server.routing_budgets.sync_or_queue(id, limits) {
+                let install = install_live(server, tracker.clone(), Arc::clone(&clock));
+                let _task = tracker.spawn_on(install, &runtime);
+            }
+        }));
     }
 
     pub(super) fn begin(&self) -> bool {
@@ -120,8 +127,14 @@ impl Slot {
         let Some(id) = spec.id() else {
             return;
         };
-        if let Some(owner) = self.owner.load_full() {
-            owner.registered(id, spec);
+        let handler = self
+            .on_register
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone);
+        if let Some(register) = handler {
+            register(id, &deployment_budget(spec));
         }
     }
 
@@ -165,39 +178,23 @@ impl Slot {
     }
 }
 
-impl Owner {
-    fn registered(&self, id: &str, spec: &DeploymentSpec) {
-        let Some(state) = self.state.upgrade() else {
-            return;
-        };
-        let limits = read_limits(&state, spec);
-        let start_install = state.routing_budgets.sync_or_queue(id, limits);
-        if start_install {
-            let install = install_live(state, self.tasks.clone(), Arc::clone(&self.clock));
-            let _task = self.tasks.spawn_on(install, &self.runtime);
-        }
-    }
-}
-
-fn read_limits(state: &ServerState, spec: &DeploymentSpec) -> DeploymentLimits {
+fn read_limits(state: &ServerState, id: &str, budget: &DeploymentBudgetConfig) -> DeploymentLimits {
     let (now, database) = period_inputs(state);
     let parser = PeriodParser {
         now,
         timezone: None,
         database: &database,
     };
-    let budget = deployment_budget(spec);
-    let id = spec.id();
     deployment_limit(
-        id.map(str::to_owned),
-        &budget,
+        Some(id.to_owned()),
+        budget,
         "litellm_params.budget_duration",
         parser,
     )
     .unwrap_or_else(|error| {
-        tracing::warn!(?id, %error, "invalid deployment budget duration");
+        tracing::warn!(id, %error, "invalid deployment budget duration");
         DeploymentLimits {
-            model_id: id.map(str::to_owned),
+            model_id: Some(id.to_owned()),
             max_budget: budget.max_budget,
             period: None,
         }
@@ -208,7 +205,10 @@ async fn install_live(state: Arc<ServerState>, tasks: TaskTracker, clock: Clock)
     let mut windows = BudgetWindows::default();
     if let Some(router) = state.shared.router.get() {
         for spec in &router.catalog_snapshot().models {
-            windows.register_deployment_budget(&read_limits(&state, spec));
+            if let Some(id) = spec.id() {
+                let limits = read_limits(&state, id, &deployment_budget(spec));
+                windows.register_deployment_budget(&limits);
+            }
         }
     }
     fill(&state, &tasks, windows, clock).await;

@@ -44,7 +44,7 @@ pub struct Slot {
     active: ArcSwapOption<Installed>,
     // The router lends cache and provider references to its callback stage for the entire selection.
     borrowed: OnceCell<Arc<Installed>>,
-    owner: ArcSwapOption<registration::Owner>,
+    on_register: Mutex<Option<Arc<registration::OnRegister>>>,
     pending: Mutex<Option<registration::Changes>>,
 }
 
