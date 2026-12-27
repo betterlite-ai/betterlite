@@ -425,10 +425,8 @@ async fn oneshot_callbacks_read_slack_changes_on_the_next_request() {
 #[tokio::test]
 async fn oneshot_delete_persists_audits_and_refreshes_deployments() {
     let fixture = database().await;
-    let loaded = config(&format!(
-        "{MASTER}  database_url: {}\n",
-        fixture.options.url.expose_secret()
-    ));
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
     let (state, refresh) = deletion_state(&loaded, outputs_with(&started.service)).await;
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
@@ -598,10 +596,8 @@ async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary() {
 #[tokio::test]
 async fn oneshot_audit_ports_read_shared_audit() {
     let fixture = database().await;
-    let loaded = config(&format!(
-        "{MASTER}  database_url: {}\n",
-        fixture.options.url.expose_secret()
-    ));
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
     let startup = outputs_with(&started.service);
     let slot = Arc::clone(&startup.audit);
@@ -761,10 +757,8 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
 #[tokio::test]
 async fn oneshot_settings_read_and_save_the_shared_overlay() {
     let fixture = database().await;
-    let loaded = config(&format!(
-        "{MASTER}  database_url: {}\n",
-        fixture.options.url.expose_secret()
-    ));
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
     let started = started_service(true);
     let (state, _) = deletion_state(&loaded, outputs_with(&started.service)).await;
     let ports = settings::build(&state);

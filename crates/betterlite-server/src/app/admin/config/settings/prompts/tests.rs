@@ -94,10 +94,12 @@ async fn oneshot_prediction_shares_usage_cache_and_catalog_prices() {
         "anthropic"
     );
     assert!(host.prices.deployment_price(None, model).await.is_none());
-    check_prices(&host.prices, model);
+    check_prices(&host.prices, model).await;
 }
 
-fn check_prices(prices: &Prices, model: &str) {
+async fn check_prices(prices: &Prices, model: &str) {
+    let deployed = prices.deployment_price(Some(model), model).await.unwrap();
+    assert!(!deployed.record.is_empty());
     let tokens = prices.buckets(3000, 100, 1000, 300);
     assert_eq!(tokens.cache_read_input_tokens, 1000);
     let deployment_id = model;

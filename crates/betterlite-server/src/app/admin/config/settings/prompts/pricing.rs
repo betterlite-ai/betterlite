@@ -51,7 +51,13 @@ impl SavingsPricingContext for Prices {
         deployment_id: Option<&str>,
         model: &str,
     ) -> Option<PricedModel> {
-        self.0.deployment_price(deployment_id, model).await
+        self.0
+            .deployment_price(deployment_id, model)
+            .await
+            .or_else(|| {
+                self.public_lookup()
+                    .effective_priced_model(deployment_id?, None)
+            })
     }
     fn public_lookup(&self) -> &dyn PriceLookup {
         self.0.public_lookup()
