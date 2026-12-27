@@ -130,6 +130,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         limits: &Unlimited,
         params: &Unknown,
         policy: RoutePolicy {
+            tags: None,
             enable_pre_call_checks: true,
             drop_params: false,
             prompt: PromptInputs::default(),

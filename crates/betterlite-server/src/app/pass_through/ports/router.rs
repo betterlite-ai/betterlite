@@ -112,6 +112,7 @@ impl VertexDeploymentLookup for PassthroughLookup {
             },
             params: &RouterParams { source },
             policy: RoutePolicy {
+                tags: None,
                 enable_pre_call_checks: sections.static_eligibility.enable_pre_call_checks,
                 drop_params: sections.drop_params.policy.global_drop_params,
                 prompt: PromptInputs::default(),

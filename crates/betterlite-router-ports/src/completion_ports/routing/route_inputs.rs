@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::router_weights::Group;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::responses_affinity::history::AffinityRequest;
 use betterlite_router::router_core::pipeline::Resolved;
@@ -30,6 +31,7 @@ pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
+    pub(super) tags: TagInputs,
     pub(super) skipped: Vec<String>,
     pub(super) scoped: Option<Group>,
     pub(super) shape: RouteShape<'route>,
@@ -60,11 +62,18 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let indexes = router.indexes_snapshot();
+    let tags = TagInputs::from_request(
+        selection.0,
+        selection.3,
+        adapter.config.services.tag_policy(),
+        &router.applied_settings(),
+    )?;
     let facts = adapter.route_facts(&snapshot, selection).await;
     let inputs = RouteInputs {
         model: selection.0,
         snapshot,
         facts,
+        tags,
         skipped: routing_helpers::skipped_ids(selection.3),
         scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
@@ -87,6 +96,7 @@ pub(super) fn route_context<'route>(
         limits,
         params,
         policy: RoutePolicy {
+            tags: Some(&inputs.tags),
             enable_pre_call_checks: adapter.config.enable_pre_call_checks,
             drop_params: adapter.config.drop_params,
             prompt: PromptInputs::default(),

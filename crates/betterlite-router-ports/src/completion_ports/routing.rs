@@ -136,10 +136,10 @@ impl RoutingAdapter {
     // One pick of the selection's group, with the request parts lent to the encrypted content affinity check when given
     async fn pick(
         &self,
+        router: &ProxyRouter,
         selection: &Selection<'_>,
         affinity: Option<&Mutex<AffinityRequest>>,
     ) -> Result<Deployment, RouterError> {
-        let router = self.source.current()?;
         if let Some(handle) = selection.5 {
             handle
                 .arm(selection.0, selection.3, selection.1, selection.4)
@@ -150,7 +150,7 @@ impl RoutingAdapter {
             affinity,
             kind: RouteKind::Selection,
         };
-        let (inputs, dispatch, resolved) = prepared_route(self, &router, selection, shape).await?;
+        let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }
@@ -177,16 +177,17 @@ impl Routing for RoutingAdapter {
 
     // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.pick(selection, None).await
+        let router = self.source.current()?;
+        self.pick(&router, selection, None).await
     }
 
     // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
-        self.source.current()?;
+        let router = self.source.current()?;
         let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
         let deployment = self
-            .pick(selection, parts.as_ref().map(|held| &held.lent))
+            .pick(&router, selection, parts.as_ref().map(|held| &held.lent))
             .await?;
         Ok(Picked {
             deployment,

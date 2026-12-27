@@ -6,14 +6,15 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::FallbackRuns as _;
+use betterlite_sdk::router_completion::ports::{FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError,
+    AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, Selection,
 };
 use serde_json::Number;
 
 use super::support::{
-    Absent, Services, chat_request, cooled_walk, lock, server_error, two_deployments,
+    Absent, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
+    two_deployments,
 };
 use crate::completion_ports::fallbacks::FallbacksAdapter;
 use crate::proxy_router::router::ProxyRouter;
@@ -114,4 +115,37 @@ fn applied_router_chains_are_empty_without_a_router() {
         config: cooled_walk(two_deployments(), Arc::new(Services)).config,
     };
     assert_eq!(walk.router_chains(), RouterChains::default());
+}
+
+#[tokio::test]
+async fn applied_flags_route_only_the_matching_prefixed_tag() {
+    let mut east = entry("chat", "dep-a", "openai/gpt-4o");
+    east.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("east")]));
+    let mut west = entry("chat", "dep-b", "openai/gpt-4o-mini");
+    west.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("west")]));
+    let router = Arc::new(ProxyRouter::build(parts(vec![east, west])).unwrap());
+    let routing = super::adapter(Arc::clone(&router));
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("metadata"),
+        serde_json::from_str(r#"{"tags":["route:east"]}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    routing.select(&selection).await.unwrap();
+    install_applied(&router, &[("enable_tag_filtering", "true")]);
+    routing.select(&selection).await.unwrap_err();
+    install_applied(
+        &router,
+        &[
+            ("enable_tag_filtering", "true"),
+            ("tag_routing_prefix", r#""route:""#),
+        ],
+    );
+    let chosen = routing.select(&selection).await.unwrap();
+    assert_eq!(chosen.model_info.get("id"), Some(&text("dep-a")));
+    install_applied(&router, &[("enable_tag_filtering", "false")]);
+    routing.select(&selection).await.unwrap();
 }

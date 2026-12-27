@@ -649,3 +649,23 @@ async fn indexes_route_an_alias_added_to_the_running_router() {
     assert_eq!(chosen.group, "g");
     assert_eq!(chosen.deployment.model_name, "g");
 }
+
+#[test]
+fn indexes_route_services_preserve_startup_flags() {
+    let loaded = config(
+        "
+router_settings:
+  enable_weighted_failover: true
+  enable_tag_filtering: true
+  tag_filtering_match_any: false
+  tag_routing_prefix: zone
+",
+    );
+    let services = RouterServices::from_config(&loaded, prompt_inputs()).unwrap();
+    let policy = services.tag_policy();
+    assert_eq!(policy.enable_tag_filtering, Some(true));
+    assert_eq!(policy.routing_prefix, "zone");
+    assert!(!policy.match_any);
+    assert!(services.weighted_failover());
+    assert!(!router_services(&[]).weighted_failover());
+}

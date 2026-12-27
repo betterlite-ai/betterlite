@@ -1,15 +1,56 @@
+use std::collections::BTreeMap;
 use std::future::{Ready, ready};
 
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::route::RouteContext;
+use crate::router_predicates::JsonMap;
+use crate::router_runtime_settings::applied::AppliedSettings;
 use crate::tag_routing::deployment::TagDeployment;
 use crate::tag_routing::request::RequestKwargs;
-use crate::tag_routing::service::{TagRequest, TagRouter};
+use crate::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
 
 mod tests;
 
 pub(super) const CONFIGURED: bool = true;
+
+// Keep the policy and the request it filters together across the asynchronous selection stages.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TagInputs {
+    policy: TagPolicy,
+    kwargs: RequestKwargs,
+}
+
+impl TagInputs {
+    pub fn from_request(
+        model: &str,
+        request: &JsonMap,
+        mut policy: TagPolicy,
+        applied: &AppliedSettings,
+    ) -> Result<Self, serde_json::Error> {
+        policy.enable_tag_filtering = applied.enable_tag_filtering.or(policy.enable_tag_filtering);
+        if let Some(prefix) = &applied.tag_routing_prefix {
+            policy.routing_prefix.clone_from(prefix);
+        }
+        // Only the two metadata buckets and the request override cross into the prompt argument type.
+        let fields: BTreeMap<_, _> = request
+            .iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "metadata" | "litellm_metadata" | "enable_tag_filtering"
+                )
+            })
+            .collect();
+        let kwargs = if fields.is_empty() {
+            RequestKwargs::default()
+        } else {
+            let object = serde_json::from_value(serde_json::to_value(fields)?)?;
+            RequestKwargs::from_object(&object, model)
+        };
+        Ok(Self { policy, kwargs })
+    }
+}
 
 // get_deployments_for_tag through a route: the healthy pool keeps only what the request's tags, group policy and router defaults allow.
 pub(super) fn apply(
@@ -21,13 +62,17 @@ pub(super) fn apply(
         .prompt
         .request_kwargs
         .map(|object| RequestKwargs::from_object(object, route.request.model));
+    let (policy, arguments) = match route.policy.tags {
+        Some(tags) => (tags.policy.clone(), Some(&tags.kwargs)),
+        None => (route.services.tag_policy(), kwargs.as_ref()),
+    };
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
-    let outcome = TagRouter::default().route(&TagRequest {
+    let outcome = TagRouter { policy }.route(&TagRequest {
         model: route.request.model,
         group: None,
         healthy: &tagged,
-        kwargs: kwargs.as_ref(),
+        kwargs: arguments,
     });
     match outcome {
         Ok(resolved) => {

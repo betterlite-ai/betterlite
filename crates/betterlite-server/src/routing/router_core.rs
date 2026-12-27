@@ -43,7 +43,9 @@ use crate::routing::deployment_affinity;
 use crate::routing::model_rate_limits::ModelRateLimitInputs;
 use crate::routing::prompt_affinity::{self, PromptAffinityError, PromptAffinityInputs};
 use crate::routing::request_scheduler;
+use crate::routing::tag_routing;
 use crate::state::{ServerState, request_setup};
+use betterlite_router::tag_routing::service::TagPolicy;
 
 mod budgets;
 mod health;
@@ -62,6 +64,8 @@ struct HandleCooldowns {
 
 // The dynamic state a server route reads, and the callback its successes are logged to.
 pub struct RouterServices {
+    tags: TagPolicy,
+    weighted_failover: bool,
     // the routing port reconciles these against the router's applied list before each selection
     pub(crate) optional: OptionalChecks,
     request_scheduler: Option<Arc<RequestScheduler>>,
@@ -85,6 +89,8 @@ impl RouterServices {
     {
         let dependencies = prompt_affinity::dependencies(&config.sections.prompt_affinity, inputs)?;
         Ok(Self {
+            tags: tag_routing::resolve(&config.sections.tag_routing),
+            weighted_failover: config.sections.weighted_failover.enabled,
             optional: OptionalChecks::from_config(config, dependencies),
             request_scheduler: request_scheduler::build(config),
             cooldowns: None,
@@ -166,6 +172,14 @@ impl RouterServices {
 }
 
 impl RouteServices for RouterServices {
+    fn tag_policy(&self) -> TagPolicy {
+        self.tags.clone()
+    }
+
+    fn weighted_failover(&self) -> bool {
+        self.weighted_failover
+    }
+
     fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
         self.optional.deployment_affinity()
     }

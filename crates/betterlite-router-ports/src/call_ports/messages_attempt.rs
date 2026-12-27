@@ -75,9 +75,14 @@ fn can_fall_back(
         attempted_targets: attempted.as_ref().unwrap_or(&empty),
     };
     let tables = ProviderTables::new(router);
+    let applied = router.applied_settings();
     let router_fallbacks = RouterFallbacks {
         settings: &config.plans,
-        weighted_failover: config.weighted_failover,
+        weighted_failover: weighted_failover::Settings {
+            enabled: applied
+                .enable_weighted_failover
+                .unwrap_or(config.weighted_failover.enabled),
+        },
         provider_names: tables.provider_names(),
     };
     let snapshot = router.catalog_snapshot();
@@ -86,7 +91,7 @@ fn can_fall_back(
         .messages_can_fall_back(model_group, &query, &router_fallbacks)
         .unwrap_or(true)
 }
-fn fallback_arguments(
+pub(super) fn fallback_arguments(
     router: &ProxyRouter,
     config: &MessagesConfig,
     model_group: String,

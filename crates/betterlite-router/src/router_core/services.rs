@@ -17,6 +17,7 @@ use crate::routing_budgets::BudgetStage;
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_plugins::RoutingPlugin;
 use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
+use crate::tag_routing::service::TagPolicy;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +34,16 @@ pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> +
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
+    #[must_use]
+    fn tag_policy(&self) -> TagPolicy {
+        TagPolicy::default()
+    }
+
+    #[must_use]
+    fn weighted_failover(&self) -> bool {
+        false
+    }
+
     // cooldown_cache.get_min_cooldown, which the no-deployment error reports
     #[must_use]
     fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
