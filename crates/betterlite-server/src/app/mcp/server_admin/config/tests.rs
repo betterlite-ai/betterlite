@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -200,19 +201,14 @@ async fn assert_cleared(store: &PostgresStore, state: &ServerState) {
     );
 }
 
-enum Reload {
-    Loaded(ConfigWithBaseline),
-    Failed(ConfigOverlayPortError),
-    Stalled,
-}
+struct Reload(Poll<Result<ConfigWithBaseline, ConfigOverlayPortError>>);
 
 #[async_trait]
 impl ConfigOverlayPort for Reload {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
-        match self {
-            Self::Loaded(config) => Ok(config.clone()),
-            Self::Failed(error) => Err(*error),
-            Self::Stalled => pending().await,
+        match &self.0 {
+            Poll::Ready(result) => result.clone(),
+            Poll::Pending => pending().await,
         }
     }
 
@@ -236,17 +232,15 @@ async fn publication_uses_the_overlay_and_propagates_reload_failure(
     let state = state_for(&config());
     let loaded: StoredConfig =
         serde_json::from_str(r#"{"litellm_settings":{"public_mcp_servers":["docs"]}}"#).unwrap();
+    let snapshot = ConfigWithBaseline::with_baseline(loaded.clone(), loaded.clone());
     let mut port = ProxyConfig {
         proxy: Arc::clone(&state.shared.proxy_config),
         live: Arc::clone(&state.shared.config_sync.live_config),
-        overlay: Arc::new(Reload::Loaded(ConfigWithBaseline::with_baseline(
-            loaded.clone(),
-            loaded.clone(),
-        ))),
+        overlay: Arc::new(Reload(Poll::Ready(Ok(snapshot)))),
         database: None,
     };
     assert_eq!(port.get_config().await.unwrap(), loaded);
-    port.overlay = Arc::new(Reload::Failed(failure));
+    port.overlay = Arc::new(Reload(Poll::Ready(Err(failure))));
     let error = port.get_config().await.unwrap_err();
     let cause = error
         .source()
@@ -339,7 +333,7 @@ fn assert_row_error(row: BrokenRow, error: &ConfigStateError) {
 async fn stalled_config_reload_returns_408_through_key_auth() {
     let loaded = config();
     let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
-    shared.config_sync.config_overlay = Arc::new(Reload::Stalled);
+    shared.config_sync.config_overlay = Arc::new(Reload(Poll::Pending));
     let state = Arc::new(ServerState::new(
         &loaded,
         Arc::new(executor),
