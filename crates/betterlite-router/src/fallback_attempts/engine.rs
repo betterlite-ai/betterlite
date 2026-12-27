@@ -238,14 +238,14 @@ fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopContro
 
 fn dispatch_request(request: &JsonMap, state: &AttemptState) -> JsonMap {
     let mut materialized = request.clone();
+    materialized.shift_remove("content_policy_fallbacks");
     if let Some(field) = state.attempted_field
         && state.in_fallback
     {
         // The policy gate adds the current model name, but cannot reconstruct a parameterized key.
         let current = request.get("model");
-        let keys = state
-            .attempted
-            .keys
+        let attempted = &state.attempted.keys;
+        let keys = attempted
             .iter()
             .cloned()
             .map(Json::Text)

@@ -22,8 +22,8 @@ use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as 
 use rstest::rstest;
 
 use super::{
-    CONTENT_FILTER_RESPONSE, assembled, hidden_model_id, object_fields, response_body,
-    response_headers, stand_in,
+    CONTENT_FILTER_RESPONSE, FALLBACK_CONFIG, assembled, environment, hidden_model_id,
+    object_fields, response_body, response_headers, stand_in, state_from,
 };
 use super::{Inputs, chat_request, fallback_state, install_router, json, model_of, proxy_seam};
 use crate::state::ServerState;
@@ -193,30 +193,49 @@ async fn successful_sibling_reports_the_failed_backup_status() {
     );
 }
 
-#[tokio::test]
-async fn filtered_backup_is_delivered() {
-    let state = fallback_state();
-    assert!(install_router(&state, false));
+const POLICY: &str = r#"[{"*": [{"model": "backup", "temperature": 0}]}]"#;
+
+async fn filtered_completion(
+    state: &Arc<ServerState>,
+    request: RequestMap,
+) -> Result<AsyncAnswer, RouterError> {
+    assert!(install_router(state, false));
     let mut target = stand_in(None);
-    let filtered = json(CONTENT_FILTER_RESPONSE);
-    Arc::get_mut(&mut target).unwrap().answer = filtered.clone();
-    let completion = assembled(&state, &target);
-    let mut request = chat_request();
-    request.insert(
-        String::from("content_policy_fallbacks"),
-        json(r#"[{"*":[{"model":"backup","temperature":0}]}]"#),
-    );
-    let answer = completion.acompletion(request, None, None).await.unwrap();
-    let body = response_body(answer);
-    assert_eq!(hidden_model_id(&body), Some("dep-backup"));
-    assert_eq!(
-        object_fields(&body).get("choices"),
-        object_fields(&filtered).get("choices")
-    );
+    Arc::get_mut(&mut target).unwrap().answer = json(CONTENT_FILTER_RESPONSE);
+    let completion = assembled(state, &target);
+    let result = completion.acompletion(request, None, None).await;
     assert_eq!(
         target.seen_models(),
         ["openai/gpt-4o", "openai/gpt-4o-mini"]
     );
+    let requests = target.seen_requests();
+    assert_eq!(
+        requests.last().unwrap().get("temperature"),
+        Some(&json("0"))
+    );
+    result
+}
+
+#[tokio::test]
+async fn filtered_backup_is_delivered() {
+    let config = format!("{FALLBACK_CONFIG}  content_policy_fallbacks: {POLICY}\n");
+    let state = state_from(&config, &environment());
+    let body = response_body(filtered_completion(&state, chat_request()).await.unwrap());
+    assert_eq!(hidden_model_id(&body), Some("dep-backup"));
+    assert_eq!(
+        object_fields(&body).get("choices"),
+        object_fields(&json(CONTENT_FILTER_RESPONSE)).get("choices")
+    );
+}
+
+#[tokio::test]
+async fn request_policy_returns_400() {
+    let mut request = chat_request();
+    request.insert(String::from("content_policy_fallbacks"), json(POLICY));
+    let result = filtered_completion(&fallback_state(), request).await;
+    let error = result.err().unwrap();
+    assert_eq!(error.class.metadata().status_code, 400_u16);
+    assert!(matches!(error.class, ErrorClass::ContentPolicyViolation(_)));
 }
 
 #[tokio::test]
