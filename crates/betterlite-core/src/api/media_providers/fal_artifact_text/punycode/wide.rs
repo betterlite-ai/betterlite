@@ -4,7 +4,7 @@ use std::ops::Range;
 const BASE: u128 = 35_u128;
 const SCALE: u128 = 9_321_739_789_445_371_744_632_720_947_265_625_u128;
 const UPPER: u128 = 326_260_892_630_588_011_062_145_233_154_296_875_u128;
-const LIMB: u128 = 18_446_744_073_709_551_616_u128;
+const LIMB: u128 = 0x0001_0000_0000_0000_0000_u128;
 const EXACT_LIMIT: usize = 512_usize;
 #[derive(Clone, Copy)]
 pub(super) struct Sci35 {
@@ -54,7 +54,13 @@ impl Sci35 {
         let contribution = if steps >= 24_i64 {
             0_u128
         } else {
-            (0_i64..steps).fold(smaller.mantissa, |value, _step| value.div_euclid(BASE))
+            let mut folded = smaller.mantissa;
+            let mut rounds = 0_i64;
+            while rounds < steps {
+                folded = folded.div_euclid(BASE);
+                rounds = rounds.saturating_add(1_i64);
+            }
+            folded
         };
         Self::normalized(
             larger.mantissa.saturating_add(contribution),

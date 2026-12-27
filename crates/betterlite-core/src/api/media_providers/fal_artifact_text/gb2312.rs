@@ -18,6 +18,8 @@ pub(super) fn decode(mut body: &[u8], mut state: State, mode: Mode) -> Option<St
                     text.push('~');
                 } else if *escape == b'{' {
                     state = State::Shifted;
+                } else {
+                    // tilde-newline is a line continuation and is dropped
                 }
                 body = after;
             }

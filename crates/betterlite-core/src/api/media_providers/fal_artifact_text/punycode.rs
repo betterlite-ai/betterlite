@@ -31,11 +31,14 @@ pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
     decoder.run(extended, base.len())?;
     assemble(base, decoder.insertions, || {})
 }
-pub(crate) fn assemble<F: FnMut()>(
+pub(crate) fn assemble<F>(
     base: Vec<char>,
     insertions: Vec<(usize, char)>,
     mut on_step: F,
-) -> Option<String> {
+) -> Option<String>
+where
+    F: FnMut(),
+{
     if insertions.is_empty() {
         return Some(base.into_iter().collect());
     }
@@ -52,7 +55,10 @@ pub(crate) fn assemble<F: FnMut()>(
         .map(|slot| slot.or_else(|| basic.next()))
         .collect()
 }
-fn take_slot<F: FnMut()>(free: &mut [usize], mut rank: usize, on_step: &mut F) -> Option<usize> {
+fn take_slot<F>(free: &mut [usize], mut rank: usize, on_step: &mut F) -> Option<usize>
+where
+    F: FnMut(),
+{
     let mut prefix = 0_usize;
     let mut step = 1_usize.checked_shl(free.len().checked_ilog2()?)?;
     while step > 0_usize {
@@ -221,12 +227,12 @@ fn add_term(result: Option<u128>, weight: Option<u128>, amount: u128) -> Option<
             .checked_mul(right)
             .and_then(|term| left.checked_add(term)),
         (Some(left), None) if amount == 0_u128 => Some(left),
-        (Some(_left), None) | (None, _right) => None,
+        (Some(_), None) | (None, Some(_)) | (None, None) => None,
     }
 }
 fn punycode_digit(byte: u8) -> Option<u32> {
     match byte {
-        b'A'..=b'Z' | b'a'..=b'z' => u32::from(byte.to_ascii_uppercase().checked_sub(b'A')?),
+        b'A'..=b'Z' | b'a'..=b'z' => Some(u32::from(byte.to_ascii_uppercase().checked_sub(b'A')?)),
         b'0'..=b'9' => u32::from(byte.checked_sub(b'0')?).checked_add(26_u32),
         _ => None,
     }

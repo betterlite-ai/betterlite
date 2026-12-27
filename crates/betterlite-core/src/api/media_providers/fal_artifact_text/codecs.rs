@@ -72,13 +72,7 @@ impl EscapeParser<'_> {
     fn decode(&self, slash: usize) -> Option<(usize, String)> {
         let kind_index = slash.saturating_add(1_usize);
         let Some(&kind) = self.body.get(kind_index) else {
-            return match self.mode {
-                Mode::Replace => {
-                    let value = if self.raw { "\\" } else { "\u{fffd}" };
-                    Some((kind_index, value.to_owned()))
-                }
-                Mode::Strict => self.raw.then(|| (kind_index, "\\".to_owned())),
-            };
+            return self.eof_decode(kind_index);
         };
         let after = kind_index.saturating_add(1_usize);
         if !self.raw && kind == b'\n' {
@@ -91,6 +85,15 @@ impl EscapeParser<'_> {
             b'0'..=b'7' if !self.raw => self.digit_text(kind_index, OCTAL_THREE),
             b'N' if !self.raw => self.named(after),
             _ => Some(self.literal(kind, after)),
+        }
+    }
+    fn eof_decode(&self, kind_index: usize) -> Option<(usize, String)> {
+        if self.raw {
+            return Some((kind_index, "\\".to_owned()));
+        }
+        match self.mode {
+            Mode::Replace => Some((kind_index, "\u{fffd}".to_owned())),
+            Mode::Strict => None,
         }
     }
     fn digit_text(&self, start: usize, spec: Digits) -> Option<(usize, String)> {

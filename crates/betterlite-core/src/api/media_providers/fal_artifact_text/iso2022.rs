@@ -29,8 +29,8 @@ enum Charset {
     Double(u8),
 }
 
-struct Decoder<'a> {
-    name: &'a str,
+struct Decoder<'name> {
+    name: &'name str,
     single: &'static [u8],
     double: &'static [u8],
     g0: Charset,

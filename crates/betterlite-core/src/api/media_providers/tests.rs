@@ -716,7 +716,7 @@ fn punycode_sorted_priorities() {
 
 #[rstest]
 #[case::million(1_000_000_usize)]
-#[case::power_of_two(524_288_usize)]
+#[case::power_of_two(0x0008_0000_usize)]
 fn punycode_large_zero_delta_body_uses_bounded_insertions(#[case] count: usize) {
     let mut body = vec![b'x'; count];
     body.push(b'-');
