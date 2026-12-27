@@ -1,3 +1,8 @@
+use betterlite_core::api::batch_provider_create::http::openai_batches;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_openai::batches::sdk::{BatchesSdk as _, ClientSettings, Connection};
+use secrecy::SecretString;
+
 const BATCH_CREATE_ARGS: &str = r#"{"model":"openai/gpt-4o","input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
 const BATCH_READ_ARGS: &str = r#"{"batch_id":"batch-1"}"#;
 const BATCH_REPLY: &str = r#"{"id":"batch-1","object":"batch","status":"in_progress","created_at":1,"input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
@@ -132,7 +137,3 @@ fn endpoint_batch_sdk_status(
     };
     assert!(request.line.starts_with(path), "{}", request.line);
 }
-use betterlite_core::api::batch_provider_create::http::openai_batches;
-use betterlite_http::client_kind::ClientKind;
-use betterlite_openai::batches::sdk::{BatchesSdk as _, ClientSettings, Connection};
-use secrecy::SecretString;
