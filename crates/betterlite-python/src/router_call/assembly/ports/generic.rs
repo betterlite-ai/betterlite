@@ -120,6 +120,7 @@ pub(crate) fn build(
     destination::guard(
         &mut entries,
         deployments.chain([&wiring.settings.default_litellm_params]),
+        &wiring.plans,
     );
     executors.additional.extend(entries);
     let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())

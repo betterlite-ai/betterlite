@@ -18,9 +18,12 @@ deviations:
   - what: Video, vector store, embedding, file upload, batch creation, batch retrieval, and batch cancellation reject caller header maps above 256 fields or 64 KiB of combined names and values.
     why: A bounded caller header map avoids exhausting the HTTP header map's capacity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L185-L188
-  - what: Every router endpoint rejects caller api_base and base_url overrides. The executor checks merged destinations against the configured deployments and router defaults on each attempt.
+  - what: Every router endpoint rejects caller api_base and base_url overrides. The executor checks merged destinations against configured deployments, router defaults and router-configured fallback targets on each attempt.
     why: Caller parameters must never redirect deployment credentials, including on retries and fallbacks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L671-L674
+  - what: Caller fallback lists together may contain at most 1024 JSON values and 64 KiB of keys, strings and numbers, including nested groups and parameters.
+    why: A depth limit on executed fallbacks does not bound the memory needed to decode all the targets before dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L621-L623
   - what: Model-free moderation resolves the OpenAI destination from trusted settings and rejects caller-supplied destinations.
     why: A request must not redirect moderation input or default credentials to an arbitrary host.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7827-L7831
@@ -36,7 +39,7 @@ deviations:
   - what: File uploads use the read phase of a structured timeout as the total deadline, defaulting to 600 seconds when absent.
     why: The pooled client validates all phases but keeps its configured connect timeout and has no separate per-request write or pool timeout.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L203-L216
-  - what: Vertex AI file uploads, including batch passthrough, report that no vertex_ai.acreate_file executor is registered.
+  - what: Vertex AI file uploads, including batch passthrough, raise ValueError naming the unregistered vertex_ai.acreate_file executor.
     why: This router has no Google Cloud Storage upload executor. An OpenAI multipart request would send the file to the wrong service.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/files/transformation.py#L1071-L1077
 kept_bugs:

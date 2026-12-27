@@ -1,5 +1,5 @@
 mod batches;
-mod error;
+pub(super) mod error;
 pub(super) mod fields;
 mod files;
 mod media;

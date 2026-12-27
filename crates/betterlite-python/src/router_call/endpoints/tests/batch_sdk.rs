@@ -1,6 +1,8 @@
+use betterlite_config::sections::fallback_plans::Settings as FallbackSettings;
 use betterlite_core::api::batch_provider_create::http::openai_batches;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::batches::sdk::{BatchesSdk as _, ClientSettings, Connection};
+use betterlite_sdk::call_wrapper::error::plain_error;
 use secrecy::SecretString;
 
 const BATCH_CREATE_ARGS: &str = r#"{"model":"openai/gpt-4o","input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#;
@@ -261,6 +263,10 @@ fn endpoint_group_overrides(
 
 #[rstest]
 #[case::allowed(r#"{"api_base":"https://configured.example/v1"}"#, true)]
+#[case::ordinary(r#"{"api_base":"https://backup.example/v1"}"#, true)]
+#[case::window(r#"{"base_url":"https://window.example/v1"}"#, true)]
+#[case::policy(r#"{"api_base":"https://policy.example/v1"}"#, true)]
+#[case::unrelated(r#"{"api_base":"https://data.example/v1"}"#, false)]
 #[case::default("{}", true)]
 #[case::override_base(r#"{"api_base":"https://other.example/v1"}"#, false)]
 #[case::override_alias(
@@ -273,7 +279,8 @@ fn endpoint_dispatch_destination(#[case] args: &str, #[case] allowed: bool) {
         "aembedding".to_owned(),
         registry().executor("aembedding").unwrap(),
     )];
-    super::destination::guard(&mut entries, [&configured]);
+    let plans = configured_plans();
+    super::destination::guard(&mut entries, [&configured], &plans);
     let mut fields = arguments(
         r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
     );
@@ -297,6 +304,26 @@ fn endpoint_dispatch_destination(#[case] args: &str, #[case] allowed: bool) {
     }
 }
 
+fn configured_plans() -> FallbackSettings {
+    let fallbacks = serde_json::from_str(
+        r#"[{"public":["simple",{"model":"backup","api_base":"https://backup.example/v1","extra_body":{"api_base":"https://data.example/v1"}}]}]"#,
+    ).unwrap();
+    let context_window_fallbacks =
+        serde_json::from_str(r#"[{"model":"window","base_url":"https://window.example/v1"}]"#)
+            .unwrap();
+    let content_policy_fallbacks = serde_json::from_str(
+        r#"[{"public":[{"model":"policy","api_base":"https://policy.example/v1"}]}]"#,
+    )
+    .unwrap();
+    FallbackSettings {
+        fallbacks,
+        context_window_fallbacks,
+        content_policy_fallbacks,
+        max_fallbacks: 5,
+        expose_router_debug_in_errors: false,
+    }
+}
+
 #[test]
 fn endpoint_vertex_upload() {
     let args = arguments(
@@ -309,4 +336,82 @@ fn endpoint_vertex_upload() {
     let payload = super::NativeErrorPayload::from_sdk_error(&error);
     assert_eq!(payload.kind, "ValueError");
     assert!(payload.message.contains("vertex_ai.acreate_file"));
+}
+
+#[test]
+fn endpoint_vertex_bridge() {
+    let mut entries = [(
+        "acreate_file".to_owned(),
+        registry().executor("acreate_file").unwrap(),
+    )];
+    super::destination::guard(&mut entries, [], &FallbackSettings::default());
+    let args = arguments(
+        r#"{"file":"YQ==","purpose":"batch","passthrough":true,"custom_llm_provider":"vertex_ai"}"#,
+    );
+    let result = get_runtime().block_on(entries.first().unwrap().1.call(GenericRequest {
+        call_type: "acreate_file".to_owned(),
+        args,
+        logging: None,
+        caller: None,
+    }));
+    let Err(GenericError::Failed(failure)) = result else {
+        panic!("expected the unavailable operation to carry its class through the walk")
+    };
+    let walked = GenericError::from(failure.cause.class());
+    let payload = super::NativeErrorPayload::from_sdk_error(&walked);
+    assert_eq!(payload.kind, "ValueError");
+    assert!(payload.message.contains("vertex_ai.acreate_file"));
+}
+
+#[test]
+fn endpoint_plain_bridge() {
+    let message = "no executor is registered for the call type vertex_ai.acreate_file";
+    let error = GenericError::from(plain_error(message));
+    let walked = provider::error::bridge_error(error);
+    let payload = super::NativeErrorPayload::from_sdk_error(&walked);
+    assert_eq!(payload.kind, "Exception");
+    assert_eq!(payload.message, message);
+}
+
+#[rstest]
+#[case::at_limit(1018, true)]
+#[case::over_limit(1019, false)]
+fn endpoint_fallback_count(#[case] count: usize, #[case] allowed: bool) {
+    let groups = vec!["backup"; count];
+    let list = serde_json::to_string(&groups).unwrap();
+    let body = format!(
+        r#"{{"model":"m","fallbacks":[{{"m":{list}}}],"context_window_fallbacks":["b"],"content_policy_fallbacks":[]}}"#
+    );
+    let result = Request::parse("acreate_file", &body);
+    if allowed {
+        result.unwrap();
+    } else {
+        assert!(result.unwrap_err().to_string().contains("1024"));
+    }
+}
+
+#[rstest]
+#[case::at_limit(65529, true)]
+#[case::over_limit(65530, false)]
+fn endpoint_fallback_bytes(#[case] length: usize, #[case] allowed: bool) {
+    let name = "x".repeat(length);
+    let body = format!(
+        r#"{{"model":"m","fallbacks":[{{"m":[{{"model":"{name}"}}]}}],"content_policy_fallbacks":["b"]}}"#
+    );
+    let result = Request::parse("acreate_file", &body);
+    if allowed {
+        result.unwrap();
+    } else {
+        assert!(result.unwrap_err().to_string().contains("64 KiB"));
+    }
+}
+
+#[test]
+fn endpoint_fallback_preflight() {
+    let name = "x".repeat(65_536);
+    let body = format!(
+        r#"{{"model":"m","fallbacks":[false],"content_policy_fallbacks":[{{"model":"{name}"}}]}}"#
+    );
+    let error = Request::parse("acreate_file", &body).unwrap_err();
+    assert!(error.to_string().contains("64 KiB"));
 }

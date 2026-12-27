@@ -247,6 +247,38 @@ def test_calls_moderation_base(field: str, monkeypatch: pytest.MonkeyPatch) -> N
         assert not trusted.calls
 
 
+def test_calls_configured_fallback() -> None:
+    with FileCallServer() as primary, closing(EndpointServer()) as backup:
+        params: dict[str, JsonValue] = {
+            "model": "openai/text-embedding-3-small", "api_key": GOOD_KEY, "api_base": primary.url,
+        }
+        target: dict[str, JsonValue] = {"model": "secondary", "api_base": f"{backup.url}/v1"}
+        settings: dict[str, JsonValue] = {
+            "model_list": [
+                {"model_name": group, "model_info": {"id": group}, "litellm_params": params}
+                for group in ("primary", "secondary")
+            ],
+            "fallbacks": [{"primary": [target]}],
+            "num_retries": 0,
+        }
+        native = NativeRouter(json.dumps(settings), TOOL_CALLS)
+        router = RouterEndpoints(NativeRouterEndpoints(native))
+        with pytest.raises(ValueError, match="api_base"):
+            asyncio.run(router.aembedding("primary", ["private"], fallbacks=[target]))
+        assert not primary.calls
+        assert not backup.calls
+        result = asyncio.run(router.aembedding("primary", ["hello"]))
+        assert [call["path"] for call in primary.calls] == ["/v1/embeddings"]
+        (sent,) = backup.calls
+        assert sent["path"] == "/v1/embeddings"
+        assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
+        match result:
+            case EmbeddingResponse():
+                assert result.model == "text-embedding-3-small"
+            case object():
+                pytest.fail("expected the fallback embedding")
+
+
 def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
@@ -490,6 +522,22 @@ def test_calls_group_overrides(operation: str) -> None:
         assert not alternate.calls
 
 
+@pytest.mark.parametrize(
+    ("count", "model", "limit"), [(512, "secondary", "1024"), (1, "x" * 65536, "64 KiB")],
+)
+def test_calls_fallback_limit(count: int, model: str, limit: str) -> None:
+    targets: list[JsonValue] = [{"model": model} for _ in range(count)]
+    groups: JsonValue = [{"public": targets}]
+    with FileCallServer() as server:
+        router = router_for(server.url, GOOD_MODEL)
+        with pytest.raises(ValueError, match=limit) as rejected:
+            asyncio.run(router.acreate_file(
+                "public", file=("rows.jsonl", b"private"), purpose="assistants", fallbacks=groups,
+            ))
+        assert "fallbacks" in str(rejected.value)
+        assert not server.calls
+
+
 def test_calls_base_url_group() -> None:
     with FileCallServer() as server:
         router = router_for(server.url, GOOD_MODEL, group="base_url")
@@ -562,7 +610,7 @@ def test_calls_vertex_upload() -> None:
             "public", file=("batch.jsonl", payload), purpose="batch", passthrough=True,
         )
         unavailable = r"no executor is registered .*vertex_ai\.acreate_file"
-        with pytest.raises(Exception, match=unavailable) as raised:
+        with pytest.raises(ValueError, match=unavailable) as raised:
             asyncio.run(upload)
         assert not server.calls
     message = str(raised.value)

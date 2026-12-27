@@ -1,4 +1,4 @@
-use crate::images::error::context;
+use crate::{images::error::context, router_call::convert::VALUE_ERROR};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::openai::{
@@ -146,4 +146,14 @@ const fn dispatch_code(error: &DispatchError) -> u16 {
         | DispatchError::Chat { .. }
         | DispatchError::Embedding { .. } => 400,
     }
+}
+
+// The fallback bridge carries the class alone, so attach the Python kind before the walk.
+pub(in crate::router_call::endpoints) fn bridge_error(error: GenericError) -> GenericError {
+    let GenericError::UnknownCallType(_) = &error else {
+        return error;
+    };
+    let mut details = context(error.to_string(), None, None);
+    details.body_type = Some(VALUE_ERROR.to_owned());
+    GenericError::from(ErrorClass::Unclassified(Box::new(details)))
 }

@@ -236,6 +236,10 @@ impl NativeErrorPayload {
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
+        if matches!(class, ErrorClass::Unclassified(details) if details.body_type.as_deref() == Some(VALUE_ERROR))
+        {
+            return Self::plain(VALUE_ERROR, class_message(class));
+        }
         let metadata = class.metadata();
         let mut fields = JsonObject::new();
         if let WireField::Text(kind) = metadata.error_type {
