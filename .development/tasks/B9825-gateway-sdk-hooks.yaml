@@ -54,6 +54,8 @@ description: >-
   B1118, `agentic_callbacks()` to B2415 (and to B2419's override checks it calls). Run steps 1, 2 and 4 around each Messages
   and Responses attempt with call types anthropic_messages and aresponses. The fake stream for a converted Messages or
   Responses stream is already B2415's and B2414's.
+  B9825 carries the shared agent registry and the caller's authenticated key through the Anthropic messages
+  pipeline and MessagesRouting, reusing route_a2a_model for A2A routing and is_agent_allowed for access checks.
 
   Read the merged code of B9946, B10418, B080, B081 and B9800 first and find, for each family, where an attempt has its
   deployment and its merged request and is about to dispatch; B9810 hooks its compaction step at the same places. If
@@ -110,6 +112,8 @@ scope:
     - crates/betterlite-server/src/routes/responses.rs
     - crates/betterlite-server/src/api/responses_routes.rs
     - crates/betterlite-server/src/api/responses_routes/**
+    - crates/betterlite-proxy/src/agent_endpoints/a2a_routing.rs
+    - crates/betterlite-auth/src/agent_access/allowed.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2009-L2016
@@ -143,6 +147,8 @@ dod:
     proof: [sdk-hooks-tests]
   - text: B1118 and B2415 get the request's pre-request, search and agentic lists on the messages and responses routes.
     proof: [sdk-hooks-tests]
+  - text: An Anthropic messages request for a2a/<agent> reaches the shared registry's agent for an allowed key and returns 403 without dispatch for a denied key.
+    proof: [route-tests]
   - text: With an empty list every family sends the request unchanged, and the routes' own tests still pass.
     proof: [sdk-hooks-tests, route-tests]
 checks:
