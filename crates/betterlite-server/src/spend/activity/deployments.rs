@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -13,16 +14,20 @@ use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_provider::identity::spend_proxy::{
     DeploymentIdentity, LITELLM_PROXY_PROVIDER, ProxySelection, use_litellm_proxy_by_default,
 };
-use betterlite_router::catalog_updates::catalog::CatalogHandle;
+use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 
 use super::store::{ActivityState, ActivityStore, PostgresActivityStore};
+use crate::app::inference::router_calls::slot::chat_calls;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::routing_budgets::provider_reads;
+use crate::spend::estimates::counter::TokenizerCounter;
+use crate::spend::estimates::ports::SystemClock;
 use crate::spend::estimates::ports::{ConfiguredRouter, EstimateRouterPort};
+use crate::spend::estimates::router::EstimatesState;
 use crate::state::ServerState;
 
 // get_llm_provider's inputs, owned here because the resolution context borrows them for one call
@@ -105,8 +110,42 @@ pub(super) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<Ro
     }
 }
 
+struct ServedModels(Arc<DeploymentCatalog>);
+
+impl ServedDeployments for ServedModels {
+    fn model_info(&self, deployment_id: &str) -> Option<&JsonObject> {
+        let index = self.0.id_index.get(deployment_id)?;
+        Some(&self.0.models.get(*index)?.model_info)
+    }
+}
+
+pub(crate) fn served_models(state: &ServerState) -> Option<Arc<dyn ServedDeployments>> {
+    let router = state.shared.router.get()?;
+    Some(Arc::new(ServedModels(router.catalog_snapshot())))
+}
+
+pub(crate) fn estimates(state: &ServerState) -> Option<Arc<EstimatesState>> {
+    let cost = state
+        .cost_service
+        .service
+        .as_ref()
+        .inspect_err(|error| tracing::error!(%error, "spend reports need the cost service"))
+        .ok()?;
+    let calls = chat_calls(state)
+        .inspect_err(|error| tracing::error!(%error, "spend reports need the chat tokenizer"))
+        .ok()?;
+    Some(Arc::new(EstimatesState {
+        cost: Arc::clone(cost),
+        counter: Arc::new(TokenizerCounter {
+            counter: Arc::clone(&calls.counter),
+        }),
+        router: estimate_router(state),
+        clock: Arc::new(SystemClock),
+    }))
+}
+
 // The estimate handler reads deployments in router order, including duplicate groups and their aliases.
-pub(crate) fn estimate_router(state: &ServerState) -> Option<Arc<dyn EstimateRouterPort>> {
+fn estimate_router(state: &ServerState) -> Option<Arc<dyn EstimateRouterPort>> {
     let router = state.shared.router.get()?;
     let budgets = &state.config.sections.budget_windows.provider_budget_config;
     let provider_budget_config = budgets.as_ref().map(|entries| {

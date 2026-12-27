@@ -1,27 +1,58 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::env;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Method, Request, StatusCode};
+use axum::routing::post;
+use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::spend_queues::entity::SpendAmount;
+use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use chrono::{DateTime, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::{cli_writer_store, estimates, logs, mount, mount_public, report_users};
+use super::{cli_writer_store, mount, mount_public, start, startup_inputs};
+use crate::alerting::budget_alerts::CustomerSpend;
+use crate::alerting::runtime::AlertRuntime;
+use crate::alerting::runtime::options::RuntimeOptions;
+use crate::app::callbacks::alerting::spend::SpendSender;
+use crate::auth::route_match::spend::{logs, report_users};
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
+use crate::budget_services::tests::support::{counter, seed_spend};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::proxy_router::tests::router_from_config;
-use crate::routes::tests::{empty_config, router, state_for, state_in, state_over};
+use crate::routes::tests::{
+    ReplicaPair, empty_config, executor_and_shared, router, state_for, state_in, state_over,
+};
+use crate::spend::activity::deployments::estimates;
+use crate::spend::callbacks::logger::CALLBACK_NAME;
+use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
 use crate::spend::capture_rate::credentials::BillingCredentials as _;
+use crate::spend::runtime::tests::support::{parts_with, pricing};
+use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
+use crate::state::ServerState;
 
 fn master_key_config() -> Config {
     ConfigLoader {
@@ -252,4 +283,327 @@ async fn reports_cli_writer_builds_the_configured_pool() {
     .unwrap();
     let writer = cli_writer_store(&state_for(&config)).unwrap();
     assert!(writer.pool.is_some());
+}
+
+fn with_runtime(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    connected: bool,
+) -> Arc<ServerState> {
+    let stores =
+        connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
+    let (executor, shared) = executor_and_shared(config, environment, stores);
+    let settings =
+        SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &shared.environment)
+            .unwrap();
+    let runtime = SpendRuntime::new(settings, parts_with(pricing())).unwrap();
+    let installed = shared.spend_runtime.get_or_init(|| Arc::clone(&runtime));
+    assert!(Arc::ptr_eq(installed, &runtime));
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+#[tokio::test]
+async fn reports_start_uses_shared_database_budget_and_policy() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings:
+  disable_spend_updates: true
+litellm_settings:
+  disable_end_user_cost_tracking: false
+  enable_end_user_cost_tracking_prometheus_only: true
+",
+    )
+    .unwrap();
+    let environment = BTreeMap::from([(ENV_STORE_PROMPTS.to_owned(), "true".to_owned())]);
+    let state = with_runtime(&config, environment, true);
+    let shared = &state.shared;
+    let runtime = shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    assert!(Arc::ptr_eq(
+        inputs.database.as_ref().unwrap(),
+        shared.db.as_ref().unwrap()
+    ));
+    assert!(Arc::ptr_eq(&inputs.settlement, &shared.budget.settlement()));
+    assert!(inputs.parts.is_some());
+    assert!(inputs.picker.tracebacks.same_channel(&runtime.tracebacks));
+    assert_eq!(inputs.picker.spend_updates, SpendUpdates::Disabled);
+    assert!(inputs.picker.store_bodies);
+    assert_eq!(
+        inputs.picker.end_user,
+        EndUserCostTrackingSettings {
+            disable_end_user_cost_tracking: Some(false),
+            enable_prometheus_only: Some(true),
+        }
+    );
+}
+
+#[tokio::test]
+async fn reports_shadow_charges_use_the_shared_counter_pair() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let shared = &state.shared;
+    let runtime = shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let key = "spend:shadow_eval:reports";
+    (inputs.shadow_spend.write_spend)(key.to_owned(), Decimal::ONE)
+        .await
+        .unwrap();
+    let counters = shared.budget.spend_counters().unwrap();
+    let read = counters
+        .reader
+        .read_spend(key, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(read, Decimal::ONE);
+    let shadow = (inputs.shadow_spend.read_spend)(key.to_owned(), Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(shadow, Decimal::ONE);
+}
+
+#[rstest]
+#[case::disconnected(false, "true", 0)]
+#[case::local(true, "false", 1)]
+#[case::collector(true, "true", 1)]
+#[tokio::test]
+async fn reports_start_registers_only_with_a_database(
+    #[case] connected: bool,
+    #[case] collector: &str,
+    #[case] registrations: usize,
+) {
+    let environment = BTreeMap::from([
+        ("LITELLM_COLLECTOR_ENABLED".to_owned(), collector.to_owned()),
+        (
+            "LITELLM_COLLECTOR_ADDRESS".to_owned(),
+            format!("unix://{}/b8662.sock", env::temp_dir().display()),
+        ),
+        (
+            "LITELLM_COLLECTOR_DRAIN_TIMEOUT_SECONDS".to_owned(),
+            "0.2".to_owned(),
+        ),
+    ]);
+    let state = with_runtime(&empty_config(), environment, connected);
+    start(&state).await;
+    for list in [CallbackList::Callbacks, CallbackList::Success] {
+        let registry = state.shared.callbacks.read().unwrap();
+        let count = registry
+            .list_identities(list)
+            .iter()
+            .filter(|identity| identity.class_name == CALLBACK_NAME)
+            .count();
+        assert_eq!(count, registrations);
+    }
+    let producer = state.shared.spend_producer.get();
+    assert_eq!(producer.is_some(), connected && collector == "true");
+    if let Some(handle) = producer {
+        handle.drain().await;
+    }
+}
+
+#[tokio::test]
+async fn reports_start_without_installed_runtime_keeps_registry_empty() {
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let state = state_over(&empty_config(), Some(stores));
+    start(&state).await;
+    assert!(state.shared.spend_producer.get().is_none());
+    let registry = state.shared.callbacks.read().unwrap();
+    assert!(
+        !registry
+            .list_identities(CallbackList::Success)
+            .iter()
+            .any(|identity| identity.class_name == CALLBACK_NAME)
+    );
+}
+
+#[tokio::test]
+async fn reports_writer_charges_the_installed_runtime() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let runtime = state.shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    assert!(!inputs.picker.store_bodies);
+    assert_eq!(inputs.picker.spend_updates, SpendUpdates::Allowed);
+    assert_eq!(
+        inputs.picker.end_user,
+        EndUserCostTrackingSettings::default()
+    );
+    let writer = inputs.parts.unwrap().write;
+    let kwargs: JsonObject = serde_json::from_str(r#"{"model": "gpt-4o"}"#).unwrap();
+    let stamp = SpendTimestamp::Aware(DateTime::<Utc>::UNIX_EPOCH.fixed_offset());
+    let spend = CallbackSpend {
+        kwargs: &kwargs,
+        response: None,
+        response_names: &[],
+        realtime_names: &[],
+        response_cost: Decimal::ONE,
+        token: Some("hashed-key"),
+        user_id: Some("u1"),
+        end_user_id: None,
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        start_time: stamp,
+        end_time: stamp,
+    };
+    assert!(writer.write(&spend).await);
+    runtime.sender.lock().unwrap().take();
+    runtime.shutdown_signal.cancel();
+    runtime.tasks.close();
+    runtime.tasks.wait().await;
+    let charges = runtime.entity.flush_aggregated_transactions().unwrap();
+    assert_eq!(
+        charges.user_list_transactions.get("u1"),
+        Some(&SpendAmount(Decimal::ONE))
+    );
+}
+
+#[tokio::test]
+async fn reports_increments_reach_the_auth_counter_cache() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let shared = &state.shared;
+    let runtime = shared.spend_runtime.get().unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, runtime, &mut registry);
+    let ports = inputs.parts.unwrap();
+    let key = "spend:user:u1";
+    seed_spend(&shared.spend_counter_cache, key, 2.0_f64);
+    let input = SpendIncrementInput {
+        token: None,
+        team_id: None,
+        user_id: Some("u1"),
+        response_cost: Some(Decimal::ONE),
+        org_id: None,
+        budget_reservation: None,
+        end_user_id: None,
+        tags: None,
+        request_started_at: None,
+        model_access_groups: None,
+        project_id: None,
+    };
+    ports.counters.increment(&input).await.unwrap();
+    let amount = counter(&shared.spend_counter_cache, key).await;
+    assert_eq!(amount, Some(Decimal::from(3_i32)));
+}
+
+fn alert_sender(url: String, destinations: Vec<AlertDestination>) -> SpendSender {
+    let state = state_for(&empty_config());
+    let environment = BTreeMap::from([("WEBHOOK_URL".to_owned(), url)]);
+    let mut options = RuntimeOptions::standalone(
+        Arc::new(environment),
+        state.shared.http.clone(),
+        Arc::new(|| 1.0_f64),
+        TaskTracker::new(),
+        Arc::clone(&state.shared.model_cost),
+    );
+    options.alerting = Some(destinations);
+    SpendSender {
+        runtime: Arc::new(AlertRuntime::new(options).unwrap()),
+    }
+}
+
+async fn webhook(servers: &mut JoinSet<()>) -> (String, mpsc::UnboundedReceiver<Bytes>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (bodies, received) = mpsc::unbounded_channel();
+    let service = Router::new().route(
+        "/",
+        post(move |body: Bytes| async move {
+            bodies.send(body).unwrap();
+        }),
+    );
+    servers.spawn(async move {
+        axum::serve(listener, service).await.unwrap();
+    });
+    (url, received)
+}
+
+#[tokio::test]
+async fn reports_alerts_post_customer_spend_only_to_configured_webhooks() {
+    let mut servers = JoinSet::new();
+    let (url, mut received) = webhook(&mut servers).await;
+    let enabled = alert_sender(url.clone(), vec![AlertDestination::Webhook]);
+    let disabled = alert_sender(url, Vec::new());
+    let charge = |customer| CustomerSpend {
+        token: Some("hash"),
+        end_user_id: customer,
+        key_alias: Some("alias"),
+        response_cost: Some(Decimal::ONE),
+        max_budget: None,
+    };
+    disabled.customer_spend(charge(Some("disabled"))).await;
+    enabled.customer_spend(charge(None)).await;
+    enabled.customer_spend(charge(Some("customer"))).await;
+    let body = received.try_recv().unwrap();
+    let event: JsonObject = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        event.get("customer_id"),
+        Some(&Json::Text("customer".to_owned()))
+    );
+    assert_eq!(
+        event.get("event"),
+        Some(&Json::Text("spend_tracked".to_owned()))
+    );
+    assert_eq!(event.get("max_budget"), Some(&Json::Null));
+    assert_eq!(
+        event.get("event_group"),
+        Some(&Json::Text("end_user".to_owned()))
+    );
+    assert_eq!(event.get("token"), Some(&Json::Text("hash".to_owned())));
+    assert_eq!(
+        event.get("key_alias"),
+        Some(&Json::Text("alias".to_owned()))
+    );
+    assert_eq!(event.len(), 18);
+    assert!(received.try_recv().is_err());
+    servers.shutdown().await;
+}
+
+#[tokio::test]
+async fn reports_alerts_cache_tracking_failures_per_model() {
+    let sender = alert_sender(String::new(), Vec::new());
+    sender.failed_tracking("missing cost", "foo").await;
+    let cache = sender.runtime.snapshot().cache;
+    let entry = cache
+        .async_get_cache("budget_alerts:failed_tracking:foo", false)
+        .await;
+    assert_eq!(entry, Some(Json::Text("SENT".to_owned())));
+}
+
+#[tokio::test]
+async fn reports_failures_resolve_key_and_team_from_auth_stores() {
+    let db = ReplicaPair::open().await;
+    db.seed(
+        r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('u1','internal_user');
+        INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES ('t1','research');
+        INSERT INTO "LiteLLM_VerificationToken" (token,user_id,key_alias,team_id,models,blocked)
+        VALUES ('hashed-id','u1','lab','t1','{}',false);
+    "#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(db.stores.clone()));
+    let settings = SpendRuntimeSettings::from_policy(
+        &state.config.sections.spend_storage,
+        &state.shared.environment,
+    )
+    .unwrap();
+    let runtime = SpendRuntime::new(settings, parts_with(pricing())).unwrap();
+    let mut registry = CallbackRegistry::new(8);
+    let inputs = startup_inputs(&state, &runtime, &mut registry);
+    let identity = inputs.parts.unwrap().identity.unwrap();
+    let facts = identity.key_facts("hashed-id").await.unwrap();
+    assert_eq!(facts.user_id.as_deref(), Some("u1"));
+    assert_eq!(facts.team_id.as_deref(), Some("t1"));
+    assert_eq!(facts.key_alias.as_deref(), Some("lab"));
+    let alias = identity.team_alias("t1").await.unwrap();
+    assert_eq!(alias.as_deref(), Some("research"));
+    drop(state);
+    db.close().await;
 }

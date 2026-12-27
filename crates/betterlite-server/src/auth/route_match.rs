@@ -25,7 +25,8 @@ mod inference;
 mod management;
 mod models;
 mod operations;
-mod spend;
+pub(crate) mod spend;
+pub(crate) mod spend_accounts;
 mod tests;
 
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string

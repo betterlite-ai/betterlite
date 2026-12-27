@@ -3,274 +3,59 @@ pub mod finops;
 
 mod tests;
 
-use std::future::{Ready, ready};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
-use axum::middleware::from_fn_with_state;
+use async_trait::async_trait;
 use axum::{Extension, Router};
-use betterlite_auth::auth_user_lookup::lookup::UserLookup;
+use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_config::spend_storage::{
+    ENV_MAX_PROMPT_LENGTH, ENV_STORE_PROMPTS, runtime_max_prompt_length, runtime_store_prompts,
+};
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::payload::deps::SystemPayloadClock;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::spend_bodies::SpendStoragePolicy;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_spend::daily_activity_router;
-use betterlite_server_spend::user_agent_analytics;
-use betterlite_server_spend::user_agent_analytics::state::UserAgentAnalyticsState;
-use betterlite_server_spend::user_agent_analytics::store::{
-    PostgresAnalyticsStore, UserAgentAnalyticsStore,
-};
 use deadpool_postgres::{Manager, Pool};
-use secrecy::{ExposeSecret as _, SecretString};
+use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
+use serde::Serialize;
+use uuid::Uuid;
 
-use crate::app::inference::router_calls::slot::chat_calls;
-use crate::auth::auth_route_patterns::{self, AuthSettings};
-use crate::cache_activity_routes;
-use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
-use crate::management::gateway_request_activity;
-use crate::management::gateway_request_activity::GatewayActivityState;
-use crate::management::gateway_request_activity::store::{
-    GatewayActivityStore, PostgresActivityStore,
-};
-use crate::routes::{agent_daily_activity, with_request_timeout};
-use crate::spend::activity::deployments::{activity_state, estimate_router};
-use crate::spend::capture_rate::credentials::{
-    BillingCredentialError, BillingCredentials, SecretBillingCredentials,
-};
-use crate::spend::capture_rate::store::{CapturedSpendSource, PostgresCapturedSpend};
-use crate::spend::capture_route::handler::CaptureRateHandle;
-use crate::spend::diagnostics::state::production_state;
-use crate::spend::estimates::counter::TokenizerCounter;
+use crate::alerting::budget_alerts::{BudgetAlerts, CustomerSpend};
+use crate::app::callbacks::alerting::spend::{SpendCache as AlertCache, SpendSender};
+use crate::app::inference::response_cache::facade::slot_facade;
+use crate::auth::route_match::spend::{activity_routes, guarded_analytics, handles, report_users};
+use crate::auth::route_match::spend_accounts::{SpendAccounts, accounts, auth_cache};
+use crate::routes::with_request_timeout;
+use crate::spend::activity::deployments::{estimates, served_models};
+use crate::spend::callbacks::ports::{CallbackAlerts, CallbackSpend, CallbackSpendWrite};
+use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::estimates::ports::SystemClock;
-use crate::spend::estimates::router::EstimatesState;
-use crate::spend::global_report::store::{GlobalReportStore, PostgresGlobalReportStore};
-use crate::spend::log_list::store::{LogListStore, PostgresLogList};
-use crate::spend::log_list::{LogListState, scope::LogListScope};
-use crate::spend::log_payload::{
-    LogPayloadState, cold_storage::ColdStorageHandler, ports::ActiveLoggers,
-    registry_loggers::RegistryLoggers,
-};
-use crate::spend::log_results::store::{LogResultsStore, PostgresLogResults};
-use crate::spend::log_results::{LogResultsState, session::SessionAggregateReader};
-use crate::spend::reports::store::{PostgresScopedReportStore, ScopedReportStore};
-use crate::spend::sessions::{
-    SessionsState, expansion::SessionTeamScope, ports::SessionsStore, store::PostgresSessions,
-};
-use crate::spend::spend_routes::{self, SpendRouteHandles};
-use crate::spend::tag_reports::store::{PostgresTagReportStore, TagReportStore};
-use crate::spend::totals::store::{PostgresTotalsStore, TotalsStore};
-use crate::spend::totals::{prometheus::daily_spend_source, state::TotalsState};
-use crate::spend::visibility::{postgres::PostgresVisibility, service::SpendLogVisibility};
+use crate::spend::payload::{SpendCache, SpendPayloadSettings};
+use crate::spend::runtime::SpendRuntime;
+use crate::spend::spend_routes;
+use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts};
 use crate::state::ServerState;
-use crate::state::end_user_identity::{production_cache, user_lookup};
-use crate::state::shared::{Shared, shared_stores};
-
-fn report_users(state: &Arc<ServerState>) -> Option<Arc<UserLookup>> {
-    let tasks = &state.auth_key_lookup.tasks;
-    let settings = &state.end_user_identity.validation.settings;
-    // Exports still need a user lookup to answer db_not_connected when the database is absent.
-    state
-        .auth_key_validation
-        .user_lookup(state, Some(tasks))
-        .or_else(|| {
-            let memory = production_cache(&settings.cache)?;
-            user_lookup(None, &memory, settings, tasks)
-        })
-}
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let gateway =
-        gateway_request_activity::router(GatewayActivityState {
-            store: state.shared.db.as_deref().cloned().map(
-                |store| -> Arc<dyn GatewayActivityStore> {
-                    Arc::new(PostgresActivityStore { store })
-                },
-            ),
-            clock: Arc::clone(&state.shared.gateway_requests.clock),
-        });
-    let store = cli_writer_store(state);
-    let cache = store.map(|writer| -> Arc<dyn CacheActivityStore> {
-        Arc::new(DatabaseCacheActivityStore { store: writer })
-    });
-    let cache_activity = cache_activity_routes::routes(cache);
     let lookup = report_users(state);
     let spend = estimates(state).map_or_else(Router::new, |prices| {
-        report_routes(state, lookup.clone(), prices)
+        spend_routes::routes(handles(state, lookup.clone(), prices))
     });
-    let agents = agent_daily_activity::resolver(state, lookup.as_ref());
-    let daily = if let Some(users) = lookup {
-        let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
-        daily_activity_router::routes(agents.rows.stores.clone(), &users, cache_activity, &reports)
-    } else {
-        tracing::error!("the daily activity reports cannot be built without a user lookup");
-        cache_activity
-    };
-    router
-        .merge(daily)
-        .merge(spend)
-        .merge(gateway)
-        .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
-}
-
-impl BillingCredentials for Shared {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
-        SecretBillingCredentials {
-            lookup: &self.secrets,
-            environment: &self.environment,
-        }
-        .admin_key()
-    }
-}
-
-fn log_payload(
-    state: &ServerState,
-    visibility: Option<Arc<SpendLogVisibility>>,
-) -> LogPayloadState {
-    let loggers: Arc<dyn ActiveLoggers> = Arc::new(RegistryLoggers {
-        registry: Arc::clone(&state.shared.callbacks),
-    });
-    let storage = &state.config.sections.spend_storage;
-    LogPayloadState {
-        visibility,
-        cold_storage: Arc::new(ColdStorageHandler {
-            injected: None,
-            selected: storage.cold_storage_custom_logger.clone(),
-            loggers: Arc::clone(&loggers),
-        }),
-        loggers,
-    }
-}
-
-fn estimates(state: &ServerState) -> Option<Arc<EstimatesState>> {
-    let cost = state
-        .cost_service
-        .service
-        .as_ref()
-        .inspect_err(|error| tracing::error!(%error, "spend reports need the cost service"))
-        .ok()?;
-    let calls = chat_calls(state)
-        .inspect_err(|error| tracing::error!(%error, "spend reports need the chat tokenizer"))
-        .ok()?;
-    Some(Arc::new(EstimatesState {
-        cost: Arc::clone(cost),
-        counter: Arc::new(TokenizerCounter {
-            counter: Arc::clone(&calls.counter),
-        }),
-        router: estimate_router(state),
-        clock: Arc::new(SystemClock),
-    }))
-}
-
-fn logs(
-    state: &ServerState,
-    users: Option<Arc<UserLookup>>,
-) -> (
-    SessionsState,
-    LogListState,
-    LogResultsState,
-    LogPayloadState,
-) {
-    let shared = &state.shared;
-    let scope = shared_stores(shared).zip(users).map(|(stores, lookup)| {
-        Arc::new(SpendLogVisibility {
-            store: Arc::new(PostgresVisibility { stores }),
-            users: lookup,
-        })
-    });
-    let db = || shared.db.as_deref().cloned();
-    let sessions = SessionsState {
-        store: db().map(|store| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { store }) }),
-        scope: scope
-            .clone()
-            .map(|view| -> Arc<dyn SessionTeamScope> { view }),
-    };
-    let results = db().map(|store| Arc::new(PostgresLogResults { store }));
-    let log_list = LogListState {
-        store: db().map(|store| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { store }) }),
-        sessions: sessions.store.clone(),
-        scope: scope.clone().map(|view| -> Arc<dyn LogListScope> { view }),
-        enricher: results
-            .clone()
-            .map(|reader| -> Arc<dyn SessionAggregateReader> { reader }),
-    };
-    let log_results = LogResultsState {
-        store: results.map(|reader| -> Arc<dyn LogResultsStore> { reader }),
-    };
-    (sessions, log_list, log_results, log_payload(state, scope))
-}
-
-fn report_routes(
-    state: &ServerState,
-    users: Option<Arc<UserLookup>>,
-    prices: Arc<EstimatesState>,
-) -> Router {
-    let (sessions, log_list, log_results, log_payload) = logs(state, users);
-    let shared = &state.shared;
-    let database = &shared.db;
-    let db = || database.as_deref().cloned();
-    let sections = &state.config.sections;
-    let urls = &sections.database_urls;
-    let diagnostics =
-        production_state(database.clone(), urls, &shared.environment, &shared.secrets);
-    let totals = TotalsState {
-        store: db()
-            .map(|store| -> Arc<dyn TotalsStore> { Arc::new(PostgresTotalsStore { store }) }),
-        prometheus: daily_spend_source(&shared.environment, &shared.http),
-        max_budget: sections.spend_storage.max_budget,
-    };
-    let capture = CaptureRateHandle {
-        spend: db().map(|store| -> Arc<dyn CapturedSpendSource> {
-            Arc::new(PostgresCapturedSpend { store })
-        }),
-        http_get: Arc::new(shared.http.clone()),
-        credentials: Arc::<Shared>::clone(shared),
-    };
-    let scoped = || shared_stores(shared).map(|stores| PostgresScopedReportStore { stores });
-    spend_routes::routes(SpendRouteHandles {
-        activity: activity_state(state),
-        diagnostics,
-        totals,
-        estimates: prices,
-        sessions,
-        log_list,
-        log_results,
-        capture,
-        log_payload,
-        tag_reports: db()
-            .map(|store| -> Arc<dyn TagReportStore> { Arc::new(PostgresTagReportStore { store }) }),
-        reports: scoped().map(|reports| -> Arc<dyn ScopedReportStore> { Arc::new(reports) }),
-        global_report: scoped().map(|reports| -> Arc<dyn GlobalReportStore> {
-            Arc::new(PostgresGlobalReportStore { reports })
-        }),
-    })
+    let (daily, analytics) = activity_routes(state, lookup);
+    router.merge(daily).merge(spend).merge(analytics)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    // LiteLLM's route tables omit the six analytics paths, so the route-match gate would answer 404 and they take the shared key check here
-    let auth = AuthSettings {
-        master_key: state.config.general_settings.master_key.clone(),
-        routes: state.config.sections.auth_route_patterns.clone(),
-    };
-    let guarded = analytics_routes(state)
-        .route_layer(from_fn_with_state(auth, auth_route_patterns::stage))
-        .layer(Extension(Arc::clone(state)));
-    router.merge(with_request_timeout(guarded))
-}
-
-fn analytics_routes(state: &ServerState) -> Router {
-    user_agent_analytics::routes(UserAgentAnalyticsState {
-        store: state.shared.db.as_deref().cloned().map(
-            |store| -> Arc<dyn UserAgentAnalyticsStore> {
-                Arc::new(PostgresAnalyticsStore { store })
-            },
-        ),
-        clock: Arc::clone(&state.shared.gateway_requests.clock),
-    })
-}
-
-#[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
+    router.merge(with_request_timeout(
+        guarded_analytics(state).layer(Extension(Arc::clone(state))),
+    ))
 }
 
 // The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
@@ -292,4 +77,222 @@ pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresS
         .inspect_err(|error| tracing::error!(%error, "the proxy pool cannot be built"))
         .ok()?;
     Some(Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+pub async fn start(state: &Arc<ServerState>) {
+    let shared = &state.shared;
+    let Some(runtime) = shared.spend_runtime.get() else {
+        tracing::error!("the lifespan has not installed spend accounting");
+        return;
+    };
+    let started = {
+        let mut registry = shared
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        startup::start(startup_inputs(state, runtime, &mut registry))
+    };
+    if let Some(producer) = started.await {
+        shared.spend_producer.get_or_init(|| producer);
+    }
+}
+
+fn startup_inputs<'settings>(
+    state: &'settings Arc<ServerState>,
+    runtime: &Arc<SpendRuntime>,
+    registry: &'settings mut CallbackRegistry,
+) -> SpendStartup<'settings> {
+    let shared = &state.shared;
+    let section = &state.config.sections.spend_storage;
+    let environment = &shared.environment;
+    let picker = SpendSettings {
+        registry,
+        environment,
+        spend_updates: section.spend_updates,
+        store_bodies: runtime_store_prompts(
+            section.store_prompts_in_spend_logs,
+            environment.get(ENV_STORE_PROMPTS).map(String::as_str),
+        ),
+        end_user: EndUserCostTrackingSettings {
+            disable_end_user_cost_tracking: section.disable_end_user_cost_tracking,
+            enable_prometheus_only: section.enable_prometheus_only,
+        },
+        tasks: runtime.tasks.clone(),
+        clock: Arc::new(SystemClock),
+        tracebacks: runtime.tracebacks.clone(),
+    };
+    SpendStartup {
+        database: shared.db.clone(),
+        settlement: shared.budget.settlement(),
+        shadow_spend: budget::shadow_spend(shared),
+        shadow_eval: None,
+        parts: shared
+            .db
+            .as_deref()
+            .map(|db| tracker(state, db, runtime, &picker)),
+        picker,
+    }
+}
+
+struct SpendWriter {
+    runtime: Arc<SpendRuntime>,
+    settings: SpendPayloadSettings,
+    cache: Option<Arc<dyn SpendCache + Send + Sync>>,
+}
+
+#[async_trait]
+impl CallbackSpendWrite for SpendWriter {
+    async fn write(&self, spend: &CallbackSpend<'_>) -> bool {
+        // The fallback session belongs to this request, even though all requests share the writer.
+        RuntimeCallbackSpendWrite {
+            runtime: Arc::clone(&self.runtime),
+            settings: self.settings,
+            cache: self.cache.clone(),
+            clock: Arc::new(SystemPayloadClock),
+            session_uuid: Uuid::new_v4().to_string(),
+        }
+        .write(spend)
+        .await
+    }
+}
+
+fn spend_writer(
+    state: &ServerState,
+    runtime: &Arc<SpendRuntime>,
+    picker: &SpendSettings<'_>,
+) -> SpendWriter {
+    let sections = &state.config.sections;
+    let policy = &sections.spend_storage;
+    let cache = state.shared.response_cache.get().and_then(|configured| {
+        slot_facade(&configured, Arc::clone(&state.redactor))
+            .inspect_err(|error| tracing::warn!(%error, "spend logs cannot derive cache keys"))
+            .ok()
+            .map(|facade| -> Arc<dyn SpendCache + Send + Sync> { Arc::new(facade) })
+    });
+    let sanitize = SpendSanitizePolicy {
+        store_bodies: picker.store_bodies,
+        max_string_length: runtime_max_prompt_length(
+            policy.max_string_length_prompt_in_db,
+            picker
+                .environment
+                .get(ENV_MAX_PROMPT_LENGTH)
+                .map(String::as_str),
+        ),
+    };
+    SpendWriter {
+        runtime: Arc::clone(runtime),
+        cache,
+        settings: SpendPayloadSettings {
+            storage: SpendStoragePolicy {
+                sanitize,
+                turn_off_message_logging: sections.logging_privacy.turn_off_message_logging,
+            },
+            missing_session_id: policy.missing_session_id,
+            end_user: picker.end_user,
+        },
+    }
+}
+
+fn tracker(
+    state: &Arc<ServerState>,
+    db: &PostgresStore,
+    runtime: &Arc<SpendRuntime>,
+    picker: &SpendSettings<'_>,
+) -> SpendTrackerParts {
+    let shared = &state.shared;
+    let (cache, updates) = auth_cache(state, runtime);
+    let access = accounts(state, db, runtime);
+    SpendTrackerParts {
+        cache,
+        updates,
+        alerts: Arc::new(SpendSender {
+            runtime: shared.proxy_logging.slack_alerting(),
+        }),
+        write: Arc::new(spend_writer(state, runtime, picker)),
+        cache_configured: shared.response_cache.get().is_some(),
+        batch: Arc::new(SpendCounterScope::default()),
+        counters: Arc::<SpendAccounts>::clone(&access),
+        deployments: served_models(state),
+        identity: Some(access),
+    }
+}
+
+// Customer events go directly to the webhook, without fanning a budget alert out to Slack and email.
+#[derive(Serialize)]
+struct CustomerEvent<'call> {
+    event: &'static str,
+    event_group: &'static str,
+    event_message: String,
+    customer_id: &'call str,
+    key_alias: Option<&'call str>,
+    token: &'call str,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
+    spend: Decimal,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision_option")]
+    max_budget: Option<Decimal>,
+    soft_budget: (),
+    user_id: (),
+    team_id: (),
+    team_alias: (),
+    organization_id: (),
+    user_email: (),
+    projected_exceeded_date: (),
+    projected_spend: (),
+    alert_emails: (),
+    max_budget_alert_emails: (),
+}
+
+#[async_trait]
+impl CallbackAlerts for SpendSender {
+    async fn customer_spend(&self, charge: CustomerSpend<'_>) {
+        let (Some(token), Some(customer_id), Some(spend)) =
+            (charge.token, charge.end_user_id, charge.response_cost)
+        else {
+            return;
+        };
+        let snapshot = self.runtime.snapshot();
+        let destinations = snapshot.settings.alerting.unwrap_or_default();
+        if !destinations.contains(&AlertDestination::Webhook) {
+            return;
+        }
+        let event = CustomerEvent {
+            event: "spend_tracked",
+            event_group: "end_user",
+            event_message: format!("Customer spend tracked. Customer={customer_id}, spend={spend}"),
+            customer_id,
+            key_alias: charge.key_alias,
+            token,
+            spend,
+            max_budget: charge.max_budget,
+            soft_budget: (),
+            user_id: (),
+            team_id: (),
+            team_alias: (),
+            organization_id: (),
+            user_email: (),
+            projected_exceeded_date: (),
+            projected_spend: (),
+            alert_emails: (),
+            max_budget_alert_emails: (),
+        };
+        if snapshot.delivery.send_webhook_alert(&event).await.is_err() {
+            tracing::warn!("customer spend webhook failed");
+        }
+    }
+
+    async fn failed_tracking(&self, message: &str, model: &str) {
+        let live = self.runtime.snapshot();
+        let alerts = BudgetAlerts {
+            alerting: live.settings.alerting,
+            alert_types: live.settings.alert_types,
+            alerting_args: live.settings.alerting_args,
+            cache: AlertCache { cache: live.cache },
+            sender: SpendSender {
+                runtime: Arc::clone(&self.runtime),
+            },
+        };
+        if let Err(error) = alerts.failed_tracking_alert(message, model).await {
+            tracing::warn!(%error, "failed to send spend tracking alert");
+        }
+    }
 }
