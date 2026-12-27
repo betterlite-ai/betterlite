@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::huggingface_hub::Settings;
-use betterlite_config::sections::huggingface_oidc::Settings as OidcSettings;
+use betterlite_config::types::Config;
 use betterlite_http::hub_oauth::clock::SystemHubClock;
 use betterlite_http::hub_token::{HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
@@ -44,28 +43,37 @@ impl BlockingCounter for Worker {
     }
 }
 
-pub(super) fn selector(client: &ProxiedClient) -> Arc<Selector> {
+#[must_use]
+pub fn selector(client: &ProxiedClient, config: Option<&Config>) -> Arc<Selector> {
     let http = Arc::new(client.clone());
-    let hub = Settings::default();
+    let sections = config.map(|settings| &settings.sections);
+    let hub = sections
+        .map(|s| s.huggingface_hub.clone())
+        .unwrap_or_default();
+    let engine = sections
+        .map(|s| s.tokenizer_engines.clone())
+        .unwrap_or_default();
     let resolver = HubTokenResolver::new(
         hub.clone(),
-        OidcSettings::default(),
+        sections
+            .map(|s| s.huggingface_oidc.clone())
+            .unwrap_or_default(),
         Arc::clone(&http),
         Arc::new(TokioHubTokenFileReader),
         Arc::new(SystemHubClock::default()),
     );
     let downloader = HubDownloader::new(Arc::new(hub), Arc::new(resolver), Arc::new(Instant::now));
     let service = Arc::new(CountingService::new(
-        4,
+        engine.max_concurrent_counts,
         Arc::new(Worker),
         EncodeLimits::default(),
     ));
-    let fetch = TiktokenFetcher::new(http, None, Arc::clone(&service));
+    let fetch = TiktokenFetcher::new(http, engine.custom_tiktoken_cache_dir, Arc::clone(&service));
     Arc::new(Selector::new(
         Arc::new(fetch),
         Arc::new(downloader),
         BundledCatalog::default().get(),
         service,
-        false,
+        engine.disable_hf_tokenizer_download,
     ))
 }

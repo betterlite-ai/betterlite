@@ -477,7 +477,7 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
         enable_redis_auth_cache: false,
         clock,
     };
-    let deps = env.semantic_deps(test_client());
+    let deps = env.semantic_deps(test_client(), None);
     Arc::new(CacheRuntime::new(None, attach, env, deps))
 }
 

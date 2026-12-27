@@ -575,7 +575,7 @@ pub(crate) fn cache_runtime(
         clock: cache_clock(),
     };
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let deps = env.semantic_deps(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
+    let deps = env.semantic_deps(ProxiedClient::outbound(&Arc::new(policy)).unwrap(), None);
     CacheRuntime::new(usage, caches.targets(), env, deps)
 }
 

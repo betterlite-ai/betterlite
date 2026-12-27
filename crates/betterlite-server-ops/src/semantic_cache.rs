@@ -2,7 +2,7 @@ pub mod backend;
 mod build;
 mod embedder;
 mod tests;
-mod tokenizer;
+pub mod tokenizer;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -11,6 +11,7 @@ use betterlite_cache::configuration::backend_construction::BackendConstructionEr
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::configuration::callback_registration::CacheCallbacks;
 use betterlite_cache::configuration::settings::{CacheDependencies, CacheSettings};
+use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
@@ -19,6 +20,7 @@ use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisS
 use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_tokenizer::engine::selection::Selector;
 use thiserror::Error;
 
 use self::backend::Prompt;
@@ -30,6 +32,8 @@ pub trait EmbeddingRouter: Send + Sync {
 }
 
 pub struct SemanticDeps {
+    pub selector: Arc<Selector>,
+    pub sdk: Settings,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
     pub cloud_target: Option<url::Url>,

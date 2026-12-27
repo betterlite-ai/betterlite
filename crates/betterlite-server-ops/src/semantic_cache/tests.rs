@@ -22,6 +22,7 @@ use betterlite_cache::configuration::settings::{CacheDependencies, CacheSettings
 use betterlite_cache::envelope::backend as envelope;
 use betterlite_cache::envelope::lookup::{CacheLookup, SEMANTIC_SIMILARITY};
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::redis_failure_policy::Settings;
 use betterlite_config::types::ProxyTrust;
@@ -58,7 +59,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::embedder::{CallError, embedding_base, metadata_map};
-use super::tokenizer::Worker;
+use super::tokenizer::{Worker, selector};
 use super::{
     EmbeddingRouter, QdrantSemanticCache, RedisSemanticCache, SemanticBackend, SemanticDeps,
     build_response_cache, build_semantic_backend,
@@ -95,11 +96,14 @@ const ZERO_TIMEOUT: &[(&str, &str)] = &[("SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECON
 
 fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
+        sdk: Default::default(),
+        selector: selector(&client, None),
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),
         cloud_target: None,
-        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
+        client,
         env: vars
             .iter()
             .map(|&(name, value)| (name.to_owned(), value.to_owned()))
@@ -299,6 +303,7 @@ async fn provider() -> (String, JoinSet<()>) {
             ("actual", "hello there") => 1_i32,
             (DEFAULT_MODEL, "hello there world") => 2_i32,
             ("actual", "hello") => 3_i32,
+            ("llama-3", "hello") => 4_i32,
             _ => 0_i32,
         };
         Json(json!({"data":[{"embedding":[vector]},{"embedding":[3]}]}))
@@ -921,4 +926,47 @@ async fn handshake(
         .await
         .unwrap();
     tasks.join_next().await.unwrap().unwrap()
+}
+
+#[rstest]
+#[case::disabled(true, "0")]
+#[case::offline(false, "1")]
+#[tokio::test]
+async fn embedder_respects_hub_policy(#[case] disabled: bool, #[case] offline: &str) {
+    let (base, _server) = provider().await;
+    let hub = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", hub.local_addr().unwrap());
+    let mut inputs = deps(&[
+        ("OPENAI_BASE_URL", &base),
+        ("OPENAI_API_KEY", "key"),
+        ("HF_ENDPOINT", &endpoint),
+        ("HF_HUB_OFFLINE", offline),
+    ]);
+    let config = ConfigLoader {
+        lookup: inputs.env.clone(),
+    }
+    .load(&format!(
+        "litellm_settings: {{disable_hf_tokenizer_download: {disabled}}}"
+    ))
+    .unwrap();
+    inputs.selector = selector(&inputs.client, Some(&config));
+    let backend = build(
+        r#"{"type":"redis-semantic","redis_url":"redis://test","similarity_threshold":1,
+    "redis_semantic_cache_embedding_model":"openai/llama-3","semantic_cache_embedding_max_input_tokens":1}"#,
+        &inputs,
+    );
+    let SemanticBackend::Redis(cache, _) = backend else {
+        panic!("expected Redis")
+    };
+    let vector = cache
+        .embedder
+        .embed("hello there world", None)
+        .await
+        .unwrap();
+    assert_eq!(vector, [4.0_f32]);
+    assert!(
+        timeout(Duration::from_millis(50), hub.accept())
+            .await
+            .is_err()
+    );
 }

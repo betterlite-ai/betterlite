@@ -111,7 +111,7 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
         enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
         clock: inputs.clock,
     };
-    let deps = env.semantic_deps(inputs.client.clone());
+    let deps = env.semantic_deps(inputs.client.clone(), Some(inputs.config));
     let runtime = CacheRuntime::new(inputs.usage_redis, inputs.attach, env, deps);
     if enabled {
         let params = cache::params(

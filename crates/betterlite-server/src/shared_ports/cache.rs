@@ -13,11 +13,13 @@ use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::handler::retrieve::ReplacedRead;
+use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{CatalogSnapshot, merged_model_info};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_ops::semantic_cache::tokenizer::selector;
 use betterlite_server_ops::semantic_cache::{EmbeddingRouter, SemanticBackend, SemanticDeps};
 
 use crate::cache_routes::live::LiveCache;
@@ -174,8 +176,12 @@ impl EmbeddingRouter for RouterHandle {
 
 impl CacheRuntimeEnv {
     #[must_use]
-    pub fn semantic_deps(&self, client: ProxiedClient) -> SemanticDeps {
+    pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
         SemanticDeps {
+            selector: selector(&client, config),
+            sdk: config
+                .map(|c| c.sections.resource_sdk_settings.clone())
+                .unwrap_or_default(),
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),
             cloud_target: None,

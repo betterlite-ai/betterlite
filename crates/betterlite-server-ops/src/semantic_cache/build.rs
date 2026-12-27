@@ -20,7 +20,6 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
-use super::tokenizer::selector;
 use super::{
     CacheParams, Prompt, QdrantSemanticCache, RedisSemanticCache, SemanticBackend,
     SemanticBuildError, SemanticDeps, ValkeySemanticCache,
@@ -82,9 +81,11 @@ impl Options<'_> {
             timeout: resolve_embedding_timeout(timeout, default),
             router: Arc::clone(&self.deps.router),
             client: self.deps.client.clone(),
-            base: self.env("OPENAI_API_BASE"),
+            base: self
+                .env("OPENAI_BASE_URL")
+                .or_else(|| self.env("OPENAI_API_BASE")),
             key: self.env("OPENAI_API_KEY").map(SecretString::from),
-            selector: selector(&self.deps.client),
+            selector: Arc::clone(&self.deps.selector),
         })
     }
 
