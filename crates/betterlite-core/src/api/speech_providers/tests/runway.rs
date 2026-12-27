@@ -20,7 +20,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
-use super::providers::{client, mapped_call};
+use super::providers::{client, globals, mapped_call};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
@@ -255,4 +255,98 @@ async fn speech_no_key() {
     ));
     assert!(error.to_string().contains(SECRET));
     assert_eq!(*reader.reads.lock().unwrap(), [SECRET, KEY]);
+}
+
+#[rstest]
+#[case::global("{}", "global", "global.test")]
+#[case::params(
+    r#"{"api_base":"https://record.test","api_key":"record"}"#,
+    "record",
+    "record.test"
+)]
+#[tokio::test]
+async fn speech_credential_precedence(#[case] params: &str, #[case] key: &str, #[case] host: &str) {
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.litellm_params = object(params);
+    let reader = Arc::new(RecordingReader::default());
+    let capture = SpeechRequestCapture {
+        request: Mutex::default(),
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &capture,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Provider { status: 200, .. }
+    ));
+    assert!(reader.reads.lock().unwrap().is_empty());
+    let sent = capture.request.lock().unwrap().take().unwrap();
+    assert_eq!(sent.url.host_str(), Some(host));
+    assert_eq!(sent.headers["authorization"], format!("Bearer {key}"));
+}
+
+#[tokio::test]
+async fn speech_timeout_ends_polling() {
+    let server = serve_each(vec![
+        reply("200 OK", &[], CREATE),
+        reply("200 OK", &[], r#"{"status":"THROTTLED"}"#),
+    ])
+    .unwrap();
+    let transport = LocalRunway {
+        http: client(),
+        base: format!("http://{}", server.address),
+    };
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.timeout_seconds = 1.0;
+    call.api_base = Some(transport.base.clone());
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Sdk {
+            class: "TimeoutError",
+            ..
+        }
+    ));
+    let requests = server.finish().unwrap();
+    assert_eq!(requests[1].line, "GET /v1/tasks/job-1 HTTP/1.1");
+}
+
+#[tokio::test]
+async fn speech_requires_task_id() {
+    let answer = reply("200 OK", &[], r#"{"status":"PENDING"}"#);
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let reader = Arc::new(RecordingReader::default());
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Sdk {
+            class: "ValueError",
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("missing task ID"));
+    let request = server.finish().unwrap();
+    assert!(request.body.contains("Bernard"));
+    assert!(reader.reads.lock().unwrap().is_empty());
 }

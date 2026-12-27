@@ -13,7 +13,7 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::providers::{client, mapped_call};
+use super::providers::{client, globals, mapped_call};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
@@ -44,13 +44,9 @@ async fn speech_dict_voices(#[case] fields: &str, #[case] expected: &str) {
     call.api_base = Some(format!("http://{}/custom///", server.address));
     call.api_key = Some(SecretString::from("given"));
     let reader = Arc::new(RecordingReader::default());
-    let settings = Settings {
-        api_key: Some(SecretString::from("global")),
-        ..Settings::default()
-    };
     let operations = ProviderSpeechOperations {
         transport: &client(),
-        settings: &settings,
+        settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
         credentials: None,
     };
@@ -126,16 +122,12 @@ async fn speech_key_tiers(#[case] record: &str, #[case] key: &str) {
     let mut call = mapped_call(&configs, Minimax, None, "{}");
     call.litellm_params = object(record);
     let reader = Arc::new(RecordingReader::default());
-    let settings = Settings {
-        api_key: Some(SecretString::from("global")),
-        ..Settings::default()
-    };
     let capture = SpeechRequestCapture {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
         transport: &capture,
-        settings: &settings,
+        settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
         credentials: None,
     };
@@ -200,4 +192,69 @@ async fn speech_reply_errors(#[case] body: &str, #[case] status: u16, #[case] de
     server.finish().unwrap();
     assert!(matches!(error, SpeechCallError::Provider { status: actual, .. } if actual == status));
     assert!(error.to_string().contains(detail));
+}
+
+#[rstest]
+#[case::speed(r#"{"speed":"invalid"}"#, "speed")]
+#[case::format(r#"{"response_format":7}"#, "response_format")]
+#[tokio::test]
+async fn speech_invalid_options(#[case] params: &str, #[case] field: &str) {
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(
+        &configs,
+        Minimax,
+        Some(SpeechVoice::Name(String::from("alloy"))),
+        params,
+    );
+    call.api_base = Some(String::from("https://voice.test"));
+    let capture = SpeechRequestCapture {
+        request: Mutex::default(),
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &capture,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Provider { status: 400, .. }
+    ));
+    assert!(error.to_string().contains(field));
+    assert!(capture.request.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn speech_record_base_and_status() {
+    let server = serve(reply("429 Too Many Requests", &[], "quota"), Duration::ZERO).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, Minimax, None, "{}");
+    call.litellm_params = object(&format!(
+        r#"{{"api_base":"http://{}","api_key":"record"}}"#,
+        server.address
+    ));
+    call.api_key = Some(SecretString::from(""));
+    call.api_base = Some(String::new());
+    let reader = Arc::new(RecordingReader::default());
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &Settings::default(),
+        secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert!(matches!(
+        error,
+        SpeechCallError::Provider { status: 429, .. }
+    ));
+    assert_eq!(error.to_string(), "quota");
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .head
+            .contains("authorization: Bearer record")
+    );
+    assert!(reader.reads.lock().unwrap().is_empty());
 }

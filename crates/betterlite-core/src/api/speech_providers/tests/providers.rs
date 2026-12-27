@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::speech_call::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_http::proxy::outbound::OutboundRequest;
@@ -23,6 +25,17 @@ use crate::api::speech_call::operations::{
 pub(super) fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+pub(super) fn globals() -> Settings {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    loader
+        .load("litellm_settings: {api_key: global, api_base: 'https://global.test'}")
+        .unwrap()
+        .sections
+        .speech_call
 }
 
 pub(super) fn mapped_call<'config>(
