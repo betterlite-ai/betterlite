@@ -744,6 +744,22 @@ fn punycode_overflow_exact_adapt_bias_boundary() {
 }
 
 #[test]
+fn punycode_overflow_long_span_uses_bounded_bias_fallback() {
+    let mut body = b"Request timed out-".to_vec();
+    let digits = body.len();
+    body.resize(digits.saturating_add(513_usize), b'9');
+    body.push(b'a');
+    let suffix = body.len();
+    body.resize(suffix.saturating_add(331_usize), b'b');
+    body.push(b'z');
+    assert_eq!(
+        decode_artifact("punycode", &body).unwrap(),
+        "Request ?tim?ed out"
+    );
+    assert_eq!(decode_parameter("punycode", &body), None);
+}
+
+#[test]
 fn iso2022_jp_extended_parameter_decodes_jis_pairs() {
     assert_eq!(
         decode_parameter("iso2022_jp", b"h\x1b$Bim\x1b(Bz").as_deref(),
