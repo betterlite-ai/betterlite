@@ -78,32 +78,33 @@ pub fn readable_mcp_servers(
     rows: Vec<JsonData>,
     cipher: &DbCipher,
 ) -> Result<Vec<McpServerTable>, McpTableError> {
-    let mut servers = stored_mcp_servers(rows, cipher)?;
-    for server in &mut servers {
-        if let Some(env_vars) = server.env_vars.as_mut() {
-            decrypt_global_env_var_values(env_vars, cipher);
-        }
-    }
-    Ok(servers)
+    stored_mcp_servers(rows, cipher)
+        .map(|decoded| {
+            let mut server = decoded?;
+            if let Some(env_vars) = server.env_vars.as_mut() {
+                decrypt_global_env_var_values(env_vars, cipher);
+            }
+            Ok(server)
+        })
+        .collect()
 }
 
 // The registry builder needs the stored global values so it can decrypt them when it builds.
 pub fn stored_mcp_servers(
     rows: Vec<JsonData>,
     cipher: &DbCipher,
-) -> Result<Vec<McpServerTable>, McpTableError> {
-    let mut servers = Vec::with_capacity(rows.len());
-    for mut row in rows {
+) -> impl Iterator<Item = Result<McpServerTable, McpTableError>> + '_ {
+    rows.into_iter().filter_map(move |mut row| {
         match decode_server(&mut row, cipher) {
-            Ok(server) => servers.push(server),
+            Ok(server) => Some(Ok(server)),
             Err(ManagedRowsDecodeError::SecretMap(error)) => {
                 let server_id = server_id_of(&row).unwrap_or_default();
                 tracing::warn!(%error, "Skipping MCP server {server_id}: cannot decrypt secret map");
+                None
             }
-            Err(error) => return Err(McpTableError::Decode(error)),
+            Err(error) => Some(Err(McpTableError::Decode(error))),
         }
-    }
-    Ok(servers)
+    })
 }
 
 // line up with db_find_mcp_server_rows: approval_status None means every row where it is NULL or not draft

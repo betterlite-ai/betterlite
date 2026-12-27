@@ -11,7 +11,7 @@ use betterlite_db::mcp::table_access::get_all_mcp_servers;
 use betterlite_db::mcp::table_access::server_reads::get_mcp_server;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_db::mcp_server_encoding::request::{FieldsSet, McpServerRequest};
+use betterlite_db::mcp_server_encoding::request::FieldsSet;
 use betterlite_db::oauth_token_resolution::{
     TokenResolutionError, mcp_oauth_token_identity, purge_server_oauth_credentials,
 };
@@ -27,7 +27,7 @@ use betterlite_server_mcp::mcp::server_writes::update::update_mcp_server;
 use betterlite_server_mcp::mcp::server_writes::{
     CreatedServer, DeletedServer, ServerWriteError, UpdatedServer,
 };
-use serde::{Serialize, de::IgnoredAny};
+use serde::de::IgnoredAny;
 
 use crate::app::mcp::tokens::per_user::{Caches, Credentials};
 
@@ -58,22 +58,6 @@ impl Store {
     }
 }
 
-fn encode<T>(payload: &T, fields: Option<&FieldsSet>) -> Result<McpServerRequest, ServerWriteError>
-where
-    T: Serialize,
-{
-    let bytes = serde_json::to_vec(payload).map_err(ServerWriteError::Json)?;
-    // The wider database request supplies null defaults for create-only fields.
-    if let Some(keys) = fields {
-        let model: BTreeMap<String, IgnoredAny> =
-            serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
-        if let Some(name) = keys.iter().find(|key| !model.contains_key(*key)) {
-            return Err(ServerWriteError::UnknownColumn { name: name.clone() });
-        }
-    }
-    serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)
-}
-
 #[async_trait]
 impl McpServerStore for Store {
     async fn get_server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError> {
@@ -89,10 +73,11 @@ impl McpServerStore for Store {
         payload: &NewMCPServerRequest,
         touched_by: &str,
     ) -> Result<CreatedServer, ServerWriteError> {
-        let request = encode(payload, None)?;
-        let writes = self.writes()?;
+        let request = serde_json::to_vec(payload)
+            .and_then(|bytes| serde_json::from_slice(&bytes))
+            .map_err(ServerWriteError::Json)?;
         let cipher = &self.credentials.cipher;
-        create_if_free(&writes, cipher, &request, touched_by).await
+        create_if_free(&self.writes()?, cipher, &request, touched_by).await
     }
 
     async fn update(
@@ -101,7 +86,14 @@ impl McpServerStore for Store {
         touched_by: &str,
         fields_set: &FieldsSet,
     ) -> Result<UpdatedServer, ServerWriteError> {
-        let request = encode(payload, Some(fields_set))?;
+        let bytes = serde_json::to_vec(payload).map_err(ServerWriteError::Json)?;
+        let model: BTreeMap<String, IgnoredAny> =
+            serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
+        // The wider database request supplies null defaults for create-only fields.
+        if let Some(name) = fields_set.iter().find(|key| !model.contains_key(*key)) {
+            return Err(ServerWriteError::UnknownColumn { name: name.clone() });
+        }
+        let request = serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
         let writes = self.writes()?;
         let cipher = &self.credentials.cipher;
         update_mcp_server(&writes, cipher, &request, touched_by, fields_set).await

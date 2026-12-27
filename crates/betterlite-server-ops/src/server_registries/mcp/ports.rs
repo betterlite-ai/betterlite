@@ -66,7 +66,7 @@ impl ServerRows for DbServerRows {
                 *groups = JsonData::Array(Vec::new());
             }
         }
-        stored_mcp_servers(rows, &self.cipher)
+        stored_mcp_servers(rows, &self.cipher).collect()
     }
 }
 
