@@ -206,18 +206,15 @@ def test_calls_media() -> None:
         {},
     ],
 )
-def test_calls_moderation(options: dict[str, CallValue]) -> None:
+def test_calls_moderation(options: dict[str, CallValue], monkeypatch: pytest.MonkeyPatch) -> None:
     with closing(EndpointServer()) as server:
         model = "omni-moderation-latest"
         base = f"{server.url}/v1"
+        monkeypatch.setenv("OPENAI_BASE_URL", base)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
         router = router_for(base, model)
-        if "model" in options:
-            expected = f"openai/{model}"
-            pending = router.amoderation(input="hello", **options)
-        else:
-            expected = None
-            pending = router.amoderation(input="hello", api_base=base, api_key=GOOD_KEY)
-        match asyncio.run(pending):
+        expected = f"openai/{model}" if "model" in options else None
+        match asyncio.run(router.amoderation(input="hello", **options)):
             case OpenAIModerationResponse() as decision:
                 assert decision.results[0].flagged is False
                 hidden = decision._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L124
@@ -229,7 +226,22 @@ def test_calls_moderation(options: dict[str, CallValue]) -> None:
                 pytest.fail("expected a moderation response")
         (moderate,) = server.calls
         assert moderate["path"] == "/v1/moderations"
-        assert JSON_OBJECT.validate_json(moderate["body"]) == {"input": "hello", "model": model}
+        body = {"input": "hello"}
+        if expected is not None:
+            body["model"] = model
+        assert JSON_OBJECT.validate_json(moderate["body"]) == body
+
+
+@pytest.mark.parametrize("field", ["api_base", "base_url"])
+def test_calls_moderation_base(field: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    with closing(EndpointServer()) as trusted, closing(EndpointServer()) as alternate:
+        monkeypatch.setenv("OPENAI_BASE_URL", f"{trusted.url}/v1")
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        router = router_for(None, "omni-moderation-latest")
+        with pytest.raises(ValueError, match=field):
+            asyncio.run(router.amoderation(input="private", **{field: f"{alternate.url}/v1"}))
+        assert not alternate.calls
+        assert not trusted.calls
 
 
 def test_calls_mock_embedding() -> None:
@@ -459,6 +471,18 @@ def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
         )
         with pytest.raises(ValueError, match="api_base"):
             asyncio.run(sdk_call(router, operation, **overrides))
+        assert not trusted.calls
+        assert not alternate.calls
+
+
+@pytest.mark.parametrize("operation", ["file", "create"])
+def test_calls_group_overrides(operation: str) -> None:
+    with FileCallServer() as trusted, FileCallServer() as alternate:
+        router = router_for(trusted.url, GOOD_MODEL)
+        target: dict[str, JsonValue] = {"model": "public", "api_base": alternate.url}
+        groups: JsonValue = [{"public": [target], "other": ["backup"]}]
+        with pytest.raises(ValueError, match="api_base"):
+            asyncio.run(sdk_call(router, operation, fallbacks=groups))
         assert not trusted.calls
         assert not alternate.calls
 

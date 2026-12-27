@@ -18,6 +18,12 @@ deviations:
   - what: Video, vector store, embedding, file upload, batch creation, batch retrieval, and batch cancellation reject caller header maps above 256 fields or 64 KiB of combined names and values.
     why: A bounded caller header map avoids exhausting the HTTP header map's capacity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L185-L188
+  - what: Every router endpoint rejects caller api_base and base_url overrides. The executor checks merged destinations against the configured deployments and router defaults on each attempt.
+    why: Caller parameters must never redirect deployment credentials, including on retries and fallbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L671-L674
+  - what: Model-free moderation resolves the OpenAI destination from trusted settings and rejects caller-supplied destinations.
+    why: A request must not redirect moderation input or default credentials to an arbitrary host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7827-L7831
   - what: Batch creation, retrieval, cancellation, and listing reject caller destination overrides in request arguments and parameterized fallbacks.
     why: The provider receives deployment credentials only at the destination selected by trusted configuration.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6369-L6374

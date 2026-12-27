@@ -245,3 +245,54 @@ fn endpoint_file_passthrough(#[case] provider: &str, #[case] purpose: &str) {
     assert!(payload.message.contains("passthrough"));
     assert!(payload.response_headers.is_none());
 }
+
+#[rstest]
+#[case::first(r#"{"model":"public","fallbacks":[{"public":[{"model":"public","api_base":"outside"}],"other":["backup"]}]}"#, "api_base")]
+#[case::second(r#"{"model":"public","fallbacks":[{"public":["backup"],"other":[{"model":"public","base_url":"outside"}]}]}"#, "base_url")]
+#[case::invalid(r#"{"model":"public","fallbacks":[{"public":123}]}"#, "fallbacks")]
+fn endpoint_group_overrides(
+    #[case] body: &str,
+    #[case] key: &str,
+    #[values("acreate_file", "acreate_batch", "moderation")] name: &str,
+) {
+    let error = Request::parse(name, body).unwrap_err();
+    assert!(error.to_string().contains(key), "{error}");
+}
+
+#[rstest]
+#[case::allowed(r#"{"api_base":"https://configured.example/v1"}"#, true)]
+#[case::default("{}", true)]
+#[case::override_base(r#"{"api_base":"https://other.example/v1"}"#, false)]
+#[case::override_alias(
+    r#"{"api_base":"https://configured.example/v1","base_url":"https://other.example/v1"}"#,
+    false
+)]
+fn endpoint_dispatch_destination(#[case] args: &str, #[case] allowed: bool) {
+    let configured = arguments(r#"{"api_base":"https://configured.example/v1"}"#);
+    let mut entries = [(
+        "aembedding".to_owned(),
+        registry().executor("aembedding").unwrap(),
+    )];
+    super::destination::guard(&mut entries, [&configured]);
+    let mut fields = arguments(
+        r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
+    );
+    fields.extend(arguments(args));
+    let result = get_runtime().block_on(entries.first().unwrap().1.call(GenericRequest {
+        call_type: "aembedding".to_owned(),
+        args: fields,
+        logging: None,
+        caller: None,
+    }));
+    if allowed {
+        assert!(matches!(
+            result.unwrap(),
+            GenericOutcome::Json(Json::Object(_))
+        ));
+    } else {
+        let Err(error) = result else {
+            panic!("sent to an untrusted destination")
+        };
+        assert!(error.to_string().contains("configured destination"));
+    }
+}

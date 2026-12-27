@@ -1,12 +1,11 @@
+use betterlite_http_fixture::server::serve_each;
+
 #[test]
 fn endpoint_model_free_moderation() {
     let (result, line, _head, body) =
         call_server("moderation", arguments(r#"{"input":"hi"}"#), MODERATION);
     assert!(line.starts_with("POST /v1/moderations "));
-    assert_eq!(
-        arguments(&body),
-        arguments(r#"{"input":"hi","model":"omni-moderation-latest"}"#)
-    );
+    assert_eq!(arguments(&body), arguments(r#"{"input":"hi"}"#));
     let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
         panic!("expected a moderation response");
     };
@@ -124,4 +123,45 @@ fn endpoint_embedding_resource_hidden_params() {
         hidden.get("custom_llm_provider"),
         Some(&Json::Text("openai".to_owned()))
     );
+}
+
+#[test]
+fn endpoint_model_free_error() {
+    let (result, line, body) = resource(
+        "moderation",
+        r#"{"input":"hi"}"#,
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input"}}"#,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("POST /v1/moderations "));
+    assert_eq!(arguments(&body), arguments(r#"{"input":"hi"}"#));
+    let Err(error) = result else {
+        panic!("expected a rejection")
+    };
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.status_code, Some(400));
+    assert_eq!(payload.sdk_body.unwrap().param.as_deref(), Some("input"));
+}
+
+#[test]
+fn endpoint_model_free_retry() {
+    let headers = [("content-type", "application/json")];
+    let server = serve_each(vec![
+        reply("429 Too Many Requests", &headers, "{}"),
+        reply("500 Internal Server Error", &headers, "{}"),
+        reply("200 OK", &headers, MODERATION),
+    ])
+    .unwrap();
+    let mut args = arguments(r#"{"api_key":"sk-test","input":"hi"}"#);
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    let answer = dispatch("moderation", args).unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(Json::Object(_))));
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests {
+        assert_eq!(arguments(&request.body), arguments(r#"{"input":"hi"}"#));
+    }
 }

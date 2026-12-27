@@ -1,7 +1,7 @@
 use self::Call::{
     Adapter, Aembedding, Aimage, Atext, Embedding, Image, Rerank, Speech, Text, Transcribe,
 };
-use super::{Error, provider::convert};
+use super::{Error, destination::check_caller, provider::convert};
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
@@ -72,12 +72,7 @@ pub(in crate::router_call) fn prepare_args(
     name: &str,
     args: &mut RequestMap,
 ) -> Result<(), ConvertError> {
-    if matches!(
-        name,
-        "acreate_file" | "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches"
-    ) {
-        check_destination(args)?;
-    }
+    check_caller(args)?;
     if name == "moderation" {
         args.retain(|field, value| {
             !matches!(
@@ -116,41 +111,6 @@ pub(super) fn pooled_deadline(timeout: &Timeout) -> Result<Duration, TimeoutErro
     }
     // The shared client supports one request deadline, taken from the read phase.
     timeout.duration()
-}
-fn check_destination(args: &RequestMap) -> Result<(), ConvertError> {
-    for field in ["api_base", "base_url"] {
-        if has_destination(args, field) {
-            return Err(ConvertError::Field {
-                field,
-                expected: "set only on a deployment",
-            });
-        }
-    }
-    Ok(())
-}
-fn has_destination(args: &RequestMap, field: &str) -> bool {
-    let fallback_keys = [
-        "fallbacks",
-        "context_window_fallbacks",
-        "content_policy_fallbacks",
-    ];
-    args.contains_key(field) || fallback_keys.into_iter().any(|key| {
-        matches!(args.get(key), Some(Json::List(entries)) if entries.iter().any(|entry| fallback_has_base(entry, field)))
-    })
-}
-fn fallback_has_base(entry: &Json, field: &str) -> bool {
-    let Json::Object(fields) = entry else {
-        return false;
-    };
-    // A group can itself be named api_base or base_url. Its list holds the targets.
-    if fields.len() == 1
-        && let Some((_, Json::List(targets))) = fields.first()
-    {
-        return targets.iter().any(
-            |target| matches!(target, Json::Object(params) if has_destination(params, field)),
-        );
-    }
-    has_destination(fields, field)
 }
 fn optional(args: &mut RequestMap, key: &'static str) -> Result<Option<String>, ConvertError> {
     let value = field::<TextValue>(args, key)?;

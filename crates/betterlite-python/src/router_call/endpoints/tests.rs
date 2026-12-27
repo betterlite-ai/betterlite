@@ -129,6 +129,8 @@ fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &s
 #[case::cancel("acancel_batch", "api_base")]
 #[case::list("alist_batches", "base_url")]
 #[case::file("acreate_file", "api_base")]
+#[case::moderation("moderation", "api_base")]
+#[case::moderation_alias("moderation", "base_url")]
 fn endpoint_generic_batch_base(#[case] name: &str, #[case] field: &str) {
     let text = format!(r#"{{"call_type":"{name}","args":{{"{field}":null}}}}"#);
     let Err(error) = generic_request(&text) else {

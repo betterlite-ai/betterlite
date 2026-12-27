@@ -12,7 +12,8 @@ use betterlite_core::operation::image_generation::{
 };
 use betterlite_core::operation::moderation::route_error;
 use betterlite_http::proxy::{
-    ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
+    JsonPost, ProxiedClient, UpstreamResponse, outbound::OutboundRequest,
+    transport_error::TransportError,
 };
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
@@ -25,11 +26,15 @@ use betterlite_openai::image_generation::request::{
 };
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
+use betterlite_openai::moderation_request::{ModerationRequest, ModerationRequestError};
+use betterlite_openai::moderation_response::ModerationResponse;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+use tokio::time::sleep;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -61,10 +66,14 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     }
     reject_remaining(&args)?;
     let request = convert(&fields)?;
-    let send = moderation_execution::send(&state.executor, &deployment, &request);
-    let result = send
-        .await
-        .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?;
+    let response = if model == Json::Null {
+        model_free(&state.client, &deployment, &request).await
+    } else {
+        moderation_execution::send(&state.executor, &deployment, &request)
+            .await
+            .map(|outcome| outcome.response)
+    }
+    .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?;
     // Moderation has no billable usage.
     let hidden = RequestMap::from([
         ("litellm_model_name".to_owned(), model),
@@ -75,7 +84,7 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
             Json::Object(RequestMap::new()),
         ),
     ]);
-    let mut body: RequestMap = convert(&result.response)?;
+    let mut body: RequestMap = convert(&response)?;
     body.insert("_hidden_params".to_owned(), Json::Object(hidden));
     Ok(GenericOutcome::Json(Json::Object(body)))
 }
@@ -184,6 +193,50 @@ impl ImageTransport<'_> {
                 message: state.redactor.redact_internal_details(&details.message),
             },
             None => image_error(error),
+        }
+    }
+}
+
+// The shared moderation executor always writes its deployment model. A model-free
+// call needs the same credentials and retry policy but only the caller's input.
+async fn model_free(
+    client: &ProxiedClient,
+    deployment: &ChatDeployment,
+    request: &ModerationRequest,
+) -> Result<ModerationResponse, ModerationError> {
+    let url = deployment
+        .endpoint_for("moderations")
+        .map_err(|source| ModerationError::Endpoint { source })?;
+    let authorization = deployment
+        .credential()
+        .ok_or(ModerationError::MissingApiKey)?;
+    let body =
+        serde_json::to_vec(request).map_err(|source| ModerationRequestError::Encode { source })?;
+    let mut delays = [Duration::from_millis(500), Duration::from_secs(1)].into_iter();
+    loop {
+        let post = JsonPost {
+            url: url.clone(),
+            authorization: authorization.clone(),
+            headers: Vec::new(),
+            body: body.clone(),
+            timeout: deployment.timeout,
+            body_limit: 0x0200_0000,
+        };
+        let response = client
+            .post_json(post)
+            .await
+            .map_err(|source| ModerationError::Http { source })?;
+        if response.status < 400 {
+            return Ok(ModerationResponse::parse(&response.body)?);
+        }
+        if matches!(response.status, 408 | 409 | 429 | 500..=599)
+            && let Some(delay) = delays.next()
+        {
+            sleep(delay).await;
+        } else {
+            return Err(ModerationError::Provider {
+                response: Box::new(response),
+            });
         }
     }
 }
