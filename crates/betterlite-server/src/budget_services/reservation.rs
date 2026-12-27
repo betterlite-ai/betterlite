@@ -192,20 +192,16 @@ where
 pub(super) fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadError {
     match error {
         CurrentSpendError::Unverifiable { counter_key } => {
-            CurrentSpendError::Unverifiable { counter_key }
+            SpendReadError::Unverifiable { counter_key }
         }
-        CurrentSpendError::Cache(source) => CurrentSpendError::Cache(SpendReadFailure {
-            message: source.to_string(),
-        }),
-        CurrentSpendError::Value(source) => CurrentSpendError::Value(source),
-        CurrentSpendError::Batch(source) => CurrentSpendError::Batch(source),
-        CurrentSpendError::Reseed(source) => match source {
-            CoalescedError::Cache(cache_error) => CurrentSpendError::Cache(SpendReadFailure {
-                message: cache_error.to_string(),
-            }),
-            CoalescedError::Spend(spend_error) => CurrentSpendError::Value(spend_error),
-            CoalescedError::Batch(batch_error) => CurrentSpendError::Batch(batch_error),
-        },
+        CurrentSpendError::Cache(source)
+        | CurrentSpendError::Reseed(CoalescedError::Cache(source)) => {
+            SpendReadError::Cache(SpendReadFailure::Backend(source))
+        }
+        CurrentSpendError::Value(source)
+        | CurrentSpendError::Reseed(CoalescedError::Spend(source)) => SpendReadError::Value(source),
+        CurrentSpendError::Batch(source)
+        | CurrentSpendError::Reseed(CoalescedError::Batch(source)) => SpendReadError::Batch(source),
     }
 }
 
