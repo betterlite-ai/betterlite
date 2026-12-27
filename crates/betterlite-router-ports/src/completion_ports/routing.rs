@@ -43,9 +43,22 @@ use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-mod eligibility;
+pub(crate) mod eligibility;
 mod pre_call;
-mod route_inputs;
+pub(crate) mod route_inputs;
+const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
+const fn has_async_selector(strategy: RoutingStrategy) -> bool {
+    match strategy {
+        RoutingStrategy::SimpleShuffle
+        | RoutingStrategy::UsageBasedRoutingV2
+        | RoutingStrategy::CostBasedRouting
+        | RoutingStrategy::LatencyBasedRouting
+        | RoutingStrategy::LeastBusy => true,
+        RoutingStrategy::Lar1
+        | RoutingStrategy::UsageBasedRouting
+        | RoutingStrategy::ProviderBudgetRouting => false,
+    }
+}
 
 // Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
 pub struct RoutingConfig {
@@ -134,6 +147,9 @@ impl RoutingAdapter {
         affinity: Option<&Mutex<AffinityRequest>>,
         synchronous: bool,
     ) -> Result<Deployment, RouterError> {
+        if synchronous && !self.config.services.routing_plugins().is_empty() {
+            return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
+        }
         let router = self.source.current()?;
         if let Some(handle) = selection.5 {
             handle
@@ -180,6 +196,13 @@ impl Routing for RoutingAdapter {
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
         self.source.current()?;
+        if !has_async_selector(self.config.strategy) {
+            let deployment = self.pick(selection, None, true).await?;
+            return Ok(Picked {
+                deployment,
+                edits: RequestMap::new(),
+            });
+        }
         let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
         let deployment = self
             .pick(selection, parts.as_ref().map(|held| &held.lent), false)

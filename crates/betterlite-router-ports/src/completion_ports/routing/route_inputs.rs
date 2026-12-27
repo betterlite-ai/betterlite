@@ -13,6 +13,7 @@ use betterlite_router::router_core::pipeline::Resolved;
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
@@ -21,10 +22,10 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::RoutingAdapter;
+use super::eligibility::SyncRouteServices;
 use crate::completion_ports::routing_helpers;
 use crate::proxy_router::router::ProxyRouter;
 
-// Where a pick and an eligibility probe of the same group differ.
 pub(super) struct RouteShape<'route> {
     pub(super) specific_deployment: bool,
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
@@ -44,6 +45,7 @@ pub(super) struct RouteInputs<'route> {
     pub(super) prompt_kwargs: Option<Object>,
     pub(super) scoped: Option<Group>,
     pub(super) shape: RouteShape<'route>,
+    services: Option<SyncRouteServices>,
 }
 
 impl RouteInputs<'_> {
@@ -82,6 +84,11 @@ pub(super) async fn prepared_route<'route>(
         };
         (messages, Some(request_kwargs(selection.3)?))
     };
+    let services = if shape.synchronous {
+        Some(SyncRouteServices(Arc::clone(&adapter.config.services)))
+    } else {
+        None
+    };
     let inputs = RouteInputs {
         model: selection.0,
         snapshot,
@@ -91,6 +98,7 @@ pub(super) async fn prepared_route<'route>(
         prompt_kwargs,
         scoped: routing_helpers::scoped_weights(router, selection),
         shape,
+        services,
     };
     let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
     Ok((inputs, dispatch, resolved))
@@ -104,9 +112,13 @@ pub(super) fn route_context<'route>(
 ) -> RouteContext<'route> {
     let limits: &(dyn TokenLimits + Sync) = adapter.config.limits.as_ref();
     let params: &(dyn ParamSupport + Sync) = adapter.config.params.as_ref();
+    let services: &dyn RouteServices = match &inputs.services {
+        Some(services) => services,
+        None => adapter.config.services.as_ref(),
+    };
     RouteContext {
         request,
-        services: adapter.config.services.as_ref(),
+        services,
         limits,
         params,
         policy: RoutePolicy {
@@ -123,7 +135,7 @@ pub(super) fn route_context<'route>(
     }
 }
 
-fn typed_messages(
+pub(crate) fn typed_messages(
     messages: &Json,
     request: &RequestMap,
 ) -> Result<Option<Vec<Message>>, RouterError> {
@@ -132,7 +144,13 @@ fn typed_messages(
     };
     // chat requests carry a messages arg; synthetic prompts pass message objects alone, while embedding inputs are plain values
     let message_context = request.contains_key("messages")
-        || items.iter().any(|item| matches!(item, Json::Object(_)));
+        || (!items.is_empty()
+            && items.iter().all(|item| {
+                matches!(
+                    item,
+                    Json::Object(fields) if matches!(fields.get("role"), Some(Json::Text(_)))
+                )
+            }));
     if !message_context {
         return Ok(None);
     }

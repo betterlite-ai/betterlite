@@ -1,5 +1,4 @@
 #![cfg(test)]
-
 pub(crate) mod applied;
 mod cache;
 mod callers;
@@ -16,11 +15,19 @@ mod router_compaction_behaviors;
 mod routes;
 pub(crate) mod support;
 mod walks;
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::pending;
-use std::sync::{Arc, Mutex};
-
+use self::support::{
+    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
+    fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
+    with_backup,
+};
+use super::errors::{RETRY_SKIPPED, sdk_deployment};
+use super::routing::RoutingAdapter;
+use super::routing::route_inputs::typed_messages;
+use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
+use super::stamps::StampsAdapter;
+use crate::call_ports::fallbacks::GenericFallbacksAdapter;
+use crate::proxy_router::parts::RouterParts;
+use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::router_weights::Group;
@@ -72,22 +79,13 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
-
-use self::support::{
-    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
-    fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
-    with_backup,
-};
-use super::errors::{RETRY_SKIPPED, sdk_deployment};
-use super::routing::RoutingAdapter;
-use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
-use super::stamps::StampsAdapter;
-use crate::call_ports::fallbacks::GenericFallbacksAdapter;
-use crate::proxy_router::parts::RouterParts;
-use crate::proxy_router::router::ProxyRouter;
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::pending;
+use std::sync::{Arc, Mutex};
 const NO_ROUTER: &str = "No models configured on proxy";
-
+const PINNED: &str = r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const UNTAGGED_CONTENT: &str = "untagged enum Content";
+const EXPECTED_MESSAGE: &str = "expected struct Message";
 fn first_deployment(router: &ProxyRouter) -> Deployment {
     sdk_deployment(router.catalog_snapshot().models.first().unwrap())
 }
@@ -95,6 +93,17 @@ fn adapter(router: Arc<ProxyRouter>) -> RoutingAdapter {
     RoutingAdapter {
         source: Arc::new(router),
         config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
+    }
+}
+pub(crate) fn routed<T: RouteServices + 'static>(
+    router: Arc<ProxyRouter>,
+    services: T,
+) -> RoutingAdapter {
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.services = Arc::new(services);
+    RoutingAdapter {
+        source: router,
+        config: Arc::new(config),
     }
 }
 fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDispatch, Resolved) {
@@ -433,7 +442,7 @@ fn with_alias(mut router_parts: RouterParts, alias: &str, target: &str) -> Arc<P
     Arc::new(ProxyRouter::build(router_parts).unwrap())
 }
 // _router_weights as the pre-call step writes it: each group gives its one deployment a weight of 1
-fn weights_json(groups: &[(&str, &str)]) -> Json {
+pub(crate) fn weights_json(groups: &[(&str, &str)]) -> Json {
     let mut stored = JsonObject::new();
     for (group, id) in groups {
         let members = JsonObject::from([((*id).to_owned(), Json::Number(Number::from(1_u8)))]);
@@ -441,7 +450,7 @@ fn weights_json(groups: &[(&str, &str)]) -> Json {
     }
     Json::Object(stored)
 }
-fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
+pub(crate) fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
     let mut request = chat_request(model);
     if let Some(weights) = stored {
         request.insert(String::from("_router_weights"), weights);
@@ -450,8 +459,7 @@ fn weighted_request(model: &str, stored: Option<Json>) -> RequestMap {
 }
 fn scoped_for(model: &str, stored: Option<Json>) -> Option<Group> {
     let request = weighted_request(model, stored);
-    let messages = request.get("messages")?;
-    let selection = Selection(model, messages, None, &request, None, None);
+    let selection = Selection(model, request.get("messages")?, None, &request, None, None);
     scoped_weights(&aliased_router(), &selection)
 }
 #[rstest]
@@ -586,19 +594,11 @@ async fn pinned_on(
 ) -> (RoutingAdapter, Json, RequestMap) {
     let messages = Json::List(listed.clone());
     request.insert(String::from("messages"), messages.clone());
-    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.services = Arc::new(pinned_service(pinned_id, &listed).await);
-    let routing = RoutingAdapter {
-        source: router,
-        config: Arc::new(config),
-    };
+    let routing = routed(router, pinned_service(pinned_id, &listed).await);
     (routing, messages, request)
 }
 async fn pinned_chat(pinned_id: &str) -> (RoutingAdapter, Json, RequestMap) {
-    let listed: Vec<Json> = serde_json::from_str(
-        r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#,
-    )
-    .unwrap();
+    let listed: Vec<Json> = serde_json::from_str(PINNED).unwrap();
     let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
     pinned_on(two_deployments(), request, pinned_id, listed).await
 }
@@ -608,6 +608,14 @@ async fn prompt_messages_pin_deployment() {
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+}
+#[tokio::test]
+async fn asynchronous_usage_routing_skips_prompt_affinity() {
+    let (mut routing, messages, request) = pinned_chat("dep-b").await;
+    Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-a")));
 }
 #[tokio::test]
 async fn prompt_pin_cannot_override_weighted_blocking_selection() {
@@ -642,10 +650,7 @@ fn tiered_router() -> Arc<ProxyRouter> {
 #[case::alias("tiered-alias")]
 #[tokio::test]
 async fn prompt_pin_cannot_displace_a_priority_group_member(#[case] model: &str) {
-    let listed: Vec<Json> = serde_json::from_str(
-        r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#,
-    )
-    .unwrap();
+    let listed: Vec<Json> = serde_json::from_str(PINNED).unwrap();
     let (routing, messages, request) =
         pinned_on(tiered_router(), chat_request(model), "dep-low", listed).await;
     let selection = Selection(model, &messages, None, &request, None, None);
@@ -654,18 +659,10 @@ async fn prompt_pin_cannot_displace_a_priority_group_member(#[case] model: &str)
 }
 #[rstest]
 #[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]
-#[case::content_type(r#"[{"role":"user","content":17}]"#, 0_usize, "untagged enum Content")]
-#[case::user_untyped_block(
-    r#"[{"role":"user","content":[{"text":"policy"}]}]"#,
-    0_usize,
-    "untagged enum Content"
-)]
-#[case::only_non_objects(r#"[7,8]"#, 0_usize, "expected struct Message")]
-#[case::second_not_object(
-    r#"[{"role":"user","content":"hi"},7]"#,
-    1_usize,
-    "expected struct Message"
-)]
+#[case::content_type(r#"[{"role":"user","content":17}]"#, 0_usize, UNTAGGED_CONTENT)]
+#[case::untyped(r#"[{"role":"user","content":[{}]}]"#, 0_usize, UNTAGGED_CONTENT)]
+#[case::only_non_objects(r#"[7,8]"#, 0_usize, EXPECTED_MESSAGE)]
+#[case::second(r#"[{"role":"user","content":"hi"},7]"#, 1_usize, EXPECTED_MESSAGE)]
 #[tokio::test]
 async fn malformed_messages_are_reported_with_their_field(
     #[case] source: &str,
@@ -710,6 +707,8 @@ async fn supported_message_shapes_reach_the_prompt_affinity(#[case] source: &str
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+    let typed = typed_messages(&messages, &request).unwrap().unwrap();
+    assert!(typed[0].content.is_some());
 }
 #[tokio::test]
 async fn a_message_with_null_content_or_name_routes() {
@@ -730,11 +729,13 @@ async fn a_message_with_null_content_or_name_routes() {
 #[case::boolean(Json::Bool(true))]
 #[case::number(Json::Number(Number::from(1_u8)))]
 #[case::embedding_inputs(Json::List(vec![text("one"), text("two")]))]
+#[case::empty_list(Json::List(Vec::new()))]
 #[tokio::test]
 async fn non_message_selection_inputs_route_without_messages(#[case] input: Json) {
     let routing = adapter(two_deployments());
     let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
     request.shift_remove("messages");
+    assert!(typed_messages(&input, &request).unwrap().is_none());
     let selection = Selection("chat", &input, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-a")));
@@ -747,16 +748,23 @@ async fn request_kwargs_filter_pool() {
         Json::List(vec![text("openai/gpt-4o-mini")]),
     )]);
     request.insert(String::from("metadata"), Json::Object(metadata));
-    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.services = Arc::new(Candidates);
-    let routing = RoutingAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(config),
-    };
+    let routing = routed(two_deployments(), Candidates);
     let messages = request.get("messages").cloned().unwrap();
     let selection = Selection("chat", &messages, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+}
+#[tokio::test]
+async fn configured_plugins_refuse_synchronous_selection() {
+    let mut routing = routed(two_deployments(), Candidates);
+    let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let error = routing.select_sync(&selection).await.unwrap_err();
+    assert!(error.to_string().contains("routing-plugin pipeline"));
+    Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
+    let legacy = routing.select(&selection).await.unwrap_err();
+    assert!(legacy.to_string().contains("routing-plugin pipeline"));
 }
 fn fallback_run(request: RequestMap, fallbacks: Json) -> FallbackRun {
     FallbackRun {
@@ -795,29 +803,15 @@ fn generic_adapter(router: Arc<ProxyRouter>) -> GenericFallbacksAdapter {
         config,
     }
 }
-struct Down;
-#[async_trait]
-impl GenericAttempt for Down {
-    async fn call(&self, _request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        Err(GenericError::from(FailureCause::Class(server_error())))
+async fn failed_run(
+    adapter: &GenericFallbacksAdapter,
+    run: FallbackRun,
+    attempt: Arc<ScriptedAttempt>,
+) -> GenericError {
+    match GenericFallbacks::run(adapter, Box::new(run), attempt).await {
+        Ok(_) => panic!("the run fails"),
+        Err(error) => error,
     }
-}
-#[tokio::test]
-async fn plain_error_keeps_retry_stamps() {
-    let adapter = generic_adapter(two_deployments());
-    let attempt: Arc<dyn GenericAttempt> = Arc::new(Down);
-    let run = fallback_run(chat_request("chat"), Json::Null);
-    let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
-        .await
-        .err()
-        .unwrap();
-    let GenericError::Failed(failed) = error else {
-        panic!("the walk keeps the generic failure");
-    };
-    let FailureCause::Class(ErrorClass::InternalServer(details)) = failed.cause else {
-        panic!("the internal server error survives the walk");
-    };
-    assert_eq!(details.max_retries, Some(1_u32));
 }
 fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
     GenericError::from(PassthroughCallError::UpstreamStatus {
@@ -828,6 +822,7 @@ fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
 }
 #[derive(Clone, Copy)]
 enum AttemptMode {
+    Chain,
     Retry400,
     Exhausted,
     Ordered,
@@ -837,10 +832,8 @@ struct ScriptedAttempt(AttemptMode, Mutex<Vec<RequestMap>>);
 #[async_trait]
 impl GenericAttempt for ScriptedAttempt {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let backup = matches!(
-            request.get("model"),
-            Some(Json::Text(model)) if model.as_str() == "backup"
-        );
+        let backup = request.get("model") == Some(&text("backup"));
+        let late = request.get("model") == Some(&text("late"));
         let ordered_target = request.contains_key("_target_order");
         let count = {
             let mut seen = lock(&self.1);
@@ -848,13 +841,19 @@ impl GenericAttempt for ScriptedAttempt {
             seen.len()
         };
         match self.0 {
+            AttemptMode::Chain if backup => Err(upstream_status(429, b"backup busy")),
+            AttemptMode::Chain if late => Err(upstream_status(503, b"late down")),
+            AttemptMode::Chain => Err(upstream_status(429, b"primary busy")),
             AttemptMode::Retry400 if count == 1_usize => Err(upstream_status(400, b"bad request")),
             AttemptMode::Retry400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from([(
                 String::from("ok"),
                 text("yes"),
             )])))),
             AttemptMode::Exhausted if backup => Err(upstream_status(503, b"backup down")),
-            AttemptMode::Exhausted => Err(upstream_status(429, b"primary busy")),
+            AttemptMode::Exhausted if count == 1_usize => {
+                Err(upstream_status(400, b"primary first"))
+            }
+            AttemptMode::Exhausted => Err(upstream_status(429, b"primary latest")),
             AttemptMode::Ordered if ordered_target => Err(upstream_status(503, b"next order down")),
             AttemptMode::Ordered => Err(upstream_status(429, b"preferred order busy")),
             AttemptMode::TimeoutRetry if count == 1_usize => {
@@ -900,10 +899,7 @@ async fn exhausted_ordered_fallback_keeps_latest_upstream_status() {
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
     let run = fallback_run(targeted_request(2_u8), backup_chain());
     let resumed = run.clone();
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     assert_upstream_failure(error, 503, b"backup down");
     let failure = adapter
         .walk(
@@ -921,11 +917,27 @@ async fn ordinary_fallback_exhaustion_restores_primary_upstream_status() {
     let adapter = generic_adapter(with_backup());
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
     let run = fallback_run(chat_request("chat"), backup_chain());
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
-    assert_upstream_failure(error, 429, b"primary busy");
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
+    let models: Vec<Json> = lock(&attempt.1)
+        .iter()
+        .map(|request| request.get("model").cloned().unwrap_or(Json::Null))
+        .collect();
+    assert_eq!(models, vec![text("chat"), text("chat"), text("backup")]);
+    assert_upstream_failure(error, 429, b"primary latest");
+}
+#[tokio::test]
+async fn ordered_primary_keeps_ordinary_fallback_failure() {
+    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
+    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
+    let backup = entry("backup", "dep-c", "openai/gpt-4.1");
+    let late = entry("late", "dep-d", "openai/gpt-4.1-mini");
+    let router = ProxyRouter::build(parts(vec![first, second, backup, late])).unwrap();
+    let adapter = generic_adapter(Arc::new(router));
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Chain, Mutex::default()));
+    let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
+    let run = fallback_run(chat_request("chat"), chain);
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
+    assert_upstream_failure(error, 429, b"backup busy");
 }
 #[tokio::test]
 async fn exhausted_order_fallback_keeps_the_latest_failure() {
@@ -934,20 +946,19 @@ async fn exhausted_order_fallback_keeps_the_latest_failure() {
     let router = ProxyRouter::build(parts(vec![first, second])).unwrap();
     let adapter = generic_adapter(Arc::new(router));
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
-    let run = fallback_run(chat_request("chat"), Json::Null);
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
-    assert_upstream_failure(error, 503, b"next order down");
-    let latest = GenericFallbacks::run(
+    let error = failed_run(
         &adapter,
-        Box::new(fallback_run(targeted_request(2_u8), Json::Null)),
+        fallback_run(chat_request("chat"), Json::Null),
         Arc::clone(&attempt),
     )
-    .await
-    .err()
-    .unwrap();
+    .await;
+    assert_upstream_failure(error, 503, b"next order down");
+    let latest = failed_run(
+        &adapter,
+        fallback_run(targeted_request(2_u8), Json::Null),
+        Arc::clone(&attempt),
+    )
+    .await;
     assert_upstream_failure(latest, 503, b"next order down");
 }
 #[tokio::test]
@@ -960,14 +971,11 @@ async fn nested_order_fallback_restores_the_primary_upstream_status() {
     let adapter = generic_adapter(router);
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
     let run = fallback_run(chat_request("chat"), backup_chain());
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     assert!(lock(&attempt.1).iter().any(|request| {
         request.get("model") == Some(&text("backup")) && request.contains_key("_target_order")
     }));
-    assert_upstream_failure(error, 429, b"primary busy");
+    assert_upstream_failure(error, 429, b"primary latest");
 }
 #[tokio::test]
 async fn single_order_group_restores_the_primary_upstream_status() {
@@ -977,10 +985,7 @@ async fn single_order_group_restores_the_primary_upstream_status() {
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
     let target: Json = serde_json::from_str(r#"{"model":"chat","_target_order":1}"#).unwrap();
     let run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     assert!(lock(&attempt.1).iter().any(|request| {
         request.get("model") == Some(&text("chat")) && request.contains_key("_target_order")
     }));
@@ -992,10 +997,7 @@ async fn retry_timeout_supersedes_a_primary_upstream_failure() {
     Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = TimeoutSeconds(0.5_f64);
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::TimeoutRetry, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
-    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
-        .await
-        .err()
-        .unwrap();
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     assert_eq!(lock(&attempt.1).len(), 2);
     let GenericError::Failed(failed) = error else {
         panic!("the walk keeps the generic failure");

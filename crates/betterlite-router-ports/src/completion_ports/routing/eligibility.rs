@@ -1,17 +1,57 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::router_core::pipeline::healthy;
 use betterlite_router::router_core::route::RouteKind;
+use betterlite_router::router_core::services::{
+    CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
+};
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::RoutingAdapter;
 use super::route_inputs::{RouteShape, prepared_route, route_context};
 use crate::completion_ports::error_classes::selection_error;
+
+pub(crate) struct SyncRouteServices(pub(crate) Arc<dyn RouteServices>);
+impl RouteServices for SyncRouteServices {
+    fn min_cooldown(&self, model_ids: &[String]) -> f64 {
+        self.0.min_cooldown(model_ids)
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        self.0.cooldown_list()
+    }
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        self.0.cooling_deployments(model_ids)
+    }
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        self.0.health_inputs()
+    }
+    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+        self.0.model_generalizations()
+    }
+    fn routing_group(&self, model: &str) -> Option<&RoutingGroup> {
+        self.0.routing_group(model)
+    }
+    fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {
+        self.0.rpm_counts(model_id, group)
+    }
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        self.0.least_busy()
+    }
+}
 
 // ComplexityRouter._model_group_can_serve asks the same lookup the route asks, flagged as a health probe
 #[async_trait]
