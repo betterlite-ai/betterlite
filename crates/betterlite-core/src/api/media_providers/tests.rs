@@ -263,6 +263,11 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::hz_gb2312("hz", b"~{Dc~}", "\u{4f60}")]
 #[case::hz_high_byte("hz", b"R\x80q", "R\u{fffd}q")]
 #[case::unicode_escape_space("unicode_escape", b"Request\\x20timed\\x20out", "Request timed out")]
+#[case::unicode_escape_long(
+    "unicode_escape",
+    b"Request\\U00000020timed\\U00000020out",
+    "Request timed out"
+)]
 #[case::unicode_escape_named("unicode_escape", b"Request\\N{SPACE}timed out", "Request timed out")]
 #[case::unicode_escape_continuation(
     "unicode_escape",
@@ -282,11 +287,23 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
     b"Request\\x20timed",
     "Request\\x20timed"
 )]
+#[case::raw_unicode_escape_keeps_octal(
+    "raw_unicode_escape",
+    b"Request\\040timed",
+    "Request\\040timed"
+)]
+#[case::raw_unicode_escape_keeps_named(
+    "raw_unicode_escape",
+    b"Request\\N{SPACE}timed out",
+    "Request\\N{SPACE}timed out"
+)]
 #[case::raw_unicode_escape_double_slash("raw_unicode_escape", b"\\\\u0041", "\\\\u0041")]
 #[case::punycode_phrase("punycode", b"Request timed out-", "Request timed out")]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", "\u{e9}Request timed out")]
 #[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
 #[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
+#[case::iso2022_jp_2_shift("iso2022_jp_2", b"Request \x1bNtimed out", "Request timed out")]
+#[case::iso2022_trailing_escape("iso2022_jp_2", b"Request\x1b", "Request\u{fffd}")]
 #[case::iso2022_jp_3("iso2022_jp_3", b"Request\x1b$(O\x1b(B timed out", "Request timed out")]
 #[case::iso2022_jp_2004(
     "iso2022_jp_2004",
@@ -299,6 +316,7 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
     "Request timed out"
 )]
 #[case::iso2022_kr("iso2022_kr", b"Request\x1b$)C timed out", "Request timed out")]
+#[case::iso2022_kr_shift_controls("iso2022_kr", b"Request \x0e\x0ftimed out", "Request timed out")]
 #[case::johab_ascii("johab", b"Request timed out", "Request timed out")]
 #[case::johab_high_byte("johab", b"R\x80q", "R\u{fffd}q")]
 #[case::latin1("latin-1", b"\x63\x61\x66\xe9", "\u{63}\u{61}\u{66}\u{e9}")]
