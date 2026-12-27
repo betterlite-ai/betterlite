@@ -1,29 +1,33 @@
 # B4725's toolset_post_duplicate_409: a second toolset under a taken name is the unique-name 409
-kind: http_scenario
 name: mcp-toolset-post-duplicate-name-409
 config: |-
   model_list: []
   general_settings:
     master_key: sk-test-master
-env: {}
+env: {ORACLE_CASE_GROUP: mcp-toolset-post-duplicate-name-409}
+upstream: []
+database: {}
 steps:
-  - name: first-create-succeeds
-    request:
+  - request:
       method: POST
       path: /v1/mcp/toolset
       headers: {authorization: Bearer sk-test-master, content-type: application/json}
       body: {toolset_name: shared-name, tools: [{server_id: search-server, tool_name: search}]}
+    captures:
+      - {name: first_id, source: {body: {pointer: /toolset_id}}}
     compare:
-      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
       ignore:
-        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
-        - {pointer: /created_at, why: each proxy stamps its own creation time}
-        - {pointer: /updated_at, why: each proxy stamps its own update time}
-  - name: second-create-is-a-conflict
-    request:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
       method: POST
       path: /v1/mcp/toolset
       headers: {authorization: Bearer sk-test-master, content-type: application/json}
       body: {toolset_name: shared-name, tools: []}
-    compare:
-      body: whole
+    captures:
+      - {name: error_detail, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
