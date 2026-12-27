@@ -29,8 +29,7 @@ use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
-use self::audit::SettingsAudit;
-use crate::proxy_logging::state::{ProxyLogging, callbacks::callbacks};
+use crate::proxy_logging::state::callbacks::callbacks;
 use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
 use crate::state::{ServerState, auth_request_policy::LivePolicy, shared::Shared};
@@ -132,7 +131,6 @@ pub(super) fn build(state: &Arc<ServerState>) -> SettingsState {
     let log = Arc::new(ConfigAuditLog {
         sink: Arc::clone(&shared.audit.sink),
     });
-    let audit = Arc::new(SettingsAudit::from(shared.audit.as_ref()));
     let (signup, search) = defaults(state, &log);
     SettingsState {
         prompt_cache: prompts::routes(state),
@@ -143,11 +141,11 @@ pub(super) fn build(state: &Arc<ServerState>) -> SettingsState {
             releases: Router::new(),
         },
         cost: Arc::clone(&shared.cost_settings),
-        coordination: redis::coordination(shared, Arc::<SettingsAudit>::clone(&audit)),
+        coordination: redis::coordination(shared),
         signup,
         search,
         allowed_ips: access::allowed_ips(state),
-        ui: ui::flags(state, audit),
+        ui: ui::flags(state),
         sso: access::sso(state, &environment),
         theme: ui::theme(state, log, environment),
         callbacks: Arc::clone(&shared.callbacks),
@@ -175,30 +173,22 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
         runtime: Arc::clone(&shared.setting_publisher),
         audit: Arc::clone(&signup.audit),
         callbacks: Arc::clone(&shared.callbacks),
-        reinitialize: Arc::new(SearchUpdates {
-            reload: shared.config_sync.search_reload.clone(),
-            logging: Arc::clone(&shared.proxy_logging),
-        }),
+        reinitialize: Arc::<Shared>::clone(shared),
     };
     (signup, search)
 }
 
-struct SearchUpdates {
-    reload: Option<Arc<dyn SearchReload>>,
-    logging: Arc<ProxyLogging>,
-}
-
 #[async_trait]
-impl SearchReload for SearchUpdates {
+impl SearchReload for Shared {
     async fn reload(&self, kind: SearchKind) -> Result<(), SettingsReloadError> {
-        if let Some(port) = &self.reload {
+        if let Some(port) = &self.config_sync.search_reload {
             port.reload(kind).await?;
         }
         Ok(())
     }
 
     async fn websearch_active(&self) -> bool {
-        callbacks(&self.logging)
+        callbacks(&self.proxy_logging)
             .await
             .iter()
             .any(|entry| entry.class_name() == "WebSearchInterceptionLogger")

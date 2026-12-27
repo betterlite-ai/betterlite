@@ -1,17 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_cache::configuration::cache::Backend;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coordination_redis_routes::{
-    audit::CoordinationRedisAudit,
     database::{DatabaseGeneralSettings, GeneralSettingsRows},
     invalidation::ConfigParamInvalidation,
     probe::UsageRedisProbe,
@@ -28,17 +24,13 @@ use betterlite_server_ops::coordination_redis_settings::{
 };
 
 use super::super::ConfigCacheInvalidator;
-use crate::shared_ports::cache::ResponseCacheSlot;
+use crate::state::audit_sink::Parts;
 use crate::state::shared::Shared;
 
-pub(super) fn coordination(
-    shared: &Shared,
-    audit: Arc<dyn CoordinationRedisAudit>,
-) -> CoordinationRedisRoutesState {
+pub(super) fn coordination(shared: &Arc<Shared>) -> CoordinationRedisRoutesState {
     let environment = Arc::clone(&shared.live_secrets.environment);
     let settings = Settings {
-        cache: Arc::clone(&shared.response_cache),
-        config: Arc::clone(&shared.config_sync.live_config),
+        shared: Arc::clone(shared),
         store: shared
             .db
             .as_ref()
@@ -46,8 +38,6 @@ pub(super) fn coordination(
                 store: Arc::clone(store),
                 availability: Availability::default(),
             }),
-        secrets: Arc::clone(&shared.secrets),
-        environment: Arc::clone(&environment),
     };
     let database = shared
         .routed_db
@@ -59,13 +49,13 @@ pub(super) fn coordination(
         settings: Arc::new(settings),
         database,
         invalidation: Arc::new(ConfigParamInvalidation {
-            invalidator: Arc::new(ConfigCacheInvalidator::from(shared)),
+            invalidator: Arc::new(ConfigCacheInvalidator::from(shared.as_ref())),
         }),
         probe: Arc::new(UsageRedisProbe {
             wiring: Arc::clone(&shared.cache_reinit.env.wiring),
             environment: Arc::clone(&environment),
         }),
-        audit,
+        audit: Arc::<Parts>::clone(&shared.audit),
         config: Arc::clone(&shared.config_sync.live_config),
         cache_is_redis: false,
         environment,
@@ -73,11 +63,8 @@ pub(super) fn coordination(
 }
 
 struct Settings {
-    cache: Arc<ResponseCacheSlot>,
-    config: Arc<Mutex<ProxyConfigState>>,
+    shared: Arc<Shared>,
     store: Option<DatabaseGeneralSettingsStore>,
-    secrets: Arc<SecretLookup>,
-    environment: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 #[async_trait]
@@ -92,7 +79,8 @@ impl CoordinationSettings for Settings {
     }
 
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
-        let config = JsonValue::Object(self.config.lock().await.snapshot().into_iter().collect());
+        let values = self.shared.config_sync.live_config.lock().await.snapshot();
+        let config = JsonValue::Object(values.into_iter().collect());
         let store = self
             .store
             .as_ref()
@@ -110,9 +98,9 @@ impl CoordinationSettings for Settings {
         &self,
         settings: &JsonValue,
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
-        let environment = self.environment.lock().await.clone();
+        let environment = self.shared.live_secrets.environment.lock().await.clone();
         let context = ResolveContext {
-            secrets: &self.secrets,
+            secrets: &self.shared.secrets,
             env: &environment,
         };
         validated_params(settings, &context)
@@ -154,7 +142,8 @@ impl CoordinationSettings for Settings {
         environment: &BTreeMap<String, String>,
     ) -> Option<&'static str> {
         let backend = if self
-            .cache
+            .shared
+            .response_cache
             .get()
             .is_some_and(|cache| matches!(cache.backend, Backend::Redis(_)))
         {

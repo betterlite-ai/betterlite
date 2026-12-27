@@ -264,3 +264,16 @@ async fn oneshot_plugin_header_tracks_replacement_and_removal() {
     let remount = SettingsSlot::new(&loaded, &state.shared);
     assert_eq!(remount.policy.snapshot.litellm_key_header_name(), None);
 }
+
+#[tokio::test]
+async fn oneshot_settings_observe_the_shared_audit_service_after_mount() {
+    let state = routes::tests::state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    assert!(!ports.coordination.audit.enabled());
+    let started = started_service(true);
+    let Ok(()) = state.shared.audit.service.set(Arc::clone(&started.service)) else {
+        panic!("the offline service must start empty");
+    };
+    assert!(ports.coordination.audit.enabled());
+    started.service.shutdown().await;
+}

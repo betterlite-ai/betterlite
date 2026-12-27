@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{FieldSource, JsonValue};
 use betterlite_config::ui_settings::{UiSettingsDict, ui_settings_from_store};
@@ -18,7 +17,7 @@ use betterlite_server_management::{
     ui_settings_routes::{
         cache::DualUiSettingsCache,
         database::DatabaseUiSettingsStore,
-        ports::{FlagRef, UiSettingsAudit, UiSettingsCache, UiSettingsConfig, UiSettingsStore},
+        ports::{FlagRef, UiSettingsCache, UiSettingsConfig, UiSettingsStore},
         state::UiSettingsRoutesState,
     },
     ui_settings_state::{
@@ -51,23 +50,17 @@ use crate::state::auth_request_policy::LivePolicy;
 use crate::state::shared::Shared;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 
-pub(super) fn flags(state: &ServerState, audit: Arc<dyn UiSettingsAudit>) -> UiSettingsRoutesState {
+pub(super) fn flags(state: &ServerState) -> UiSettingsRoutesState {
     let shared = &state.shared;
-    let flags = Arc::new(LiveFlags {
-        policy: Arc::clone(&state.settings.policy),
-        cache: DualUiSettingsCache {
-            cache: Arc::clone(&shared.cache),
-        },
-    });
     let store = shared
         .routed_db
         .clone()
         .map(|stores| -> Arc<dyn UiSettingsStore> { Arc::new(UiStore(stores)) });
     UiSettingsRoutesState {
         store,
-        config: Arc::<LiveFlags>::clone(&flags),
-        cache: flags,
-        audit,
+        config: Arc::<LivePolicy>::clone(&state.settings.policy),
+        cache: Arc::<Shared>::clone(shared),
+        audit: Arc::<Parts>::clone(&shared.audit),
         ptu: Arc::new(LiveAttribution {
             configured: AtomicBool::new(
                 shared
@@ -190,47 +183,46 @@ impl ThemeStorage for LivePolicy {
     }
 }
 
-struct LiveFlags {
-    policy: Arc<LivePolicy>,
-    cache: DualUiSettingsCache<LocalMemoryOps>,
-}
-
-impl UiSettingsConfig for LiveFlags {
+impl UiSettingsConfig for LivePolicy {
     fn store_model_in_db(&self) -> bool {
-        StoreModelInDbSettings::store_model_in_db(self.policy.as_ref())
+        StoreModelInDbSettings::store_model_in_db(self)
     }
 
     fn allowlisted_settings(&self) -> UiSettingsDict {
-        ui_settings_from_store(&self.policy.snapshot.general())
+        ui_settings_from_store(&self.snapshot.general())
     }
 
     fn general_settings(&self) -> UiSettingsDict {
-        self.policy.snapshot.general().resolved()
+        self.snapshot.general().resolved()
     }
 
     fn source(&self, key: &str, value: &JsonValue, ptu: &dyn PtuCostFlag) -> FieldSource {
-        ui_setting_source(key, value, &self.policy.snapshot.general(), &FlagRef(ptu))
+        ui_setting_source(key, value, &self.snapshot.general(), &FlagRef(ptu))
     }
 
     fn apply_runtime(&self, settings: &UiSettingsDict) {
         drop(apply_runtime_ui_flags(
             settings,
-            GeneralSettingsTarget::Store(&mut self.policy.snapshot.general()),
+            GeneralSettingsTarget::Store(&mut self.snapshot.general()),
         ));
     }
 }
 
 #[async_trait]
-impl UiSettingsCache for LiveFlags {
+impl UiSettingsCache for Shared {
     async fn store(&self, settings: &UiSettingsDict, ttl: f64) {
         // Both handlers await this step after apply_runtime, so field readers see the same flags before the response.
-        let mut live = self.policy.store.state.config.lock().await;
+        let mut live = self.config_sync.live_config.lock().await;
         drop(apply_runtime_ui_flags(
             settings,
             GeneralSettingsTarget::Store(&mut live.general_settings),
         ));
-        self.policy.snapshot.publish(&live);
+        self.config_sync.policy.publish(&live);
         drop(live);
-        self.cache.store(settings, ttl).await;
+        DualUiSettingsCache {
+            cache: Arc::clone(&self.cache),
+        }
+        .store(settings, ttl)
+        .await;
     }
 }

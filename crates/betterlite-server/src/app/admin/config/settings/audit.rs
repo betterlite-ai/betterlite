@@ -54,49 +54,37 @@ impl ConfigAudit for Parts {
     }
 }
 
-pub(super) struct SettingsAudit {
-    ui: Option<ServiceUiSettingsAudit>,
-    redis: Option<QueuedCoordinationRedisAudit>,
-}
-
-impl From<&Parts> for SettingsAudit {
-    fn from(parts: &Parts) -> Self {
-        let started = parts.service.get();
-        Self {
-            ui: started.map(|service| ServiceUiSettingsAudit {
-                service: Arc::clone(service),
-                spawner: Arc::clone(&parts.spawner),
-            }),
-            redis: started.map(|service| QueuedCoordinationRedisAudit {
-                service: Arc::clone(service),
-            }),
-        }
-    }
-}
-
-impl UiSettingsAudit for SettingsAudit {
+impl UiSettingsAudit for Parts {
     fn schedule_patch(
         &self,
         before: &UiSettingsDict,
         after: &UiSettingsDict,
         caller: &CallerIdentity,
     ) {
-        if let Some(ui) = &self.ui {
-            ui.schedule_patch(before, after, caller);
+        if let Some(service) = self.service.get() {
+            ServiceUiSettingsAudit {
+                service: Arc::clone(service),
+                spawner: Arc::clone(&self.spawner),
+            }
+            .schedule_patch(before, after, caller);
         }
     }
 }
 
-impl CoordinationRedisAudit for SettingsAudit {
+impl CoordinationRedisAudit for Parts {
     fn enabled(&self) -> bool {
-        self.redis
-            .as_ref()
-            .is_some_and(CoordinationRedisAudit::enabled)
+        self.service
+            .get()
+            .is_some_and(|service| service.settings.config.is_audit_logging_enabled(None))
     }
 
     fn submit(&self, entry: CoordinationRedisAuditEntry) -> AuditAdmission {
-        self.redis
-            .as_ref()
-            .map_or(AuditAdmission::Disabled, |redis| redis.submit(entry))
+        let Some(service) = self.service.get() else {
+            return AuditAdmission::Disabled;
+        };
+        QueuedCoordinationRedisAudit {
+            service: Arc::clone(service),
+        }
+        .submit(entry)
     }
 }
