@@ -13,17 +13,43 @@ use super::validate_update_fields;
 use crate::app::mcp::server_admin::tests::{SERVER, config, send};
 use crate::routes::tests::{router, state_for};
 
-#[rstest]
-#[case::empty("")]
-#[case::null(" null\n")]
 #[tokio::test]
-async fn empty_put_preserves_the_required_body_issue(#[case] body: &'static str) {
+async fn empty_put_preserves_the_required_body_issue() {
     let app = router(state_for(&config()), Router::new(), Router::new());
-    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let reply = send(&app, "PUT", SERVER, "", StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(
         str::from_utf8(&reply).unwrap(),
         r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required"}]}"#
     );
+}
+
+#[tokio::test]
+async fn key_auth_rejects_json_null_before_put_validation() {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, " null\n", StatusCode::BAD_REQUEST).await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(r#""type":"invalid_request_error""#));
+    assert!(message.contains(r#""param":"request_body""#));
+    assert!(message.contains(r#""code":"400""#));
+}
+
+#[rstest]
+#[case::server_id("{}", r#""server_id""#)]
+#[case::env_name(
+    r#"{"server_id":"docs","env_vars":[{"name":"REGION"},{"value":"private"}]}"#,
+    r#""env_vars",1,"name""#
+)]
+#[tokio::test]
+async fn required_update_fields_are_named_at_their_full_path(
+    #[case] body: &'static str,
+    #[case] path: &str,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let expected = format!(
+        r#"{{"detail":[{{"type":"missing","loc":["body",{path}],"msg":"Field required"}}]}}"#
+    );
+    assert_eq!(str::from_utf8(&reply).unwrap(), expected);
 }
 
 #[tokio::test]
@@ -36,6 +62,7 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     let app = router(state_for(&config()), Router::new(), Router::new());
     let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
     let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(r#""type":"dict_type""#));
     assert!(message.contains(r#""loc":["body","credentials"]"#));
     assert!(message.contains(r#""msg":"Invalid MCP server update field: credentials""#));
     assert!(!message.contains("sk-sensitive-placeholder"));
@@ -44,24 +71,118 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
 #[rstest]
 #[case::ignored(
     r#"{"server_id":"docs","credentials":{"api.key":"private"}}"#,
-    r#""credentials","api.key""#
+    r#""credentials","api.key""#,
+    "value_error"
 )]
 #[case::invalid(
     r#"{"server_id":"docs","env_vars":[{"name":"a"},{"name":"b","scope":"private"}]}"#,
-    r#""env_vars",1,"scope""#
+    r#""env_vars",1,"scope""#,
+    "enum"
 )]
 #[case::duplicate(
     r#"{"server_id":"docs","mcp_info":{"a":[{"x":0,"\u0078":1}]}}"#,
-    r#""mcp_info","a",0,"x""#
+    r#""mcp_info","a",0,"x""#,
+    "value_error"
+)]
+#[case::wrong_id_type(r#"{"server_id":null}"#, r#""server_id""#, "string_type")]
+#[case::wrong_name_type(
+    r#"{"server_id":"docs","env_vars":[{"name":null}]}"#,
+    r#""env_vars",0,"name""#,
+    "string_type"
+)]
+#[case::header_named_scope(
+    r#"{"server_id":"docs","static_headers":{"scope":false}}"#,
+    r#""static_headers","scope""#,
+    "string_type"
+)]
+#[case::header_named_scopes(
+    r#"{"server_id":"docs","static_headers":{"scopes":false}}"#,
+    r#""static_headers","scopes""#,
+    "string_type"
+)]
+#[case::argument(r#"{"server_id":"docs","args":[false]}"#, r#""args",0"#, "string_type")]
+#[case::wrong_list_type(
+    r#"{"server_id":"docs","env_vars":"private"}"#,
+    r#""env_vars""#,
+    "list_type"
+)]
+#[case::wrong_item_type(
+    r#"{"server_id":"docs","env_vars":["private"]}"#,
+    r#""env_vars",0"#,
+    "model_attributes_type"
+)]
+#[case::positional_environment(
+    r#"{"server_id":"docs","env_vars":[["REGION","private"]]}"#,
+    r#""env_vars",0"#,
+    "model_attributes_type"
+)]
+#[case::positional_credentials(
+    r#"{"server_id":"docs","credentials":["private"]}"#,
+    r#""credentials""#,
+    "dict_type"
+)]
+#[case::wrong_literal(
+    r#"{"server_id":"docs","transport":"private"}"#,
+    r#""transport""#,
+    "literal_error"
+)]
+#[case::credential_list(
+    r#"{"server_id":"docs","credentials":{"scopes":"private"}}"#,
+    r#""credentials","scopes""#,
+    "list_type"
+)]
+#[case::credential_string(
+    r#"{"server_id":"docs","credentials":{"client_id":false}}"#,
+    r#""credentials","client_id""#,
+    "string_type"
+)]
+#[case::credential_method(
+    r#"{"server_id":"docs","credentials":{"token_endpoint_auth_method":"private"}}"#,
+    r#""credentials","token_endpoint_auth_method""#,
+    "literal_error"
+)]
+#[case::wrong_dictionary(r#"{"server_id":"docs","env":false}"#, r#""env""#, "dict_type")]
+#[case::wrong_boolean(
+    r#"{"server_id":"docs","allow_all_keys":null}"#,
+    r#""allow_all_keys""#,
+    "bool_type"
+)]
+#[case::invalid_boolean(
+    r#"{"server_id":"docs","allow_all_keys":"private"}"#,
+    r#""allow_all_keys""#,
+    "bool_parsing"
+)]
+#[case::wrong_integer(
+    r#"{"server_id":"docs","max_concurrent_requests":{}}"#,
+    r#""max_concurrent_requests""#,
+    "int_type"
+)]
+#[case::invalid_integer(
+    r#"{"server_id":"docs","max_concurrent_requests":"private"}"#,
+    r#""max_concurrent_requests""#,
+    "int_parsing"
+)]
+#[case::fractional_integer(
+    r#"{"server_id":"docs","max_concurrent_requests":1.5}"#,
+    r#""max_concurrent_requests""#,
+    "int_from_float"
+)]
+#[case::wrong_timeout(r#"{"server_id":"docs","timeout":[]}"#, r#""timeout""#, "float_type")]
+#[case::invalid_timeout(
+    r#"{"server_id":"docs","timeout":"private"}"#,
+    r#""timeout""#,
+    "float_parsing"
 )]
 #[tokio::test]
 async fn nested_errors_keep_indices_and_literal_field_names(
     #[case] body: &'static str,
     #[case] path: &str,
+    #[case] kind: &str,
 ) {
     let app = router(state_for(&config()), Router::new(), Router::new());
     let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
     let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(&format!(r#""type":"{kind}""#)));
     assert!(message.contains(&format!(r#""loc":["body",{path}]"#)));
     assert!(!message.contains("private"));
 }
