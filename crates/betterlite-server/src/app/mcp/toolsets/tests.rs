@@ -127,15 +127,15 @@ async fn put_and_delete_report_the_missing_toolset_after_deletion() {
     let state = state_over(&config(), Some(pair.stores.clone()));
     let app = router(state, Router::new(), Router::new());
     let id = create(&app).await.toolset_id;
-    let path = format!("{TOOLSET_PATH}/{id}");
-    let deleted = send(&app, "DELETE", &path, "", StatusCode::ACCEPTED).await;
+    let item_url = format!("{TOOLSET_PATH}/{id}");
+    let deleted = send(&app, "DELETE", &item_url, "", StatusCode::ACCEPTED).await;
     assert!(deleted.is_empty());
 
     let expected = format!(r#"{{"detail":{{"error":"Toolset '{id}' not found."}}}}"#);
     let patch = format!(r#"{{"toolset_id":"{id}","toolset_name":"renamed"}}"#);
     let update = send(&app, "PUT", TOOLSET_PATH, &patch, StatusCode::NOT_FOUND).await;
     assert_eq!(&*update, expected.as_bytes());
-    let repeat = send(&app, "DELETE", &path, "", StatusCode::NOT_FOUND).await;
+    let repeat = send(&app, "DELETE", &item_url, "", StatusCode::NOT_FOUND).await;
     assert_eq!(&*repeat, expected.as_bytes());
     pair.close().await;
 }
