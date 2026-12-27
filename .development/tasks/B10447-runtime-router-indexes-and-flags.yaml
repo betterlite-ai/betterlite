@@ -206,5 +206,5 @@ pitfalls:
   - "Hold the indexes' read guard only to clone the Arc; a CatalogLookup borrows from the Arc the caller keeps."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0
