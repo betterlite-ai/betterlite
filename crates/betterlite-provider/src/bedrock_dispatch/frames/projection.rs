@@ -81,12 +81,18 @@ impl From<GenericChunk> for Frame<TextDelta, Usage> {
             content: chunk.text,
             tool_calls: chunk.tool_use.map(|tool| [tool]),
         };
-        let choice = Choice {
-            delta,
-            index: chunk.index.unwrap_or_default(),
-            finish_reason: chunk.is_finished.then_some(chunk.finish_reason),
-        };
-        Self::new(None, None, choice, chunk.usage)
+        let index = chunk.index.unwrap_or_default();
+        let finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
+        Self::new(
+            None,
+            None,
+            Choice {
+                delta,
+                index,
+                finish_reason,
+            },
+            chunk.usage,
+        )
     }
 }
 
@@ -242,16 +248,12 @@ pub fn consolidate(body: BodyStream) -> impl Stream<Item = io::Result<Vec<u8>>> 
     }
 }
 
-fn project<Tokens, Fill>(
+fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(
     event: &[u8],
     model: &str,
     include_usage: bool,
     fill: Fill,
-) -> Result<Option<Json>, ChunkError>
-where
-    Tokens: DeserializeOwned + Serialize,
-    Fill: FnOnce(&mut Tokens),
-{
+) -> Result<Option<Json>, ChunkError> {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage").filter(|_| include_usage);
     let mut provider_fields = Vec::new();
