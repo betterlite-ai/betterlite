@@ -124,6 +124,7 @@ async fn errors_follow_model_then_container_order() {
     let body = r#"{
         "timeout":"private","env_vars":[{"scope":null,"value":null},[]],
         "static_headers":{"z":false,"a":[]}, "allowed_tools":[null,"ok",{}],
+        "mcp_info":{"protocol_version":"2026-07-28"},
         "credentials":{"redirect_uris":[true],"scopes":[[]],"client_id":42},
         "server_id":false
     }"#;
@@ -135,6 +136,8 @@ async fn errors_follow_model_then_container_order() {
             r#"{"type":"string_type","loc":["body","credentials","client_id"],"msg":"Input should be a valid string"},"#,
             r#"{"type":"string_type","loc":["body","credentials","scopes",0],"msg":"Input should be a valid string"},"#,
             r#"{"type":"string_type","loc":["body","credentials","redirect_uris",0],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"literal_error","loc":["body","mcp_info","literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']"],"msg":"Input should be '2024-11-05', '2025-03-26', '2025-06-18' or '2025-11-25'"},"#,
+            r#"{"type":"literal_error","loc":["body","mcp_info","literal['auto']"],"msg":"Input should be 'auto'"},"#,
             r#"{"type":"string_type","loc":["body","allowed_tools",0],"msg":"Input should be a valid string"},"#,
             r#"{"type":"string_type","loc":["body","allowed_tools",2],"msg":"Input should be a valid string"},"#,
             r#"{"type":"string_type","loc":["body","static_headers","z"],"msg":"Input should be a valid string"},"#,
@@ -497,6 +500,30 @@ async fn valid_fields_reach_database_check(#[case] body: &str) {
     "Input should be a valid boolean"
 )]
 #[case::float_overflow("is_byok", "1e30", "bool_type", "Input should be a valid boolean")]
+#[case::upper_float_limit(
+    "allow_all_keys",
+    "9223372036854775808.0",
+    "bool_type",
+    "Input should be a valid boolean"
+)]
+#[case::upper_float_inside(
+    "allow_all_keys",
+    "9223372036854774784.0",
+    "bool_parsing",
+    "Input should be a valid boolean, unable to interpret input"
+)]
+#[case::lower_float_limit(
+    "allow_all_keys",
+    "-9223372036854775808.0",
+    "bool_type",
+    "Input should be a valid boolean"
+)]
+#[case::lower_float_inside(
+    "allow_all_keys",
+    "-9223372036854774784.0",
+    "bool_parsing",
+    "Input should be a valid boolean, unable to interpret input"
+)]
 #[case::max(
     "is_byok",
     "9223372036854775807",

@@ -43,6 +43,22 @@ async fn update_refuses_a_key_absent_from_the_validated_model_before_writing() {
 }
 
 #[tokio::test]
+async fn coerced_fields_are_persisted_without_defaults() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = r#"{"server_id":"docs","allow_all_keys":"off","max_concurrent_requests":"2.00"}"#;
+    send(&app, "PUT", SERVER, body, StatusCode::ACCEPTED).await;
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert!(!row.allow_all_keys.0);
+    assert_eq!(row.max_concurrent_requests, Some(2));
+    assert_eq!(row.description.as_deref(), Some("before"));
+    db.close().await;
+}
+
+#[tokio::test]
 async fn duplicate_descriptions_are_rejected_without_writing() {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
