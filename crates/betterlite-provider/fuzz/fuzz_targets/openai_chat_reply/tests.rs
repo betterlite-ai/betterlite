@@ -312,8 +312,8 @@ async fn priced_usage(runtime: &Arc<AnthropicRuntime>, request: &[u8], source: &
         .try_collect::<Vec<_>>()
         .await
         .unwrap();
-    let [_, _, usage, _] = frames.as_slice() else {
-        panic!("expected content, finish, totals and end")
+    let [_, _, .., usage, _] = frames.as_slice() else {
+        panic!("expected at least one content frame, finish, totals and end")
     };
     let projected = frame(
         usage.strip_prefix(b"data: ").unwrap(),
@@ -351,6 +351,46 @@ async fn replays_the_served_rates() {
     let version = include_bytes!("../../corpus/openai_chat_reply/stream-version");
     let dated = priced_usage(&runtime, UPLOAD, version).await;
     assert!(dated.contains(r#""cost":0.000055"#), "{dated}");
+    let opening = r#"data: {"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi."}}]}"#;
+    let changed = format!("{opening}\n\n{}", str::from_utf8(version).unwrap());
+    let later = priced_usage(&runtime, UPLOAD, changed.as_bytes()).await;
+    assert!(later.contains(r#""cost":0.000055"#), "{later}");
+}
+
+#[tokio::test]
+async fn replays_the_requested_tier() {
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let request =
+        br#"{"model":"gpt-4o","service_tier":"priority","stream_options":{"include_usage":true}}"#;
+    let source = include_str!("../../corpus/openai_chat_reply/stream-priority");
+    let omitted = source.replace(r#""service_tier":"priority","#, "");
+    let requested = priced_usage(&runtime, request, omitted.as_bytes()).await;
+    assert!(requested.contains(r#""cost":0.00005525"#), "{requested}");
+    let ordinary = source.replace(
+        r#""service_tier":"priority""#,
+        r#""service_tier":"default""#,
+    );
+    let served = priced_usage(&runtime, request, ordinary.as_bytes()).await;
+    assert!(served.contains(r#""cost":0.0000325"#), "{served}");
+}
+
+#[tokio::test]
+async fn replays_the_priority_finish() {
+    let priority = include_bytes!("../../corpus/openai_chat_reply/stream-priority");
+    let input = stream::iter([Ok(priority.to_vec())]).boxed();
+    let frames = consolidate(input, UPLOAD, None)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let [content, finish, usage, _] = frames.as_slice() else {
+        panic!("expected a separate finish before usage")
+    };
+    let tier = r#""service_tier":"priority""#;
+    assert!(str::from_utf8(content).unwrap().contains(tier));
+    let stop = str::from_utf8(finish).unwrap();
+    assert!(stop.contains(r#""finish_reason":"stop""#), "{stop}");
+    assert!(!stop.contains("service_tier"), "{stop}");
+    assert!(str::from_utf8(usage).unwrap().contains(tier));
 }
 
 #[test]

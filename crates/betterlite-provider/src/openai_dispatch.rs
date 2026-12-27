@@ -61,7 +61,6 @@ pub enum OpenAiResult {
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAiPrepared;
-
 impl Adapter for OpenAi {
     const NAME: &'static str = "openai";
 
@@ -160,6 +159,7 @@ pub(crate) enum ReportedCost {
 pub(crate) struct Options {
     pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
+    pub(crate) service_tier: Option<String>,
     pub(crate) messages: Option<Vec<Message>>,
 }
 #[derive(Default, Deserialize)]

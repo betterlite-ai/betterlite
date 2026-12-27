@@ -4,6 +4,7 @@ use crate::openai_dispatch::{Options, ReportedCost};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
 use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
 use betterlite_models::modality_cost::pricing::{price_for_key, service_tier_cost_key as tier_key};
+use betterlite_models::projections::service_tier::resolved_service_tier;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::wire::StreamChoice;
 use betterlite_openai::{chat::ChatRequest, text_completion_stream::chat_chunk};
@@ -130,19 +131,6 @@ pub(crate) struct ReportedUsage<Tokens> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cost: Option<ReportedCost>,
 }
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Totals {
-    prompt_tokens: i64,
-    completion_tokens: i64,
-    total_tokens: i64,
-    prompt_tokens_details: Option<wire::PromptTokensDetails>,
-    completion_tokens_details: Option<wire::CompletionTokensDetails>,
-    cache_read_input_tokens: Option<i64>,
-    cache_creation_input_tokens: Option<i64>,
-    server_tool_use: Option<wire::ServerToolUse>,
-    inference_geo: Option<String>,
-    speed: Option<String>,
-}
 #[skip_serializing_none]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -176,7 +164,7 @@ impl UsageEvent {
         let images = options.take_images();
         let (model, messages) = (&options.model, options.messages.as_deref());
         let head = chunks.first_mut();
-        let upstream = head.and_then(|row| row.model.replace(model.clone()));
+        let first = head.and_then(|row| row.model.replace(model.clone()));
         let prompt = match counter.count_messages(model, messages).await {
             Ok(text @ 1..) => text.saturating_add(images),
             Ok(_) | Err(_) => 0,
@@ -198,10 +186,10 @@ impl UsageEvent {
             return Err(io::Error::other("missing streamed chat reply"));
         };
         let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
-        let names = [upstream.as_deref().unwrap_or_default(), model];
+        let served = first.filter(|name| name != model);
         let cost = match (runtime, reported) {
             (None, value) | (_, value @ Some(ReportedCost::Number(_))) => value,
-            (Some(shared), value) => price(shared, names, &chat).or(value),
+            (Some(shared), value) => price(shared, &options, served.as_deref(), &chat).or(value),
         };
         self.service_tier = chat.service_tier;
         self.usage = Some(ReportedUsage { tokens, cost });
@@ -209,12 +197,19 @@ impl UsageEvent {
     }
 }
 
-fn price(runtime: &Runtime, names: [&str; 2], chat: &ChatResponse) -> Option<ReportedCost> {
+fn price(
+    runtime: &Runtime,
+    options: &Options,
+    served: Option<&str>,
+    chat: &ChatResponse,
+) -> Option<ReportedCost> {
     let usage = &chat.usage;
-    let tier = chat.service_tier.as_deref();
-    let entry = names
-        .into_iter()
-        .find_map(|name| runtime.catalog.entries.get(name))?;
+    let requested = options.service_tier.as_deref();
+    let tier = resolved_service_tier(chat.service_tier.as_deref(), None, requested);
+    let entries = &runtime.catalog.entries;
+    let entry = entries
+        .get(served.unwrap_or(&chat.model))
+        .or_else(|| entries.get(&options.model))?;
     let prices = serde_json::from_slice(&serde_json::to_vec(&entry.prices.values).ok()?).ok()?;
     let rate = |key| price_for_key(&prices, &tier_key(key, tier)).ok().flatten();
     let rates = (
@@ -252,7 +247,7 @@ impl StreamUsageState {
         }
     }
 
-    pub(crate) fn apply(&self, usage: &mut Totals) {
+    pub(crate) fn apply(&self, usage: &mut wire::Usage) {
         let Some(reasoning) = self.reasoning_tokens() else {
             return;
         };

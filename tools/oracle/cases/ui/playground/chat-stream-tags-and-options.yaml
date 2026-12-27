@@ -163,6 +163,22 @@ upstream:
     events:
       - '{"id":"chatcmpl-version","object":"chat.completion.chunk","created":1700000027,"model":"gpt-4o-2024-05-13","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":{"total_cost":0.001}}}'
       - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-requested-priority","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-served-default","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"service_tier":"default"}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":null}],"usage":null}'
+      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o-2024-05-13","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '[DONE]'
 steps:
   - request:
       method: POST
@@ -400,3 +416,38 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: multilingual
+        litellm_trace_id: playground-trace-requested-priority
+        service_tier: priority
+        messages: [{role: user, content: Say hello.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: multilingual
+        litellm_trace_id: playground-trace-served-default
+        service_tier: priority
+        messages: [{role: user, content: Say hello.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *combined
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: multilingual
+        litellm_trace_id: playground-trace-later-version
+        messages: [{role: user, content: Say hello.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream

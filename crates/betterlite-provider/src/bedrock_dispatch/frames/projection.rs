@@ -23,6 +23,7 @@ use betterlite_streaming::stream_chunk_shaping::{
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
+use betterlite_streaming::stream_usage_assembly::wire::Usage as Totals;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
 use futures_util::{Stream, TryStreamExt as _};
 use serde::{Serialize, de::DeserializeOwned};
@@ -30,7 +31,7 @@ use serde_json::{Number, from_slice, from_value, to_value, to_vec};
 use std::{io, sync::Arc};
 
 use crate::openai_dispatch::Options;
-use crate::stream_frames::{ReportedUsage, StreamUsageState as State, Totals, UsageEvent, reader};
+use crate::stream_frames::{ReportedUsage, StreamUsageState as State, UsageEvent, reader};
 
 #[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
