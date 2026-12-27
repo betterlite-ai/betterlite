@@ -28,6 +28,8 @@ scope:
   - crates/betterlite-python/tests/test_router_endpoints.py
   - crates/betterlite-python/src/embeddings.rs
   - crates/betterlite-python/src/moderation.rs
+  - crates/betterlite-python/src/moderation/convert.rs
+  - crates/betterlite-python/src/moderation/text.rs
   - crates/betterlite-python/src/images.rs
   - crates/betterlite-python/src/responses.rs
   - crates/betterlite-python/src/file_calls.rs
