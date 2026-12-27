@@ -8,6 +8,7 @@ use betterlite_config::sections::regional_host_keys::{Environment, Settings as R
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::error::{SsrfError, UserUrlError};
 use betterlite_openai::gigachat_chat::config::{GigachatBearer, GigachatImageUploader};
 use betterlite_openai::gigachat_files::{GigachatFileUploader, GigachatFilesConfig};
 use betterlite_openai::gigachat_utils::UuidIds;
@@ -136,7 +137,10 @@ async fn fixed_media_clients_keep_the_configured_policy(#[case] shared: bool) {
     assert!(!media.urls.validation);
     let validator = media.urls.validator;
     validator.validate_url("https://127.0.0.1/").await.unwrap();
-    assert!(validator.validate_url("http://127.0.0.1/").await.is_err());
+    assert!(matches!(
+        validator.validate_url("http://127.0.0.1/").await,
+        Err(UserUrlError::Ssrf(SsrfError::BlockedAddress { .. }))
+    ));
 }
 
 struct RecordingUploader;

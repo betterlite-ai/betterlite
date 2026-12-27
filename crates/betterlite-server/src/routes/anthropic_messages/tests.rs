@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_core::api::messages_advisor::credentials::validate_api_base;
+use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use serde_json::json;
 
 use super::advisor_policy;
@@ -15,11 +16,10 @@ async fn db_override_user_url_validation_advisor() {
     let state = state_for(&empty_config());
     let (settings, validator) = advisor_policy(&state);
     let base = "https://127.0.0.1";
-    assert!(
-        validate_api_base(base, &settings, &validator)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        validate_api_base(base, &settings, &validator).await,
+        Err(MessagesExecuteError::Raised(error)) if error.class == "SSRFError"
+    ));
     state
         .shared
         .config_sync
@@ -28,11 +28,10 @@ async fn db_override_user_url_validation_advisor() {
     validate_api_base(base, &settings, &validator)
         .await
         .unwrap();
-    assert!(
-        validate_api_base("http://127.0.0.1", &settings, &validator)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        validate_api_base("http://127.0.0.1", &settings, &validator).await,
+        Err(MessagesExecuteError::Raised(error)) if error.class == "ValueError"
+    ));
 }
 
 #[tokio::test]
@@ -40,11 +39,10 @@ async fn db_override_user_url_allowed_hosts_advisor() {
     let state = state_for(&empty_config());
     let (settings, validator) = advisor_policy(&state);
     let base = "https://127.0.0.1";
-    assert!(
-        validate_api_base(base, &settings, &validator)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        validate_api_base(base, &settings, &validator).await,
+        Err(MessagesExecuteError::Raised(error)) if error.class == "SSRFError"
+    ));
     state
         .shared
         .config_sync
@@ -54,9 +52,8 @@ async fn db_override_user_url_allowed_hosts_advisor() {
     validate_api_base(base, &settings, &validator)
         .await
         .unwrap();
-    assert!(
-        validate_api_base("https://127.0.0.1:444", &settings, &validator)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        validate_api_base("https://127.0.0.1:444", &settings, &validator).await,
+        Err(MessagesExecuteError::Raised(error)) if error.class == "SSRFError"
+    ));
 }

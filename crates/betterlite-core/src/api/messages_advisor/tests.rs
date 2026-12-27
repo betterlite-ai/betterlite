@@ -576,7 +576,10 @@ async fn fixed_advisor_validator_uses_the_settings_switch() {
     let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
     let mut policy = settings(true);
     let base = "https://127.0.0.1";
-    assert!(validate_api_base(base, &policy, &validator).await.is_err());
+    let error = validate_api_base(base, &policy, &validator)
+        .await
+        .unwrap_err();
+    assert_eq!(raise_class(error).0, "SSRFError");
     policy.user_url_validation = false;
     validate_api_base(base, &policy, &validator).await.unwrap();
 }

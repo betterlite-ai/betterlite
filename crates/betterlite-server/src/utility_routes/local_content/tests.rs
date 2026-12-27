@@ -7,8 +7,8 @@ use betterlite_http_fixture::server::serve;
 use serde_json::json;
 
 use crate::routes::tests::{empty_config, state_for};
-use crate::utility_routes::TokenCountRequest;
 use crate::utility_routes::local_count::count_local;
+use crate::utility_routes::{TokenCountRequest, UtilityRouteError};
 
 #[tokio::test]
 async fn db_override_user_url_allowed_hosts_local_count() {
@@ -26,7 +26,10 @@ async fn db_override_user_url_allowed_hosts_local_count() {
         }]}]
     }))
     .unwrap();
-    assert!(count_local(&state, &request.model, &request).await.is_err());
+    assert!(matches!(
+        count_local(&state, &request.model, &request).await,
+        Err(UtilityRouteError::Internal { message }) if message.contains("user_url_allowed_hosts")
+    ));
     state
         .shared
         .config_sync
