@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use axum::Extension;
 use axum::Json;
@@ -6,8 +7,12 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_db::mcp::table_access::lock::find_identifier_conflict;
+use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::server_payload::names::validate_and_normalize_payload;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
 // ast-grep-ignore: no-long-names - LiteLLM's eligibility rule, owned by B4716
@@ -15,15 +20,16 @@ use betterlite_mcp::server_payload::request::is_per_server_oauth_discovery_eligi
 use betterlite_mcp::server_payload::rules::identifier_conflict_message;
 // the request body model validator runs before the handler, so this crate's Json is only the raw decode
 use betterlite_prompts::arguments::json::Json as RequestJson;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
+use crate::mcp::management_access::get_prisma_client_or_throw;
 use crate::mcp::server_writes::UpdatedServer;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 
 use super::ports::ValidatedUpdate;
 use super::shared::{
-    auth_repr, is_admin, redacted_row, registry_flow, require_database, touched_by,
-    warn_outruns_sso,
+    auth_repr, is_admin, redacted_row, registry_flow, touched_by, warn_outruns_sso,
 };
 use super::{AdminError, DATABASE_WITH_DOCS_MESSAGE, EDIT_SERVER, ServerAdmin, manage};
 
@@ -73,7 +79,7 @@ async fn apply_update(
 ) -> Result<McpServerTable, AdminError> {
     let payload = update.payload.as_mut();
     let fields_set = &update.fields_set;
-    require_database(state.database.as_deref(), DATABASE_WITH_DOCS_MESSAGE)?;
+    let database = get_prisma_client_or_throw(state.database.as_ref(), DATABASE_WITH_DOCS_MESSAGE)?;
     validate_and_normalize_payload(payload, &state.rules)?;
     if !is_admin(auth) {
         return Err(AdminError::UpdateForbidden);
@@ -82,12 +88,7 @@ async fn apply_update(
     check_discovery(payload, fields_set, &snapshot)?;
     check_dcr(payload, &snapshot)?;
     if let Some(field) = &update.oversized {
-        // A rejected write cannot return the usual missing-row result from the update itself.
-        if !snapshot.read_failed && snapshot.row.is_none() {
-            return Err(AdminError::NotFoundUpdate {
-                server_id: payload.server_id.clone(),
-            });
-        }
+        check_target(database, update, &snapshot).await?;
         return Err(AdminError::Body(BodyError::value_error(
             &["body", field],
             "MCP server field exceeds the storage limit".to_owned(),
@@ -104,6 +105,44 @@ async fn apply_update(
     state.mutator.reload().await.map_err(AdminError::Registry)?;
     purge_stale(state, snapshot.row.as_ref(), &updated).await;
     redacted_row(state, &updated).await
+}
+
+// A rejected write skips the locked update, which normally reports conflicts before a missing row.
+async fn check_target(
+    database: &Arc<PostgresStore>,
+    update: &ValidatedUpdate,
+    snapshot: &Snapshot,
+) -> Result<(), AdminError> {
+    let payload = &update.payload;
+    let alias = payload.alias.as_deref();
+    let name = if alias.is_none_or(str::is_empty)
+        && update.fields_set.contains("alias")
+        && !update.fields_set.contains("server_name")
+    {
+        snapshot
+            .row
+            .as_ref()
+            .and_then(|row| row.server_name.as_deref())
+    } else {
+        payload.server_name.as_deref()
+    };
+    let stores = RoutedStores::writer_only(Arc::clone(database));
+    let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
+        .map_err(AdminError::Lookup)?;
+    if let Some(conflict) = find_identifier_conflict(&table, name, alias, Some(&payload.server_id))
+        .await
+        .map_err(AdminError::Lookup)?
+    {
+        return Err(AdminError::Conflict {
+            message: identifier_conflict_message(&conflict),
+        });
+    }
+    if !snapshot.read_failed && snapshot.row.is_none() {
+        return Err(AdminError::NotFoundUpdate {
+            server_id: payload.server_id.clone(),
+        });
+    }
+    Ok(())
 }
 
 async fn load_snapshot(state: &ServerAdmin, server_id: &str) -> Snapshot {
