@@ -4,12 +4,9 @@ use betterlite_anthropic::cache_aware_routing::{
     types::{CacheCostScenario, CacheTokenBuckets},
 };
 use betterlite_cache::dual_cache::CacheOptions;
-use betterlite_core::{
-    cost::prompt_cache_scenarios::{
-        PriceEnvironment,
-        service::{CatalogCacheCostService, PromptCacheMinimum},
-    },
-    message_utilities::prompt_cache_checks::PromptCacheSettings,
+use betterlite_core::cost::prompt_cache_scenarios::{
+    PriceEnvironment,
+    service::{CatalogCacheCostService, PromptCacheMinimum},
 };
 use betterlite_db::postgres_store::{errors::DbError, rows::Query, session::PostgresStore};
 use betterlite_logging::cache_observer::ObservationCache;
@@ -24,7 +21,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use std::sync::{Arc, PoisonError};
 
-use super::Host;
+use super::Resources;
 use crate::cost_service::CostService;
 use crate::spend::{
     reports::query_service::query_raw_rows, runtime::pricing::SpendPricingSource as _,
@@ -90,10 +87,10 @@ impl CacheCostService for Prices {
     }
 }
 
-impl MinimumCacheTokens for Host {
+impl MinimumCacheTokens for Resources {
     fn minimum_tokens(&self, model: &str) -> i64 {
         PromptCacheMinimum {
-            settings: PromptCacheSettings::default(),
+            settings: self.minimum,
             catalog: self.prices.0.lookup.resolution().catalog,
         }
         .minimum_tokens(model)
@@ -101,7 +98,7 @@ impl MinimumCacheTokens for Host {
 }
 
 #[async_trait]
-impl ObservationCache for Host {
+impl ObservationCache for Resources {
     async fn get(&self, key: &str) -> Option<Json> {
         self.logging
             .internal_usage_cache()

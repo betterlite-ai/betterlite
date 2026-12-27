@@ -1,9 +1,12 @@
+mod live;
 mod pricing;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::state::sdk_callbacks::Slot as SdkCallbacks;
+use crate::virtual_key_auth::ports::Clock as BillingClock;
 use axum::{
     Router,
     http::StatusCode,
@@ -22,6 +25,7 @@ use betterlite_auth::{
 use betterlite_core::cost::prompt_cache_scenarios::prompt_cache_prediction::{
     CallbackKind, LoggerTransforms, RequestHook,
 };
+use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::{decisions::Json, resolution::ResolutionContext};
 use betterlite_router::{
@@ -29,11 +33,10 @@ use betterlite_router::{
     deployment_identity::spec::DeploymentSpec, routing_value_store::Clock,
 };
 use betterlite_server_ops::prompt_cache_routes::{
-    self, PREDICT_PATH, REQUESTS_PATH,
+    PREDICT_PATH, REQUESTS_PATH,
     predict::host::{Capacity, PredictionHost},
     requests::{RawRows, RequestsState},
 };
-use chrono::Utc;
 
 use self::pricing::{Prices, Rows};
 use crate::api::file_content_route::catalog::ConfigCatalog;
@@ -47,14 +50,7 @@ use crate::state::{
 };
 
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {
-    let source = state
-        .shared
-        .router_views
-        .current()
-        .map(|view| ConfigCatalog {
-            router: view.router,
-        });
-    let view = access_view(source.as_ref(), &state.config);
+    let view = access_view::<ConfigCatalog>(None, &state.config);
     let (Ok(cost), Ok(access)) = (&state.cost_service.service, view) else {
         tracing::error!("prompt cache pricing or access data is unavailable");
         let unavailable = || async { StatusCode::SERVICE_UNAVAILABLE };
@@ -73,14 +69,29 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
         pricing: pricing.clone(),
         timezones: cost.database.clone(),
     };
-    let catalog = source.map(|live| Catalog(live.router.catalog_snapshot()));
-    let host = Host::new(state, access, catalog, pricing);
-    prompt_cache_routes::router(Arc::new(host), Arc::new(listing))
+    let live = live::Predictions {
+        routers: Arc::clone(&state.shared.router_views),
+        resources: Arc::new(Resources::new(state, pricing)),
+        aliases: access,
+        listing: Arc::new(listing),
+        mounted: Mutex::default(),
+    };
+    Router::new()
+        .route(PREDICT_PATH, post(live::dispatch))
+        .route(REQUESTS_PATH, get(live::dispatch))
+        .with_state(Arc::new(live))
 }
 
 struct Host {
+    resources: Arc<Resources>,
     catalog: Option<Catalog>,
     access: DeploymentView,
+}
+
+struct Resources {
+    sdk: SdkCallbacks,
+    billing: BillingClock,
+    minimum: PromptCacheSettings,
     aliases: BTreeMap<String, String>,
     provider: ProviderCatalog,
     depth: i64,
@@ -92,13 +103,8 @@ struct Host {
     counter: AnthropicCountTokensHandler<ProxiedClient>,
 }
 
-impl Host {
-    fn new(
-        state: &Arc<ServerState>,
-        access: DeploymentView,
-        catalog: Option<Catalog>,
-        prices: Prices,
-    ) -> Self {
+impl Resources {
+    fn new(state: &Arc<ServerState>, prices: Prices) -> Self {
         let shared = &state.shared;
         let tasks = shared
             .audit
@@ -113,8 +119,11 @@ impl Host {
                 .install(state, || routed_stores(state), &tasks);
         let sections = &state.config.sections;
         Self {
-            catalog,
-            access,
+            billing: Arc::clone(&state.virtual_key_auth.clock),
+            sdk: state.sdk_callbacks.clone(),
+            minimum: PromptCacheSettings {
+                minimum_token_override: sections.gemini_cache_create.minimum_token_override,
+            },
             aliases: sections.pre_call.model_alias_map.clone(),
             provider: ProviderCatalog(Arc::clone(&shared.model_cost)),
             depth: state.auth_model_patterns.max_recurse_depth,
@@ -154,15 +163,16 @@ impl PredictionHost for Host {
     fn access_context(&self) -> ModelAccessContext<'_> {
         ModelAccessContext {
             view: Some(&self.access),
-            global_model_aliases: &self.aliases,
+            global_model_aliases: &self.resources.aliases,
             compaction: None,
-            provider: &self.provider,
-            max_recurse_depth: self.depth,
+            provider: &self.resources.provider,
+            max_recurse_depth: self.resources.depth,
         }
     }
 
     fn access_dependencies(&self) -> ResolvedDeps<'_> {
         let (teams, projects) = self
+            .resources
             .ports
             .as_ref()
             .map(|ports| (ports.team_lookup.as_ref(), ports.org.as_ref()))
@@ -171,23 +181,51 @@ impl PredictionHost for Host {
             teams,
             projects,
             admission: None,
-            now: (self.clock)(),
+            now: (self.resources.clock)(),
         }
     }
 
     fn transforms(&self) -> Vec<LoggerTransforms<'_>> {
-        listed_callbacks(&self.logging)
+        let logging = &self.resources.logging;
+        let builtin = logging
+            .proxy_hook_mapping
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let limiter = logging.limiter.get().map(|set| &set.callbacks.proxy_hook);
+        let mut transforms: Vec<_> = listed_callbacks(logging)
             .iter()
             .filter(|callback| callback.overrides().request.pre_call)
+            .filter(|callback| {
+                !builtin
+                    .values()
+                    .chain(limiter)
+                    .any(|hook| Arc::ptr_eq(callback, hook))
+            })
             .map(|_callback| LoggerTransforms {
                 kind: CallbackKind::Custom,
                 overridden_hooks: &[RequestHook::Call],
             })
-            .collect()
+            .collect();
+        drop(builtin);
+        if let Ok(callbacks) = self.resources.sdk.snapshot() {
+            if !callbacks.pre_request_hooks().is_empty() {
+                transforms.push(LoggerTransforms {
+                    kind: CallbackKind::Custom,
+                    overridden_hooks: &[RequestHook::Request],
+                });
+            }
+            if !callbacks.deployment_hooks().is_empty() {
+                transforms.push(LoggerTransforms {
+                    kind: CallbackKind::Custom,
+                    overridden_hooks: &[RequestHook::DeploymentCall],
+                });
+            }
+        }
+        transforms
     }
 
     fn resolution(&self) -> ResolutionContext<'_> {
-        self.prices.0.lookup.resolution()
+        self.resources.prices.0.lookup.resolution()
     }
 
     fn services<'services>(
@@ -195,21 +233,22 @@ impl PredictionHost for Host {
         resolution: &'services ResolutionContext<'services>,
     ) -> PredictionServices<'services> {
         PredictionServices {
-            settings: &self.settings,
+            settings: &self.resources.settings,
             resolution,
-            cache: self,
-            cost: &self.prices,
-            minimum: self,
-            billing_time: Utc::now(),
+            cache: self.resources.as_ref(),
+            cost: &self.resources.prices,
+            minimum: self.resources.as_ref(),
+            billing_time: self.resources.billing.now(),
         }
     }
 
     fn counter(&self) -> &AnthropicCountTokensHandler<ProxiedClient> {
-        &self.counter
+        &self.resources.counter
     }
 
     fn limiter(&self) -> Option<&dyn Capacity> {
-        self.logging
+        self.resources
+            .logging
             .limiter
             .get()
             .map(|set| -> &dyn Capacity { set.limiter.as_ref() })
