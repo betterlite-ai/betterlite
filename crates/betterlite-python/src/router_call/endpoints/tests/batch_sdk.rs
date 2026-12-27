@@ -87,6 +87,7 @@ fn endpoint_batch_sdk_kind() {
 #[case::internal("500 Internal Server Error", "InternalServerError", 500)]
 #[case::gateway("502 Bad Gateway", "BadGatewayError", 502)]
 #[case::unavailable("503 Service Unavailable", "ServiceUnavailableError", 503)]
+#[case::gateway_timeout("504 Gateway Timeout", "Timeout", 504)]
 fn endpoint_batch_sdk_status(
     #[case] status: &str,
     #[case] class: &str,
