@@ -6,16 +6,20 @@ use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::extract::Extension;
+use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::testing::master_caller;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::api::rerank_routes::routes;
-use crate::api::rerank_routes::tests::{indices, request};
+use crate::api::rerank_routes::tests::{error_body, error_text, indices, request};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -85,4 +89,88 @@ async fn watsonx_route_reaches_the_rerank_upstream() {
         "{}",
         sent.head
     );
+}
+
+#[tokio::test]
+async fn together_route_uses_its_wire_contract() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"id":"fixed","usage":{"total_tokens":18,"input_tokens":16},"results":[{"index":1,"relevance_score":0.4,"document":{"text":"b"}},{"index":0,"relevance_score":0.2}]}"#,
+    );
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let body = format!(
+        r#"{{"model":"together_ai/Salesforce/Llama-Rank-V1","api_base":"{base}/v1///","api_key":"sk-together","query":"q","documents":["a","b"],"top_n":0,"rank_fields":["title"],"return_documents":false,"max_tokens_per_doc":16}}"#
+    );
+    let response = routes(&server(), None)
+        .layer(Extension(master_caller()))
+        .oneshot(request("/v2/rerank", &body, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let actual: Json = serde_json::from_slice(&bytes).unwrap();
+    let expected: Json = serde_json::from_str(
+        r#"{"id":"fixed","meta":{"billed_units":{"total_tokens":18},"tokens":{"input_tokens":16}},"results":[{"index":1,"relevance_score":0.4,"document":{"text":"b"}},{"index":0,"relevance_score":0.2}]}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/rerank HTTP/1.1");
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("authorization: bearer sk-together\r\n"));
+    assert!(headers.contains("content-type: application/json\r\n"));
+    assert!(headers.contains("accept: application/json\r\n"));
+    let sent_body: Json = serde_json::from_str(&sent.body).unwrap();
+    let expected_body: Json = serde_json::from_str(
+        r#"{"model":"Salesforce/Llama-Rank-V1","query":"q","documents":["a","b"],"top_n":0,"rank_fields":["title"],"return_documents":false}"#,
+    )
+    .unwrap();
+    assert_eq!(sent_body, expected_body);
+}
+
+#[rstest]
+#[case::created("201 Created", StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::unauthorized("401 Unauthorized", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn together_route_requires_upstream_ok(#[case] status: &str, #[case] expected: StatusCode) {
+    let answer = reply(
+        status,
+        &[("content-type", "application/json")],
+        r#"{"id":"fixed","results":[]}"#,
+    );
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let body = format!(
+        r#"{{"model":"together_ai/Salesforce/Llama-Rank-V1","api_base":"{base}","api_key":"sk-together","query":"q","documents":["a"]}}"#
+    );
+    let response = routes(&server(), None)
+        .layer(Extension(master_caller()))
+        .oneshot(request("/rerank", &body, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), expected);
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /rerank HTTP/1.1");
+}
+
+#[tokio::test]
+async fn together_route_rejects_max_chunks_before_transport() {
+    let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let body = format!(
+        r#"{{"model":"together_ai/Salesforce/Llama-Rank-V1","api_base":"{base}","api_key":"sk-together","query":"q","documents":["a"],"max_chunks_per_doc":0}}"#
+    );
+    let response = routes(&server(), None)
+        .layer(Extension(master_caller()))
+        .oneshot(request("/rerank", &body, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let error = error_body(&bytes);
+    assert_eq!(error_text(&error, "code"), "400");
+    assert!(error_text(&error, "message").contains("max_chunks_per_doc"));
+    assert!(matches!(serving.finish(), Err(FixtureError::NoRequest)));
 }

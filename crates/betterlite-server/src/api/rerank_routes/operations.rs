@@ -38,6 +38,7 @@ use self::hosted_family::{map_hosted_family, send_hosted};
 mod dashscope;
 pub(super) mod hosted;
 mod hosted_family;
+mod together;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -125,6 +126,11 @@ impl<'call> ProxyOperations<'call> {
         request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
+        if request.provider == "together_ai" {
+            return together::send(&self.client, &request)
+                .await
+                .map_err(|error| error.exception(&request));
+        }
         if request.config == SelectedConfig::VertexAi {
             return self.send_vertex(request, logging).await;
         }
@@ -202,6 +208,15 @@ impl RerankOperations for ProxyOperations<'_> {
                 .map_options(request);
         }
         let (params, config, model, provider) = optional_params(request);
+        // LiteLLM maps Together's logging options with Cohere's config before calling its dedicated handler.
+        if provider == "together_ai" {
+            return map_with(
+                &self.family(RerankConfig::Cohere, None),
+                params,
+                model,
+                provider,
+            );
+        }
         if config == SelectedConfig::Watsonx {
             return watsonx::map_options(self.client.clone(), params, model, provider);
         }
