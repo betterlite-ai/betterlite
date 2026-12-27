@@ -1,5 +1,3 @@
-use std::convert::identity;
-use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,37 +17,31 @@ use crate::auth::auth_common_checks::{prefetch, stage_input};
 use crate::auth::auth_identity::{AuthContext, StageInput};
 use crate::auth::central_auth_checks::policy::ProductionPolicy;
 
-fn entity<Row, Failure, Record, Extract>(
-    result: Result<Option<Row>, Failure>,
-    extract: Extract,
-) -> Result<Option<Record>, SamplingEntityError>
-where
-    Failure: Display,
-    Extract: FnOnce(Row) -> Record,
-{
-    result
-        .map(|row| row.map(extract))
-        .map_err(|error| SamplingEntityError::Lookup(error.to_string()))
-}
+type Entity<Row> = Result<Option<Row>, SamplingEntityError>;
 
 #[async_trait]
 impl SamplingEntities for Gateway {
-    async fn team(&self, team_id: &str) -> Result<Option<LiteLLMTeamTable>, SamplingEntityError> {
-        entity(self.ports.fetches.team(team_id).await, |cached| cached.team)
+    async fn team(&self, team_id: &str) -> Entity<LiteLLMTeamTable> {
+        let result = self.ports.fetches.team(team_id).await;
+        result
+            .map(|row| row.map(|cached| cached.team))
+            .map_err(|error| SamplingEntityError::Lookup(error.to_string()))
     }
 
-    async fn user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, SamplingEntityError> {
+    async fn user(&self, user_id: &str) -> Entity<LiteLLMUserTable> {
         let request = UserFetch {
             user_id,
             upsert: false,
         };
-        entity(self.ports.fetches.user(request).await, identity)
+        let result = self.ports.fetches.user(request).await;
+        result.map_err(|error| SamplingEntityError::Lookup(error.to_string()))
     }
 
-    async fn project(&self, project_id: &str) -> Result<Option<ProjectTable>, SamplingEntityError> {
-        entity(self.ports.fetches.project(project_id).await, |cached| {
-            cached.project
-        })
+    async fn project(&self, project_id: &str) -> Entity<ProjectTable> {
+        let result = self.ports.fetches.project(project_id).await;
+        result
+            .map(|row| row.map(|cached| cached.project))
+            .map_err(|error| SamplingEntityError::Lookup(error.to_string()))
     }
 }
 
@@ -64,7 +56,7 @@ impl SamplingBudgetCheck for Gateway {
         let caller = http.extensions().get::<AuthContext>();
         let Ok(StageInput::AuthCommonChecks(mut stage)) = stage_input(&http, caller, None) else {
             return Err(CommonChecksError::other(
-                "MCP sampling checks unavailable".to_owned(),
+                "Missing MCP check stage".to_owned(),
             ));
         };
         let policy = ProductionPolicy {

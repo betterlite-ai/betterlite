@@ -36,6 +36,7 @@ use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::shared::shared_stores;
 
+#[derive(Clone)]
 pub(super) struct Factory {
     pub(super) state: Weak<ServerState>,
     pub(super) timeout: Duration,
@@ -49,17 +50,14 @@ impl CallbackFactory for Factory {
         enabled: EnabledCallbacks,
     ) -> ServerRequestHandlers {
         LegacyCallbacks {
-            sampling: Sampling(Weak::clone(&self.state)),
-            elicitation: Arc::new(elicitation::capture(self.timeout, &self.tracker)),
+            sampling: self.clone(),
+            elicitation: Arc::new(elicitation::capture(self)),
         }
         .handlers(caller, enabled)
     }
 }
 
-#[derive(Clone)]
-struct Sampling(Weak<ServerState>);
-
-impl SamplingHandler<UserAPIKeyAuth> for Sampling {
+impl SamplingHandler<UserAPIKeyAuth> for Factory {
     type Context = ();
     type Params = SamplingRequest;
     type Response = Result<SamplingResponse, ErrorData>;
@@ -68,12 +66,10 @@ impl SamplingHandler<UserAPIKeyAuth> for Sampling {
         &'handler self,
         call: SamplingCall<'call, UserAPIKeyAuth, (), SamplingRequest>,
     ) -> impl Future<Output = Self::Response> + Send + 'handler + 'call {
-        let state = self.0.upgrade();
+        let state = self.state.upgrade();
         let caller = call.caller.clone();
         let params = call.params.clone();
         async move {
-            let server =
-                state.ok_or_else(|| ErrorData::internal_error("MCP gateway stopped", None))?;
             let input = CreateMessageRequestParams {
                 messages: params.messages,
                 model_preferences: params.model_preferences,
@@ -86,6 +82,8 @@ impl SamplingHandler<UserAPIKeyAuth> for Sampling {
                 tools: params.tools,
                 tool_choice: params.tool_choice,
             };
+            let server =
+                state.ok_or_else(|| ErrorData::internal_error("MCP gateway stopped", None))?;
             let gateway = Gateway::new(server, caller).await?;
             Box::pin(gateway.run(&input)).await
         }
@@ -125,23 +123,35 @@ impl Gateway {
         })
     }
 
-    async fn run(
-        &self,
-        params: &CreateMessageRequestParams,
-    ) -> Result<SamplingResponse, ErrorData> {
+    fn model_access(&self) -> ModelAccessContext<'_> {
         let services = &self.ports.collaborators;
-        let models = ModelAccessContext {
+        ModelAccessContext {
             view: Some(services.view.as_ref()),
             global_model_aliases: &services.global_model_aliases,
             compaction: None,
             provider: services.provider.as_ref(),
             max_recurse_depth: self.state.auth_model_patterns.max_recurse_depth,
-        };
+        }
+    }
+
+    async fn run(
+        &self,
+        params: &CreateMessageRequestParams,
+    ) -> Result<SamplingResponse, ErrorData> {
+        let models = self.model_access();
         let admission = self.ports.member_checks.admission(&models);
         let catalog = Catalog::load(&self.state);
+        let settings = &self.state.config.sections.mcp_tool_helpers;
+        let default_model = settings.default_sampling_model.as_deref();
         let routes = self.state.virtual_key_routes.registry_snapshot();
         let wiring = SamplingWiring {
-            catalog: catalog.for_sampling(&self.state),
+            catalog: SamplingCatalog {
+                router_model_names: &catalog.names,
+                model_list_names: &[],
+                model_info: &catalog.info,
+                default_model,
+                fallback_sampling_model: default_model,
+            },
             access: SamplingAccess {
                 context: &models,
                 teams: Some(&self.ports.team_lookup),
@@ -169,18 +179,6 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn for_sampling<'names>(&'names self, state: &'names ServerState) -> SamplingCatalog<'names> {
-        let settings = &state.config.sections.mcp_tool_helpers;
-        let default_model = settings.default_sampling_model.as_deref();
-        SamplingCatalog {
-            router_model_names: &self.names,
-            model_list_names: &[],
-            model_info: &self.info,
-            default_model,
-            fallback_sampling_model: default_model,
-        }
-    }
-
     fn load(state: &ServerState) -> Self {
         let router = state.shared.router.get();
         let mut names = Vec::new();

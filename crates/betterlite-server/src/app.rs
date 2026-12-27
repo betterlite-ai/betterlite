@@ -54,12 +54,9 @@ pub fn mount_public(application: Router, state: &Arc<ServerState>) -> Router {
 
 #[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
-    McpState::shared(state)
-        .upstream
-        .as_ref()
-        .map_err(Arc::clone)?
-        .validate_tls()
-        .await?;
+    let mcp = McpState::shared(state);
+    let upstream = mcp.upstream.as_ref().map_err(Arc::clone)?;
+    upstream.validate_tls().await?;
     mcp::start(state).await;
     inference::start(state).await?;
     pass_through::start(state).await;

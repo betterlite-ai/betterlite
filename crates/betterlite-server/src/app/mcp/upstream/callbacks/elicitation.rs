@@ -13,6 +13,8 @@ use tokio::task::JoinError;
 use tokio::time::{error::Elapsed, timeout};
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
+use super::Factory;
+
 pub(super) struct Downstream {
     peer: Peer<RoleServer>,
     origin: OriginatingRequestId,
@@ -21,17 +23,14 @@ pub(super) struct Downstream {
 }
 
 // The SDK polls the callback on another task. Snapshot the session and its modes at client creation.
-pub(super) fn capture(
-    deadline: Duration,
-    tracker: &TaskTracker,
-) -> CapturedElicitation<Downstream> {
+pub(super) fn capture(factory: &Factory) -> CapturedElicitation<Downstream> {
     let session = Context::map_current(|context| {
         let operation = context.get::<RequestContext<RoleServer>>()?;
         Some(Downstream {
             peer: operation.peer.clone(),
             origin: OriginatingRequestId(operation.id.clone()),
-            timeout: deadline,
-            tracker: tracker.clone(),
+            timeout: factory.timeout,
+            tracker: factory.tracker.clone(),
         })
     });
     let capabilities = session
@@ -53,8 +52,6 @@ pub(super) enum RelayError {
     Timeout(#[from] Elapsed),
     #[error("MCP elicitation task failed")]
     Task(#[from] JoinError),
-    #[error("expected an elicitation response from the downstream MCP client")]
-    Unexpected,
 }
 
 impl DownstreamElicitSession for Downstream {
@@ -89,7 +86,7 @@ impl DownstreamElicitSession for Downstream {
         // The SDK's response timeout still waits for cancellation delivery on a congested transport.
         let result = timeout(self.timeout, exchange).await??;
         let ClientResult::ElicitResult(answer) = result? else {
-            return Err(RelayError::Unexpected);
+            return Err(RelayError::Request(ServiceError::UnexpectedResponse));
         };
         Ok(serde_json::from_slice(&serde_json::to_vec(&answer)?)?)
     }

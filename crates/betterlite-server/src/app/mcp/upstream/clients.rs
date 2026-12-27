@@ -27,6 +27,7 @@ use futures_util::future::BoxFuture;
 
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::tokens::McpTokens;
+use crate::app::mcp::tokens::per_user::Credentials;
 use crate::state::shared::Shared;
 
 const LITELLM_VERSION: &str = "1.105.1";
@@ -42,12 +43,7 @@ impl AwsSigner for Signer {
     }
 }
 
-struct UserVariables {
-    stores: RoutedStores,
-    cipher: Arc<DbCipher>,
-}
-
-impl UserEnvReader for UserVariables {
+impl UserEnvReader for Credentials {
     fn read<'call>(
         &'call self,
         user_id: &'call str,
@@ -55,7 +51,7 @@ impl UserEnvReader for UserVariables {
     ) -> BoxFuture<'call, Result<UserEnvVars, UserEnvVarsError>> {
         Box::pin(async move {
             let store = postgres_user_env_vars_store(
-                Some(self.stores.client()),
+                self.stores.as_ref().map(RoutedStores::client),
                 redis_config_change_publisher(None),
                 DbCipher {
                     settings: self.cipher.settings.clone(),
@@ -133,14 +129,9 @@ pub(super) fn build(
         signer: Arc::clone(&shared.jwt_signer),
         aws: Box::new(Signer(Arc::clone(&shared.aws_credentials.native))),
     };
-    let credentials = &tokens.credentials;
-    let stores = credentials.stores.as_ref();
-    let reader = stores.map(|source| -> Arc<dyn UserEnvReader> {
-        Arc::new(UserVariables {
-            stores: source.clone(),
-            cipher: Arc::clone(&credentials.cipher),
-        })
-    });
+    let source = &tokens.credentials;
+    let shared_reader: Arc<dyn UserEnvReader> = Arc::<Credentials>::clone(source);
+    let reader = source.stores.as_ref().map(|_| shared_reader);
     let clock = Arc::new(TokioClock);
     Ok(UpstreamClients::new(services, settings, reader, clock))
 }

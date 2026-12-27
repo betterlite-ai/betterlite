@@ -64,9 +64,8 @@ impl McpUpstream {
             proxy: Arc::clone(&shared.http.policy),
             tls: tls.clone(),
         };
-        let redactor = &state.redactor;
         let capture = Arc::new(ServerErrorCapture {
-            redactor: Arc::clone(redactor),
+            redactor: Arc::clone(&state.redactor),
         });
         let tracker = shared.http.tracker.clone();
         let runtime = Arc::new(SdkRuntime::new(base, capture, tracker, SDK_SHUTDOWN));
@@ -78,8 +77,7 @@ impl McpUpstream {
             tracker: shared.http.tracker.clone(),
         });
         let clients = Arc::new(clients::build(tokens, shared, settings, callbacks)?);
-        let (fetcher, guard) = listing::fetcher(core, shared, &runtime);
-        let listing = listing::build(core, &clients, fetcher, timeouts.listing, redactor);
+        let (listing, guard) = listing::build(state, core, &clients, &runtime, timeouts.listing);
         Ok(Self {
             runtime,
             clients,
