@@ -212,8 +212,11 @@ async fn topaz_errors() {
     assert_eq!(local.message, "the request could not be built");
 }
 
+use std::cell::Cell;
+
 use betterlite_http::proxy::limits::body_text::DecodeError;
 
+use super::fal_artifact_text::punycode::SLOT_STEPS;
 use super::fal_artifact_text::{decode_artifact, parameter, resolve_codec};
 
 fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
@@ -356,6 +359,53 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
     b"Request\x1b(I\x1b(B timed out",
     "Request\u{fffd} timed out"
 )]
+#[case::iso2022_jp_jis_pair(
+    "iso2022_jp",
+    b"Request t\x1b$Bim\x1b(Bed out",
+    "Request t\u{870a}ed out"
+)]
+#[case::iso2022_jp_roman(
+    "iso2022_jp",
+    b"Request\x1b(J\\~\x1b(B timed out",
+    "Request\u{a5}\u{203e} timed out"
+)]
+#[case::iso2022_jp_ext_katakana("iso2022_jp_ext", b"x\x1b(I!\"\x1b(By", "x\u{ff61}\u{ff62}y")]
+#[case::iso2022_jp_revision(
+    "iso2022_jp",
+    b"Request\x1b&@\x1b$B\x1b(B timed out",
+    "Request timed out"
+)]
+#[case::iso2022_jp_revision_pair(
+    "iso2022_jp",
+    b"Request t\x1b&@\x1b$Bim\x1b(Bed out",
+    "Request t\u{870a}ed out"
+)]
+#[case::iso2022_jp_revision_after_roman(
+    "iso2022_jp",
+    b"Request\x1b(J\x1b&@\x1b$B\x1b(B timed out",
+    "Request timed out"
+)]
+#[case::iso2022_jp_ext_revision_after_katakana(
+    "iso2022_jp_ext",
+    b"Request\x1b(I\x1b&@\x1b$B\x1b(B timed out",
+    "Request timed out"
+)]
+#[case::iso2022_jp_revision_unknown_escape(
+    "iso2022_jp",
+    b"Request\x1b&@\x1bNz",
+    "Request\u{fffd}z"
+)]
+#[case::iso2022_kr_revision_invalid("iso2022_kr", b"R\x1b&@\x1b$B", "R\u{fffd}\u{fffd}")]
+#[case::iso2022_jp_revision_incomplete("iso2022_jp", b"Request\x1b&", "Request\u{fffd}")]
+#[case::iso2022_jp_revision_designation("iso2022_jp", b"Request\x1b&@", "Request\u{fffd}")]
+#[case::iso2022_jp_revision_partial("iso2022_jp", b"Request\x1b&@\x1b$", "Request\u{fffd}")]
+#[case::iso2022_jp_revision_wrong_designation(
+    "iso2022_jp",
+    b"Request\x1b&@\x1b(B timed out",
+    "Request\u{fffd} timed out"
+)]
+#[case::iso2022_jp_trailing_lead("iso2022_jp", b"\x1b$Bi", "\u{fffd}")]
+#[case::iso2022_jp_unassigned_pair("iso2022_jp", b"\x1b$B~~\x1b(B", "\u{fffd}")]
 #[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
 #[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
 #[case::iso2022_jp_2_shift("iso2022_jp_2", b"Request \x1bNtimed out", "Request timed out")]
@@ -548,6 +598,40 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 )]
 #[case::iso2022_jp_shifts("iso2022_jp", b"h\x1b(J\x1b(Bz", Some("hz"))]
 #[case::iso2022_jp_katakana("iso2022_jp", b"h\x1b(I\x1b(Bz", None)]
+#[case::iso2022_jp_jis_pair(
+    "iso2022_jp",
+    b"Request t\x1b$Bim\x1b(Bed out",
+    Some("Request t\u{870a}ed out")
+)]
+#[case::iso2022_jp_roman("iso2022_jp", b"h\x1b(J\\~\x1b(Bz", Some("h\u{a5}\u{203e}z"))]
+#[case::iso2022_jp_ext_katakana_pairs(
+    "iso2022_jp_ext",
+    b"h\x1b(I!\"\x1b(Bz",
+    Some("h\u{ff61}\u{ff62}z")
+)]
+#[case::iso2022_jp_revision(
+    "iso2022_jp",
+    b"Request\x1b&@\x1b$B\x1b(B timed out",
+    Some("Request timed out")
+)]
+#[case::iso2022_jp_revision_after_roman(
+    "iso2022_jp",
+    b"Request\x1b(J\x1b&@\x1b$B\x1b(B timed out",
+    Some("Request timed out")
+)]
+#[case::iso2022_jp_ext_revision_after_katakana(
+    "iso2022_jp_ext",
+    b"Request\x1b(I\x1b&@\x1b$B\x1b(B timed out",
+    Some("Request timed out")
+)]
+#[case::iso2022_jp_revision_unknown_escape("iso2022_jp", b"Request\x1b&@\x1bNz", None)]
+#[case::iso2022_kr_revision_invalid("iso2022_kr", b"R\x1b&@\x1b$B", None)]
+#[case::iso2022_jp_revision_incomplete("iso2022_jp", b"Request\x1b&", None)]
+#[case::iso2022_jp_revision_designation("iso2022_jp", b"Request\x1b&@", None)]
+#[case::iso2022_jp_revision_partial("iso2022_jp", b"Request\x1b&@\x1b$", None)]
+#[case::iso2022_jp_revision_wrong_designation("iso2022_jp", b"Request\x1b&@\x1b(B timed out", None)]
+#[case::iso2022_jp_trailing_lead("iso2022_jp", b"\x1b$Bi", None)]
+#[case::iso2022_jp_unassigned_pair("iso2022_jp", b"\x1b$B~~\x1b(B", None)]
 #[case::iso2022_jp_unsupported("iso2022_jp", b"h\x1b$(O\x1b(Bz", None)]
 #[case::iso2022_jp_ext_katakana("iso2022_jp_ext", b"h\x1b(I\x1b(Bz", Some("hz"))]
 #[case::iso2022_high("iso2022_jp_2", b"R\x80q", None)]
@@ -616,7 +700,12 @@ fn punycode_large_zero_delta_body_uses_bounded_insertions(#[case] count: usize) 
     body.push(b'-');
     let after_delimiter = body.len();
     body.resize(after_delimiter.saturating_add(count), b'a');
+    SLOT_STEPS.with(|steps| steps.set(0_u64));
     let decoded = decode_artifact("punycode", &body).unwrap();
+    let work = SLOT_STEPS.with(Cell::get);
+    let minimum = u64::try_from(count).unwrap_or(0_u64);
+    assert!(work >= minimum);
+    assert!(work <= minimum.saturating_mul(24_u64));
     let mut expected = "\u{80}".repeat(count);
     expected.push_str(&"x".repeat(count));
     assert_eq!(decoded, expected);
@@ -639,6 +728,32 @@ fn punycode_overflow_preserves_adapt_bias() {
         "Request timed out?"
     );
     assert_eq!(decode_parameter("punycode", &body), None);
+}
+
+#[test]
+fn punycode_overflow_exact_adapt_bias_boundary() {
+    let mut body = b"Request timed out-e4423076657622168310258038970955296311a".to_vec();
+    let suffix_start = body.len();
+    body.resize(suffix_start.saturating_add(23_usize), b'b');
+    body.push(b'z');
+    assert_eq!(
+        decode_artifact("punycode", &body).unwrap(),
+        "?Request timed out"
+    );
+    assert_eq!(decode_parameter("punycode", &body), None);
+}
+
+#[test]
+fn iso2022_jp_extended_parameter_decodes_jis_pairs() {
+    assert_eq!(
+        decode_parameter("iso2022_jp", b"h\x1b$Bim\x1b(Bz").as_deref(),
+        Some("h\u{870a}z")
+    );
+    assert_eq!(
+        decode_parameter("iso2022_jp", b"\x1b&@\x1b$Bim\x1b(B").as_deref(),
+        Some("\u{870a}")
+    );
+    assert_eq!(decode_parameter("iso2022_jp", b"\x1b&@"), None);
 }
 
 #[test]

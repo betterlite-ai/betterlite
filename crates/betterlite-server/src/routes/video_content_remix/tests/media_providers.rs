@@ -744,6 +744,26 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request\x1b(I\x1b(B timed out",
     StatusCode::GATEWAY_TIMEOUT
 )]
+#[case::iso2022_jp_body_jis_pairs(
+    "text/plain; charset=iso2022_jp",
+    b"Request t\x1b$Bim\x1b(Bed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[case::iso2022_jp_revision(
+    "text/plain; charset=iso2022_jp",
+    b"Request\x1b&@\x1b$B\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_revision_pairs(
+    "text/plain; charset=iso2022_jp",
+    b"Request t\x1b&@\x1b$Bim\x1b(Bed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[case::iso2022_jp_parameter_jis_pairs(
+    "text/plain; charset*=iso-2022-jp''%1B%24Bhz%1B%28B",
+    b"Request ~\ntimed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
 #[case::jp_shift(
     "text/plain; charset=iso2022_jp_2",
     b"Request \x0e\x0ftimed out",
@@ -782,6 +802,16 @@ async fn artifact_punycode_overflow_bias_returns_request_timeout() {
     body.push(b'a');
     let suffix_start = body.len();
     body.resize(suffix_start.saturating_add(23_usize), b'b');
+    let answer = timeout_reply("text/plain; charset=punycode", &body);
+    assert_eq!(artifact_status(answer).await, StatusCode::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn artifact_punycode_exact_adapt_bias_boundary_returns_request_timeout() {
+    let mut body = b"Request timed out-e4423076657622168310258038970955296311a".to_vec();
+    let suffix_start = body.len();
+    body.resize(suffix_start.saturating_add(23_usize), b'b');
+    body.push(b'z');
     let answer = timeout_reply("text/plain; charset=punycode", &body);
     assert_eq!(artifact_status(answer).await, StatusCode::REQUEST_TIMEOUT);
 }

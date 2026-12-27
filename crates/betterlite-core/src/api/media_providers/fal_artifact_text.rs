@@ -5,7 +5,7 @@ mod codecs;
 mod gb2312;
 mod iso2022;
 pub(crate) mod parameter;
-mod punycode;
+pub(crate) mod punycode;
 mod tables;
 mod utf7;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
