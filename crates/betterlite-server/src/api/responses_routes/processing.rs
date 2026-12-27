@@ -138,7 +138,14 @@ pub(super) async fn priced(
         } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service)
             && let Ok(inputs) = CostInputs::read(data, &stamped.response, tokens, hidden)
         {
-            let request = cost_request(model, model_id, hidden, &inputs);
+            // A replay resets optional parameters but keeps the original tool settings.
+            let empty = JsonObject::new();
+            let params = if matches!(hidden.get("cache_hit"), Some(Json::Bool(true))) {
+                &empty
+            } else {
+                &inputs.params
+            };
+            let request = cost_request(model, model_id, hidden, &inputs, params);
             let calculator = ServiceCost {
                 service,
                 counter: &NeverCounts,
@@ -199,6 +206,7 @@ fn cost_request<'call>(
     model_id: Option<&'call str>,
     hidden: &'call JsonObject,
     inputs: &'call CostInputs<'_>,
+    optional_params: &'call JsonObject,
 ) -> CostRequest<'call> {
     let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
         Some(name.as_str())
@@ -212,7 +220,7 @@ fn cost_request<'call>(
         custom_llm_provider: provider,
         base_model: None,
         call_type: "aresponses",
-        optional_params: &inputs.params,
+        optional_params,
         custom_pricing: false,
         prompt: "",
         standard_built_in_tools_params: &inputs.tools,
