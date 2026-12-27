@@ -4,15 +4,15 @@ config: |
   model_list:
     - model_name: usage-gpt
       litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
-      model_info: {id: mini-deployment}
+      model_info: {id: mini-public}
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-direct}
 env: {ORACLE_CASE_GROUP: ui-usage-legacy-load-and-filter}
 upstream: []
 database:
   seed:
-    users:
-      - {user_id: usage-admin}
-      - {user_id: alice, user_email: alice@example.org}
-      - {user_id: bob, user_email: bob@example.org}
+    users: [{user_id: usage-admin}, {user_id: alice, user_email: alice@example.org}, {user_id: bob, user_email: bob@example.org}]
     teams:
       - {team_id: litellm-dashboard}
       - {team_id: team-north, team_alias: North}
@@ -28,16 +28,16 @@ database:
       logs:
         - {request_id: alice-prod, call_type: acompletion, start_time: "2026-01-14 08:00:00", end_time: "2026-01-14 08:00:01",
            key_index: 1, user: alice, team_id: team-north, end_user: customer-beta, request_tags: [prod],
-           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 1.25, total_tokens: 140}
+           model: gpt-4o-mini, model_id: mini-public, model_group: usage-gpt, spend: 1.25, total_tokens: 140}
         - {request_id: alice-batch, call_type: acompletion, start_time: "2026-01-15 09:00:00", end_time: "2026-01-15 09:00:01",
            key_index: 1, user: alice, team_id: team-north, end_user: customer-beta, request_tags: [batch],
-           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 0.5, total_tokens: 80}
+           model: gpt-4o-mini, model_id: mini-public, model_group: usage-gpt, spend: 0.5, total_tokens: 80}
         - {request_id: bob-staging, call_type: acompletion, start_time: "2026-01-16 10:00:00", end_time: "2026-01-16 10:00:01",
            key_index: 2, user: bob, team_id: team-north, end_user: customer-alpha, request_tags: [staging],
-           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 3.5, total_tokens: 310}
+           model: gpt-4o-mini, model_id: mini-direct, model_group: gpt-4o-mini, spend: 3.5, total_tokens: 310}
         - {request_id: alice-after, call_type: acompletion, start_time: "2026-01-17 00:00:00", end_time: "2026-01-17 00:00:01",
            key_index: 1, user: alice, team_id: team-north, end_user: customer-late, request_tags: [prod],
-           model: gpt-4o-mini, model_id: mini-deployment, model_group: usage-gpt, spend: 8, total_tokens: 900}
+           model: gpt-4o-mini, model_id: mini-public, model_group: usage-gpt, spend: 8, total_tokens: 900}
 steps:
   - request: {method: GET, path: /global/spend/logs, headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
     compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
@@ -73,4 +73,6 @@ steps:
     compare: *json
   - request: {method: GET, path: "/global/activity/model?start_date=2026-01-14&end_date=2026-01-16",
       headers: *admin, body: null}
+    # Alice and Bob use different public groups for the same underlying model and provider.
+    captures: [{name: second-model-group, source: {body: {pointer: /1/model}}}]
     compare: *json
