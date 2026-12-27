@@ -1,25 +1,27 @@
-use super::errors::{
-    fallback_error, generic_failure_router, generic_from_router, primary_order_fallback,
-    retry_skip_id, same_failure,
-};
+use super::errors::{FallbackState, fallback_error, generic_from_router, retry_skip_id};
+use crate::completion_ports::errors::text;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
+use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
+use betterlite_sdk::router_call_contract::error::{GenericError, GenericFailure};
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, RouterStream, SyncAnswer, SyncAttempt,
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
@@ -37,109 +39,43 @@ impl RouterStream for MarkerStream {
         JsonObject::new()
     }
 }
-struct BridgeFailure {
-    original: GenericError,
-    mapped: RouterError,
-}
 struct BridgeAttempt {
     attempt: Arc<dyn GenericAttempt>,
     slot: Arc<Mutex<Option<GenericOutcome>>>,
-    failed: Arc<Mutex<Option<BridgeFailure>>>,
-    primary: Arc<Mutex<Option<BridgeFailure>>>,
-    primary_depth: i64,
-    order_fallback: bool,
-    ordered: AtomicBool,
+    failures: Arc<Mutex<FallbackState>>,
+    router: Arc<ProxyRouter>,
 }
 impl BridgeAttempt {
     fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         AsyncAnswer::Response(Box::new(Json::Text(String::new())))
     }
-    fn record_failed(&self, depth: i64, error: GenericError) -> RouterError {
-        let mapped = match &error {
-            GenericError::UnknownCallType(call_type) => RouterError::from(format!(
-                "no executor is registered for the call type {call_type}"
-            )),
-            GenericError::Failed(failure) => generic_failure_router(failure),
-        };
-        let passthrough = matches!(
-            &error,
-            GenericError::Failed(failure) if matches!(&failure.cause, FailureCause::Passthrough(_))
-        );
-        let held = passthrough.then(|| BridgeFailure {
-            original: error,
-            mapped: mapped.clone(),
-        });
-        if depth > self.primary_depth {
-            *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = held;
-        } else {
-            *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = held;
-        }
-        mapped
-    }
     fn restore(&self, error: RouterError, retry_skip: Option<String>) -> GenericError {
-        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        let fallback = failed.take();
-        let mut primary = self.primary.lock().unwrap_or_else(PoisonError::into_inner);
-        let origin = primary.take();
-        if self.ordered.load(Ordering::SeqCst) {
-            return passthrough_from_failure(error, retry_skip, fallback);
-        }
-        match origin {
-            Some(BridgeFailure { original, mapped }) => restore_original(
-                original,
-                mapped.failed_deployment_id,
-                retry_skip,
-                mapped.response_headers,
-            ),
-            None => passthrough_from_failure(error, retry_skip, fallback),
-        }
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .restore(error, retry_skip)
     }
 }
-fn request_depth(request: &RequestMap) -> i64 {
-    match request.get("fallback_depth") {
-        Some(Json::Number(number)) => number.as_i64().unwrap_or(0_i64),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => 0_i64,
-    }
+pub(super) fn same_failure(mapped: &RouterError, final_error: &RouterError) -> bool {
+    class_name(&mapped.class) == class_name(&final_error.class)
+        && class_status(&mapped.class) == class_status(&final_error.class)
+        && class_message(&mapped.class) == class_message(&final_error.class)
+        && mapped.failed_deployment_id == final_error.failed_deployment_id
 }
-#[async_trait]
-impl AsyncAttempt for BridgeAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        for key in RETRY_POP_KEYS.split_ascii_whitespace() {
-            request.shift_remove(key);
-        }
-        let depth = request_depth(&request);
-        if depth <= self.primary_depth {
-            *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        }
-        if depth > self.primary_depth && self.order_fallback {
-            self.ordered.store(true, Ordering::SeqCst);
-        }
-        let called = self.attempt.call(request);
-        let outcome = match called.await {
-            Ok(answer) => {
-                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                answer
-            }
-            Err(error) => return Err(self.record_failed(depth, error)),
-        };
-        match outcome {
-            GenericOutcome::Json(Json::Object(fields)) => {
-                Ok(AsyncAnswer::Response(Box::new(Json::Object(fields))))
-            }
-            GenericOutcome::Json(value) => Ok(self.stash(GenericOutcome::Json(value))),
-            GenericOutcome::Bytes(bytes) => Ok(self.stash(GenericOutcome::Bytes(bytes))),
-            GenericOutcome::Http(reply) => Ok(self.stash(GenericOutcome::Http(reply))),
-            GenericOutcome::Stream(stream) => {
-                self.stash(GenericOutcome::Stream(stream));
-                Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
-            }
-        }
-    }
+pub(super) fn attempted_set(request: &RequestMap) -> BTreeSet<String> {
+    let Some(Json::List(items)) = request.get(ATTEMPTED_TARGETS) else {
+        return BTreeSet::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Json::Text(key) => Some(key.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        })
+        .collect()
 }
-fn restore_original(
+pub(super) fn restore_original(
     original: GenericError,
     failed_deployment_id: Option<String>,
     retry_skip: Option<String>,
@@ -155,23 +91,38 @@ fn restore_original(
         GenericError::UnknownCallType(call_type) => GenericError::UnknownCallType(call_type),
     }
 }
-fn passthrough_from_failure(
-    error: RouterError,
-    retry_skip: Option<String>,
-    recorded: Option<BridgeFailure>,
-) -> GenericError {
-    let Some(origin) = recorded else {
-        return generic_from_router(error, retry_skip);
-    };
-    if !same_failure(&origin.mapped, &error) {
-        return generic_from_router(error, retry_skip);
+#[async_trait]
+impl AsyncAttempt for BridgeAttempt {
+    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        for key in RETRY_POP_KEYS.split_ascii_whitespace() {
+            request.shift_remove(key);
+        }
+        let frame = self
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .begin(&request, &self.router);
+        let called = self.attempt.call(request);
+        let outcome = match called.await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+                return Err(failures.record_failed(frame, error));
+            }
+        };
+        match outcome {
+            GenericOutcome::Json(Json::Object(fields)) => {
+                Ok(AsyncAnswer::Response(Box::new(Json::Object(fields))))
+            }
+            GenericOutcome::Json(value) => Ok(self.stash(GenericOutcome::Json(value))),
+            GenericOutcome::Bytes(bytes) => Ok(self.stash(GenericOutcome::Bytes(bytes))),
+            GenericOutcome::Http(reply) => Ok(self.stash(GenericOutcome::Http(reply))),
+            GenericOutcome::Stream(stream) => {
+                self.stash(GenericOutcome::Stream(stream));
+                Ok(AsyncAnswer::Stream(Box::new(MarkerStream)))
+            }
+        }
     }
-    restore_original(
-        origin.original,
-        error.failed_deployment_id,
-        retry_skip,
-        error.response_headers,
-    )
 }
 fn finish_run(
     answer: AsyncAnswer,
@@ -200,16 +151,12 @@ impl GenericFallbacksAdapter {
         failure: Option<ErrorClass>,
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
-        let order_fallback = primary_order_fallback(&router, &run.request, failure.is_some());
         let retry_skip = retry_skip_id(&run.request);
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Arc::new(Mutex::new(None)),
-            failed: Arc::new(Mutex::new(None)),
-            primary: Arc::new(Mutex::new(None)),
-            primary_depth: request_depth(&run.request),
-            order_fallback,
-            ordered: AtomicBool::new(false),
+            failures: Arc::new(Mutex::new(FallbackState::default())),
+            router,
         });
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),
@@ -252,6 +199,26 @@ impl GenericFallbacks for GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         self.walk(run, attempt, None).await
     }
+}
+pub(super) fn primary_order_fallback(router: &ProxyRouter, request: &RequestMap) -> bool {
+    let Some(group) = text(request, "model") else {
+        return false;
+    };
+    let team = match request.get("metadata") {
+        Some(Json::Object(metadata)) => text(metadata, "user_api_key_team_id"),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    };
+    let snapshot = router.catalog_snapshot();
+    let queries = router.catalog_queries(&snapshot);
+    let Ok(deployments) = queries.lookup.get_model_list(Some(group), team) else {
+        return false;
+    };
+    let mut orders = deployments.iter().filter_map(OrderedDeployment::order);
+    let Some(first) = orders.next() else {
+        return false;
+    };
+    orders.any(|order| order != first)
 }
 pub struct BlockingFallbacksAdapter {
     pub source: Arc<dyn RouterSource>,

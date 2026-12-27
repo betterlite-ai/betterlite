@@ -1,35 +1,67 @@
 #![cfg(test)]
-
 mod adapter_cases;
 mod applied;
 mod messages_cases;
 mod pure_cases;
 mod support;
-
-use std::sync::{Arc, Mutex};
-
-use betterlite_config::sections::fallback_plans;
-use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use self::support::{
+    Absent, FakeDispatcher, NO_ROUTER, OverLimit, PlannedAttempt, Refusing, ScriptedSync,
+    StaticMessagesSource, chat_request, deployments_config, fallback_run, fallbacks_config,
+    first_deployment, forward_call, generic_fallbacks, json, lock, messages_attempt, mock_result,
+    native_input, server_error, stream_result, two_deployments, with_backup,
+};
+use crate::call_ports::MessagesDispatcher;
+use crate::call_ports::controls::FallbackControlsAdapter;
+use crate::call_ports::deployments::GenericDeploymentsAdapter;
+use crate::call_ports::endpoints::EndpointModelsAdapter;
+use crate::call_ports::errors::router_from_generic;
+use crate::call_ports::fallbacks::{
+    BlockingFallbacksAdapter, GenericFallbacksAdapter, same_failure,
+};
+use crate::call_ports::messages_call::MessagesCallAdapter;
+use crate::call_ports::messages_entry::MessagesEntryAdapter;
+use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use crate::call_ports::providers::GenericProvidersAdapter;
+use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
+use crate::completion_ports::error_classes::context;
+use crate::completion_ports::prompts::UnmanagedPrompts;
+use crate::completion_ports::routing::{RoutingAdapter, eligibility::SyncRouteServices};
+use crate::completion_ports::tests::support::{Target, Walks, completion, text};
+use crate::completion_ports::tests::{routed, weighted_request, weights_json};
+use crate::proxy_router::router::ProxyRouter;
+use crate::router_source::RouterSource;
+use async_trait::async_trait;
+use betterlite_config::sections::fallback_plans::{self, chains::FallbackChainEntry};
+use betterlite_config::sections::local_ttl_cache;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::passthrough_call::{
     PassthroughBody, PassthroughCallError, PassthroughReply,
 };
-use betterlite_error::error::details::ApiDetails;
-use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::error::{ErrorClass, class_message, details::ApiDetails};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
+use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
+use betterlite_router::budget_windows::service::BudgetWindows;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::least_busy::LeastBusy;
+use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
+use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage, Filter, ProviderLookup};
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_value_store::{Clock, local_store};
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::{
-    AttemptScope, PromptCalls, SyncAnswer, SyncAttempt,
+    AttemptScope, PromptCalls, Selection, SyncAnswer, SyncAttempt,
 };
+use betterlite_sdk::router_completion::{ATTEMPTED_TARGETS, RouterCompletion};
 use betterlite_sdk::router_generic::ports::{
     EndpointModels as _, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
     GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks as _,
@@ -40,31 +72,8 @@ use betterlite_sdk::router_single_calls::ports::{
 };
 use indexmap::IndexMap;
 use rstest::rstest;
-
-use self::support::{
-    Absent, FakeDispatcher, NO_ROUTER, OverLimit, PlannedAttempt, Refusing, ScriptedSync,
-    StaticMessagesSource, chat_request, deployments_config, fallback_run, fallbacks_config,
-    first_deployment, forward_call, generic_fallbacks, json, lock, messages_attempt, mock_result,
-    native_input, stream_result, two_deployments, with_backup,
-};
-use crate::call_ports::MessagesDispatcher;
-use crate::call_ports::controls::FallbackControlsAdapter;
-use crate::call_ports::deployments::GenericDeploymentsAdapter;
-use crate::call_ports::endpoints::EndpointModelsAdapter;
-use crate::call_ports::errors::{router_from_generic, same_failure};
-use crate::call_ports::fallbacks::BlockingFallbacksAdapter;
-use crate::call_ports::fallbacks::GenericFallbacksAdapter;
-use crate::call_ports::messages_call::MessagesCallAdapter;
-use crate::call_ports::messages_entry::MessagesEntryAdapter;
-use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
-use crate::call_ports::providers::GenericProvidersAdapter;
-use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
-use crate::completion_ports::error_classes::context;
-use crate::completion_ports::prompts::UnmanagedPrompts;
-use crate::completion_ports::tests::support::{Target, Walks, completion};
-use crate::proxy_router::router::ProxyRouter;
-use crate::router_source::RouterSource;
-
+use rust_decimal::Decimal;
+use std::sync::{Arc, Mutex};
 fn messages_generic(
     router: Arc<ProxyRouter>,
     source: Arc<dyn RouterSource>,
@@ -91,10 +100,7 @@ fn messages_generic(
             controls: Arc::new(FallbackControlsAdapter {
                 source: Arc::clone(&source),
             }),
-            refusal: Arc::new(RefusalChecksAdapter {
-                source: Arc::clone(&source),
-                config: Arc::new(RefusalConfig::default()),
-            }),
+            refusal: Arc::new(default_refusal(Arc::clone(&source))),
             messages: Arc::new(MessagesCallAdapter {
                 source: Arc::clone(&source),
                 dispatcher,
@@ -115,6 +121,12 @@ fn messages_completion(router: Arc<ProxyRouter>) -> RouterCompletion {
         Arc::new(Walks::default()),
         Arc::new(UnmanagedPrompts),
     )
+}
+fn call_adapter(dispatcher: Arc<dyn MessagesDispatcher>) -> MessagesCallAdapter {
+    MessagesCallAdapter {
+        source: Arc::new(two_deployments()),
+        dispatcher,
+    }
 }
 fn chain(source: &str) -> Vec<FallbackChainEntry> {
     match serde_json::from_str(source) {
@@ -143,22 +155,34 @@ fn fallback_settings(
         expose_router_debug_in_errors: false,
     }
 }
+fn default_refusal(source: Arc<dyn RouterSource>) -> RefusalChecksAdapter {
+    RefusalChecksAdapter {
+        source,
+        config: Arc::new(RefusalConfig::default()),
+    }
+}
+fn backed_refusal(settings: fallback_plans::Settings) -> RefusalChecksAdapter {
+    RefusalChecksAdapter {
+        source: Arc::new(with_backup()),
+        config: Arc::new(RefusalConfig { settings }),
+    }
+}
+fn pre_call_adapter(
+    source: Arc<dyn RouterSource>,
+    checks: Vec<Arc<dyn DeploymentPreCallCheck>>,
+) -> PreCallChecksAdapter {
+    PreCallChecksAdapter {
+        source,
+        config: Arc::new(PreCallConfig { checks }),
+    }
+}
 const REFUSAL: &str = r#"{"stop_reason":"refusal","stop_details":{"category":"hate"}}"#;
-
 #[test]
 fn refusal_needs_policy_fallback() {
-    let configured = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig {
-            settings: policy_settings(r#"[{"chat":["backup"]}]"#),
-        }),
-    };
+    let configured = backed_refusal(policy_settings(r#"[{"chat":["backup"]}]"#));
     let answer = json(REFUSAL);
     assert!(configured.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
-    let empty = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig::default()),
-    };
+    let empty = default_refusal(Arc::new(with_backup()));
     assert!(!empty.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
     assert!(!configured.raises("chat_completion", "chat", &answer, &RequestMap::new()));
     let ordinary = json(r#"{"stop_reason":"end_turn"}"#);
@@ -175,10 +199,7 @@ fn refusal_needs_policy_fallback() {
 }
 #[test]
 fn refusal_reads_request_chains() {
-    let adapter = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig::default()),
-    };
+    let adapter = default_refusal(Arc::new(with_backup()));
     let answer = json(REFUSAL);
     let override_request = RequestMap::from([(
         String::from("content_policy_fallbacks"),
@@ -196,29 +217,14 @@ fn refusal_reads_request_chains() {
         ]),
     )]);
     assert!(!adapter.raises("anthropic_messages", "chat", &answer, &attempted));
-    let ordinary = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig {
-            settings: fallback_settings(r#"[{"chat":["backup"]}]"#, &[]),
-        }),
-    };
+    let ordinary = backed_refusal(fallback_settings(r#"[{"chat":["backup"]}]"#, &[]));
     assert!(ordinary.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
-    let wildcard = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig {
-            settings: fallback_settings(r#"[{"*":["backup"]}]"#, &[]),
-        }),
-    };
+    let wildcard = backed_refusal(fallback_settings(r#"[{"*":["backup"]}]"#, &[]));
     assert!(wildcard.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
 #[test]
 fn refusal_wildcard_default() {
-    let adapter = RefusalChecksAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(RefusalConfig {
-            settings: fallback_settings(r#"[{"*":[]}]"#, &[]),
-        }),
-    };
+    let adapter = backed_refusal(fallback_settings(r#"[{"*":[]}]"#, &[]));
     let answer = json(REFUSAL);
     assert!(adapter.raises("anthropic_messages", "chat", &answer, &RequestMap::new()));
 }
@@ -306,22 +312,24 @@ async fn blocking_fallback_next_deploy() {
     };
     assert_eq!(fields.get("model"), Some(&target));
 }
-#[tokio::test]
-async fn generic_fallback_preserves_bytes() {
-    let adapter = GenericFallbacksAdapter {
-        source: Arc::new(two_deployments()),
-        config: fallbacks_config(),
-    };
-    let attempt = PlannedAttempt::new();
-    let payload = vec![0_u8, 1_u8, 255_u8];
-    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Bytes(payload.clone())));
-    let answer = GenericFallbacks::run(
-        &adapter,
+async fn run_attempt(
+    adapter: &GenericFallbacksAdapter,
+    attempt: Arc<dyn GenericAttempt>,
+) -> Result<GenericOutcome, GenericError> {
+    GenericFallbacks::run(
+        adapter,
         Box::new(fallback_run(chat_request("chat"), "null")),
         attempt,
     )
     .await
-    .unwrap();
+}
+#[tokio::test]
+async fn generic_fallback_preserves_bytes() {
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let attempt = PlannedAttempt::new();
+    let payload = vec![0_u8, 1_u8, 255_u8];
+    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Bytes(payload.clone())));
+    let answer = run_attempt(&adapter, attempt).await.unwrap();
     let GenericOutcome::Bytes(bytes) = answer else {
         panic!("expected a byte answer");
     };
@@ -329,10 +337,7 @@ async fn generic_fallback_preserves_bytes() {
 }
 #[tokio::test]
 async fn generic_fallback_preserves_http() {
-    let adapter = GenericFallbacksAdapter {
-        source: Arc::new(two_deployments()),
-        config: fallbacks_config(),
-    };
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
     let attempt = PlannedAttempt::new();
     let reply = PassthroughReply {
         status: 201,
@@ -340,13 +345,7 @@ async fn generic_fallback_preserves_http() {
         body: PassthroughBody::Full(Box::new(bytes::Bytes::from_static(b"raw"))),
     };
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Http(reply)));
-    let answer = GenericFallbacks::run(
-        &adapter,
-        Box::new(fallback_run(chat_request("chat"), "null")),
-        attempt,
-    )
-    .await
-    .unwrap();
+    let answer = run_attempt(&adapter, attempt).await.unwrap();
     let GenericOutcome::Http(received) = answer else {
         panic!("expected an HTTP answer");
     };
@@ -362,26 +361,16 @@ async fn generic_fallback_preserves_http() {
 }
 #[tokio::test]
 async fn generic_fallback_preserves_json_list() {
-    let adapter = GenericFallbacksAdapter {
-        source: Arc::new(two_deployments()),
-        config: fallbacks_config(),
-    };
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
     let attempt = PlannedAttempt::new();
     let payload = Json::List(vec![Json::Text(String::from("kept")), Json::Bool(true)]);
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(payload.clone())));
-    let answer = GenericFallbacks::run(
-        &adapter,
-        Box::new(fallback_run(chat_request("chat"), "null")),
-        attempt,
-    )
-    .await
-    .unwrap();
+    let answer = run_attempt(&adapter, attempt).await.unwrap();
     let GenericOutcome::Json(answer_body) = answer else {
         panic!("expected a JSON answer");
     };
     assert_eq!(answer_body, payload);
 }
-
 #[tokio::test]
 async fn generic_fallback_rejects_malformed_chain() {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
@@ -397,16 +386,10 @@ async fn generic_fallback_rejects_malformed_chain() {
     assert_eq!(class_name(&failure.class), "BadRequestError");
     assert!(class_message(&failure.class).starts_with("fallbacks is not a valid fallback list"));
 }
-
 #[test]
 fn pre_call_refuses_over_limit() {
     let check: Arc<dyn DeploymentPreCallCheck> = Arc::new(OverLimit);
-    let adapter = PreCallChecksAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(PreCallConfig {
-            checks: vec![check],
-        }),
-    };
+    let adapter = pre_call_adapter(Arc::new(two_deployments()), vec![check]);
     let router = two_deployments();
     let deployment = first_deployment(&router);
     let error = PreCallChecksPort::check(&adapter, &deployment, &RequestMap::new()).unwrap_err();
@@ -418,22 +401,13 @@ fn pre_call_refuses_over_limit() {
     assert_eq!(details.context.model.as_deref(), Some("openai/gpt-4o"));
     assert_eq!(details.context.provider.as_deref(), Some(""));
     let refusing: Arc<dyn DeploymentPreCallCheck> = Arc::new(Refusing);
-    let refused = PreCallChecksAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(PreCallConfig {
-            checks: vec![refusing],
-        }),
-    };
+    let refused = pre_call_adapter(Arc::new(two_deployments()), vec![refusing]);
     let failure = PreCallChecksPort::check(&refused, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(failure.to_string(), "the deployment refused the request");
     assert_eq!(class_name(&failure.class), "Exception");
-    let clear = PreCallChecksAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(PreCallConfig::default()),
-    };
+    let clear = pre_call_adapter(Arc::new(two_deployments()), Vec::new());
     PreCallChecksPort::check(&clear, &deployment, &RequestMap::new()).unwrap();
 }
-
 #[tokio::test]
 async fn messages_adapter_fixed_answer() {
     let fake = FakeDispatcher::new();
@@ -441,11 +415,7 @@ async fn messages_adapter_fixed_answer() {
     let result =
         MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::Response(body.clone())));
     *lock(&fake.outcome) = Some(Ok(result));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let forwarded = IndexMap::from([
         (String::from("is_async"), Json::Bool(true)),
         (String::from("keep"), Json::Text(String::from("ok"))),
@@ -471,7 +441,6 @@ async fn messages_adapter_fixed_answer() {
     let request = seen.request.unwrap();
     assert_eq!(request.model, "claude");
 }
-
 #[tokio::test]
 async fn messages_entry_wraps_midstream_fallback() {
     let router = with_backup();
@@ -507,7 +476,6 @@ async fn messages_entry_wraps_midstream_fallback() {
         Some(b"event: backup\n\n".to_vec())
     );
 }
-
 #[tokio::test]
 async fn no_router_messages_updates() {
     let fake = FakeDispatcher::new();
@@ -547,7 +515,6 @@ async fn no_router_messages_updates() {
     .unwrap();
     assert_eq!(fallback_update.to_string(), NO_ROUTER);
 }
-
 #[tokio::test]
 async fn no_router_fallback_runs() {
     let plain_attempt: Arc<dyn GenericAttempt> = PlannedAttempt::new();
@@ -580,14 +547,10 @@ async fn no_router_fallback_runs() {
     .unwrap();
     assert_eq!(blocking_error.to_string(), NO_ROUTER);
 }
-
 #[tokio::test]
 async fn no_router_attempt_checks() {
     let deployment = first_deployment(&two_deployments());
-    let pre_call = PreCallChecksAdapter {
-        source: Arc::new(Absent),
-        config: Arc::new(PreCallConfig::default()),
-    };
+    let pre_call = pre_call_adapter(Arc::new(Absent), Vec::new());
     let check_error =
         PreCallChecksPort::check(&pre_call, &deployment, &RequestMap::new()).unwrap_err();
     assert_eq!(check_error.to_string(), NO_ROUTER);
@@ -604,7 +567,6 @@ async fn no_router_attempt_checks() {
         NO_ROUTER
     );
 }
-
 #[test]
 fn no_router_default_answers() {
     let request = RequestMap::from([(String::from("num_retries"), json("3"))]);
@@ -630,10 +592,7 @@ fn no_router_default_answers() {
         ),
         None
     );
-    let refusal = RefusalChecksAdapter {
-        source: Arc::new(Absent),
-        config: Arc::new(RefusalConfig::default()),
-    };
+    let refusal = default_refusal(Arc::new(Absent));
     assert!(!refusal.raises(
         "anthropic_messages",
         "chat",
@@ -641,16 +600,11 @@ fn no_router_default_answers() {
         &RequestMap::new()
     ));
 }
-
 #[tokio::test]
 async fn messages_call_mock_answer() {
     let fake = FakeDispatcher::new();
     *lock(&fake.outcome) = Some(Ok(mock_result("fixed")));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .unwrap();
@@ -677,7 +631,6 @@ async fn messages_call_mock_answer() {
     assert!(called.source.messages().is_none());
     assert!(called.source.model().is_none());
 }
-
 #[tokio::test]
 async fn messages_call_stream_answer() {
     let hidden = JsonObject::from([(
@@ -693,11 +646,7 @@ async fn messages_call_stream_answer() {
     });
     let fake = FakeDispatcher::with_source(source);
     *lock(&fake.outcome) = Some(Ok(stream_result(b"frame".to_vec())));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher: Arc::clone(&dispatcher),
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .unwrap();
@@ -718,18 +667,13 @@ async fn messages_call_stream_answer() {
     );
     assert_eq!(called.source.model().as_deref(), Some("provider-model"));
 }
-
 #[tokio::test]
 async fn messages_call_missing_native_answer() {
     let fake = FakeDispatcher::new();
     *lock(&fake.outcome) = Some(Ok(MessagesNativeCallResult::Native(Box::new(
         MessagesEntryResult::None,
     ))));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
@@ -740,7 +684,6 @@ async fn messages_call_missing_native_answer() {
         "the anthropic messages call answered with no response"
     );
 }
-
 #[tokio::test]
 async fn messages_call_runs_chat_bridge() {
     let fake = FakeDispatcher::new();
@@ -751,11 +694,7 @@ async fn messages_call_runs_chat_bridge() {
         answer: MessagesEntryResult::Response(json(r#"{"content":"bridged"}"#)),
         source: Arc::clone(&fake.source),
     }));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .unwrap();
@@ -765,7 +704,6 @@ async fn messages_call_runs_chat_bridge() {
     assert_eq!(body, json(r#"{"content":"bridged"}"#));
     assert_eq!(lock(&fake.chat_model).as_deref(), Some("chat-model"));
 }
-
 #[tokio::test]
 async fn messages_call_redacts_failure() {
     let fake = FakeDispatcher::new();
@@ -778,11 +716,7 @@ async fn messages_call_redacts_failure() {
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
@@ -795,106 +729,50 @@ async fn messages_call_redacts_failure() {
     assert_eq!(metadata.model.as_deref(), Some("claude"));
     assert_eq!(metadata.provider.as_deref(), Some("anthropic"));
 }
-
 #[rstest]
-#[case::authentication(
-    "AuthenticationError",
-    Some(418_u16),
-    "AuthenticationError",
-    Some(418_u16)
-)]
-#[case::not_found("NotFoundError", None, "NotFoundError", Some(404_u16))]
-#[case::permission("PermissionDeniedError", None, "PermissionDeniedError", Some(403_u16))]
-#[case::bad_request("BadRequestError", None, "BadRequestError", Some(400_u16))]
-#[case::unprocessable(
-    "UnprocessableEntityError",
-    None,
-    "UnprocessableEntityError",
-    Some(422_u16)
-)]
-#[case::context_window(
-    "ContextWindowExceededError",
-    None,
-    "ContextWindowExceededError",
-    Some(400_u16)
-)]
-#[case::content_policy(
-    "ContentPolicyViolationError",
-    None,
-    "ContentPolicyViolationError",
-    Some(400_u16)
-)]
-#[case::unavailable(
-    "ServiceUnavailableError",
-    None,
-    "ServiceUnavailableError",
-    Some(503_u16)
-)]
-#[case::bad_gateway("BadGatewayError", None, "BadGatewayError", Some(502_u16))]
-#[case::internal("InternalServerError", None, "InternalServerError", Some(500_u16))]
-#[case::connection("APIConnectionError", None, "APIConnectionError", Some(500_u16))]
-#[case::response_validation(
-    "APIResponseValidationError",
-    None,
-    "APIResponseValidationError",
-    Some(500_u16)
-)]
-#[case::unsupported_params(
-    "UnsupportedParamsError",
-    None,
-    "UnsupportedParamsError",
-    Some(400_u16)
-)]
-#[case::timeout_default("Timeout", None, "Timeout", Some(408_u16))]
-#[case::timeout_status("Timeout", Some(504_u16), "Timeout", Some(504_u16))]
-#[case::rate_limit("RateLimitError", None, "RateLimitError", Some(429_u16))]
-#[case::api_default("APIError", None, "APIError", Some(500_u16))]
-#[case::api_status("APIError", Some(418_u16), "APIError", Some(418_u16))]
-#[case::budget("BudgetExceededError", None, "BudgetExceededError", Some(422_u16))]
-#[case::schema(
-    "JSONSchemaValidationError",
-    None,
-    "JSONSchemaValidationError",
-    Some(500_u16)
-)]
-#[case::guardrail_default(
-    "GuardrailRaisedException",
-    None,
-    "GuardrailRaisedException",
-    Some(400_u16)
-)]
-#[case::guardrail_status(
-    "GuardrailRaisedException",
-    Some(451_u16),
-    "GuardrailRaisedException",
-    Some(451_u16)
-)]
-#[case::midstream(
-    "MidStreamFallbackError",
-    None,
-    "MidStreamFallbackError",
-    Some(503_u16)
-)]
-#[case::context_refused(
-    "AnthropicContextManagementError",
-    Some(400_u16),
-    "BadRequestError",
-    Some(400_u16)
-)]
-#[case::context_failed(
-    "AnthropicContextManagementError",
-    Some(500_u16),
-    "InternalServerError",
-    Some(500_u16)
-)]
-#[case::unknown("MysteryError", None, "Exception", None)]
+#[case::auth("AuthenticationError", Some(418_u16), Some(418_u16))]
+#[case::not_found("NotFoundError", None, Some(404_u16))]
+#[case::permission("PermissionDeniedError", None, Some(403_u16))]
+#[case::bad_request("BadRequestError", None, Some(400_u16))]
+#[case::unprocess("UnprocessableEntityError", None, Some(422_u16))]
+#[case::ctx("ContextWindowExceededError", None, Some(400_u16))]
+#[case::cp("ContentPolicyViolationError", None, Some(400_u16))]
+#[case::unavailable("ServiceUnavailableError", None, Some(503_u16))]
+#[case::bad_gateway("BadGatewayError", None, Some(502_u16))]
+#[case::internal("InternalServerError", None, Some(500_u16))]
+#[case::connection("APIConnectionError", None, Some(500_u16))]
+#[case::resp("APIResponseValidationError", None, Some(500_u16))]
+#[case::unsupported("UnsupportedParamsError", None, Some(400_u16))]
+#[case::timeout_default("Timeout", None, Some(408_u16))]
+#[case::timeout_status("Timeout", Some(504_u16), Some(504_u16))]
+#[case::rate_limit("RateLimitError", None, Some(429_u16))]
+#[case::api_default("APIError", None, Some(500_u16))]
+#[case::api_status("APIError", Some(418_u16), Some(418_u16))]
+#[case::budget("BudgetExceededError", None, Some(422_u16))]
+#[case::schema("JSONSchemaValidationError", None, Some(500_u16))]
+#[case::guardrail("GuardrailRaisedException", None, Some(400_u16))]
+#[case::g451("GuardrailRaisedException", Some(451_u16), Some(451_u16))]
+#[case::midstream("MidStreamFallbackError", None, Some(503_u16))]
+#[case::ctx400("AnthropicContextManagementError", Some(400_u16), Some(400_u16))]
+#[case("AnthropicContextManagementError", Some(500_u16), Some(500_u16))]
+#[case::unknown("MysteryError", None, None)]
 #[tokio::test]
 async fn messages_call_failure_classes(
     #[case] class: &str,
     #[case] status: Option<u16>,
-    #[case] expected_name: &str,
     #[case] expected_status: Option<u16>,
 ) {
+    let expected_name = if class == "AnthropicContextManagementError" {
+        if status == Some(400_u16) {
+            "BadRequestError"
+        } else {
+            "InternalServerError"
+        }
+    } else if class == "MysteryError" {
+        "Exception"
+    } else {
+        class
+    };
     let fake = FakeDispatcher::new();
     let failure = MessagesFailure {
         class: class.to_owned(),
@@ -904,11 +782,7 @@ async fn messages_call_failure_classes(
         provider: Some(String::from("anthropic")),
     };
     *lock(&fake.outcome) = Some(Err(failure));
-    let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
-    let adapter = MessagesCallAdapter {
-        source: Arc::new(two_deployments()),
-        dispatcher,
-    };
+    let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
     let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
         .await
         .err()
@@ -917,7 +791,6 @@ async fn messages_call_failure_classes(
     assert_eq!(class_name(&error), expected_name);
     assert_eq!(class_status(&error), expected_status);
 }
-
 #[tokio::test]
 async fn prompt_rejects_non_boolean_deployment_selector() {
     let gateway = completion(
@@ -944,7 +817,6 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
         "specific_deployment must be a boolean"
     );
 }
-
 fn upstream_error() -> GenericError {
     GenericError::from(PassthroughCallError::UpstreamStatus {
         status: 429,
@@ -952,7 +824,6 @@ fn upstream_error() -> GenericError {
         body: bytes::Bytes::from_static(b"slow"),
     })
 }
-
 #[tokio::test]
 async fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
@@ -967,7 +838,6 @@ async fn fallback_keeps_upstream_status() {
     assert_eq!(class_name(&routing.class), "APIError");
     assert_eq!(class_status(&routing.class), Some(418));
 }
-
 #[tokio::test]
 async fn same_failure_compares_status_message_and_deployment() {
     let mapped = router_from_generic(upstream_error());
@@ -990,4 +860,140 @@ async fn same_failure_compares_status_message_and_deployment() {
     let mut changed_id = mapped_api.clone();
     changed_id.failed_deployment_id = Some(String::from("dep-a"));
     assert!(!same_failure(&mapped_api, &changed_id));
+}
+struct OverBudget(BudgetWindows);
+impl ProviderLookup for OverBudget {
+    fn lookup(&self, deployments: &[DeploymentSpec]) -> Vec<Option<String>> {
+        vec![Some(String::from("openai")); deployments.len()]
+    }
+}
+#[async_trait]
+impl SpendRedis for OverBudget {
+    async fn read_spends(&self, keys: &[String]) -> SpendRead {
+        SpendRead::Values(
+            keys.iter()
+                .map(|key| (key.clone(), Some(Decimal::ONE)))
+                .collect(),
+        )
+    }
+}
+impl RouteServices for OverBudget {
+    fn routing_budgets(&self) -> Option<BudgetStage<'_>> {
+        Some(BudgetStage {
+            filter: Filter {
+                windows: &self.0,
+                cache: self,
+                providers: self,
+                observer: None,
+            },
+            position: BudgetPosition::AfterAffinity,
+        })
+    }
+}
+#[tokio::test]
+async fn blocking_selection_skips_an_exhausted_provider_budget() {
+    let routing = routed(
+        two_deployments(),
+        OverBudget(BudgetWindows::new(
+            Some(IndexMap::from([(
+                String::from("openai"),
+                ProviderBudget {
+                    budget_limit: Some(Decimal::ONE),
+                    period: Some(BudgetPeriod {
+                        spec: String::from("1d"),
+                        seconds: std::time::Duration::from_hours(24),
+                    }),
+                },
+            )])),
+            None,
+            &[],
+        )),
+    );
+    let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    let messages = request.get("messages").cloned().unwrap();
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let blocking = routing.select_sync(&selection).await.unwrap();
+    assert_eq!(blocking.model_info.get("id"), Some(&text("dep-a")));
+    let asynchronous = routing.select(&selection).await.unwrap_err();
+    assert_eq!(
+        asynchronous.to_string(),
+        "No deployments available - crossed budget"
+    );
+}
+struct WiredSync {
+    generalizations: ModelGeneralizations,
+    group: RoutingGroup,
+    busy: Arc<LeastBusy>,
+}
+impl RouteServices for WiredSync {
+    fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
+        9.5_f64
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        vec![String::from("dep-a")]
+    }
+    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+        Some(&self.generalizations)
+    }
+    fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
+        Some(&self.group)
+    }
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        Some(Arc::clone(&self.busy))
+    }
+}
+#[test]
+fn synchronous_services_delegate_blocking_reads() {
+    let clock: Clock = Arc::new(|| 0.0_f64);
+    let local = local_store(&local_ttl_cache::Settings::default(), clock).unwrap();
+    let wired: Arc<dyn RouteServices> = Arc::new(WiredSync {
+        generalizations: ModelGeneralizations::default(),
+        group: RoutingGroup::new(String::from("g"), Vec::new(), "lar1", None, None).unwrap(),
+        busy: Arc::new(LeastBusy {
+            local,
+            shared: None,
+        }),
+    });
+    let sync = SyncRouteServices(wired);
+    assert_eq!(sync.min_cooldown(&[]), 9.5_f64);
+    assert_eq!(sync.cooldown_list(), vec![String::from("dep-a")]);
+    let first = sync.model_generalizations().unwrap();
+    assert!(std::ptr::eq(first, sync.model_generalizations().unwrap()));
+    assert_eq!(sync.routing_group("g").unwrap().group_name.as_str(), "g");
+    assert!(sync.least_busy().is_some());
+}
+struct Down(&'static str);
+#[async_trait]
+impl GenericAttempt for Down {
+    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        let backup = matches!(request.get("model"), Some(Json::Text(model)) if model == "backup");
+        let message = if backup { "backup down" } else { self.0 };
+        let error = server_error(message);
+        Err(GenericError::from(FailureCause::Class(error)))
+    }
+}
+#[tokio::test]
+async fn plain_error_keeps_retry_stamps() {
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let attempt: Arc<dyn GenericAttempt> = Arc::new(Down("down"));
+    let error = run_attempt(&adapter, attempt).await.err().unwrap();
+    let GenericError::Failed(failed) = error else {
+        panic!("the walk keeps the generic failure");
+    };
+    let FailureCause::Class(ErrorClass::InternalServer(details)) = failed.cause else {
+        panic!("the internal server error survives the walk");
+    };
+    assert_eq!(details.max_retries, Some(1_u32));
+}
+#[tokio::test]
+async fn ordinary_class_failure_keeps_primary_error() {
+    let adapter = generic_fallbacks(Arc::new(with_backup()));
+    let attempt: Arc<dyn GenericAttempt> = Arc::new(Down("primary down"));
+    let run = fallback_run(chat_request("chat"), r#"[{"chat":["backup"]}]"#);
+    let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
+        .await
+        .err()
+        .unwrap();
+    let message = class_message(&router_from_generic(error).class);
+    assert_eq!(message, "primary down");
 }
