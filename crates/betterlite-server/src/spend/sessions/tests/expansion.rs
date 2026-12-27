@@ -78,6 +78,33 @@ fn issue_kind(issue: &JsonData) -> String {
 }
 
 #[tokio::test]
+async fn session_timestamps_use_utc_including_completion_start() {
+    let mut entry = spend_row("r1", "s1", "2026-07-14T09:00:00", None, None);
+    entry.end_time = serde_json::from_str(r#""2026-07-14T09:00:03.250""#).unwrap();
+    entry.completion_start_time = serde_json::from_str(r#""2026-07-14T09:00:01""#).unwrap();
+    let store = fake(vec![entry], 1);
+    let reply = call(
+        state(Some(Arc::new(store)), None),
+        "/spend/logs/session/ui?session_id=s1",
+        Some(&admin()),
+    )
+    .await;
+    let row = row_fields(&reply);
+    assert_eq!(
+        row.get("startTime"),
+        Some(&json(r#""2026-07-14T09:00:00+00:00""#))
+    );
+    assert_eq!(
+        row.get("completionStartTime"),
+        Some(&json(r#""2026-07-14T09:00:01+00:00""#))
+    );
+    assert_eq!(
+        row.get("endTime"),
+        Some(&json(r#""2026-07-14T09:00:03.250+00:00""#))
+    );
+}
+
+#[tokio::test]
 async fn an_admin_reads_the_exact_session() {
     let fake = fake(
         vec![spend_row(
@@ -100,6 +127,7 @@ async fn an_admin_reads_the_exact_session() {
     assert_eq!(fields.get("total_pages"), Some(&json("1")));
     let row = row_fields(&reply);
     assert_eq!(row.get("request_id"), Some(&json("\"r1\"")));
+    assert_eq!(row.get("completionStartTime"), Some(&JsonData::Null));
     assert_eq!(kinds(&events), ["row_count", "rows"]);
     let count = recorded(&events, "row_count");
     assert!(count.contains("WHERE session_id = $1"), "{count}");
