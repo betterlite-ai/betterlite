@@ -2,15 +2,20 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_db::database_faults::ErrorType;
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::team_repository::repository::TeamQueryError;
-use deadpool_postgres::PoolError;
+use deadpool_postgres::{Manager, Pool, PoolError};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use tokio_postgres::NoTls;
 
 use super::support::{Answer, FakeKind, Fixture, admin, internal, json, seen, stored_row, viewer};
 use crate::management_admins::ports::TeamReadError;
+use crate::spend::log_payload::error::database_outage;
 use crate::spend::visibility::error::VisibilityError;
+use crate::state::auth_key_lookup::tests::database;
 
 const OWN_PAYLOAD: &str = r#"{"messages":"own","metadata":{"user_api_key_user_id":"alice"}}"#;
 const INTERNAL_ERROR: &str =
@@ -110,6 +115,76 @@ async fn failed_payload_reads_use_the_shared_error_envelope(
     assert_eq!(seen(&events), ["owners req-1", "payload_rows req-1"]);
     assert_eq!(reply.status, status);
     assert_eq!(reply.json(), json(expected));
+}
+
+#[rstest]
+#[case::statement_timeout(
+    "57014",
+    "canceling statement due to statement timeout",
+    Some((ErrorType::Read, "")),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::stale_plan(
+    "0A000",
+    "Cached Plan Must Not Change Result Type",
+    Some((ErrorType::RawQuery, "cached plan must not change result type")),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::user_cancel(
+    "57014",
+    "canceling statement due to user request",
+    None,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[case::unsupported_feature(
+    "0A000",
+    "unsupported operation",
+    None,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[tokio::test]
+async fn payload_reads_classify_and_redact_postgres_diagnostics(
+    #[case] code: &str,
+    #[case] diagnostic: &str,
+    #[case] expected_fault: Option<(ErrorType, &str)>,
+    #[case] status: StatusCode,
+    #[case] body: &str,
+) {
+    let postgres = database().await;
+    let settings = postgres.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(settings, NoTls))
+        .build()
+        .unwrap();
+    let sql = format!(
+        "DO $$ BEGIN RAISE EXCEPTION 'private row: {diagnostic}' USING ERRCODE = '{code}'; END; $$;"
+    );
+    let driver = pool
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(&sql)
+        .await
+        .unwrap_err();
+    assert_eq!(driver.code().unwrap().code(), code);
+    let native = backend(driver);
+    let fault = database_outage(&native);
+    assert_eq!(
+        fault
+            .as_ref()
+            .map(|error| (error.error_type, error.message.as_str())),
+        expected_fault
+    );
+    let mut fixture = Fixture::new(Some(Vec::new()));
+    fixture.payload_error = Some(VisibilityError::from(native));
+    let reply = fixture.call("/spend/logs/ui/req-1", Some(&admin())).await;
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.json(), json(body));
+    pool.close();
+    postgres.close_async().await.unwrap();
 }
 
 #[rstest]
