@@ -42,7 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
+const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral", "minimax", "runwayml"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
