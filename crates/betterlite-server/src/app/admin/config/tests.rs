@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod live;
+
 use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::pin::Pin;

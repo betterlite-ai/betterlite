@@ -17,10 +17,10 @@ use betterlite_server_management::{
     },
 };
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
-use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use betterlite_server_ops::cache_settings_update::route::StoreModelInDbSettings as _;
 
 use super::super::ConfigCacheInvalidator;
-use crate::app::cache_secrets::routes::LoadedStoreModelInDb;
+use super::super::persistence::persist;
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::audit_sink::Parts;
 use crate::state::shared::Shared;
@@ -48,7 +48,7 @@ impl ConfigOverlayPort for ProxySettingsStore {
     }
 
     async fn save_config(&self, config: ConfigValues) -> Result<(), ConfigOverlayPortError> {
-        ConfigSaver::save_config(self, ConfigWithBaseline::from_values(config))
+        persist(self, ConfigWithBaseline::from_values(config), false)
             .await
             .map_err(|_error| ConfigOverlayPortError::DatabaseUnavailable)
     }
@@ -76,15 +76,13 @@ pub(super) fn sso(shared: &Shared, environment: &RuntimeEnvironment) -> SsoSetti
         cipher: Arc::clone(&shared.config_sync.cipher),
         environment: runtime,
         audit: Arc::<Parts>::clone(&shared.audit),
-        store_model_in_db: Arc::new(LoadedStoreModelInDb {
-            config: Arc::clone(&shared.proxy_config),
-        }),
+        store_model_in_db: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
     }
 }
 
-impl StoreModelInDb for LoadedStoreModelInDb {
+impl StoreModelInDb for ProxySettingsStore {
     fn enabled(&self) -> bool {
-        self.config.store_model_in_db_enabled()
+        self.store_model_in_db()
     }
 }
 

@@ -1,4 +1,5 @@
 mod callbacks;
+mod persistence;
 pub(crate) mod settings;
 mod tests;
 
