@@ -27,6 +27,17 @@ config: |
           search_context_size_low: 0.005
           search_context_size_medium: 0.008
           search_context_size_high: 0.012
+    - model_name: metered-search
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-metered-key
+        api_base: "{{upstream}}/v1"
+        input_cost_per_token: 0.000001
+        output_cost_per_token: 0.000002
+        search_context_cost_per_query:
+          search_context_size_low: 0.006
+          search_context_size_medium: 0.01
+          search_context_size_high: 0.014
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -154,6 +165,21 @@ steps:
     capture:
       - {name: openai_low_cost, pointer: /headers/x-litellm-response-cost}
       - {name: openai_low_call, pointer: /body/output/0/type}
+    compare: *priced
+  # A second deployment of the same model adds its own token prices to its high-context fee.
+  - name: openai-high-search-context-with-token-charges
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: metered-search
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: high}]
+    upstream: *openai_search
+    capture:
+      - {name: openai_metered_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_metered_call, pointer: /body/output/0/type}
     compare: *priced
   - name: provider-error
     request:
