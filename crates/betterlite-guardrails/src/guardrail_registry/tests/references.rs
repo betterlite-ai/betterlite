@@ -56,7 +56,7 @@ fn referenced() -> Referenced {
     let map = BTreeMap::from([
         ("GUARD_BASE".to_owned(), "https://guard.example".to_owned()),
         ("GUARD_EMPTY".to_owned(), String::new()),
-        ("GUARD_FLAG".to_owned(), "true".to_owned()),
+        ("GUARD_FLAG".to_owned(), "True".to_owned()),
     ]);
     let hosted = Some(vec![VAULT_NAME.to_owned()]);
     let secrets = live_with_reader(Arc::clone(&reader), hosted, Arc::new(AsyncMutex::new(map)));

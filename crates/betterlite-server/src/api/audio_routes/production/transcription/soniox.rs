@@ -3,6 +3,7 @@ use betterlite_core::api::soniox::pipeline::job::PipelineInput;
 use betterlite_core::api::soniox::pipeline::{PipelineCall, SonioxPipeline};
 use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
 use betterlite_core::api::soniox::remote::transport::TokioSleeper;
+use betterlite_core::api::speech_providers::live_reads::AudioProvider;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -30,13 +31,14 @@ pub(super) async fn soniox(
         serde_json::to_value(&input.optional_params).map_err(|source| dispatch_encode(&source))?;
     let optional: Object =
         serde_json::from_value(encoded).map_err(|source| dispatch_encode(&source))?;
+    let answers = server.answers(AudioProvider::Soniox, input).await?;
     let call = PipelineCall {
         model: input.model,
         optional_params: &optional,
         headers: operation.headers.cloned().unwrap_or_default(),
         api_key: input.api_key.map(ExposeSecret::expose_secret),
         api_base: input.api_base,
-        environment: server.environment,
+        environment: &answers,
         timeout: input.timeout,
         atranscription: input.atranscription,
     };
