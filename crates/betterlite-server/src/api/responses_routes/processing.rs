@@ -25,6 +25,8 @@ use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
+use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
 
@@ -119,6 +121,7 @@ pub(super) async fn priced(
     mut created: ResponsesResult,
     model: &str,
     model_id: Option<&str>,
+    data: &Object,
 ) -> ResponsesResult {
     let ResponsesResult::Responses(stamped) = &mut created else {
         return created;
@@ -132,16 +135,10 @@ pub(super) async fn priced(
     if matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
         if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
             hidden.insert("response_cost".to_owned(), decimal_json(cost));
-        } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service) {
-            let view = ResponseView::Typed(TypedResponse {
-                kind: ResponseKind::Responses,
-                model: stamped.response.model.as_deref(),
-                usage: BillingUsage::Response(tokens),
-                service_tier: None,
-                hidden_params: Some(hidden),
-            });
-            let params = JsonObject::new();
-            let request = cost_request(model, model_id, hidden, &params, &view);
+        } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service)
+            && let Ok(inputs) = CostInputs::read(data, &stamped.response, tokens, hidden)
+        {
+            let request = cost_request(model, model_id, hidden, &inputs);
             let calculator = ServiceCost {
                 service,
                 counter: &NeverCounts,
@@ -154,12 +151,54 @@ pub(super) async fn priced(
     created
 }
 
+// Pricing reads requested options and the tool calls that actually completed from different objects.
+struct CostInputs<'reply> {
+    params: JsonObject,
+    tools: JsonObject,
+    body: Json,
+    view: ResponseView<'reply>,
+}
+
+impl<'reply> CostInputs<'reply> {
+    fn read(
+        data: &Object,
+        response: &'reply ResponsesApiResponse,
+        tokens: &'reply ResponseApiUsage,
+        hidden: &'reply JsonObject,
+    ) -> Result<Self, ResponseRewriteError> {
+        let params = transcode(data)?;
+        let mut tools = JsonObject::new();
+        if let Ok(Some(web)) = get_web_search_options(&params) {
+            tools.insert("web_search_options".to_owned(), Json::Object(web.fields));
+        }
+        if let Ok(Some(file)) = get_file_search_tool_call(&params) {
+            tools.insert("file_search".to_owned(), Json::Object(file.fields));
+        }
+        let service_tier = if let Some(Json::Text(tier)) = response.extra.get("service_tier") {
+            Some(tier.as_str())
+        } else {
+            None
+        };
+        Ok(Self {
+            params,
+            tools,
+            body: transcode(response)?,
+            view: ResponseView::Typed(TypedResponse {
+                kind: ResponseKind::Responses,
+                model: response.model.as_deref(),
+                usage: BillingUsage::Response(tokens),
+                service_tier,
+                hidden_params: Some(hidden),
+            }),
+        })
+    }
+}
+
 fn cost_request<'call>(
     model: &'call str,
     model_id: Option<&'call str>,
     hidden: &'call JsonObject,
-    params: &'call JsonObject,
-    response: &'call ResponseView<'call>,
+    inputs: &'call CostInputs<'_>,
 ) -> CostRequest<'call> {
     let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
         Some(name.as_str())
@@ -168,25 +207,26 @@ fn cost_request<'call>(
     };
     CostRequest {
         model,
-        cache_hit: Some(matches!(hidden.get("cache_hit"), Some(Json::Bool(true)))),
+        // LiteLLM prices the replay for the header before recording the cache hit for spend.
+        cache_hit: Some(false),
         custom_llm_provider: provider,
         base_model: None,
         call_type: "aresponses",
-        optional_params: params,
+        optional_params: &inputs.params,
         custom_pricing: false,
         prompt: "",
-        standard_built_in_tools_params: params,
+        standard_built_in_tools_params: &inputs.tools,
         router_model_id: model_id,
         data_residency: None,
         vertex_location: None,
         region_name: None,
-        body: None,
+        body: Some(&inputs.body),
         logging: LoggingView {
             model: Some(model),
-            params: None,
+            params: Some(&inputs.params),
             timing: None,
         },
-        response,
+        response: &inputs.view,
     }
 }
 

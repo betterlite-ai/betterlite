@@ -150,8 +150,14 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let priced =
-                processing::priced(state, created, model, headers.model_id.as_deref()).await;
+            let priced = processing::priced(
+                state,
+                created,
+                model,
+                headers.model_id.as_deref(),
+                &served.hooked.data,
+            )
+            .await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
