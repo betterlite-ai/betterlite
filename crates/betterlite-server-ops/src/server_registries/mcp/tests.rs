@@ -232,7 +232,7 @@ async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
     let loaded = config();
     let registry = registry(&loaded);
     let server: MCPServer = serde_json::from_str(
-        r#"{"server_id":"srv-1","transport":"http","url":"https://mcp.test"}"#,
+        r#"{"server_id":"srv-1","name":"docs","transport":"http","url":"https://mcp.test"}"#,
     )
     .unwrap();
     let missing = registry.lister.list_tools(&server).await.unwrap_err();
