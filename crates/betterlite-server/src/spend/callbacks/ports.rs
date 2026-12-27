@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -5,28 +6,63 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
-use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_cache::configuration::cache::Cache;
+use betterlite_config::spend_storage::{
+    ENV_MAX_PROMPT_LENGTH, ENV_STORE_PROMPTS, SpendUpdates, runtime_max_prompt_length,
+    runtime_store_prompts,
+};
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex;
 use tokio_util::task::TaskTracker;
 
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::spend::settlement::ports::SpendCounterIncrement;
 use crate::spend_cache_update::alerts::SpendBudgetAlerts;
 use crate::spend_cache_update::cache::SpendCache;
 use crate::spend_cache_update::{UpdateDeps, UpdateInput, update_spend_cache};
 
-// The spend settings the callback reads: the storage policy fields reach it as fields, never as a config read.
-#[derive(Clone, Copy, Debug)]
+pub type DeploymentSnapshot = Arc<dyn Fn() -> Option<Arc<dyn ServedDeployments>> + Send + Sync>;
+
+// The local writer and collector use the same live policy for each spend event.
+#[derive(Clone)]
+pub struct EventPolicy {
+    pub configured: SpendSanitizePolicy,
+    pub environment: Arc<Mutex<BTreeMap<String, String>>>,
+    pub cache: Arc<ResponseCacheSlot>,
+}
+
+impl EventPolicy {
+    pub async fn snapshot(&self) -> (SpendSanitizePolicy, Option<Arc<Cache>>) {
+        let environment = self.environment.lock().await;
+        let value = |name| environment.get(name).map(String::as_str);
+        let sanitize = SpendSanitizePolicy {
+            store_bodies: runtime_store_prompts(
+                self.configured.store_bodies,
+                value(ENV_STORE_PROMPTS),
+            ),
+            max_string_length: runtime_max_prompt_length(
+                self.configured.max_string_length,
+                value(ENV_MAX_PROMPT_LENGTH),
+            ),
+        };
+        drop(environment);
+        (sanitize, self.cache.get())
+    }
+}
+
+#[derive(Clone)]
 pub struct CallbackSettings {
     pub spend_updates: SpendUpdates,
-    pub store_bodies: bool,
-    pub cache_configured: bool,
+    pub policy: EventPolicy,
     pub polling: PollSettings,
     pub end_user: EndUserCostTrackingSettings,
 }

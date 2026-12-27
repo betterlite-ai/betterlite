@@ -23,7 +23,10 @@ use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_db::window_queue::queue::WindowSpendUpdateQueue;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 
 use crate::spend::callbacks::ports::{SpendCacheUpdates, WorkerCacheUpdates};
@@ -36,7 +39,7 @@ use crate::state::auth_key_lookup::Slot as KeyLookup;
 use crate::state::shared::shared_stores;
 
 // Post-call accounting needs the same identities and counters as admission. The registry must not keep its server alive.
-pub(crate) struct SpendAccounts {
+pub(super) struct SpendAccounts {
     server: Weak<ServerState>,
     layers: Arc<DualCache<LocalMemoryOps>>,
     sources: Arc<dyn SourceSpendCache>,
@@ -44,7 +47,7 @@ pub(crate) struct SpendAccounts {
     window: Arc<WindowSpendUpdateQueue>,
 }
 
-pub(crate) fn accounts(
+pub(super) fn accounts(
     state: &Arc<ServerState>,
     db: &PostgresStore,
     runtime: &SpendRuntime,
@@ -138,7 +141,7 @@ impl SpendCounterIncrement for SpendAccounts {
     }
 }
 
-pub(crate) fn auth_cache(
+pub(super) fn auth_cache(
     state: &ServerState,
     runtime: &SpendRuntime,
 ) -> (Arc<dyn SpendCache>, Option<Arc<dyn SpendCacheUpdates>>) {
@@ -154,4 +157,13 @@ pub(crate) fn auth_cache(
         },
     );
     (cache, updates)
+}
+
+pub(super) struct ServedModels(pub(super) Arc<DeploymentCatalog>);
+
+impl ServedDeployments for ServedModels {
+    fn model_info(&self, deployment_id: &str) -> Option<&JsonObject> {
+        let index = self.0.id_index.get(deployment_id)?;
+        Some(&self.0.models.get(*index)?.model_info)
+    }
 }

@@ -25,6 +25,7 @@ use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
 use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
@@ -51,7 +52,7 @@ use crate::alerting::budget_alerts::CustomerSpend;
 use crate::judge_targets::router::JudgeRouter;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{
-    CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite,
+    CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite, EventPolicy,
 };
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::settlement::ports::{CounterBatchScope, ReservationSettlement};
@@ -221,8 +222,7 @@ fn parts() -> SpendTrackerParts {
         updates: None,
         alerts: Arc::new(FakeAlerts),
         identity: None,
-        deployments: None,
-        cache_configured: true,
+        deployments: Arc::new(|| None),
     }
 }
 
@@ -281,7 +281,14 @@ async fn run_with_shadow(
             registry: &mut harness.registry,
             environment,
             spend_updates: SpendUpdates::Allowed,
-            store_bodies: false,
+            policy: EventPolicy {
+                configured: SpendSanitizePolicy {
+                    store_bodies: false,
+                    max_string_length: 1024,
+                },
+                environment: Arc::default(),
+                cache: Arc::default(),
+            },
             end_user: EndUserCostTrackingSettings::default(),
             tasks: harness.tasks.clone(),
             clock: Arc::new(SystemClock),

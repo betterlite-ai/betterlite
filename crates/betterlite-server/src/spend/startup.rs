@@ -8,7 +8,6 @@ use betterlite_config::collector::{TracebackPolicy, load_collector_settings};
 use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_config::spend_storage::callbacks::load_spend_callback_settings;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettingsError;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::collector_producer::SpendEventProducer;
@@ -36,7 +35,8 @@ use tokio_util::task::TaskTracker;
 use self::shadow::{ShadowSpend, ShadowSpendCounter, StoreShadowTables};
 use super::callbacks::logger::{ProxyDbLogger, in_process_fallback};
 use super::callbacks::ports::{
-    CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpendWrite, SpendCacheUpdates,
+    CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpendWrite, DeploymentSnapshot,
+    EventPolicy, SpendCacheUpdates,
 };
 use super::callbacks::tracker::CostTracker;
 use crate::spend::estimates::ports::Clock;
@@ -53,8 +53,7 @@ pub struct SpendTrackerParts {
     pub updates: Option<Arc<dyn SpendCacheUpdates>>,
     pub alerts: Arc<dyn CallbackAlerts>,
     pub identity: Option<Arc<dyn FailureIdentityLookup>>,
-    pub deployments: Option<Arc<dyn ServedDeployments>>,
-    pub cache_configured: bool,
+    pub deployments: DeploymentSnapshot,
 }
 
 // The shadow eval pieces B4084's router, B4083's funnel queue and B4085's pipeline entry hand B118's logger.
@@ -80,7 +79,7 @@ pub struct SpendSettings<'settings> {
     pub registry: &'settings mut CallbackRegistry,
     pub environment: &'settings BTreeMap<String, String>,
     pub spend_updates: SpendUpdates,
-    pub store_bodies: bool,
+    pub policy: EventPolicy,
     pub end_user: EndUserCostTrackingSettings,
     pub tasks: TaskTracker,
     pub clock: Arc<dyn Clock>,
@@ -134,7 +133,7 @@ fn connect(inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
         tracing::error!("the spend callback cannot start without its settlement and cache ports");
         return ready(None);
     };
-    let settings = match callback_settings(&inputs.picker, parts.cache_configured) {
+    let settings = match callback_settings(&inputs.picker) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!(%error, "the spend callback settings do not load");
@@ -169,13 +168,11 @@ fn connect(inputs: SpendStartup<'_>) -> Ready<Option<SpendProducerHandle>> {
 
 fn callback_settings(
     picker: &SpendSettings<'_>,
-    cache_configured: bool,
 ) -> Result<CallbackSettings, CallbackSettingsError> {
     let polling = load_spend_callback_settings(picker.environment)?;
     Ok(CallbackSettings {
         spend_updates: picker.spend_updates,
-        store_bodies: picker.store_bodies,
-        cache_configured,
+        policy: picker.policy.clone(),
         polling,
         end_user: picker.end_user,
     })
