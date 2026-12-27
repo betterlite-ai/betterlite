@@ -107,17 +107,15 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 fn spend_log_routes(state: &ServerState, visibility: Option<Arc<SpendLogVisibility>>) -> Router {
-    let db = state.shared.db.as_deref();
+    let db = shared_stores(&state.shared);
     let results = db
-        .cloned()
-        .map(|store| Arc::new(PostgresLogResults { store }));
+        .clone()
+        .map(|stores| Arc::new(PostgresLogResults { stores }));
     let sessions = db
-        .cloned()
-        .map(|store| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { store }) });
+        .clone()
+        .map(|stores| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { stores }) });
     let list = LogListState {
-        store: db
-            .cloned()
-            .map(|store| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { store }) }),
+        store: db.map(|stores| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { stores }) }),
         sessions: sessions.clone(),
         scope: visibility
             .clone()

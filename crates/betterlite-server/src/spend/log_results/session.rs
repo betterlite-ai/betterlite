@@ -114,7 +114,7 @@ impl SessionAggregateReader for PostgresLogResults {
         &self,
         lookup: &SessionLookup,
     ) -> Result<Vec<SessionAggregate>, SessionAggregateError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let sql = AGGREGATE_SQL_TEMPLATE
             .replace("{mcp_call_types}", MCP_CALL_TYPES_SQL)
             .replace("{agent_call_type}", AGENT_CALL_TYPE_SQL);

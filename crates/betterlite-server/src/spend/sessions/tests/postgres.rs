@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -77,9 +78,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn sessions_store(pool: &Pool) -> PostgresSessions {
     PostgresSessions {
-        store: PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        },
+        })),
     }
 }
 

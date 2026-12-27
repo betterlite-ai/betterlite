@@ -1,6 +1,6 @@
 use async_trait::async_trait;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::{DbError, backend};
-use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_postgres::types::{ToSql, Type};
 
 use crate::spend::log_results::projection::SpendLogListRow;
@@ -23,7 +23,7 @@ pub trait LogListStore: Send + Sync {
 }
 
 pub struct PostgresLogList {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 // one positional value's declared type and the value itself, in placeholder order
@@ -43,7 +43,7 @@ const ROW_TEXT_SQL: &str = concat!(
 #[async_trait]
 impl LogListStore for PostgresLogList {
     async fn count_matches(&self, query: &SessionQuery) -> Result<i64, ListStoreError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let (types, values) = bound(query);
         let statement = client
             .prepare_typed(&query.sql, &types)
@@ -64,7 +64,7 @@ impl LogListStore for PostgresLogList {
         &self,
         query: &SessionQuery,
     ) -> Result<Vec<SpendLogListRow>, ListStoreError> {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let (types, values) = bound(query);
         let sql = ROW_TEXT_SQL.replace("{}", &query.sql);
         let statement = client

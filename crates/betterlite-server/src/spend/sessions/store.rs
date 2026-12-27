@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
 use serde::de::DeserializeOwned;
 use tokio_postgres::types::{ToSql, Type};
@@ -13,7 +13,7 @@ use super::ports::{SessionGroupCount, SessionGroupRow, SessionsStore, SessionsSt
 use super::rows::SessionSpendRow;
 
 pub struct PostgresSessions {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 impl PostgresSessions {
@@ -22,7 +22,7 @@ impl PostgresSessions {
     where
         Item: DeserializeOwned,
     {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let types: Vec<Type> = query.params.iter().map(SessionParam::sql_type).collect();
         let bound: Vec<&(dyn ToSql + Sync)> = query.params.iter().map(SessionParam::bind).collect();
         let sql = format!("SELECT row_to_json(x)::text FROM ({}) x", query.sql);

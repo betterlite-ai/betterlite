@@ -6,6 +6,7 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::base_builder;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
@@ -29,6 +30,13 @@ FROM generate_series(1, 10001) AS n;
 #[derive(Deserialize)]
 struct Log {
     request_id: String,
+    session_total_count: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Rows {
+    data: Vec<Log>,
+    total: usize,
 }
 
 #[derive(Deserialize)]
@@ -96,10 +104,7 @@ async fn check_pages(address: SocketAddr) {
     assert_eq!(grouped.data[0].request_id, "r2");
 }
 
-#[tokio::test]
-async fn legacy_exports_and_paginated_counts_at_ten_thousand_rows_over_http() {
-    let databases = ReplicaPair::open().await;
-    databases.seed(LOGS).await;
+async fn serve(databases: &ReplicaPair) -> (SocketAddr, JoinSet<()>) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -114,8 +119,68 @@ async fn legacy_exports_and_paginated_counts_at_ten_thousand_rows_over_http() {
         let service = application.into_make_service_with_connect_info::<SocketAddr>();
         axum::serve(listener, service).await.unwrap();
     });
+    (address, tasks)
+}
+
+#[tokio::test]
+async fn legacy_exports_and_paginated_counts_at_ten_thousand_rows_over_http() {
+    let databases = ReplicaPair::open().await;
+    databases.seed(LOGS).await;
+    let (address, mut tasks) = serve(&databases).await;
     check_exports(address).await;
     check_pages(address).await;
+    tasks.shutdown().await;
+    databases.close().await;
+}
+
+const ROUTED_LOGS: &str = r#"
+INSERT INTO "LiteLLM_SpendLogs"
+    (request_id, call_type, api_key, "startTime", "endTime", session_id, spend)
+VALUES ('SIDE', 'acompletion', 'shared', '2026-07-14 08:00', '2026-07-14 08:01', 'trace', 1);
+INSERT INTO "LiteLLM_SpendLogs"
+    (request_id, call_type, api_key, "startTime", "endTime", session_id, spend)
+SELECT 'older', 'acompletion', 'shared', '2026-07-14 07:00', '2026-07-14 07:01', 'trace', 2
+WHERE 'SIDE' = 'replica';
+"#;
+
+#[derive(Deserialize)]
+struct Summary {
+    #[serde(deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize")]
+    spend: Decimal,
+}
+
+async fn check_read_target(address: SocketAddr, expected: &str, count: usize, spend: Decimal) {
+    let (_, logs) = get::<Vec<Log>>(address, "").await;
+    assert_eq!(logs.len(), count);
+    assert_eq!(logs[0].request_id, expected);
+    let dates = "?start_date=2026-07-14&end_date=2026-07-15";
+    let (_, daily) = get::<Vec<Summary>>(address, dates).await;
+    assert_eq!(daily[0].spend, spend);
+    let (_, session) = get::<Rows>(address, "/session/ui?session_id=trace").await;
+    assert_eq!(session.total, count);
+    assert_eq!(session.data[0].request_id, expected);
+    let (_, public) = get::<Rows>(address, &format!("/v2{dates}")).await;
+    assert_eq!(public.total, count);
+    assert_eq!(public.data[0].request_id, expected);
+    let ui = "/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00";
+    let (_, flat) = get::<Rows>(address, ui).await;
+    assert_eq!(flat.total, count);
+    assert_eq!(flat.data[0].request_id, expected);
+    assert_eq!(flat.data[0].session_total_count, Some(count));
+    let (_, grouped) = get::<Rows>(address, &format!("{ui}&group_by_session=true")).await;
+    assert_eq!(grouped.total, 1);
+    assert_eq!(grouped.data[0].request_id, expected);
+    assert_eq!(grouped.data[0].session_total_count, Some(count));
+}
+
+#[tokio::test]
+async fn mounted_log_reads_and_enrichment_follow_replica_availability() {
+    let databases = ReplicaPair::open().await;
+    databases.seed(ROUTED_LOGS).await;
+    let (address, mut tasks) = serve(&databases).await;
+    check_read_target(address, "replica", 2, Decimal::from(3_u8)).await;
+    databases.degrade();
+    check_read_target(address, "writer", 1, Decimal::ONE).await;
     tasks.shutdown().await;
     databases.close().await;
 }
