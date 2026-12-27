@@ -6,10 +6,8 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest
 import { chooseSelectOption, renderWithProviders, screen, waitFor } from "../test-utils";
 import { freezeBerlinWinter, stubFetch, thawClock } from "./usageFetch";
 
-const CSV =
-  "date,entity_id,entity_alias,api_key,key_alias,user_id,user_email,model,spend,flat_cost,prompt_tokens,completion_tokens,api_requests,successful_requests,failed_requests,cache_read_input_tokens,cache_creation_input_tokens\r\n" +
-  '2026-01-14,team-north,"North, Inc.",,,,,,2.0,0.0,200,60,4,4,0,0,0\r\n';
-const JSON_ROWS = '[{"date":"2026-01-14","entity_id":"team-north","user_id":"tara","spend":2.0}]';
+const CSV_HEADER =
+  "date,entity_id,entity_alias,api_key,key_alias,user_id,user_email,model,spend,flat_cost,prompt_tokens,completion_tokens,api_requests,successful_requests,failed_requests,cache_read_input_tokens,cache_creation_input_tokens\r\n";
 const taraKey = "dd91c1e3de06d75ce17f43c40fc12e89aaa7afd704cbc32026fa49640f0d4af6";
 const teamExport = `/team/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=${taraKey}&team_ids=team-north%2Cteam-south&exclude_team_ids=litellm-dashboard&timezone=-60`;
 
@@ -36,7 +34,7 @@ const renderModal = (entityType: EntityType) =>
             endTime: range.to,
             model: "gpt-4o-mini",
             apiKey: taraKey,
-            entityIds: ["team-north", "team-south"],
+            entityIds: entityType === "team" ? ["team-north", "team-south"] : [],
           },
           exportType,
           format,
@@ -74,42 +72,49 @@ afterEach(() => {
   anchorClick.mockRestore();
 });
 
-it("usageDownloadUsesBlob: the CSV download is the HTTP body, byte for byte", async () => {
+it.each([
+  { scope: "daily", model: "" },
+  { scope: "daily_with_models", model: "gpt-4o-mini" },
+])("usageDownloadUsesBlob: the $scope CSV download is the HTTP body, byte for byte", async ({ scope, model }) => {
   const user = userEvent.setup();
-  const seen = stubFetch(() => download(CSV, "text/csv; charset=utf-8", "team-usage-2026-01-14-2026-01-16-daily.csv"));
+  const csv = CSV_HEADER + `2026-01-14,team-north,"North, Inc.",,,,,${model},2.0,0.0,200,60,4,4,0,0,0\r\n`;
+  const seen = stubFetch(() =>
+    download(csv, "text/csv; charset=utf-8", `team-usage-2026-01-14-2026-01-16-${scope}.csv`),
+  );
   renderModal("team");
 
+  if (scope === "daily_with_models") await user.click(screen.getByRole("radio", { name: /and model/ }));
   await user.click(screen.getByRole("button", { name: "Export CSV" }));
 
   await waitFor(() =>
-    expect(saved).toEqual([{ filename: "team_usage_daily_2026-01-14_2026-01-16.csv", href: "blob:usage-export" }]),
+    expect(saved).toEqual([{ filename: `team_usage_${scope}_2026-01-14_2026-01-16.csv`, href: "blob:usage-export" }]),
   );
-  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=daily&format=csv`]);
+  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=${scope}&format=csv`]);
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:usage-export");
   expect(created).toHaveLength(1);
   expect(created[0].type).toMatch(/^text\/csv/);
-  expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(new TextEncoder().encode(CSV));
+  expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(new TextEncoder().encode(csv));
 });
 
-it("usageDownloadUsesBlob: the team modal offers the per-user JSON export and saves its body", async () => {
+it.each([
+  { scope: "daily_with_users", label: /and user/, fields: { user_id: "tara", user_email: "tara@example.org" } },
+  { scope: "daily_with_keys", label: /and key/, fields: { api_key: taraKey, key_alias: "Tara North" } },
+])("usageDownloadUsesBlob: the team modal saves the $scope JSON body", async ({ scope, label, fields }) => {
   const user = userEvent.setup();
-  const seen = stubFetch(() =>
-    download(JSON_ROWS, "application/json", "team-usage-2026-01-14-2026-01-16-daily_with_users.json"),
-  );
+  const rows = JSON.stringify([{ date: "2026-01-14", entity_id: "team-north", ...fields, spend: 2 }]);
+  const seen = stubFetch(() => download(rows, "application/json", `team-usage-2026-01-14-2026-01-16-${scope}.json`));
   renderModal("team");
 
-  await user.click(screen.getByRole("radio", { name: /Day-by-day breakdown by team and user/ }));
+  await user.click(screen.getByRole("radio", { name: label }));
   await chooseSelectOption(user, screen.getByRole("combobox"), "JSON (includes metadata)");
   await user.click(screen.getByRole("button", { name: "Export JSON" }));
 
   await waitFor(() =>
-    expect(saved).toEqual([
-      { filename: "team_usage_daily_with_users_2026-01-14_2026-01-16.json", href: "blob:usage-export" },
-    ]),
+    expect(saved).toEqual([{ filename: `team_usage_${scope}_2026-01-14_2026-01-16.json`, href: "blob:usage-export" }]),
   );
-  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=daily_with_users&format=json`]);
+  expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=${scope}&format=json`]);
   expect(created[0].type).toBe("application/json");
-  expect(await created[0].text()).toBe(JSON_ROWS);
+  expect(await created[0].text()).toBe(rows);
 });
 
 it.each(["team", "tag", "organization", "customer", "agent"] as const)(

@@ -107,10 +107,6 @@ const aggregated = {
   },
 };
 
-const keyPage = { api_keys: [], total_api_keys: 0, offset: 0, limit: 50 };
-
-const answer = (path: string) => (path.endsWith("/aggregated") ? jsonReply(aggregated) : jsonReply(keyPage));
-
 const request = (entityIds: string[]) => ({
   accessToken: "sk-usage-session",
   startTime: new Date(2026, 0, 14, 12),
@@ -208,7 +204,7 @@ afterEach(() => {
 });
 
 it.each(matrix)("usageEntityRequestMatrix: $entity sends its filters, timezone and continuations", async (row) => {
-  const seen = stubFetch(answer);
+  const seen = stubFetch(() => jsonReply({}));
   const api = ENTITY_API[row.entity];
   const selected = {
     ...request(row.ids),
@@ -239,7 +235,7 @@ it.each(matrix)("usageEntityRequestMatrix: $entity sends its filters, timezone a
 });
 
 it("usageEntityRequestMatrix: empty selections omit filters and optional limits only travel with their request", async () => {
-  const seen = stubFetch(answer);
+  const seen = stubFetch(() => jsonReply({}));
   const selected = { ...request([]), excludeEntityIds: [], apiKey: null, model: null };
   await ENTITY_API.user.aggregated(selected);
   await ENTITY_API.user.searchKeys(selected, "north+", 10);
@@ -263,7 +259,7 @@ const exclusions = [
 ] as const;
 
 it.each(exclusions)("usageEntityRequestMatrix: %s exclusions keep their own name", async (entity, id, name) => {
-  const seen = stubFetch(answer);
+  const seen = stubFetch(() => jsonReply({}));
 
   await ENTITY_API[entity].aggregated({ ...request([]), excludeEntityIds: [id] });
 
@@ -273,7 +269,7 @@ it.each(exclusions)("usageEntityRequestMatrix: %s exclusions keep their own name
 });
 
 it("usageEntityRequestMatrix: the provider table shows the spend of the fetched record", async () => {
-  stubFetch(answer);
+  stubFetch(() => jsonReply(aggregated));
   const fetched = await ENTITY_API.tag.aggregated(request(["prod"]));
   const openaiSpend = (fetched.results ?? []).reduce(
     (sum, day) => sum + (day.breakdown?.providers?.openai?.metrics.spend ?? 0),
@@ -300,6 +296,31 @@ it("usageEntityRequestMatrix: the provider table shows the spend of the fetched 
 });
 
 it("usageEntityRequestMatrix: empty and deleted key metadata preserve their distinct states", () => {
+  expect(EMPTY_DAILY_ACTIVITY_RESPONSE).toEqual({
+    results: [],
+    metadata: {
+      has_more: false,
+      page: 1,
+      total_pages: 1,
+      total_spend: 0,
+      total_flat_cost: 0,
+      total_api_requests: 0,
+      total_successful_requests: 0,
+      total_failed_requests: 0,
+      total_tokens: 0,
+      total_prompt_tokens: 0,
+      total_completion_tokens: 0,
+      total_cache_read_input_tokens: 0,
+      total_cache_creation_input_tokens: 0,
+      total_compression_saved_tokens: 0,
+      total_compression_savings_spend: 0,
+      total_prompt_caching_savings_spend: 0,
+      total_gateway_injected_caching_savings_spend: 0,
+      total_autorouter_savings_spend: 0,
+      total_response_time_ms: 0,
+      total_timed_requests: 0,
+    },
+  });
   expect(toDailyData(EMPTY_DAILY_ACTIVITY_RESPONSE)).toEqual([]);
   expect(toKeyMetadata(undefined)).toEqual({ key_alias: null, team_id: null });
   expect(toKeyMetadata({ key_exists: false, key_alias: "retired" })).toEqual({
