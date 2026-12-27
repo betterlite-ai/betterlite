@@ -78,8 +78,7 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
             }),
         clock: Arc::clone(&state.shared.gateway_requests.clock),
     });
-    let store = cli_writer_store(state);
-    let cache = store.map(|writer| -> Arc<dyn CacheActivityStore> {
+    let cache = cli_writer_store(state).map(|writer| -> Arc<dyn CacheActivityStore> {
         Arc::new(DatabaseCacheActivityStore { store: writer })
     });
     let cache_activity = cache_activity_routes::routes(cache);

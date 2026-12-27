@@ -59,6 +59,9 @@ async fn billing_selector_never_forwards_unrecognized_or_invalid_requests() {
     let mut next_page = request();
     next_page.query.push(("page".to_owned(), "2".to_owned()));
     assert_eq!(reply("success", next_page).await.status, 599);
+    let mut empty_window = request();
+    "86400".clone_into(&mut empty_window.query[1].1);
+    assert_eq!(reply("success", empty_window).await.status, 599);
 }
 
 #[rstest]
@@ -66,14 +69,13 @@ async fn billing_selector_never_forwards_unrecognized_or_invalid_requests() {
 #[case::limit(3, "181", 599)]
 #[case::not_a_number(0, "day", 599)]
 #[case::reversed(1, "0", 599)]
-#[case::empty(1, "86400", 599)]
-#[case::partial_day(1, "86401", 599)]
+#[case::partial_day(1, "172801", 599)]
 #[case::last_allowed_day(1, "15638400", 200)]
 #[case::too_long(1, "15724800", 599)]
 #[tokio::test]
 async fn billing_window_checks(#[case] index: usize, #[case] value: &str, #[case] status: u16) {
     let mut input = request();
-    input.query[index].1 = value.to_owned();
+    value.clone_into(&mut input.query[index].1);
     assert_eq!(reply("success", input).await.status, status);
 }
 
@@ -106,8 +108,8 @@ async fn recorded_bill_matches_the_two_days_and_other_fixture_modes() {
     );
     let zero = reply("zero_bill", request()).await;
     assert_eq!(zero.status, 200);
-    assert_eq!(zero.body, br#"{"data":[]}"#);
+    assert_eq!(zero.body.as_slice(), br#"{"data":[]}"#);
     let failure = reply("provider_failure", request()).await;
     assert_eq!(failure.status, 500);
-    assert_eq!(failure.body, b"billing unavailable");
+    assert_eq!(failure.body.as_slice(), b"billing unavailable");
 }

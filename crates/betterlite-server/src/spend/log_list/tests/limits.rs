@@ -13,8 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::routes::tests::{ReplicaPair, router, state_over};
 
-// The dashboard seed accepts 256 logs. Use the same catalog as the server and
-// give each row a distinct start time so the last page has a definite identity.
+// The dashboard seed stops at 256 logs. Distinct start times make the last page deterministic.
 const LOGS: &str = r#"
 INSERT INTO "LiteLLM_SpendLogs"
     (request_id, call_type, api_key, "user", "startTime", "endTime", session_id)

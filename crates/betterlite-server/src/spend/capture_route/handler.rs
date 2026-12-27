@@ -35,8 +35,7 @@ pub struct CaptureRateHandle {
     pub credentials: Arc<dyn CaptureKey>,
 }
 
-// Secret managers can block. Resolve the live credential off the request
-// thread, then give the synchronous billing port only this request's key.
+// The synchronous billing port needs the key after the blocking lookup has finished.
 #[async_trait]
 pub trait CaptureKey: Send + Sync {
     async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError>;

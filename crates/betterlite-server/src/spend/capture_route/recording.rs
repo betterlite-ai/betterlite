@@ -1,5 +1,3 @@
-// The debug gateway receives the same selector as the LiteLLM startup hook.
-// Validate the outgoing provider request here, after billing has built it.
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
@@ -8,6 +6,7 @@ use betterlite_provider::billing::{
     BillingHttpGet, BillingHttpRequest, BillingHttpResponse, BillingTransportError,
 };
 use http::header::AUTHORIZATION;
+use rust_decimal::Decimal;
 use serde::Serialize;
 
 const DAY: usize = 86_400;
@@ -27,6 +26,7 @@ pub(super) struct RecordingBilling {
 }
 
 impl RecordingBilling {
+    // Both gateways receive the selector installed by the capture billing fixture.
     pub(super) fn select(environment: &BTreeMap<String, String>) -> Option<Self> {
         let value = environment.get("CAPTURE_BILLING_FIXTURE")?;
         let mode = match value.as_str() {
@@ -123,7 +123,7 @@ fn day_buckets(start: u64, end: u64) -> Option<Vec<u8>> {
             start_time,
             results: [Cost {
                 amount: Amount {
-                    value: if start_time == start { 10 } else { 5 },
+                    value: Decimal::from(if start_time == start { 10_u8 } else { 5_u8 }),
                     currency: "usd",
                 },
             }],
@@ -150,6 +150,7 @@ struct Cost {
 
 #[derive(Serialize)]
 struct Amount {
-    value: u8,
+    #[serde(serialize_with = "rust_decimal::serde::arbitrary_precision::serialize")]
+    value: Decimal,
     currency: &'static str,
 }

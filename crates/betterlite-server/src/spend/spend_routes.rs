@@ -64,8 +64,7 @@ where
         ))
 }
 
-// The log and billing reads share the same registration whether the app
-// supplies the report handles too or mounts only these reads.
+// The app can mount these reads before the report handles are available.
 pub(crate) fn log_routes(
     payload: LogPayloadState,
     results: LogResultsState,
