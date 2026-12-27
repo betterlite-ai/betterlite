@@ -37,6 +37,9 @@ use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_redis::redis_live_client::credentials::{
+    RedisCredentialError, RedisCredentialSource, RedisCredentials,
+};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::redis_failure_policy::{
     RedisFailurePolicy, Settings as FailureSettings, gate::PolicyGate,
@@ -45,10 +48,12 @@ use betterlite_router::semantic_embeddings::EmbeddingFailure as _;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::limits::BlockingCounter as _;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::embedder::{CallError, embedding_base, metadata_map};
 use super::tokenizer::Worker;
@@ -724,4 +729,106 @@ fn embedder_endpoints_do_not_send_other_providers_to_openai() {
         embedding_base("other/encoder", Some("https://example.test/")),
         Some("https://example.test")
     );
+}
+
+struct CloudCredentials;
+
+impl RedisCredentialSource for CloudCredentials {
+    fn fetch(&self) -> Result<RedisCredentials, RedisCredentialError> {
+        Ok(RedisCredentials {
+            username: Some("cloud".to_owned()),
+            password: SecretString::from("issued"),
+        })
+    }
+
+    fn refresh_after(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+// The handshake and FT.INFO use only text arguments in this fixture.
+async fn record_auth(listener: TcpListener) -> Vec<String> {
+    let (stream, _) = listener.accept().await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let mut auth = Vec::new();
+    while let Some(header) = lines.next_line().await.unwrap() {
+        let count = header.strip_prefix('*').unwrap().parse::<usize>().unwrap();
+        let mut words = Vec::new();
+        for _ in 0..count {
+            let size = lines.next_line().await.unwrap().unwrap();
+            let word = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(size, format!("${}", word.len()));
+            words.push(word);
+        }
+        match words[0].as_str() {
+            "AUTH" => auth = words,
+            "FT.INFO" => {
+                writer
+                    .write_all(b"*2\r\n+index_name\r\n+books\r\n")
+                    .await
+                    .unwrap();
+                break;
+            }
+            _ => {}
+        }
+        writer.write_all(b"+OK\r\n").await.unwrap();
+    }
+    auth
+}
+
+async fn read_live_info(backend: &SemanticBackend) {
+    match backend {
+        SemanticBackend::Redis(cache, _) => {
+            let index = cache
+                .connector
+                .connect(cache.redis_url.expose_secret())
+                .await
+                .unwrap();
+            let reply = index.ft_info("books").await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_string(&reply).unwrap(),
+                r#"["index_name","books"]"#
+            );
+        }
+        SemanticBackend::Valkey(_, _) => {
+            let reply = backend.index_info().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_string(&reply).unwrap(),
+                r#"{"index_name":"books"}"#
+            );
+        }
+        SemanticBackend::Qdrant(_, _) => panic!("expected a Redis protocol backend"),
+    }
+}
+
+#[rstest]
+#[case::redis_cloud("redis-semantic", true)]
+#[case::redis_url("redis-semantic", false)]
+#[case::valkey_cloud("valkey-semantic", true)]
+#[case::valkey_url("valkey-semantic", false)]
+#[tokio::test]
+async fn build_shared_factory(#[case] kind: &str, #[case] cloud: bool) {
+    let mut inputs = deps();
+    if cloud {
+        inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let params = format!(
+        r#"{{"type":"{kind}","redis_url":"redis://local:configured@{address}","similarity_threshold":1}}"#
+    );
+    let backend = build(&params, &inputs);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(record_auth(listener));
+    timeout(Duration::from_secs(5), read_live_info(&backend))
+        .await
+        .unwrap();
+    let auth = tasks.join_next().await.unwrap().unwrap();
+    let expected = if cloud {
+        ["AUTH", "cloud", "issued"]
+    } else {
+        ["AUTH", "local", "configured"]
+    };
+    assert_eq!(auth, expected);
 }

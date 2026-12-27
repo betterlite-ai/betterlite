@@ -9,12 +9,11 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::live::LiveQdrantTransport;
 use betterlite_prompts::qdrant_semantic_cache::options::{QdrantEnv, QdrantSemanticOptions};
 use betterlite_prompts::qdrant_semantic_cache::ports::SystemUuid;
-use betterlite_prompts::redis_semantic_cache::live::LiveSemanticIndexConnector;
 use betterlite_prompts::redis_semantic_cache::options::{
     DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
 };
-use betterlite_prompts::valkey_semantic_cache::live::LiveValkeyConnector;
 use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemanticOptions};
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
@@ -112,7 +111,7 @@ impl Options<'_> {
             options,
             env,
             Arc::new(embedder),
-            Arc::new(LiveSemanticIndexConnector),
+            Arc::<LiveClientFactory>::clone(&self.deps.factory),
         )?;
         Ok(SemanticBackend::Redis(Arc::new(cache), Prompt::default()))
     }
@@ -161,7 +160,7 @@ impl Options<'_> {
             options,
             env,
             Arc::new(embedder),
-            Arc::new(LiveValkeyConnector),
+            Arc::<LiveClientFactory>::clone(&self.deps.factory),
         )?;
         Ok(SemanticBackend::Valkey(Arc::new(cache), Prompt::default()))
     }

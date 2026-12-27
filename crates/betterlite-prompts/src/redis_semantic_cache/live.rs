@@ -88,23 +88,45 @@ impl SemanticIndexConnector for LiveSemanticIndexConnector {
         &self,
         redis_url: &str,
     ) -> Result<Arc<dyn SemanticRedisIndex>, RedisSemanticError> {
-        let record = UrlClient {
-            url: SecretString::from(redis_url.to_owned()),
+        LiveClientFactory::new(None).connect(redis_url).await
+    }
+}
+
+#[async_trait]
+impl SemanticIndexConnector for LiveClientFactory {
+    async fn connect(
+        &self,
+        redis_url: &str,
+    ) -> Result<Arc<dyn SemanticRedisIndex>, RedisSemanticError> {
+        let client = open_index_client(self, &SecretString::from(redis_url)).await?;
+        Ok(Arc::new(LiveSemanticIndex { client }))
+    }
+}
+
+pub(crate) async fn open_index_client(
+    factory: &LiveClientFactory,
+    url: &SecretString,
+) -> Result<LiveAsyncClient, LiveClientError> {
+    let target = |credential_provider| {
+        RedisClient::Url(UrlClient {
+            url: url.clone(),
             username: None,
             socket_timeout: None,
             socket_connect_timeout: None,
             socket_keepalive: None,
             max_connections: None,
             health_check_interval: None,
-            credential_provider: false,
+            credential_provider,
             credential_provider_settings: None,
             passthrough: BTreeMap::new(),
-        };
-        let client = LiveClientFactory::new(None)
-            .open_async(&RedisClient::Url(record), None)
-            .await?;
-        Ok(Arc::new(LiveSemanticIndex { client }))
+        })
+    };
+    let opened = factory.open_async(&target(true), None).await;
+    // A missing source is detected before connecting. Never fall back on an authentication or network failure.
+    if let Err(LiveClientError::CredentialSourceMissing) = opened {
+        return factory.open_async(&target(false), None).await;
     }
+    opened
 }
 
 const CREATE_SCHEMA: [&str; 10] = [
