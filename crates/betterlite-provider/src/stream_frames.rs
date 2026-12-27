@@ -1,13 +1,12 @@
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use crate::bedrock_dispatch::frames::projection::typed_frame;
-use crate::openai_dispatch::{Options, QuotedCost, ReportedCost, ReportedUsage};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
+use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
+use crate::openai_dispatch::{Options, ReportedCost};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
 use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
+use betterlite_models::modality_cost::pricing::{price_for_key, service_tier_cost_key as tier_key};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::wire::StreamChoice;
-use betterlite_openai::{
-    chat::ChatRequest, stream::chunk::ChunkError, text_completion_stream::chat_chunk,
-};
+use betterlite_openai::{chat::ChatRequest, text_completion_stream::chat_chunk};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::{
@@ -19,7 +18,7 @@ use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{StreamChunk, StreamOptions, Usage};
 use betterlite_streaming::stream_usage_assembly::{UsageTokenCounter, wire};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use rust_decimal::Decimal;
@@ -30,7 +29,6 @@ use std::{collections::BTreeMap, fmt::Display, io};
 use uuid::Uuid;
 
 mod reasoning;
-
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
@@ -59,7 +57,6 @@ where
     }
     .frames(chunks)
 }
-
 impl WrapperSource<'_> {
     #[must_use]
     pub fn frames<S, E>(self, chunks: S) -> BodyStream
@@ -126,7 +123,13 @@ fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }
-
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens> {
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+}
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Totals {
     prompt_tokens: i64,
@@ -140,7 +143,6 @@ pub(crate) struct Totals {
     inference_geo: Option<String>,
     speed: Option<String>,
 }
-
 #[skip_serializing_none]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -156,28 +158,34 @@ pub(crate) struct UsageEvent {
     #[serde(flatten)]
     pub(crate) extra: JsonObject,
 }
-
 impl UsageEvent {
     pub(crate) async fn summarize(
         &mut self,
         mut options: Options,
-        chunks: &[StreamRecord],
+        chunks: &mut [StreamRecord],
         reported: Option<ReportedCost>,
-        runtime: Option<&AnthropicRuntime>,
+        runtime: Option<&Runtime>,
     ) -> io::Result<()> {
         let fallback;
         let counter: &dyn UsageTokenCounter = if let Some(shared) = runtime {
             &shared.counter
         } else {
-            fallback = CollectedCounter::bundled()
-                .ok_or_else(|| io::Error::other("missing chat tokenizer"))?;
+            fallback = CollectedCounter::bundled().ok_or(io::ErrorKind::NotFound)?;
             &fallback
         };
         let images = options.take_images();
+        let (model, messages) = (&options.model, options.messages.as_deref());
+        let head = chunks.first_mut();
+        let upstream = head.and_then(|row| row.model.replace(model.clone()));
+        let prompt = match counter.count_messages(model, messages).await {
+            Ok(text @ 1..) => text.saturating_add(images),
+            Ok(_) | Err(_) => 0,
+        };
+        let estimate = || Ok(prompt);
         let request = Request {
             chunks: Some(chunks),
-            messages: options.messages.as_deref(),
-            count_prompt_tokens: None,
+            messages: None,
+            count_prompt_tokens: Some(&estimate),
             logging: None,
             costs: &NoCosts,
             counter,
@@ -186,55 +194,52 @@ impl UsageEvent {
         };
         let hooks = silent_hooks().map_err(io::Error::other)?;
         let built = stream_chunk_builder(&request, &hooks).await;
-        let Some(Response::Chat(mut chat)) = built.map_err(io::Error::other)? else {
+        let Some(Response::Chat(chat)) = built.map_err(io::Error::other)? else {
             return Err(io::Error::other("missing streamed chat reply"));
         };
-        self.service_tier = chat.service_tier;
-        let usage = &mut chat.usage;
-        if chunks.iter().all(|chunk| chunk.usage.is_none()) {
-            usage.prompt_tokens = usage.prompt_tokens.saturating_add(images);
-            usage.total_tokens = usage.total_tokens.saturating_add(images);
-        }
-        let tokens = serde_json::from_slice(&serde_json::to_vec(usage)?)?;
-        let cost = match &reported {
-            None | Some(ReportedCost::Text(QuotedCost { amount: None, .. })) => runtime
-                .and_then(|shared| price(shared, &options.model, usage))
-                .or(reported),
-            Some(_) => reported,
+        let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
+        let names = [upstream.as_deref().unwrap_or_default(), model];
+        let cost = match (runtime, reported) {
+            (None, value) | (_, value @ Some(ReportedCost::Number(_))) => value,
+            (Some(shared), value) => price(shared, names, &chat).or(value),
         };
+        self.service_tier = chat.service_tier;
         self.usage = Some(ReportedUsage { tokens, cost });
         Ok(())
     }
 }
 
-fn price(runtime: &AnthropicRuntime, model: &str, usage: &wire::Usage) -> Option<ReportedCost> {
-    let prices = &runtime.catalog.entries.get(model)?.prices.values;
+fn price(runtime: &Runtime, names: [&str; 2], chat: &ChatResponse) -> Option<ReportedCost> {
+    let usage = &chat.usage;
+    let tier = chat.service_tier.as_deref();
+    let entry = names
+        .into_iter()
+        .find_map(|name| runtime.catalog.entries.get(name))?;
+    let prices = serde_json::from_slice(&serde_json::to_vec(&entry.prices.values).ok()?).ok()?;
+    let rate = |key| price_for_key(&prices, &tier_key(key, tier)).ok().flatten();
     let rates = (
-        prices.input.input_token?,
-        prices.output.output_token?,
-        prices.cache.cache_read_input_token,
-        prices.cache.cache_write_input_token,
+        rate("input_cost_per_token")?,
+        rate("output_cost_per_token")?,
+        rate("cache_read_input_token_cost"),
+        rate("cache_creation_input_token_cost"),
     );
-    let details = usage.prompt_tokens_details.as_ref();
-    let read = details.and_then(|row| row.cached_tokens);
-    let write = details.and_then(|row| row.cache_creation_tokens);
+    let empty = wire::PromptTokensDetails::default();
+    let details = usage.prompt_tokens_details.as_ref().unwrap_or(&empty);
     let billed = CustomTokenUsage {
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
-        cached_tokens: read.unwrap_or_default(),
-        cache_creation_tokens: write.unwrap_or_default(),
+        cached_tokens: details.cached_tokens.unwrap_or_default(),
+        cache_creation_tokens: details.cache_creation_tokens.unwrap_or_default(),
     };
     let (prompt, completion) = custom_cost(billed, Some(rates), None, None).ok()??;
     let total = prompt.checked_add(completion)?;
     (total > Decimal::ZERO).then_some(ReportedCost::Number(total))
 }
-
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
 }
-
 impl StreamUsageState {
     pub fn observe(&mut self, chunk: &StreamRecord) {
         let first = chunk.choices.first().and_then(|row| row.delta.as_ref());
@@ -269,13 +274,11 @@ impl StreamUsageState {
         i64::try_from(tokens.len()).ok()
     }
 }
-
 #[derive(Debug)]
 pub struct ProviderOrigin {
     pub slug: String,
     pub usage: Mutex<StreamUsageState>,
 }
-
 impl ProviderOrigin {
     #[must_use]
     pub fn new(slug: &str) -> Self {
@@ -285,12 +288,7 @@ impl ProviderOrigin {
         }
     }
 
-    pub fn project_frame(
-        &self,
-        event: &[u8],
-        model: &str,
-        include_usage: bool,
-    ) -> Result<Option<Json>, ChunkError> {
+    pub fn project_frame(&self, event: &[u8], model: &str, include_usage: bool) -> Projection {
         typed_frame(
             event,
             model,

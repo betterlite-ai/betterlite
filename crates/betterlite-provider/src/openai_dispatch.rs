@@ -7,27 +7,32 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
-use betterlite_tokenizer::image::tokens::DEFAULT_BASE_TOKENS;
+use betterlite_tokenizer::image::settings::Settings;
+use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto};
 
-use crate::aiohttp_openai_dispatch::{AiohttpChatResponse, AiohttpChoice};
+use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
 use crate::bedrock_dispatch::frames::projection::consolidate;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
+use crate::prepared::PreparedRequest::{Chat, Stream};
 use crate::prepared::Upstream::{Anthropic, Buffered, Streaming};
+use crate::prepared::body::convert;
 use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
-use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
+use crate::stream_frames::ReportedUsage;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
@@ -46,18 +51,14 @@ pub mod transport;
 
 // the executor's embedding path caps a provider answer at 32 MiB
 const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAi;
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAiRequest;
-
 pub enum OpenAiResult {
     Text(Box<JsonValue>),
     TextStream(Box<CompletionStream>),
 }
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAiPrepared;
 
@@ -71,8 +72,8 @@ impl Adapter for OpenAi {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         match request.kind() {
-            RequestKind::Chat(chat) => chat_request(chat, deployment, catalog, false),
-            RequestKind::Stream(chat) => chat_request(chat, deployment, catalog, true),
+            RequestKind::Chat(chat) => chat_request(chat, deployment, catalog, Chat),
+            RequestKind::Stream(chat) => chat_request(chat, deployment, catalog, Stream),
             RequestKind::Embedding(embedding) => embedding_request(embedding, deployment),
             RequestKind::Other => Err(unsupported()),
         }
@@ -141,14 +142,12 @@ pub struct QuotedCost {
     #[serde(skip)]
     pub amount: Option<Decimal>,
 }
-
 impl From<String> for QuotedCost {
     fn from(original: String) -> Self {
         let amount = original.trim().parse().ok();
         Self { original, amount }
     }
 }
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ReportedCost {
@@ -156,15 +155,6 @@ pub(crate) enum ReportedCost {
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    pub(crate) tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cost: Option<ReportedCost>,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Options {
@@ -172,31 +162,50 @@ pub(crate) struct Options {
     pub(crate) stream_options: Option<StreamOptions>,
     pub(crate) messages: Option<Vec<Message>>,
 }
-
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Image {
+    url: String,
+    detail: Mode,
+}
 impl Options {
     pub(crate) fn take_images(&mut self) -> i64 {
         let mut images = 0_i64;
-        let base = i64::try_from(DEFAULT_BASE_TOKENS).unwrap_or_default();
+        let settings = Settings::default();
+        let base = tokens::DEFAULT_BASE_TOKENS;
         for message in self.messages.iter_mut().flatten() {
             let Some(MessageContent::Parts(parts)) = &mut message.content else {
                 continue;
             };
             parts.retain(|part| {
-                let image = matches!(part, Part::Block(block) if block.kind == "image_url");
-                if image {
-                    images = images.saturating_add(base);
+                if let Part::Block(block) = part
+                    && block.kind == "image_url"
+                {
+                    let data = block.fields.get("image_url");
+                    let Image { url, detail } = convert(data).unwrap_or_default();
+                    let tokens = calculate_img_tokens(&url, detail, base, false, &settings);
+                    let count = i64::try_from(tokens.unwrap_or(base)).unwrap_or_default();
+                    images = images.saturating_add(count);
+                    return false;
                 }
-                !image
+                true
             });
         }
         images
     }
 }
-
 #[derive(Deserialize)]
 struct ReplyExtras {
-    choices: Vec<AiohttpChoice>,
+    choices: Vec<ChoiceExtras>,
     usage: Option<ReportedUsage<ChatUsage>>,
+}
+#[derive(Deserialize)]
+struct ChoiceExtras {
+    message: MessageExtras,
+}
+#[derive(Deserialize)]
+struct MessageExtras {
+    provider_specific_fields: Option<IndexMap<String, JsonValue>>,
 }
 
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
@@ -207,7 +216,7 @@ pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCo
         reply.usage.passthrough.insert(String::from("cost"), value);
     }
     let key = "provider_specific_fields";
-    let supplied = |row: &AiohttpChoice| row.message.extra.contains_key(key);
+    let supplied = |row: &ChoiceExtras| row.message.provider_specific_fields.is_some();
     if !extras.choices.iter().any(supplied) {
         return Ok(ChatCompletion::OpenAi(Box::new(reply)));
     }
@@ -215,9 +224,8 @@ pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCo
     let mut extended: AiohttpChatResponse = serde_json::from_value(serde_json::to_value(&reply)?)?;
     extended.usage = reply.usage;
     extended.service_tier = reply.service_tier;
-    for (choice, mut extra) in extended.choices.iter_mut().zip(extras.choices) {
-        let original = extra.message.extra.shift_remove(key);
-        if let Some(JsonValue::Object(mut given)) = original
+    for (choice, extra) in extended.choices.iter_mut().zip(extras.choices) {
+        if let Some(mut given) = extra.message.provider_specific_fields
             && let Some(JsonValue::Object(normalized)) = choice.message.extra.get_mut(key)
         {
             given.extend(normalized.drain(..));
@@ -238,16 +246,15 @@ fn chat_request(
     chat: &ChatOperation,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    stream: bool,
+    wrap: fn(Box<PreparedChat>) -> PreparedRequest,
 ) -> Result<PreparedRequest, OperationError> {
     let request = &chat.request;
     let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
     system_first::instructions_first(&mut fields, deployment)?;
-    let sentinel = TEXT_COMPLETION_STREAM_ABSENT;
-    fields.shift_remove(sentinel);
+    fields.shift_remove(SENTINEL);
     let regional = deployment.regional.as_deref();
     if regional.is_some_and(|runtime| runtime.hosted.experimental_handler) {
-        if request.stream || !request.passthrough.contains_key(sentinel) {
+        if request.stream || !request.passthrough.contains_key(SENTINEL) {
             fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
         }
     } else if request.stream {
@@ -267,16 +274,11 @@ fn chat_request(
     } else {
         TransformRetry::DISABLED
     };
-    let prepared = Box::new(PreparedChat {
+    Ok(wrap(Box::new(PreparedChat {
         http,
         retry,
         client_model: request.model.clone(),
-    });
-    Ok(if stream {
-        PreparedRequest::Stream(prepared)
-    } else {
-        PreparedRequest::Chat(prepared)
-    })
+    })))
 }
 
 fn embedding_request(
@@ -308,5 +310,4 @@ fn embedding_request(
         client_model: embedding.request.model.clone(),
     })))
 }
-
 mod recovery;
