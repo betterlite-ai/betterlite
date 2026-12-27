@@ -177,6 +177,8 @@ fn decode_utf7(body: &[u8]) -> String {
         } else if body.get(index).is_some() {
             text.push(char::REPLACEMENT_CHARACTER);
             index = index.saturating_add(1);
+        } else {
+            break;
         }
     }
     text

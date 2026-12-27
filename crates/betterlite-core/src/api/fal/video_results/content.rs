@@ -72,7 +72,6 @@ fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError
 fn content_type_charset(content_type: &str) -> Option<String> {
     let mut rest = Some(content_type);
     let mut first = true;
-    let mut plain = None;
     let mut chunks: Vec<Continuation> = Vec::new();
     while let Some(remaining) = rest {
         let (segment, tail) = segment_and_tail(remaining);
@@ -80,16 +79,13 @@ fn content_type_charset(content_type: &str) -> Option<String> {
         let (raw_name, raw_value) = segment.split_once('=').unwrap_or((segment, ""));
         let name = raw_name.trim();
         let value = unquote_parameter(raw_value.trim());
+        if name.eq_ignore_ascii_case("charset") {
+            return value.is_ascii().then(|| value.to_ascii_lowercase());
+        }
         if !first && let Some((number, encoded)) = parse_continuation(name) {
             chunks.push(Continuation(number, value, encoded));
         }
-        if name.eq_ignore_ascii_case("charset") && plain.is_none() {
-            plain = Some(value);
-        }
         first = false;
-    }
-    if let Some(value) = plain {
-        return value.is_ascii().then(|| value.to_ascii_lowercase());
     }
     (!chunks.is_empty()).then(|| group_charset(chunks))?
 }
