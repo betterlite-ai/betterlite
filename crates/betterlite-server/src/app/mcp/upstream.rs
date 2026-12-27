@@ -64,7 +64,9 @@ impl McpUpstream {
             proxy: Arc::clone(&shared.http.policy),
             tls: tls.clone(),
         };
-        let capture = Arc::new(ServerErrorCapture(Arc::clone(&state.redactor)));
+        let capture = Arc::new(ServerErrorCapture {
+            redactor: Arc::clone(&state.redactor),
+        });
         let tracker = shared.http.tracker.clone();
         let runtime = Arc::new(SdkRuntime::new(base, capture, tracker, SDK_SHUTDOWN));
         let root = &config.sections.request_root_paths.server_root_path;

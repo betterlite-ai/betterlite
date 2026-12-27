@@ -12,7 +12,9 @@ use futures_util::stream::{self, Stream};
 use http::StatusCode;
 use std::sync::Arc;
 
-pub(super) struct ServerErrorCapture(pub(super) Arc<Redactor>);
+pub(super) struct ServerErrorCapture {
+    pub(super) redactor: Arc<Redactor>,
+}
 
 impl ErrorCapture for ServerErrorCapture {
     fn capture<'body>(
@@ -39,7 +41,7 @@ impl ServerErrorCapture {
             body: BodyState::NotRead,
             captured: None,
         };
-        capture_error_response(&mut response, chunks, &self.0).await;
+        capture_error_response(&mut response, chunks, &self.redactor).await;
         CapturedBody {
             retained: match response.body {
                 BodyState::Read(bytes) => bytes,
