@@ -5,7 +5,7 @@ pub mod passthrough;
 mod tests;
 pub mod video;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -15,8 +15,15 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::catalog_updates::admission::admit_provider;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -87,6 +94,7 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
     // cache_responses only switches on a response cache the proxy already holds, never installs one
     let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
     let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
+    reject_invalid_deployments(state, &loaded.config, &construction)?;
     let router = Arc::new(RouterHandle::default());
     router
         .install_from_config(&loaded.config, cache_enabled, construction)
@@ -116,6 +124,74 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
         router,
         calls: Arc::new(calls),
     })
+}
+
+// LiteLLM's Router(...) builds every deployment unless ignore_invalid_deployments is set, while ProxyRouter::build always skips an invalid row
+fn reject_invalid_deployments(
+    state: &Arc<ServerState>,
+    config: &Config,
+    construction: &RouterConstruction,
+) -> Result<(), UserRouterError> {
+    if config
+        .sections
+        .deployment_identity
+        .ignore_invalid_deployments
+    {
+        return Ok(());
+    }
+    let snapshot = state.shared.model_cost.load();
+    let mut parts = RouterParts::from_config(config, false, construction.clone());
+    restore_declared_providers(&mut parts, config);
+    let known_model_names: BTreeSet<String> = parts
+        .entries
+        .iter()
+        .map(|entry| entry.model_name.clone())
+        .collect();
+    let custom_providers: BTreeSet<String> = BTreeSet::new();
+    let resolution = ResolutionContext {
+        catalog: snapshot.catalog.as_ref(),
+        known_model_names: &known_model_names,
+        custom_providers: &custom_providers,
+        environment: &construction.variables,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    admit_entries(&mut parts, &resolution)
+}
+
+fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
+    // RouterParts::from_config drops custom_llm_provider, which its own provider section keeps by model_list position
+    for (entry, declared) in parts
+        .entries
+        .iter_mut()
+        .zip(&config.sections.provider_resolution.deployments)
+    {
+        if let Some(provider) = declared {
+            entry.litellm_params.insert(
+                String::from("custom_llm_provider"),
+                Json::Text(provider.clone()),
+            );
+        }
+    }
+}
+
+fn admit_entries(
+    parts: &mut RouterParts,
+    resolution: &ResolutionContext<'_>,
+) -> Result<(), UserRouterError> {
+    for entry in parts.entries.drain(..) {
+        // admission reads the model, provider and base only, so its placeholder id never reaches the catalog
+        let spec = DeploymentSpec::new(
+            entry.model_name,
+            entry.litellm_params,
+            entry.model_info,
+            entry.extra,
+            String::new,
+        )?;
+        admit_provider(&spec, resolution)?;
+    }
+    Ok(())
 }
 
 fn prepare(

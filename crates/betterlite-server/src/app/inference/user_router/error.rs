@@ -1,6 +1,7 @@
 use betterlite_cache::backend::BackendError;
 use betterlite_config::loader::ConfigError;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
+use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use rand::rngs::SysError;
 use thiserror::Error;
@@ -33,6 +34,8 @@ pub enum UserRouterError {
     Random(#[from] SysError),
     #[error("the user router's deployments do not build: {0}")]
     Executor(#[source] Box<ChatSetupError>),
+    #[error("the user router rejected a deployment: {0}")]
+    Admission(#[from] InvalidDeployment),
     #[error("the user router's chat calls do not build: {0}")]
     ChatCalls(#[source] Box<ChatCallsError>),
     #[error("the user router does not build: {0}")]
@@ -74,6 +77,7 @@ impl From<UserRouterError> for UserConfigRefusal {
             | UserRouterError::Cache(_)
             | UserRouterError::Random(_)
             | UserRouterError::Executor(_)
+            | UserRouterError::Admission(_)
             | UserRouterError::ChatCalls(_)
             | UserRouterError::Router(_)
             | UserRouterError::Runtime(_)
