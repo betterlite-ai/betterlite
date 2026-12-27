@@ -1,14 +1,16 @@
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
 use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
 use crate::openai_dispatch::{Image, Options, ReportedCost};
+use crate::prepared::body::convert;
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
-use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
-use betterlite_models::modality_cost::pricing::{price_for_key, service_tier_cost_key as tier_key};
+use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::projections::service_tier::resolved_service_tier;
+use betterlite_models::savings_pricing::usage::{cost_usage, prompt_extras, request_usage};
+use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::wire::StreamChoice;
 use betterlite_openai::{chat::ChatRequest, text_completion_stream::chat_chunk};
-use betterlite_prompts::media::{inline::RemoteMediaFetcher, limits::MAX_REMOTE_URLS};
+use betterlite_prompts::media::{inline::RemoteMediaFetcher as Fetch, limits::MAX_REMOTE_URLS};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::{
@@ -24,7 +26,9 @@ use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, R
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
+use chrono::Utc;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
+use jiff::tz;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
@@ -35,26 +39,19 @@ use uuid::Uuid;
 mod reasoning;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
-
 pub struct WrapperSource<'call> {
     pub provider: &'call str,
     pub kind: ProviderKind,
     pub request: &'call ChatRequest,
     pub model: &'call str,
 }
-
-pub(crate) fn frames<S, E>(
-    chunks: S,
-    provider: &'static str,
-    request: &ChatRequest,
-    model: &str,
-) -> BodyStream
+pub(crate) fn frames<S, E>(chunks: S, name: &str, request: &ChatRequest, model: &str) -> BodyStream
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
     E: Display + 'static,
 {
     WrapperSource {
-        provider,
+        provider: name,
         kind: ProviderKind::Builtin,
         request,
         model,
@@ -97,7 +94,6 @@ impl WrapperSource<'_> {
         }.boxed()
     }
 }
-
 pub(crate) fn reader(name: &str, model: String, flags: Option<StreamOptions>) -> StreamWrapper {
     let setup = StreamSetup {
         model,
@@ -111,7 +107,6 @@ pub(crate) fn reader(name: &str, model: String, flags: Option<StreamOptions>) ->
     };
     StreamWrapper::new(name, setup)
 }
-
 fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Option<Vec<u8>>> {
     let counted = reasoning::with_reasoning_details(chunk, &wrapper.shaper.chunks);
     let current = counted.as_ref().unwrap_or(chunk);
@@ -120,7 +115,6 @@ fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Opt
     let encoded = value.as_ref().map(serde_json::to_string).transpose()?;
     Ok(encoded.map(|text| format!("data: {text}\n\n").into_bytes()))
 }
-
 fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError {
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
@@ -147,27 +141,23 @@ pub(crate) struct UsageEvent {
     #[serde(flatten)]
     pub(crate) extra: JsonObject,
 }
-pub(crate) async fn add_images(
-    mut total: i64,
-    images: Vec<Image>,
-    fetcher: Option<&impl RemoteMediaFetcher>,
-) -> i64 {
+pub(crate) async fn add_images(mut sum: i64, urls: Vec<Image>, src: Option<&impl Fetch>) -> i64 {
     let mut remaining = 0..MAX_REMOTE_URLS;
     let settings = Settings::default();
     let base = tokens::DEFAULT_BASE_TOKENS;
-    for Image { mut url, detail } in images {
+    for Image { mut url, detail } in urls {
         if detail == Mode::High
             && (url.starts_with("https://") || url.starts_with("http://"))
-            && let Some(source) = fetcher
+            && let Some(source) = src
             && remaining.next().is_some()
             && let Ok(data) = source.convert_url(&url).await
         {
             url = data;
         }
         let tokens = calculate_img_tokens(&url, detail, base, false, &settings);
-        total = total.saturating_add(i64::try_from(tokens.unwrap_or(base)).unwrap_or_default());
+        sum = sum.saturating_add(i64::try_from(tokens.unwrap_or(base)).unwrap_or_default());
     }
-    total
+    sum
 }
 impl UsageEvent {
     pub(crate) async fn summarize(
@@ -205,7 +195,7 @@ impl UsageEvent {
             return Err(io::Error::other("missing streamed chat reply"));
         };
         let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
-        if let Some(served) = first.filter(|name| name != model) {
+        if let Some(served) = first.filter(|_| chat.model == options.model) {
             chat.model = served;
         }
         let cost = match (runtime, reported) {
@@ -217,31 +207,41 @@ impl UsageEvent {
         Ok(())
     }
 }
+
+struct Rates<'a>(&'a Runtime, &'a str);
+impl PriceLookup for Rates<'_> {
+    fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
+        convert(&self.0.catalog.entries.get(key)?.prices.values).ok()
+    }
+    fn effective_model_info(&self, model: &str, _provider: Option<&str>) -> Option<PriceRecord> {
+        self.raw_cost_map_entry(model)
+            .or_else(|| self.raw_cost_map_entry(self.1))
+    }
+    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+        let record = self.effective_model_info(model, provider)?;
+        Some(PricedModel {
+            record,
+            ..PricedModel::default()
+        })
+    }
+}
 fn price(runtime: &Runtime, options: &Options, chat: &ChatResponse) -> Option<ReportedCost> {
-    let usage = &chat.usage;
+    let usage = request_usage(Some(&convert(&chat.usage).ok()?))?;
     let requested = options.service_tier.as_deref();
-    let tier = resolved_service_tier(chat.service_tier.as_deref(), None, requested);
-    let entries = &runtime.catalog.entries;
-    let served = entries.get(&chat.model);
-    let entry = served.or_else(|| entries.get(&options.model))?;
-    let prices = serde_json::from_slice(&serde_json::to_vec(&entry.prices.values).ok()?).ok()?;
-    let rate = |key| price_for_key(&prices, &tier_key(key, tier)).ok().flatten();
-    let rates = (
-        rate("input_cost_per_token")?,
-        rate("output_cost_per_token")?,
-        rate("cache_read_input_token_cost"),
-        rate("cache_creation_input_token_cost"),
-    );
-    let empty = wire::PromptTokensDetails::default();
-    let details = usage.prompt_tokens_details.as_ref().unwrap_or(&empty);
-    let billed = CustomTokenUsage {
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: usage.completion_tokens,
-        cached_tokens: details.cached_tokens.unwrap_or_default(),
-        cache_creation_tokens: details.cache_creation_tokens.unwrap_or_default(),
+    let input = GenericCostRequest {
+        model: &chat.model,
+        custom_llm_provider: Some("openai"),
+        usage: &cost_usage(&usage),
+        prompt_extras: &prompt_extras(&usage),
+        supplied_pricing: None,
+        service_tier: resolved_service_tier(chat.service_tier.as_deref(), None, requested),
+        data_residency: None,
+        vertex_location: None,
+        moment: Utc::now(),
     };
-    let (prompt, completion) = custom_cost(billed, Some(rates), None, None).ok()??;
-    let total = prompt.checked_add(completion)?;
+    let rates = Rates(runtime, &options.model);
+    let cost = generic_cost_per_token(&input, &rates, tz::db()).ok()?;
+    let total = cost.prompt_cost.checked_add(cost.completion_cost)?;
     (total > Decimal::ZERO).then_some(ReportedCost::Number(total))
 }
 #[derive(Debug, Default)]

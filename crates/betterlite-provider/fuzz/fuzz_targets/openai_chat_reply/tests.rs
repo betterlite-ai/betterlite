@@ -57,7 +57,11 @@ fn replay(root: &Path) -> usize {
                 check_buffered(name, &body);
             }
             b"stream-metadata" => check_metadata(&frames.unwrap()),
-            b"stream-priced" | b"stream-priority" | b"stream-version" => {
+            b"stream-priced"
+            | b"stream-priority"
+            | b"stream-version"
+            | b"stream-long-context"
+            | b"stream-audio" => {
                 frames.unwrap();
             }
             b"stream-correction" | b"stream-empty" | b"stream-content" | b"stream-eof"
@@ -414,6 +418,32 @@ async fn replays_the_served_rates() {
     let changed = format!("{opening}\n\n{}", str::from_utf8(version).unwrap());
     let later = priced_usage(&runtime, UPLOAD, changed.as_bytes()).await;
     assert!(later.contains(r#""cost":0.000055"#), "{later}");
+    let alias = changed.replacen("gpt-4o", "upstream-alias", 1);
+    let resolved = priced_usage(&runtime, UPLOAD, alias.as_bytes()).await;
+    assert!(resolved.contains(r#""cost":0.000055"#), "{resolved}");
+}
+
+#[tokio::test]
+async fn replays_the_context_rates() {
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-long-context");
+    let request = br#"{"model":"gpt-5.4","stream_options":{"include_usage":true}}"#;
+    let summary = priced_usage(&runtime, request, source).await;
+    assert!(summary.contains(r#""cost":1.500045"#), "{summary}");
+    let limit = str::from_utf8(source)
+        .unwrap()
+        .replace("300000", "272000")
+        .replace("300002", "272002");
+    let regular = priced_usage(&runtime, request, limit.as_bytes()).await;
+    assert!(regular.contains(r#""cost":0.68003"#), "{regular}");
+}
+
+#[tokio::test]
+async fn replays_the_audio_rates() {
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-audio");
+    let summary = priced_usage(&runtime, UPLOAD, source).await;
+    assert!(summary.contains(r#""cost":0.0001775"#), "{summary}");
 }
 
 #[tokio::test]
