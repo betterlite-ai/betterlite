@@ -14,6 +14,7 @@ from typing import Protocol
 
 import httpx
 import pytest
+import test_text_completion as text
 from batch_server import (
     BATCH_ID,
     BATCH_PATH,
@@ -31,14 +32,6 @@ from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, Con
 from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
-from test_text_completion import (
-    CHAT_ANSWER,
-    CHAT_MODEL,
-    CHAT_PATH,
-    STREAM_PARTS,
-    TEXT_MODEL,
-    TextServer,
-)
 from vector_server import (
     SEARCH_PATH,
     SEARCH_QUERY,
@@ -345,19 +338,27 @@ def test_calls_async_unknown() -> None:
         asyncio.run(router.atranscription(b"audio", "public"))
 
 
-def test_calls_text() -> None:
+@pytest.mark.parametrize("mock", [None, text.MOCK_TEXT])
+def test_calls_text(mock: str | None) -> None:
     with closing(EndpointServer()) as server:
-        router = router_for(f"{server.url}/v1", "gpt-3.5-turbo-instruct")
-        for result in (
-            router.text_completion("public", "hello"),
-            asyncio.run(router.atext_completion("public", "hello")),
-        ):
-            match result:
-                case TextCompletionResponse():
-                    assert result.choices[0].text == "hello"
-                case object():
-                    pytest.fail("expected a text completion")
-        assert [call["path"] for call in server.calls] == ["/v1/completions"] * 2
+        router = router_for(f"{server.url}/v1", text.TEXT_MODEL)
+        sync = router.text_completion("public", "hello", mock_response=mock)
+        pending = router.atext_completion("public", "hello", mock_response=mock)
+        match sync, asyncio.run(pending):
+            case TextCompletionResponse() as first, TextCompletionResponse() as second:
+                assert first.choices[0].text == second.choices[0].text == (mock or "hello")
+            case object():
+                pytest.fail("expected text completions")
+        assert [call["path"] for call in server.calls] == ([] if mock else [text.TEXT_PATH] * 2)
+
+
+def test_calls_text_timeout() -> None:
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, text.TEXT_MODEL)
+        with pytest.raises(Timeout) as raised:
+            router.text_completion("public", "hello", mock_timeout=True, timeout=0.1)
+        assert raised.value.status_code == HTTPStatus.REQUEST_TIMEOUT
+        assert not server.calls
 
 
 def test_calls_vector_search() -> None:
@@ -422,22 +423,22 @@ async def text_parts(router: RouterEndpoints) -> list[str | None]:
 
 
 def test_calls_chat_text() -> None:
-    with closing(TextServer()) as server:
-        router = router_for(server.url, CHAT_MODEL)
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, text.CHAT_MODEL)
         match asyncio.run(router.atext_completion("public", "hello")):
             case TextCompletionResponse() as answer:
-                assert answer.choices[0].text == CHAT_ANSWER
+                assert answer.choices[0].text == text.CHAT_ANSWER
             case object():
                 pytest.fail("expected the chat reply as text")
         (request,) = server.calls
-        assert request["path"] == CHAT_PATH
+        assert request["path"] == text.CHAT_PATH
         assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
 
 
 def test_calls_text_stream() -> None:
-    with closing(TextServer()) as server:
-        router = router_for(server.url, TEXT_MODEL)
-        expected = [f"hello {part}" for part in STREAM_PARTS]
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, text.TEXT_MODEL)
+        expected = [f"hello {part}" for part in text.STREAM_PARTS]
         match router.text_completion("public", "hello", stream=True):
             case TextCompletionStreamWrapper() as stream:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected

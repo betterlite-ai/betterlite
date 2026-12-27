@@ -66,12 +66,8 @@ pub(crate) async fn call(
         api_key,
         globals: &globals,
     };
-    let deployment = session.resolved(
-        &declared(&declared_facts),
-        declared_facts.model,
-        declared_facts.provider,
-        declared_facts.globals,
-    )?;
+    let target = declared(&declared_facts);
+    let deployment = session.resolved(&target, &model, &provider, declared_facts.globals)?;
     answer_for(session, &deployment, &arguments, &facts).await
 }
 
@@ -132,7 +128,7 @@ async fn sent_text(
 }
 
 fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
-    for name in ["best_of", "echo", "suffix"] {
+    for name in ["best_of", "echo", "suffix", "extra_body"] {
         if let Some(value) = request.passthrough.get(name) {
             transport
                 .optional_params

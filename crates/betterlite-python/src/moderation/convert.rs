@@ -50,6 +50,9 @@ pub(crate) struct TextArguments {
     pub(crate) api_version: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) custom_llm_provider: Option<String>,
+    // Only the router supplies provider fields after filtering routing keys and applying body limits.
+    #[serde(skip)]
+    pub(crate) provider_body: IndexMap<String, Json>,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
 }
@@ -145,6 +148,12 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
     body.insert(String::from("prompt"), prompt_value);
     if let Some(stream) = arguments.stream {
         body.insert(String::from("stream"), Json::Bool(stream));
+    }
+    if !arguments.provider_body.is_empty() {
+        body.insert(
+            "extra_body".to_owned(),
+            Json::Object(arguments.provider_body.clone()),
+        );
     }
     for (name, value) in &arguments.extra {
         let field = name.as_str();

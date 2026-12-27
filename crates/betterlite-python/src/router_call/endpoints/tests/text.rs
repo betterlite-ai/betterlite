@@ -1,0 +1,177 @@
+use super::provider::text_options;
+use betterlite_http_fixture::error::FixtureError;
+
+const TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+
+#[rstest]
+#[case::disabled(false)]
+#[case::enabled(true)]
+fn endpoint_native_text(#[case] allow_override: bool) {
+    let args = format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","max_tokens":3,"litellm_trace_id":"trace","allow_client_keepalive_override":{allow_override},"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}}"#
+    );
+    let (result, line, body) = resource("text_completion", &args, TEXT_REPLY, "200 OK");
+    assert!(line.starts_with("POST /v1/completions"));
+    let sent = arguments(&body);
+    assert_eq!(sent.get("prompt"), Some(&Json::Text("cat".to_owned())));
+    let tokens = Number::from(3_u8);
+    assert_eq!(sent.get("max_tokens"), Some(&Json::Number(tokens)));
+    assert!(!sent.contains_key("allow_client_keepalive_override"));
+    assert!(!sent.contains_key("litellm_trace_id"));
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+}
+
+#[rstest]
+#[case::response(r#"{"mock_response":"local"}"#)]
+#[case::timeout(r#"{"mock_timeout":true,"timeout":1}"#)]
+#[case::tool_calls(r#"{"mock_tool_calls":[{"id":"call","type":"function","function":{"name":"weather","arguments":"{}"}}]}"#)]
+fn endpoint_text_mock(#[case] options: &str) {
+    let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let mut args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1"}}"#,
+        server.address
+    ));
+    args.extend(arguments(options));
+    let result = dispatch("text_completion", args);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    let GenericOutcome::Json(body) = result.unwrap() else {
+        panic!("expected local completion")
+    };
+    let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"cat"}]"#).unwrap();
+    assert_eq!(chat_messages(&body), Some(messages));
+}
+
+#[rstest]
+#[case::headers(r#"{"headers":{"x-test":"base"}}"#, "base")]
+#[case::extra_headers(
+    r#"{"headers":{"x-test":"base"},"extra_headers":{"x-test":"extra"}}"#,
+    "extra"
+)]
+#[case::provider(r#"{"extra_headers":{"x-test":"extra"},"provider_specific_header":{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-test":"provider"}}}"#, "provider")]
+#[case::scopes(r#"{"provider_specific_header":[{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-test":"first"}},{"custom_llm_provider":"other, text-completion-openai","extra_headers":{"x-test":"last"}},{"custom_llm_provider":"openai","extra_headers":{"x-test":"wrong","x-private":"wrong"}}]}"#, "last")]
+#[case::affinity(
+    r#"{"provider_affinity_header":"x-test","litellm_session_id":"stable"}"#,
+    "stable"
+)]
+#[case::metadata(
+    r#"{"provider_affinity_header":"x-test","metadata":{"session_id":"session"}}"#,
+    "session"
+)]
+#[case::litellm_metadata(
+    r#"{"provider_affinity_header":"x-test","litellm_metadata":{"session_id":"session"}}"#,
+    "session"
+)]
+#[case::existing(r#"{"provider_affinity_header":"X-Test","litellm_session_id":"stable","headers":{"x-test":"explicit"}}"#, "explicit")]
+fn endpoint_text_headers(#[case] options: &str, #[case] expected: &str) {
+    let mut args = arguments(r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#);
+    args.extend(arguments(options));
+    let headers = args
+        .entry("headers".to_owned())
+        .or_insert_with(|| Json::Object(RequestMap::new()));
+    let Json::Object(base) = headers else {
+        panic!("expected header map")
+    };
+    base.insert("x-kept".to_owned(), Json::Text("yes".to_owned()));
+    let (result, _line, head, body) = call_server("atext_completion", args, TEXT_REPLY);
+    assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
+    assert!(head.contains(&format!("x-test: {expected}")));
+    assert!(head.contains("x-kept: yes"));
+    assert!(!head.contains("x-private"));
+    assert!(!body.contains("headers"));
+    assert!(!body.contains("metadata"));
+    assert!(!body.contains("session_id"));
+}
+
+#[rstest]
+#[case::nested_headers(
+    r#"{"extra_body":{"headers":{"x-inner":"body"},"extra_headers":{"x-extra":"body"}}}"#,
+    r#"{"headers":{"x-inner":"body"},"extra_headers":{"x-extra":"body"}}"#
+)]
+#[case::provider_body(
+    r#"{"extra_body":{"model":"wrong","max_tokens":5,"top_k":4},"max_tokens":3,"top_k":7}"#,
+    r#"{"max_tokens":5,"top_k":7}"#
+)]
+#[case::extra_query(r#"{"extra_query":{"foo":"bar"}}"#, r#"{"extra_query":{"foo":"bar"}}"#)]
+#[case::session_id(
+    r#"{"session_id":"session","provider_affinity_header":"x-session"}"#,
+    r#"{"session_id":"session"}"#
+)]
+#[case::drop_fields(r#"{"additional_drop_params":["max_tokens","note","extra_body.options.hide"],"max_tokens":2,"extra_body":{"note":"private","options":{"hide":1,"keep":2}}}"#,r#"{"options":{"keep":2}}"#)]
+#[case::drop_body(
+    r#"{"additional_drop_params":["extra_body"],"extra_body":{"note":3},"top_k":6}"#,
+    "{}"
+)]
+#[case::drop_params(r#"{"drop_params":true,"max_completion_tokens":2}"#, "{}")]
+#[case::default_headers(r#"{"default_headers":{"x-inner":"private"}}"#, "{}")]
+#[case::organization(r#"{"organization":"unused"}"#, "{}")]
+#[case::prompt_cache_retention(r#"{"prompt_cache_retention":"24h"}"#, "{}")]
+#[case::engine(r#"{"engine":"ignored"}"#, "{}")]
+#[case::disabled_timeout(r#"{"mock_timeout":false}"#, "{}")]
+#[case::empty_mock(r#"{"mock_response":""}"#, "{}")]
+#[case::empty_tools(r#"{"mock_tool_calls":[]}"#, r#"{"mock_tool_calls":[]}"#)]
+#[case::trace(
+    r#"{"litellm_trace_id":"trace","_litellm_private":"private","litellm_call_id":"call"}"#,
+    "{}"
+)]
+#[case::provider_credentials(r#"{"aws_region_name":"region","vertex_project":"project"}"#, "{}")]
+#[case::allowed_fails(r#"{"allowed_fails":3}"#, r#"{"allowed_fails":3}"#)]
+#[case::content_policy(
+    r#"{"content_policy_fallbacks":[]}"#,
+    r#"{"content_policy_fallbacks":[]}"#
+)]
+#[case::context_window(
+    r#"{"context_window_fallbacks":[]}"#,
+    r#"{"context_window_fallbacks":[]}"#
+)]
+#[case::mock_delay(r#"{"mock_delay":0}"#, r#"{"mock_delay":0}"#)]
+#[case::nested_controls(r#"{"extra_body":{"mock_response":"body","litellm_trace_id":"nested"},"litellm_trace_id":"request"}"#,r#"{"mock_response":"body","litellm_trace_id":"nested"}"#)]
+#[case::generated_session(r#"{"provider_affinity_header":"x-session","litellm_session_id":"session","metadata":{"litellm_session_id_generated":true}}"#, "{}")]
+#[case::legacy_options(
+    r#"{"best_of":2,"echo":true,"suffix":"end"}"#,
+    r#"{"best_of":2,"echo":true,"suffix":"end"}"#
+)]
+fn endpoint_text_body(#[case] options: &str, #[case] expected: &str) {
+    let mut args = arguments(r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#);
+    args.extend(arguments(options));
+    let sent_session = args.contains_key("session_id");
+    let (result, _line, head, body) = call_server("text_completion", args, TEXT_REPLY);
+    assert!(matches!(result.unwrap(), GenericOutcome::Json(_)));
+    assert!(!head.contains("x-inner"));
+    assert!(!head.contains("x-extra"));
+    assert_eq!(head.contains("x-session: session"), sent_session);
+    let mut sent = arguments(r#"{"model":"gpt-3.5-turbo-instruct","prompt":"cat"}"#);
+    sent.extend(arguments(expected));
+    assert_eq!(arguments(&body), sent);
+}
+
+#[rstest]
+#[case::max_retries(r#"{"max_retries":3}"#, 3)]
+#[case::num_retries(r#"{"num_retries":2,"max_retries":3}"#, 2)]
+#[case::metadata(
+    r#"{"metadata":{"model_group":"public"},"max_retries":3,"num_retries":2}"#,
+    0
+)]
+#[case::litellm_metadata(r#"{"litellm_metadata":{"model_group":"public"},"max_retries":3}"#, 0)]
+fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
+    let wire = text_options::prepare(arguments(options)).unwrap();
+    let expected = Json::Number(Number::from(retries));
+    assert_eq!(wire.arguments.extra.get("max_retries"), Some(&expected));
+    assert!(!wire.arguments.extra.contains_key("num_retries"));
+    assert!(wire.arguments.provider_body.is_empty());
+}
+
+#[rstest]
+#[case::request_timeout(r#"{"request_timeout":3}"#, 3)]
+#[case::timeout(r#"{"timeout":2,"request_timeout":3}"#, 2)]
+#[case::phases(r#"{"timeout":{"connect":1,"read":4}}"#, 4)]
+#[case::force_timeout(r#"{"force_timeout":1}"#, 600)]
+fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
+    let wire = text_options::prepare(arguments(options)).unwrap();
+    let duration = Duration::try_from_secs_f64(wire.arguments.timeout.unwrap()).unwrap();
+    assert_eq!(duration, Duration::from_secs(seconds));
+    assert!(wire.arguments.extra.is_empty());
+    assert!(wire.arguments.provider_body.is_empty());
+}

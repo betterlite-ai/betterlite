@@ -9,7 +9,7 @@ use super::{
     files,
     relay::Relay,
 };
-use super::{RouteMetadata, RuntimeApiBase, media};
+use super::{RouteMetadata, RuntimeApiBase, media, text_options};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -17,13 +17,11 @@ use crate::embeddings::{
 };
 use crate::images::session::ImageSession;
 use crate::moderation::{
-    convert::{SettingsWire, TextArguments, TextCallWire},
     session::TextSession,
     text::{self, TextAnswer},
 };
 use crate::responses::{convert::CallPayload, dispatch, error::Failure};
 use betterlite_config::sections::{Section as _, openai_credentials};
-use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
 use betterlite_core::api::responses_create::bridge::Created;
@@ -106,27 +104,8 @@ impl Resources {
         ]);
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
-    async fn text(&self, mut args: RequestMap) -> Answer {
-        if matches!(args.get("model"), Some(Json::Text(model)) if !model.contains('/')) {
-            args.entry("custom_llm_provider".to_owned())
-                .or_insert_with(|| Json::Text("openai".to_owned()));
-        }
-        let mut arguments: TextArguments = convert(&args)?;
-        // The text SDK consumes retry and mock options from its extra fields.
-        arguments.extra.retain(|name, _value| {
-            matches!(
-                name.as_str(),
-                "max_retries"
-                    | "num_retries"
-                    | "mock_response"
-                    | "mock_tool_calls"
-                    | "mock_timeout"
-            ) || !is_litellm_owned_kwarg(name)
-        });
-        let wire = TextCallWire {
-            arguments,
-            settings: SettingsWire::default(),
-        };
+    async fn text(&self, args: RequestMap) -> Answer {
+        let wire = text_options::prepare(args)?;
         let answer = text::call(&self.text, wire)
             .await
             .map_err(|error| GenericError::from(*error.0))?;
