@@ -5,6 +5,7 @@ use betterlite_mcp::client::http_transport::capture::{CaptureRecord, Exchange};
 use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_server_mcp::mcp::debug::preview::describe_upstream_http_failure;
 use betterlite_server_mcp::mcp::debug::preview::upstream::UpstreamFailure as _;
 use bytes::Bytes;
@@ -13,7 +14,27 @@ use http::{HeaderMap, HeaderValue, Method};
 use rstest::rstest;
 use url::Url;
 
-use super::Diagnostic;
+use super::{Diagnostic, report_headers};
+
+#[rstest]
+#[case::cookie("LLM_PROVIDER-Set-Cookie")]
+#[case::key("llm_provider-X-API-Key")]
+#[case::nested("llm_provider-llm_provider-Authorization")]
+#[case::challenge("llm_provider-WWW-Authenticate")]
+#[case::proxy("llm_provider-Proxy-Authenticate")]
+fn hides_chained_credentials(#[case] name: &str) {
+    let headers: ResponseHeaders = [
+        (name.to_owned(), "private".to_owned()),
+        ("Retry-After".to_owned(), "120".to_owned()),
+        ("x-request-id".to_owned(), "req-limited".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    let logged = report_headers(&headers);
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged["Retry-After"], "120");
+    assert_eq!(logged["x-request-id"], "req-limited");
+}
 
 fn refused() -> McpHttpError {
     let mut headers = HeaderMap::new();

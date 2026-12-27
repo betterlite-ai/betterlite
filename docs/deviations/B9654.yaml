@@ -1,8 +1,8 @@
 task: B9654
 deviations:
   - what: >-
-      MCP sampling failure reports exclude credential headers, Set-Cookie, WWW-Authenticate and Proxy-Authenticate
-      regardless of case. Retry-After and provider request IDs remain available.
+      MCP sampling failure reports exclude unsafe response headers, credentials and authentication challenges,
+      even with llm_provider- prefixes. Retry-After and provider request IDs remain available.
     why: Copying all response headers into hidden_params.additional_headers can expose credentials to failure callbacks.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6001-L6004
 kept_bugs: []

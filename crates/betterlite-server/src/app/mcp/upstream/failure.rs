@@ -27,11 +27,11 @@ pub(super) fn report_headers(headers: &ResponseHeaders) -> IndexMap<String, Stri
         .0
         .iter()
         .filter(|(name, _)| {
-            !is_unsafe_header_name(name)
-                && !name.eq_ignore_ascii_case("www-authenticate")
-                && !CREDENTIAL_HEADER_NAMES
-                    .iter()
-                    .any(|key| name.eq_ignore_ascii_case(key))
+            let lower = name.to_ascii_lowercase();
+            let bare = lower.trim_start_matches("llm_provider-");
+            !is_unsafe_header_name(bare)
+                && bare != "www-authenticate"
+                && !CREDENTIAL_HEADER_NAMES.contains(&bare)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()

@@ -5,6 +5,7 @@ mod clients;
 mod server;
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use betterlite_db::mcp_stored_contracts::MCPUpstreamProtocol;
 use betterlite_http::tls::TlsError;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_tokenizer::count::error::CountError;
 use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use rmcp::model::ProtocolVersion;
@@ -23,11 +25,14 @@ use tokio::time::{advance, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::UpstreamBuildError;
+use super::failure::ServiceInitError;
+use super::transport::Services;
 use crate::app::mcp::state::McpState;
 use crate::app::start;
 use crate::app::tests::started_state;
 use crate::routes::tests::{empty_config, state_for, state_in};
 use crate::server::ServerError;
+use crate::server::error::ChatCallsError;
 use crate::state::logging_wiring;
 
 #[tokio::test]
@@ -214,6 +219,32 @@ async fn rejects_bad_tls_policy() {
         error.as_ref(),
         UpstreamBuildError::Policy(TlsPolicyError::SecurityLevel)
     ));
+    let Err(failure) = Services::shared(&state).await else {
+        panic!("sampling accepted an invalid TLS policy");
+    };
+    assert_eq!(failure.source().unwrap().to_string(), error.to_string());
+    let ServiceInitError::Upstream(source) = failure else {
+        panic!("expected an upstream initialization error");
+    };
+    assert!(Arc::ptr_eq(&source, &error));
+}
+
+#[tokio::test]
+async fn sampling_keeps_chat_cause() {
+    let state = state_for(&empty_config());
+    let counter = ChatCallsError::from(CountError::LimitsOverflow);
+    let slot = &state.chat_calls.cell;
+    let Err(error) = slot.get_or_init(|| Err(Arc::new(counter))) else {
+        panic!("fixture already initialized chat calls");
+    };
+    let Err(failure) = Services::shared(&state).await else {
+        panic!("sampling accepted an invalid chat runtime");
+    };
+    assert_eq!(failure.source().unwrap().to_string(), error.to_string());
+    let ServiceInitError::Chat(source) = failure else {
+        panic!("expected a chat initialization error");
+    };
+    assert!(Arc::ptr_eq(&source, error));
 }
 
 #[tokio::test]
