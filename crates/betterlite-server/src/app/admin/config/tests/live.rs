@@ -26,6 +26,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use betterlite_config::sections::settings::{DbRow, FieldSource, JsonValue, Section};
+use betterlite_server_management::allowed_ip_routes::{
+    ADD_ALLOWED_IP_PATH, DELETE_ALLOWED_IP_PATH, GET_ALLOWED_IPS_PATH,
+};
 use betterlite_server_management::ui_theme_routes::ports::ThemeStorage as _;
 use betterlite_server_mcp::proxy_config_state::{
     database::{ConfigStateDatabase, SectionWrite},
@@ -34,6 +37,7 @@ use betterlite_server_mcp::proxy_config_state::{
     state::ProxyConfigState,
 };
 use betterlite_server_ops::callback_config::ports::ConfigSaver;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -90,20 +94,8 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
     fixture.close_async().await.unwrap();
 }
 
-#[tokio::test]
-async fn oneshot_writes_see_storage_disabled_after_mount() {
-    let fixture = database().await;
-    let url = fixture.options.url.expose_secret();
-    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
-    let started = started_service(true);
-    let (state, refresh) = with_overlay(
-        &loaded,
-        outputs_with(&started.service),
-        Arc::new(SavedCallbacks),
-    )
-    .await;
-    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
-    let ports = settings::build(&state);
+async fn disable_storage(state: &Arc<ServerState>) {
+    let ports = settings::build(state);
     let change =
         |enabled| BTreeMap::from([("store_model_in_db".to_owned(), JsonValue::Bool(enabled))]);
     let live = &state.shared.config_sync.live_config;
@@ -131,6 +123,49 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
     assert!(!ports.theme.storage.store_model_in_db());
+}
+
+#[rstest]
+#[case::callback(
+    Method::POST,
+    "/config/callback/delete",
+    r#"{"callback_name":"langfuse"}"#
+)]
+#[case::signup(Method::PATCH, "/update/internal_user_settings", r#"{"teams":[]}"#)]
+#[case::semantic(
+    Method::PATCH,
+    "/update/mcp_semantic_filter_settings",
+    r#"{"enabled":true}"#
+)]
+#[case::websearch(
+    Method::PATCH,
+    "/update/websearch_interception_settings",
+    r#"{"enabled":true}"#
+)]
+#[case::coordination(
+    Method::POST,
+    "/coordination_redis/settings",
+    r#"{"settings":{"host":"cache"}}"#
+)]
+#[case::allowed_ip(Method::POST, ADD_ALLOWED_IP_PATH, r#"{"ip":"10.0.0.1"}"#)]
+#[tokio::test]
+async fn oneshot_writes_see_storage_disabled_after_mount(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &'static str,
+) {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!("{MASTER}  database_url: {url}\n"));
+    let started = started_service(true);
+    let (state, refresh) = with_overlay(
+        &loaded,
+        outputs_with(&started.service),
+        Arc::new(SavedCallbacks),
+    )
+    .await;
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    disable_storage(&state).await;
     let disabled = ConfigSaver::save_config(
         state.shared.general_settings.as_ref(),
         ConfigWithBaseline::from_values(BTreeMap::new()),
@@ -150,41 +185,16 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
         Err(ConfigOverlayPortError::PassThrough)
     ));
     drop(overlay);
-    for (method, path, body) in [
-        (
-            Method::POST,
-            "/config/callback/delete",
-            r#"{"callback_name":"langfuse"}"#,
-        ),
-        (
-            Method::PATCH,
-            "/update/internal_user_settings",
-            r#"{"teams":[]}"#,
-        ),
-        (
-            Method::PATCH,
-            "/update/mcp_semantic_filter_settings",
-            r#"{"enabled":true}"#,
-        ),
-        (
-            Method::POST,
-            "/coordination_redis/settings",
-            r#"{"settings":{"host":"cache"}}"#,
-        ),
-        (Method::POST, "/add/allowed_ip", r#"{"ip":"10.0.0.1"}"#),
-    ] {
-        let (status, bytes) = send(&app, method, path, Some(MASTER_KEY), body).await;
-        assert_eq!(
-            status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{path} {bytes:?}"
-        );
-        let error: ErrorDetail = serde_json::from_slice(&bytes).unwrap();
-        assert!(error.detail.error.contains("STORE_MODEL_IN_DB"), "{path}");
-    }
+    let (status, bytes) = send(&app, method, path, Some(MASTER_KEY), body).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{path} {bytes:?}"
+    );
+    let error: ErrorDetail = serde_json::from_slice(&bytes).unwrap();
+    assert!(error.detail.error.contains("STORE_MODEL_IN_DB"), "{path}");
     assert_eq!(refresh.0.load(Ordering::SeqCst), 0);
     started.service.shutdown().await;
-    drop(ports);
     drop(app);
     drop(state);
     fixture.close_async().await.unwrap();
@@ -493,6 +503,30 @@ async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
     fixture.close_async().await.unwrap();
 }
 
+async fn ip_request(
+    app: &Router,
+    from: &str,
+    path: &str,
+    ip: Option<&str>,
+    status: StatusCode,
+) -> Bytes {
+    let (method, body) = match ip {
+        Some(address) => (Method::POST, Body::from(format!(r#"{{"ip":"{address}"}}"#))),
+        None => (Method::GET, Body::empty()),
+    };
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", from)
+        .body(body)
+        .unwrap();
+    let reply = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(reply.status(), status, "{from} {path}");
+    to_bytes(reply.into_body(), 4096).await.unwrap()
+}
+
 #[tokio::test]
 async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     let fixture = database().await;
@@ -505,40 +539,23 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
     let first = "10.0.0.1";
     let second = "10.0.0.2";
-    let get = "/get/allowed_ips";
-    for (from, path, ip, status) in [
-        (first, "/add/allowed_ip", first, StatusCode::OK),
-        (second, get, "", StatusCode::FORBIDDEN),
-        (first, "/add/allowed_ip", second, StatusCode::OK),
-        (second, "/delete/allowed_ip", first, StatusCode::OK),
-        (first, get, "", StatusCode::FORBIDDEN),
-        (second, get, "", StatusCode::OK),
-    ] {
-        let body = if ip.is_empty() {
-            Body::empty()
-        } else {
-            Body::from(format!(r#"{{"ip":"{ip}"}}"#))
-        };
-        let request = Request::builder()
-            .method(if path == get {
-                Method::GET
-            } else {
-                Method::POST
-            })
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("x-forwarded-for", from)
-            .body(body)
-            .unwrap();
-        let reply = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(reply.status(), status, "{from} {path}");
-        if path == get && status == StatusCode::OK {
-            let bytes = to_bytes(reply.into_body(), 1024).await.unwrap();
-            let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(list.get("data").unwrap(), &[second]);
-        }
-    }
+    let add = ADD_ALLOWED_IP_PATH;
+    let get = GET_ALLOWED_IPS_PATH;
+    ip_request(&app, first, add, Some(first), StatusCode::OK).await;
+    ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
+    ip_request(&app, first, add, Some(second), StatusCode::OK).await;
+    ip_request(
+        &app,
+        second,
+        DELETE_ALLOWED_IP_PATH,
+        Some(first),
+        StatusCode::OK,
+    )
+    .await;
+    ip_request(&app, first, get, None, StatusCode::FORBIDDEN).await;
+    let bytes = ip_request(&app, second, get, None, StatusCode::OK).await;
+    let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(list.get("data").unwrap(), &[second]);
     let row = BTreeMap::from([(
         "allowed_ips".to_owned(),
         JsonValue::Array(vec![JsonValue::from(first)]),
@@ -551,6 +568,8 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         .await
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, row);
+    ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
+    ip_request(&app, first, get, None, StatusCode::OK).await;
     let stage = AuthRequestPolicyStageInput {
         context: master_caller(),
         content_length: None,
@@ -622,6 +641,20 @@ struct WebStatus {
     active_on_this_pod: bool,
 }
 
+async fn websearch_status(app: &Router) -> bool {
+    let (code, response) = send(
+        app,
+        Method::GET,
+        "/get/websearch_interception_settings",
+        Some(MASTER_KEY),
+        "",
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let status: WebStatus = serde_json::from_slice(&response).unwrap();
+    status.active_on_this_pod
+}
+
 #[tokio::test]
 async fn oneshot_websearch_patch_reconfigures_the_registered_logger_before_reply() {
     let fixture = database().await;
@@ -637,31 +670,21 @@ async fn oneshot_websearch_patch_reconfigures_the_registered_logger_before_reply
     };
     add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(source));
     let app = routes::tests::router(state, Router::new(), Router::new());
-    for (body, enabled) in [
-        (
-            r#"{"enabled":true,"search_tool_name":"catalog","enabled_providers":["bedrock"]}"#,
-            true,
-        ),
-        (r#"{"enabled":false}"#, false),
-    ] {
-        patch(&app, "/update/websearch_interception_settings", body).await;
-        assert_eq!(logger.is_registered(), enabled);
-        if enabled {
-            let params = logger.0.lock().unwrap().clone().unwrap();
-            assert_eq!(params.search_tool_name.as_deref(), Some("catalog"));
-        }
-        let (code, response) = send(
-            &app,
-            Method::GET,
-            "/get/websearch_interception_settings",
-            Some(MASTER_KEY),
-            "",
-        )
-        .await;
-        assert_eq!(code, StatusCode::OK);
-        let status: WebStatus = serde_json::from_slice(&response).unwrap();
-        assert_eq!(status.active_on_this_pod, enabled);
-    }
+    let path = "/update/websearch_interception_settings";
+    patch(
+        &app,
+        path,
+        r#"{"enabled":true,"search_tool_name":"catalog","enabled_providers":["bedrock"]}"#,
+    )
+    .await;
+    assert!(logger.is_registered());
+    let params = logger.0.lock().unwrap().clone().unwrap();
+    assert_eq!(params.search_tool_name.as_deref(), Some("catalog"));
+    assert!(websearch_status(&app).await);
+
+    patch(&app, path, r#"{"enabled":false}"#).await;
+    assert!(!logger.is_registered());
+    assert!(!websearch_status(&app).await);
     started.service.shutdown().await;
     drop(app);
     fixture.close_async().await.unwrap();
