@@ -106,7 +106,6 @@ impl<'walk> Successors<'_, 'walk> {
         }
     }
 
-    // _get_deployment_order of every deployment get_model_list returns for the order group
     fn order_levels(
         &self,
         group: &str,
@@ -256,6 +255,16 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
     Ok(run)
 }
 
+fn walk_targets<'hop>(
+    ordered: &'hop [FallbackTarget],
+    shared: &'hop [&'hop FallbackTarget],
+) -> Box<dyn Iterator<Item = &'hop FallbackTarget> + Send + 'hop> {
+    if ordered.is_empty() {
+        return Box::new(shared.iter().copied());
+    }
+    Box::new(ordered.iter().chain(shared.iter().copied()))
+}
+
 #[async_trait]
 impl FallbackSuccessors for Successors<'_, '_> {
     async fn fallback_after_failure<S, R>(
@@ -283,8 +292,7 @@ impl FallbackSuccessors for Successors<'_, '_> {
             Next::Ordered(targets, shared) => (targets, shared),
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let chain: Box<dyn Iterator<Item = &FallbackTarget> + Send + '_> =
-            Box::new(targets.iter().chain(shared.iter().copied()));
+        let chain = walk_targets(&targets, &shared);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(self.errors, result, original, was_retaining)
