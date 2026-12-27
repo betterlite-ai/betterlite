@@ -20,6 +20,9 @@ description: >-
   a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/completion_ports/successors.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallbacks.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_helpers.rs"
     - "crates/betterlite-router-ports/src/completion_ports/routing.rs"
     - "crates/betterlite-router-ports/src/completion_ports/routing/eligibility.rs"
     - "crates/betterlite-server/src/proxy_logging/v3_limiter/caches.rs"
