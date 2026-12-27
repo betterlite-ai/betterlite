@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_auth::admitted_user::UserReads;
+use betterlite_auth::admitted_user::{ReadFault, UserReads};
 use betterlite_auth::auth_cache::keys::USER_NO_MCP_PERMISSION;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
@@ -26,6 +26,11 @@ async fn session_ports_report_the_absent_database() {
     assert!(!UiSessionTeams::has_database(&input.callers.users));
     assert!(!UserReads::has_database(&input.callers.users));
     assert!(reads.server_rows().is_none());
+    let fault = reads
+        .user_object_permission_link("alice", true)
+        .await
+        .unwrap_err();
+    assert!(matches!(fault, LookupError::User(ReadFault::Refused)));
     assert_eq!(
         reads.agent_object_permission_link("bot").await.unwrap(),
         None
@@ -103,6 +108,8 @@ async fn permission_links_expire_with_the_supplied_ttl() {
 async fn session_lookup_reads_the_named_user_and_team() {
     let pair = ReplicaPair::open().await;
     pair.seed(FIXTURES).await;
+    pair.seed(r#"INSERT INTO "LiteLLM_UserTable" (user_id) VALUES ('unassigned')"#)
+        .await;
     let grants = Grants::new(&state_over(&empty_config(), Some(pair.stores.clone())));
     let input = grants.inputs().await.unwrap();
     let models = input.models();
@@ -121,6 +128,11 @@ async fn session_lookup_reads_the_named_user_and_team() {
         .await
         .unwrap();
     assert_eq!(linked.as_deref(), Some("own"));
+    let absent = reads
+        .user_object_permission_link("unassigned", true)
+        .await
+        .unwrap();
+    assert_eq!(absent, None);
     let own = reads.permission("own", true).await.unwrap().unwrap();
     assert_eq!(own.object_permission_id, "own");
     let fault = reads.permission("missing", true).await.unwrap_err();

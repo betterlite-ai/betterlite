@@ -78,7 +78,8 @@ impl ObjectPermissionReads for &Policy<'_> {
     async fn store_link(&self, key: &str, value: &str, ttl: f64) -> Result<(), LookupError> {
         let options = WriteOptions {
             ttl: Some(WriteTtl { seconds: ttl }),
-            ..WriteOptions::default()
+            local_only: false,
+            refresh_ttl: false,
         };
         self.input
             .grants
@@ -142,14 +143,11 @@ impl ObjectPermissionReads for &Policy<'_> {
     }
 
     async fn user_object_permission_link(&self, user_id: &str, check_db_only: bool) -> LinkResult {
-        let row = self
-            .input
-            .callers
-            .users
-            .user_by_id(user_id, check_db_only)
-            .await
-            .map_err(LookupError::User)?;
-        Ok(row.and_then(|item| item.object_permission_id))
+        let users = &self.input.callers.users;
+        match users.user_by_id(user_id, check_db_only).await {
+            Ok(row) => Ok(row.and_then(|record| record.object_permission_id)),
+            Err(fault) => Err(LookupError::User(fault)),
+        }
     }
 
     async fn agent_object_permission_link(&self, agent_id: &str) -> LinkResult {

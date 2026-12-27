@@ -10,6 +10,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_mcp::toolset_cache::invalidate::invalidate_toolset_cache;
 use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache};
 use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::ToolsetCacheInvalidator;
+use serde_json::{from_value, to_value};
 
 // every toolset key starts with this, so the eviction walks the partition those keys land in
 const TOOLSET_KEY_PREFIX: &str = "toolset_";
@@ -24,10 +25,9 @@ impl ToolsetCache for AuthToolsetCache {
     type Error = BackendError;
 
     async fn get(&self, key: &str) -> Option<CachedToolset> {
-        // The auth cache's typed reader only accepts objects. CachedToolset also
-        // decodes LiteLLM's bare string for a negative name lookup.
+        // The typed cache reader drops LiteLLM's string sentinel for a missing toolset.
         let payload = self.cache.async_get(key, false).await?;
-        match serde_json::to_value(payload).and_then(serde_json::from_value) {
+        match to_value(payload).and_then(from_value) {
             Ok(cached) => Some(cached),
             Err(error) => {
                 // LiteLLM rebuilds the model from the cached dict, so an unreadable entry reads as a miss and the row is read again
