@@ -1,10 +1,12 @@
 use super::super::{callbacks, update_state};
+use crate::auth::auth_request_policy::AuthRequestPolicyStageInput;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, ProxyCallback, ProxyCallbackSource,
 };
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_ops::config_update::store::ConfigUpdateStore;
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
@@ -20,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use betterlite_config::sections::settings::{DbRow, FieldSource, JsonValue, Section};
@@ -113,6 +115,13 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
             .apply_db_row(DbRow::GeneralSettings, change(true));
     }
     assert!(ports.sso.store_model_in_db.enabled());
+    assert!(
+        ports
+            .coordination
+            .settings
+            .storage_enabled(&ports.coordination.config)
+            .await
+    );
     assert!(ports.ui.config.store_model_in_db());
     assert!(ports.theme.storage.store_model_in_db());
     live.lock()
@@ -542,6 +551,19 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         .await
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, row);
+    let stage = AuthRequestPolicyStageInput {
+        context: master_caller(),
+        content_length: None,
+        forwarded_for: Some(second.to_owned()),
+        client_host: None,
+        route: get.to_owned(),
+        content_type: None,
+        body: Bytes::new(),
+        slot: Some(state.auth_request_policy.clone()),
+    };
+    let diagnostic = format!("{stage:?}");
+    assert!(diagnostic.contains("has_slot: true"));
+    assert!(!diagnostic.contains(first));
     let policy = state.auth_request_policy.settings.current();
     assert_eq!(policy.allowed_ips.unwrap(), [first]);
     drop(app);

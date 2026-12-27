@@ -18,7 +18,7 @@ use betterlite_server_management::{
 };
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::{
-    config_overlay_port::ConfigOverlayPort,
+    config_overlay_port::{ConfigOverlayPort, runtime_overrides::RuntimeOverrides},
     db_settings_reload::{
         SettingsReloadError,
         ports::{SemanticFilterConfig, SemanticFilterReload as _},
@@ -123,6 +123,7 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
         callbacks: Arc::clone(&shared.callbacks),
         reinitialize: Arc::new(SearchUpdates {
             overlay: Arc::clone(&shared.config_sync.config_overlay),
+            overrides: Arc::clone(&shared.config_sync.runtime_overrides),
             live: Arc::clone(&shared.config_sync.live_config),
             logging: Arc::clone(&shared.proxy_logging),
             filter: Arc::clone(&shared.semantic_filter),
@@ -134,6 +135,7 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
 
 struct SearchUpdates {
     overlay: Arc<dyn ConfigOverlayPort>,
+    overrides: Arc<RuntimeOverrides>,
     live: Arc<AsyncMutex<ProxyConfigState>>,
     logging: Arc<ProxyLogging>,
     filter: Arc<SemanticFilterSlot>,
@@ -174,7 +176,7 @@ impl SearchReload for SearchUpdates {
                 };
                 let _installed = self.filter.rebuild(&settings, runtime.as_ref()).await;
             }
-            SearchKind::ToolSearch => (),
+            SearchKind::ToolSearch => self.overrides.set(key, value.clone()),
             SearchKind::WebSearch => {
                 self.live
                     .lock()
