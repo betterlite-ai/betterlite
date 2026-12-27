@@ -11,58 +11,44 @@ pub(super) fn decode_text(body: &[u8], mode: Mode) -> Option<String> {
         index = index.saturating_add(1_usize);
         if byte == b'+' {
             index = decode_shift(body, index, &mut text, mode)?;
+        } else if byte.is_ascii() {
+            text.push(char::from(byte));
         } else {
-            decode_plain(&mut text, byte, mode)?;
+            text.push(mode.invalid()?);
         }
     }
     Some(text)
 }
-fn decode_plain(text: &mut String, byte: u8, mode: Mode) -> Option<()> {
-    if byte.is_ascii() {
-        text.push(char::from(byte));
-        return Some(());
-    }
-    match mode {
-        Mode::Replace => {
-            text.push(char::REPLACEMENT_CHARACTER);
-            Some(())
-        }
-        Mode::Strict => None,
-    }
-}
+
 fn decode_shift(body: &[u8], start: usize, text: &mut String, mode: Mode) -> Option<usize> {
-    let mut index = start;
-    while body
-        .get(index)
-        .is_some_and(|next| base64_value(*next).is_some())
-    {
-        index = index.saturating_add(1_usize);
-    }
-    let slice = body.get(start..index).unwrap_or_default();
-    if body.get(index) == Some(&b'-') {
-        if slice.is_empty() {
-            text.push('+');
-        } else {
-            decode_block(slice, text, mode)?;
+    let tail = body.get(start..)?;
+    let length = tail
+        .iter()
+        .take_while(|&&byte| base64_value(byte).is_some())
+        .count();
+    let end = start.checked_add(length)?;
+    let terminator = body.get(end).copied();
+    if length == 0_usize {
+        match terminator {
+            Some(b'-') => text.push('+'),
+            Some(_) => text.push(mode.invalid()?),
+            None => return Some(end),
         }
-        return Some(index.saturating_add(1_usize));
+        return end.checked_add(1_usize);
     }
-    if !slice.is_empty() {
-        decode_block(slice, text, mode)?;
-        return Some(index);
-    }
-    if body.get(index).is_some() {
-        return match mode {
-            Mode::Replace => {
-                text.push(char::REPLACEMENT_CHARACTER);
-                Some(index.saturating_add(1_usize))
-            }
-            Mode::Strict => None,
-        };
-    }
-    Some(index)
+    let block = tail.get(..length)?;
+    let malformed = decode_block(block, terminator, text, mode)?;
+    // CPython consumes any terminator on a shift error, but only '-' on success.
+    let consumed = terminator.is_some() && (malformed || terminator == Some(b'-'));
+    end.checked_add(usize::from(consumed))
 }
-fn decode_block(block: &[u8], text: &mut String, mode: Mode) -> Option<()> {
+
+fn decode_block(
+    block: &[u8],
+    terminator: Option<u8>,
+    text: &mut String,
+    mode: Mode,
+) -> Option<bool> {
     let mut bits = 0_u32;
     let mut count = 0_u32;
     let mut units = Vec::new();
@@ -78,20 +64,18 @@ fn decode_block(block: &[u8], text: &mut String, mode: Mode) -> Option<()> {
             count = shift;
         }
     }
-    if count != 0_u32 && (count > 4_u32 || bits != 0_u32) {
-        match mode {
-            Mode::Replace => units.push(0xFFFD_u16),
-            Mode::Strict => return None,
-        }
+    let malformed = count >= 6_u32 || bits != 0_u32;
+    // A pending high surrogate is discarded on a shift error or a non-ASCII terminator.
+    if (malformed || terminator.is_some_and(|byte| !byte.is_ascii()))
+        && matches!(units.last(), Some(0xd800..=0xdbff))
+    {
+        units.pop();
     }
     for result in char::decode_utf16(units) {
-        match result.ok() {
-            Some(ch) => text.push(ch),
-            None => match mode {
-                Mode::Replace => text.push(char::REPLACEMENT_CHARACTER),
-                Mode::Strict => return None,
-            },
-        }
+        text.push(result.ok().or_else(|| mode.invalid())?);
     }
-    Some(())
+    if malformed {
+        text.push(mode.invalid()?);
+    }
+    Some(malformed)
 }

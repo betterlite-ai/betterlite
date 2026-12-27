@@ -1,4 +1,5 @@
 use super::codecs;
+use super::gb2312;
 use super::iso2022;
 use super::punycode;
 use super::tables::SINGLE_BYTE_TABLES;
@@ -19,7 +20,8 @@ pub(crate) fn decode(module: &str, body: &[u8]) -> Option<String> {
         "utf_8_sig" => str::from_utf8(body)
             .ok()
             .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text).to_owned()),
-        "hz" => codecs::hz_text(body, codecs::Mode::Strict),
+        "gb2312" => gb2312::decode(body, gb2312::State::Gb2312, codecs::Mode::Strict),
+        "hz" => gb2312::decode(body, gb2312::State::Ascii, codecs::Mode::Strict),
         "unicode_escape" => codecs::esc_text(body, false, codecs::Mode::Strict),
         "raw_unicode_escape" => codecs::esc_text(body, true, codecs::Mode::Strict),
         "punycode" => punycode::decode_punycode_text(body, codecs::Mode::Strict),
@@ -78,6 +80,9 @@ fn decode_utf_strict(module: &str, body: &[u8], width: UtfWidth) -> Option<Strin
     if !rest.len().is_multiple_of(unit) {
         return None;
     }
+    decode_units(rest, width, big)
+}
+fn decode_units(rest: &[u8], width: UtfWidth, big: bool) -> Option<String> {
     let mut text = String::new();
     if matches!(width, UtfWidth::Two) {
         let mut units = Vec::new();

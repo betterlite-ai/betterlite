@@ -129,6 +129,11 @@ impl PunycodeDecoder {
         let Some(updated) = self.codepoint.checked_add(total.div_euclid(modulus)) else {
             return self.recover_codepoint();
         };
+        // Python retains surrogate values in the running delta even when Rust cannot emit them.
+        if (0xd800_u128..=0xdfff_u128).contains(&updated) {
+            self.codepoint = updated;
+            return self.mode.invalid();
+        }
         let Some(ch) = u32::try_from(updated).ok().and_then(char::from_u32) else {
             return self.recover_codepoint();
         };

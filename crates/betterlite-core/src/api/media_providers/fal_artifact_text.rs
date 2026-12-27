@@ -7,6 +7,7 @@ mod iso2022;
 pub(crate) mod parameter;
 pub(crate) mod punycode;
 mod tables;
+mod tests;
 mod utf7;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
 const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs euc_jis_2004=euc-jp euc_jisx0213=euc-jp shift_jis_2004=shift-jis shift_jisx0213=shift-jis";
@@ -36,8 +37,11 @@ const EXACT_CODECS: &[(&str, DecodeFn)] = &[
         body_text(&HeaderMap::new(), body)
             .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
     }),
+    ("gb2312", |body| {
+        Ok(gb2312::decode(body, gb2312::State::Gb2312, codecs::Mode::Replace).unwrap_or_default())
+    }),
     ("hz", |body| {
-        Ok(codecs::hz_text(body, codecs::Mode::Replace).unwrap_or_default())
+        Ok(gb2312::decode(body, gb2312::State::Ascii, codecs::Mode::Replace).unwrap_or_default())
     }),
     ("unicode_escape", |body| {
         Ok(codecs::esc_text(body, false, codecs::Mode::Replace).unwrap_or_default())
@@ -55,7 +59,8 @@ fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
         return Err(DecodeError::MissingUtf32Bom);
     }
     if module == "iso2022_kr" || module == "iso2022_jp" || module.starts_with("iso2022_jp_") {
-        return Ok(iso2022::iso_text(body, module, codecs::Mode::Replace).unwrap_or_default());
+        return iso2022::iso_text(body, module, codecs::Mode::Replace)
+            .ok_or(DecodeError::MissingUtf32Bom);
     }
     if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
         return (entry.1)(body);

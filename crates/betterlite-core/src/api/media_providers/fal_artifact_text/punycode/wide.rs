@@ -1,3 +1,4 @@
+mod tests;
 use super::punycode_digit;
 use std::ops::Range;
 const BASE: u128 = 35_u128;

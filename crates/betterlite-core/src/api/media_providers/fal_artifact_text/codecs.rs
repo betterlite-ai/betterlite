@@ -1,10 +1,16 @@
-use super::decode_with_label;
-use super::gb2312;
 use std::str;
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Replace,
     Strict,
+}
+impl Mode {
+    pub(super) const fn invalid(self) -> Option<char> {
+        match self {
+            Self::Replace => Some(char::REPLACEMENT_CHARACTER),
+            Self::Strict => None,
+        }
+    }
 }
 #[derive(Clone, Copy)]
 struct Digits {
@@ -133,58 +139,4 @@ pub(super) fn esc_text(body: &[u8], raw: bool, mode: Mode) -> Option<String> {
         index = next;
     }
     Some(text)
-}
-pub(super) fn hz_text(body: &[u8], mode: Mode) -> Option<String> {
-    let (mut text, mut gb, mut rest) = (String::new(), false, body);
-    while !rest.is_empty() {
-        rest = hz_step(&mut gb, rest, &mut text, mode)?;
-    }
-    Some(text)
-}
-fn hz_gb_pair(byte: u8, partner: u8, mode: Mode) -> Option<(usize, Option<char>, bool)> {
-    if !gb2312::valid_pair(byte, partner) {
-        return match mode {
-            Mode::Strict => None,
-            Mode::Replace => Some((1_usize, Some('\u{fffd}'), true)),
-        };
-    }
-    let bytes = [
-        byte.saturating_add(0x80_u8),
-        partner.saturating_add(0x80_u8),
-    ];
-    let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
-    let single = decoded.chars().count() == 1_usize;
-    let ch = decoded.chars().next().unwrap_or('\u{fffd}');
-    if matches!(mode, Mode::Strict) && (!single || ch == '\u{fffd}') {
-        return None;
-    }
-    Some((2_usize, Some(ch), true))
-}
-fn hz_step<'rest>(
-    gb: &mut bool,
-    rest: &'rest [u8],
-    text: &mut String,
-    mode: Mode,
-) -> Option<&'rest [u8]> {
-    let (&byte, tail) = rest.split_first()?;
-    let (step, out, next_gb) = match (*gb, byte, tail.first().copied()) {
-        (false, b'~', Some(b'\n')) | (true, b'~', Some(b'}')) => (2_usize, None, false),
-        (false, b'~', Some(b'{')) => (2_usize, None, true),
-        (false, b'~', Some(b'~')) => (2_usize, Some('~'), false),
-        (false, b'~' | 0x80_u8..=0xff_u8, _) => match mode {
-            Mode::Replace => (1_usize, Some('\u{fffd}'), false),
-            Mode::Strict => return None,
-        },
-        (false, 0..=0x7f, _) => (1_usize, Some(char::from(byte)), false),
-        (true, 0x21_u8..=0x77_u8, Some(partner @ 0x21_u8..=0x7e_u8)) => {
-            hz_gb_pair(byte, partner, mode)?
-        }
-        (true, ..) => match mode {
-            Mode::Replace => (1_usize, Some('\u{fffd}'), true),
-            Mode::Strict => return None,
-        },
-    };
-    *gb = next_gb;
-    text.extend(out);
-    rest.get(step..)
 }

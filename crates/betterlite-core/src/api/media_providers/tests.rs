@@ -772,7 +772,7 @@ fn punycode_overflow_exact_adapt_bias_boundary() {
 }
 
 #[test]
-fn punycode_overflow_long_span_uses_bounded_bias_fallback() {
+fn punycode_overflow_long_span_matches_cpython_text() {
     let mut body = b"Request timed out-".to_vec();
     let digits = body.len();
     body.resize(digits.saturating_add(513_usize), b'9');
