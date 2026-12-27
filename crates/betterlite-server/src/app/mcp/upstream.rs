@@ -18,6 +18,8 @@ use betterlite_mcp::mcp_preview::timeouts::{TimeoutError, Timeouts};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
+use tokio::sync::OnceCell;
+use tokio::task::JoinError;
 use tokio_util::sync::DropGuard;
 
 use self::capture::ServerErrorCapture;
@@ -33,6 +35,8 @@ pub enum UpstreamBuildError {
     Policy(#[from] TlsPolicyError),
     #[error(transparent)]
     Tls(#[from] TlsError),
+    #[error("MCP TLS validation task failed")]
+    Validation(#[from] JoinError),
     #[error(transparent)]
     Redactor(#[from] RedactionError),
     #[error(transparent)]
@@ -46,6 +50,7 @@ pub struct McpUpstream {
     pub clients: Arc<UpstreamClients>,
     pub listing: Arc<Listing>,
     pub callbacks: CallbackSlot,
+    validation: OnceCell<Result<(), Arc<UpstreamBuildError>>>,
     _shutdown: DropGuard,
 }
 
@@ -58,8 +63,6 @@ impl McpUpstream {
     ) -> Result<Self, UpstreamBuildError> {
         let timeouts = Timeouts::try_from(&config.sections.mcp_tool_helpers)?;
         let tls = TlsPolicy::resolve(config, &shared.environment, None)?;
-        // The SDK opens its transport lazily. Validate the CA before accepting any work.
-        drop(apply_policy(base_builder(), &tls)?);
         let base = HttpBase {
             proxy: Arc::clone(&shared.http.policy),
             tls: tls.clone(),
@@ -90,7 +93,25 @@ impl McpUpstream {
             clients,
             listing,
             callbacks,
+            validation: OnceCell::new(),
             _shutdown: guard,
         })
+    }
+
+    pub async fn validate_tls(&self) -> Result<(), Arc<UpstreamBuildError>> {
+        self.validation
+            .get_or_init(|| async {
+                let tls = self.clients.settings.tls.clone();
+                let tracker = &self.listing.fetcher.tracker;
+                // Applying the policy opens the CA file, so keep it off the runtime workers.
+                tracker
+                    .spawn_blocking(move || apply_policy(base_builder(), &tls).map(drop))
+                    .await
+                    .map_err(UpstreamBuildError::from)
+                    .and_then(|result| result.map_err(UpstreamBuildError::from))
+                    .map_err(Arc::new)
+            })
+            .await
+            .clone()
     }
 }

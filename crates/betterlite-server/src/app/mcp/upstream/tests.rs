@@ -12,7 +12,6 @@ use betterlite_config::tls::{TlsPolicyError, Verification};
 use betterlite_http::tls::TlsError;
 use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
-use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
@@ -160,12 +159,15 @@ async fn loads_custom_trust_roots() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("ca.pem");
     let root = generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    tokio::fs::write(&file, root.cert.pem()).await.unwrap();
     let path = file.to_str().unwrap().to_owned();
     let env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path.clone())]);
     let state = state_in(&empty_config(), env);
     let mcp = McpState::shared(&state);
-    let tls = &mcp.upstream.as_ref().unwrap().clients.settings.tls;
+    let upstream = mcp.upstream.as_ref().unwrap();
+    // The CA becomes available after route mounting, before startup.
+    tokio::fs::write(&file, root.cert.pem()).await.unwrap();
+    upstream.validate_tls().await.unwrap();
+    let tls = &upstream.clients.settings.tls;
     assert_eq!(tls.verification, Verification::CaFile(path.clone()));
     assert_eq!(tls.ca_file.as_ref(), Some(&path));
 }
@@ -219,17 +221,18 @@ async fn validates_ca_before_connecting() {
     )]);
     let state = state_in(&empty_config(), env);
     let mcp = McpState::shared(&state);
-    let Err(cached) = &mcp.upstream else {
-        panic!("the missing CA must prevent client construction");
-    };
+    let upstream = mcp.upstream.as_ref().unwrap();
     // MCP startup reads this registry before priming discovery. A late check would block here.
     let registry = mcp.core.registry.servers.write().await;
-    let result = Box::pin(start(&state)).now_or_never().unwrap();
+    let result = timeout(Duration::from_secs(5), Box::pin(start(&state)))
+        .await
+        .unwrap();
     drop(registry);
     let ServerError::McpUpstream(error) = result.unwrap_err() else {
         panic!("expected the cached MCP startup failure");
     };
-    assert!(Arc::ptr_eq(cached, &error));
+    let cached = upstream.validate_tls().await.unwrap_err();
+    assert!(Arc::ptr_eq(&cached, &error));
     assert!(matches!(
         error.as_ref(),
         UpstreamBuildError::Tls(TlsError::ReadCa(_))

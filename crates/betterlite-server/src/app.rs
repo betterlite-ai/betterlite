@@ -57,7 +57,9 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     McpState::shared(state)
         .upstream
         .as_ref()
-        .map_err(Arc::clone)?;
+        .map_err(Arc::clone)?
+        .validate_tls()
+        .await?;
     mcp::start(state).await;
     inference::start(state).await?;
     pass_through::start(state).await;
