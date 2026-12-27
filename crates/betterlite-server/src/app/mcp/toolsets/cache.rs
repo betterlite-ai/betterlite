@@ -24,12 +24,11 @@ impl ToolsetCache for AuthToolsetCache {
     type Error = BackendError;
 
     async fn get(&self, key: &str) -> Option<CachedToolset> {
-        match self
-            .cache
-            .async_get_typed::<CachedToolset>(key, false)
-            .await
-        {
-            Ok(cached) => cached,
+        // The auth cache's typed reader only accepts objects. CachedToolset also
+        // decodes LiteLLM's bare string for a negative name lookup.
+        let payload = self.cache.async_get(key, false).await?;
+        match serde_json::to_value(payload).and_then(serde_json::from_value) {
+            Ok(cached) => Some(cached),
             Err(error) => {
                 // LiteLLM rebuilds the model from the cached dict, so an unreadable entry reads as a miss and the row is read again
                 tracing::warn!(%error, key, "the cached toolset is unreadable, reading the row again");

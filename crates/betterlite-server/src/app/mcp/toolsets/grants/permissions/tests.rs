@@ -7,6 +7,7 @@ use betterlite_mcp::auth::object_permission_hydration::reads::{
     CachedLink, ObjectPermissionReads, OrgPermissionLink,
 };
 use betterlite_mcp::auth::object_permission_hydration::record::AGENT_NO_PERMISSION_SENTINEL;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::super::Grants;
@@ -58,9 +59,10 @@ async fn links_use_the_shared_auth_cache() {
         reads.cached_link(name).await.unwrap(),
         CachedLink::Id("own".to_owned())
     );
-    let cache = &state.shared.auth_cache;
-    let value = cache.get_typed::<String>(name, true).unwrap();
-    assert_eq!(value.as_deref(), Some("own"));
+    assert_eq!(
+        state.shared.auth_cache.get(name, true),
+        Some(Json::Text(String::from("own")))
+    );
 }
 
 #[rstest]

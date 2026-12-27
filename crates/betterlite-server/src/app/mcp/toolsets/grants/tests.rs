@@ -14,12 +14,13 @@ use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 
 pub(super) const FIXTURES: &str = r#"
 INSERT INTO "LiteLLM_ObjectPermissionTable" (object_permission_id, mcp_toolsets)
-VALUES ('own', ARRAY['personal']), ('team', ARRAY['shared']), ('other', ARRAY['hidden']);
-INSERT INTO "LiteLLM_TeamTable" (team_id, object_permission_id, members_with_roles, max_budget)
-VALUES ('current', 'team', '[{"user_id":"alice","role":"user"}]', NULL),
-       ('former', 'other', '[{"user_id":"bob","role":"user"}]', NULL),
-       ('litellm-dashboard', 'other', '[{"user_id":"alice","role":"user"}]', NULL),
-       ('limited', 'other', '[{"user_id":"alice","role":"user"}]', 1);
+VALUES ('own', ARRAY['personal']), ('team', ARRAY['shared']), ('other', ARRAY['hidden']),
+       ('over-budget', ARRAY['restricted']);
+INSERT INTO "LiteLLM_TeamTable" (team_id, object_permission_id, members_with_roles, max_budget, spend)
+VALUES ('current', 'team', '[{"user_id":"alice","role":"user"}]', NULL, 0),
+       ('former', 'other', '[{"user_id":"bob","role":"user"}]', NULL, 0),
+       ('litellm-dashboard', 'other', '[{"user_id":"alice","role":"user"}]', NULL, 0),
+       ('limited', 'over-budget', '[{"user_id":"alice","role":"user"}]', 1, 2);
 INSERT INTO "LiteLLM_TeamTable" (team_id, object_permission_id, members_with_roles, metadata)
 VALUES ('invalid', 'other', '[{"user_id":"alice","role":"user"}]', '{"mcp_rpm_limit":{"files":"bad"}}');
 INSERT INTO "LiteLLM_UserTable" (user_id, object_permission_id, teams)
