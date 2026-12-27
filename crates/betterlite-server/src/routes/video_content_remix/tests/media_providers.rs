@@ -674,6 +674,16 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request ~\ntimed out",
     StatusCode::REQUEST_TIMEOUT
 )]
+#[case::utf32_malformed_label(
+    "text/plain; charset*=utf-32''utf7",
+    b"+AFI-\x65\x71\x75\x65\x73\x74 timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::punycode_malformed_label(
+    "text/plain; charset*=punycode''hz-0",
+    b"Request ~\ntimed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
 #[case::named_space(
     "text/plain; charset=unicode_escape",
     b"Request\\N{space}timed out",
@@ -694,6 +704,11 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request timed out-dtb",
     StatusCode::GATEWAY_TIMEOUT
 )]
+#[case::punycode_non_utf8_suffix(
+    "text/plain; charset=punycode",
+    b"Request timed out-\xff",
+    StatusCode::REQUEST_TIMEOUT
+)]
 #[case::jp_shift(
     "text/plain; charset=iso2022_jp_2",
     b"Request \x0e\x0ftimed out",
@@ -712,6 +727,16 @@ async fn artifact_timeout_parameter_and_escape_codecs(
 ) {
     let answer = timeout_reply(content_type, body);
     assert_eq!(artifact_status(answer).await, expected);
+}
+
+#[tokio::test]
+async fn artifact_punycode_long_valid_body_keeps_gateway_timeout() {
+    let mut body = b"Request timed out".to_vec();
+    let current = body.len();
+    body.resize(current.saturating_add(35_000_usize), b'x');
+    body.extend_from_slice(b"-k0411187a");
+    let answer = timeout_reply("text/plain; charset=punycode", &body);
+    assert_eq!(artifact_status(answer).await, StatusCode::GATEWAY_TIMEOUT);
 }
 
 #[tokio::test]
