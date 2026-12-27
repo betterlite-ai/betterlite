@@ -47,12 +47,12 @@ async fn reject_owned(
     settings: &JsonValue,
 ) -> Result<(), RouteError> {
     let changed = BTreeMap::from([(COORDINATION_REDIS_KEY.to_owned(), settings.clone())]);
-    match state
+    let ownership = state
         .config
         .lock()
         .await
-        .reject_config_owned_writes(Section::GeneralSettings, &changed)
-    {
+        .reject_config_owned_writes(Section::GeneralSettings, &changed);
+    match ownership {
         Ok(()) => Ok(()),
         Err(ConfigStateError::ConfigOwned(detail)) => Err(RouteError::ConfigOwned(detail)),
         Err(error) => Err(RouteError::Internal(error.to_string())),

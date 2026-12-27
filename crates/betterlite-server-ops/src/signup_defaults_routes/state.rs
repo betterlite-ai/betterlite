@@ -33,7 +33,7 @@ impl SettingsSource for Mutex<ProxyConfigState> {
 
 #[async_trait]
 impl SettingsSource for ProxyConfigState {
-    async fn settings_snapshot(&self) -> ProxyConfigState {
+    async fn settings_snapshot(&self) -> Self {
         snapshot(self)
     }
 }
