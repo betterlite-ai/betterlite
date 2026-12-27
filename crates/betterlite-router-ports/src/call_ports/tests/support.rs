@@ -26,7 +26,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
-use betterlite_router::retry_policy::policy::{RetryPolicies, RetryPolicy};
+use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
@@ -219,23 +219,6 @@ pub(super) fn first_deployment(router: &ProxyRouter) -> Deployment {
 
 pub(super) fn fallbacks_config() -> Arc<FallbacksConfig> {
     fallbacks_with_retries(1)
-}
-
-pub(super) fn bad_request_retry_policy() -> RetryPolicies {
-    RetryPolicies {
-        global: Some(RetryPolicy {
-            bad_request: Some(1_i64),
-            authentication: None,
-            timeout: None,
-            rate_limit: None,
-            content_policy: None,
-            internal_server: None,
-            service_unavailable: None,
-            not_found: None,
-            fallback: None,
-        }),
-        model_group: BTreeMap::new(),
-    }
 }
 
 pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {

@@ -6,10 +6,9 @@ mod pure_cases;
 mod support;
 use self::support::{
     Absent, FakeDispatcher, NO_ROUTER, OverLimit, PlannedAttempt, Refusing, ScriptedSync,
-    StaticMessagesSource, bad_request_retry_policy, chat_request, deployments_config, fallback_run,
-    fallbacks_config, first_deployment, forward_call, generic_fallbacks, json, lock,
-    messages_attempt, mock_result, native_input, server_error, stream_result, two_deployments,
-    with_backup,
+    StaticMessagesSource, chat_request, deployments_config, fallback_run, fallbacks_config,
+    first_deployment, forward_call, generic_fallbacks, json, lock, messages_attempt, mock_result,
+    native_input, server_error, stream_result, two_deployments, with_backup,
 };
 use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
@@ -43,6 +42,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
 use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
 use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage, Filter, ProviderLookup};
@@ -891,7 +891,9 @@ impl GenericAttempt for Parameterized {
 #[tokio::test]
 async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
-    Arc::get_mut(&mut adapter.config).unwrap().policies = bad_request_retry_policy();
+    let policies: RetryPolicies =
+        serde_json::from_str(r#"{"global":{"BadRequestErrorRetries":1}}"#).unwrap();
+    Arc::get_mut(&mut adapter.config).unwrap().policies = policies;
     let attempt = Arc::new(Parameterized(Mutex::default()));
     let handed: Arc<dyn GenericAttempt> = Arc::<Parameterized>::clone(&attempt);
     let run = fallback_run(
