@@ -122,18 +122,16 @@ fn clean_digits(text: &str) -> Result<String, IssueKind> {
 }
 
 fn timeout_number(value: &Json) -> Result<Option<Number>, IssueKind> {
-    let seconds = match value {
-        Json::Bool(flag) => f64::from(u8::from(*flag)),
-        Json::Number(number) if number.as_str().contains(['.', 'e', 'E']) => {
-            return Ok(number.as_f64().and_then(Number::from_f64));
-        }
-        Json::Number(number) => number.as_f64().ok_or(IssueKind::FloatType)?,
-        Json::Text(text) => timeout_text(text)?,
-        Json::Null | Json::List(_) | Json::Object(_) => {
-            return Err(IssueKind::FloatType);
-        }
-    };
-    Ok(Number::from_f64(seconds))
+    match value {
+        Json::Bool(flag) => Ok(Number::from_f64(f64::from(u8::from(*flag)))),
+        Json::Number(number) => match number.as_f64() {
+            Some(seconds) => Ok(Number::from_f64(seconds)),
+            None if number.as_str().contains(['.', 'e', 'E']) => Ok(None),
+            None => Err(IssueKind::FloatType),
+        },
+        Json::Text(text) => timeout_text(text).map(Number::from_f64),
+        Json::Null | Json::List(_) | Json::Object(_) => Err(IssueKind::FloatType),
+    }
 }
 
 fn timeout_text(text: &str) -> Result<f64, IssueKind> {

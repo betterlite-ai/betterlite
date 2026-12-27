@@ -651,6 +651,7 @@ fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*
 #[case::negative_text("max_concurrent_requests", r#""-5""#, "-5")]
 #[case::integer_zero("max_concurrent_requests", r#""0""#, "0")]
 #[case::timeout_integer("timeout", "2", "2.0")]
+#[case::timeout_beyond_u64("timeout", "100000000000000000000", "1e20")]
 #[case::timeout_fraction("timeout", "0.5", "0.5")]
 #[case::timeout_bool("timeout", "true", "1.0")]
 #[case::timeout_exponent("timeout", r#"" 1.25e1 ""#, "12.5")]
