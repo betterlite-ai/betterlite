@@ -507,6 +507,37 @@ async fn ignore_invalid_deployments_skips_an_unresolvable_model_before_the_execu
     assert!(sent_head(upstream).contains("authorization: bearer user-key"));
 }
 
+#[tokio::test]
+async fn ignore_invalid_deployments_accepts_only_invalid_rows() {
+    let config = format!(
+        r#"{{"model_list":[{}],"ignore_invalid_deployments":true}}"#,
+        UNSUPPORTED_ROW
+    );
+    let built = source().build(user_config(&config)).await.unwrap();
+    assert!(model_names(&built).is_empty());
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert!(snapshot.models.is_empty());
+}
+
+#[tokio::test]
+async fn a_user_row_keeps_its_deployment_limit_defaults() {
+    let row = format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"user-one"}},"litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{UNREACHABLE}/v1","api_key":"user-key","default_api_key_rpm_limit":50,"default_api_key_tpm_limit":1000}}}}"#
+    );
+    let config = format!(r#"{{"model_list":[{row}]}}"#);
+    let built = source().build(user_config(&config)).await.unwrap();
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    let params = &snapshot.models.first().unwrap().litellm_params;
+    assert!(matches!(
+        params.get("default_api_key_rpm_limit"),
+        Some(Json::Number(value)) if value.as_u64() == Some(50_u64)
+    ));
+    assert!(matches!(
+        params.get("default_api_key_tpm_limit"),
+        Some(Json::Number(value)) if value.as_u64() == Some(1000_u64)
+    ));
+}
+
 // the proxy's legacy settings are keyed by model id, so a user custom row with config.yaml's id keeps its own base
 #[tokio::test]
 async fn refuse_a_config_yaml_global_base_to_reach_a_custom_row() {
