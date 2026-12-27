@@ -26,6 +26,7 @@ use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::error::ErrorClass;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 
 // access, budget and rate seams answer allow: this route has no principal or database rows to read
 pub(super) struct GatewayStandins;
@@ -34,6 +35,7 @@ pub(super) struct GatewayStandins;
 pub(super) struct GatewayCompletion<'call> {
     pub(super) executor: &'call ChatExecutor,
     pub(super) summary_model: Option<&'call str>,
+    pub(super) aliases: &'call AliasMap,
     pub(super) logging: Option<&'call BridgeLogging>,
 }
 #[async_trait]
@@ -47,8 +49,13 @@ impl SummaryCompletion for GatewayCompletion<'_> {
                 message: String::from("no summary model is configured"),
             });
         };
+        let target = self
+            .aliases
+            .get(group)
+            .and_then(AliasTarget::resolved)
+            .unwrap_or(group);
         let Some(deployment) = self.executor.deployments.iter().find(|deployment| {
-            deployment.model_group == group || deployment.litellm_model == group
+            deployment.model_group == target || deployment.litellm_model == target
         }) else {
             return Err(SummaryCallFailure {
                 message: format!("no model_list entry serves the summary model {group}"),
@@ -61,7 +68,7 @@ impl SummaryCompletion for GatewayCompletion<'_> {
         let Some(logging) = self.logging else {
             return completion.complete(call).await;
         };
-        let started = summary::start(logging, &call);
+        let started = summary::start(logging, &call, deployment, self.aliases);
         let answer = completion.complete(call).await?;
         if let Err(error) = started.and_then(|state| summary::log(&logging.success, state, &answer))
         {

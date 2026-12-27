@@ -5,10 +5,19 @@ use betterlite_core::api::summary_execution::completion::SummaryCall;
 use betterlite_core::api::summary_execution::extract::{
     CompletionAnswer, CompletionChoice, ExtractionError, extract_usage,
 };
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_metadata::params::metadata_from_litellm_params;
+use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
+use betterlite_models::decisions::Json as Decision;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
+use betterlite_router::fallback_attempts::error::FallbackError;
+use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -22,6 +31,10 @@ use crate::pre_call_step::logging::{LoggingRequest, build_state};
 pub(in super::super) enum SummaryLogError {
     #[error(transparent)]
     Setup(#[from] PreCallFailure),
+    #[error(transparent)]
+    Routing(#[from] FallbackError),
+    #[error(transparent)]
+    Environment(#[from] LoggingStateError),
     #[error(transparent)]
     Usage(#[from] ExtractionError),
     #[error(transparent)]
@@ -38,9 +51,11 @@ struct SummaryInput<'call> {
 pub(in super::super) fn start(
     logging: &BridgeLogging,
     call: &SummaryCall<'_>,
+    deployment: &ChatDeployment,
+    aliases: &AliasMap,
 ) -> Result<LoggingState, SummaryLogError> {
     let input = SummaryInput {
-        model: call.model,
+        model: &deployment.litellm_model,
         messages: call.messages,
         litellm_metadata: call.metadata,
     };
@@ -53,7 +68,54 @@ pub(in super::super) fn start(
         loggers: logging.loggers.as_ref(),
         redactor: &logging.redactor,
     };
-    Ok(build_state(request)?)
+    let mut state = build_state(request)?;
+    let mut params = deployment_params(&state, deployment);
+    update_kwargs_before_fallbacks(&mut params, call.model, aliases, "metadata")?;
+    let (model, provider) = match &deployment.provider {
+        Provider::OpenAi { model } => (model, Decision::Text("openai".to_owned())),
+        Provider::Unsupported { model } => (model, Decision::Null),
+    };
+    let update = CallUpdate {
+        model: Some(model.clone()),
+        user: call.user.map(str::to_owned),
+        optional_params: JsonObject::new(),
+        additional_params: JsonObject::from([("custom_llm_provider".to_owned(), provider)]),
+    };
+    update_environment_variables(&mut state, &params, update)?;
+    Ok(state)
+}
+
+fn deployment_params(state: &LoggingState, deployment: &ChatDeployment) -> JsonObject {
+    let api_base = Decision::Text(deployment.api_base.clone());
+    let model_info =
+        JsonObject::from([("id".to_owned(), Decision::Text(deployment.model_id.clone()))]);
+    let mut context = RequestContext::default();
+    // The limiter reads the same metadata slot as the router, including the parent's key.
+    context
+        .metadata
+        .extend(metadata_from_litellm_params(&state.litellm_params));
+    context.update(&DeploymentView {
+        model_name: &deployment.model_group,
+        model: &deployment.litellm_model,
+        api_base: Some(&api_base),
+        model_info: &model_info,
+        tags: &[],
+        credential_name: None,
+        tools: &[],
+        tool_choice: None,
+    });
+    JsonObject::from([
+        ("metadata".to_owned(), Decision::Object(context.metadata)),
+        (
+            "model_info".to_owned(),
+            Decision::Object(context.model_info),
+        ),
+        ("api_base".to_owned(), api_base),
+        (
+            "litellm_trace_id".to_owned(),
+            Decision::Text(state.litellm_trace_id.clone()),
+        ),
+    ])
 }
 
 #[derive(Serialize)]
