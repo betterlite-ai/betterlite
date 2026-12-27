@@ -228,6 +228,7 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
     let ptu = ports.ui.ptu;
     let environment = &state.shared.live_secrets.environment;
     assert!(!ptu.enabled().await);
+    assert!(!ptu.configured());
     let mut live = environment.lock().await;
     live.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned());
     live.insert("REDIS_HOST".to_owned(), "cache".to_owned());
