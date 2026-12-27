@@ -74,6 +74,10 @@ fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] 
     assert!(matches!(hidden.get("litellm_call_id"), Some(Json::Text(id)) if !id.is_empty()));
     if name == "aembedding" {
         assert_eq!(
+            hidden.get("custom_llm_provider"),
+            Some(&Json::Text("openai".to_owned()))
+        );
+        assert_eq!(
             hidden.get("response_cost").cloned().unwrap(),
             serde_json::from_str::<Json>("2e-7").unwrap()
         );

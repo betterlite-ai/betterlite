@@ -34,6 +34,42 @@ fn endpoint_batch_bad_phase(#[case] timeout: &str) {
     assert!(error.to_string().contains("timeout"), "{error}");
 }
 
+#[test]
+fn endpoint_batch_list_ignores_headers() {
+    let headers = (0..257_usize)
+        .map(|index| (format!("x{index:03}"), Json::Text("x".to_owned())))
+        .collect();
+    let mut args = arguments(r#"{"limit":1}"#);
+    args.insert("extra_headers".to_owned(), Json::Object(headers));
+    let (result, line, head, _body) = call_server("alist_batches", args, r#"{"data":[]}"#);
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    assert!(line.starts_with("GET /v1/batches?limit=1 "));
+    assert!(!head.contains("x000:"));
+}
+
+#[test]
+fn endpoint_batch_sdk_kind() {
+    let pool = outbound_client(&BTreeMap::new()).unwrap();
+    let client = openai_batches(&pool)
+        .get_openai_client(Connection {
+            is_async: true,
+            settings: ClientSettings {
+                api_key: Some(SecretString::from("sk-test")),
+                api_base: None,
+                timeout: None,
+                max_retries: None,
+                organization: None,
+            },
+            client: None,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.kind(), ClientKind::Asynchronous);
+}
+
 #[rstest]
 #[case::bad_request("400 Bad Request", "BadRequestError", 400)]
 #[case::unauthorized("401 Unauthorized", "AuthenticationError", 401)]
@@ -96,3 +132,7 @@ fn endpoint_batch_sdk_status(
     };
     assert!(request.line.starts_with(path), "{}", request.line);
 }
+use betterlite_core::api::batch_provider_create::http::openai_batches;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_openai::batches::sdk::{BatchesSdk as _, ClientSettings, Connection};
+use secrecy::SecretString;
