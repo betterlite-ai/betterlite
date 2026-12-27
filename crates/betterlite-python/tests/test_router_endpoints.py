@@ -680,7 +680,7 @@ def test_calls_plain_json(wire: str, expected: str) -> None:
     assert answer == JSON.validate_json(expected)
 
 
-def test_calls_container_configured() -> None:
+def test_calls_container_server() -> None:
     with closing(ContainerServer()) as server:
         base = f"{server.url}/v1"
         router = router_for(base, GOOD_MODEL)
