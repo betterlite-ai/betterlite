@@ -70,6 +70,10 @@ use rust_decimal::Decimal;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tracing::Event;
+use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 fn messages_generic(
     router: Arc<ProxyRouter>,
     source: Arc<dyn RouterSource>,
@@ -929,18 +933,43 @@ async fn wide_chain_drops_completed_siblings() {
     assert!(status == 429_u16 && body.iter().all(|byte| *byte == 0_u8));
     assert!(detail.1.len() == 8192_usize && detail.1.ends_with('0'));
 }
+#[derive(Clone, Default)]
+struct MockErrors(Arc<AtomicUsize>);
+
+impl Layer<Registry> for MockErrors {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+        if event.metadata().target() == "mock_fallback_error" {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 #[tokio::test]
 async fn successful_primary_skips_large_mock_fallback_list() {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let skipped = MockErrors::default();
     let attempt = PlannedAttempt::new();
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
     let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(512_usize, Some("mock_testing_fallbacks"));
     let answer = GenericFallbacks::run(&adapter, Box::new(run), handed)
+        .with_subscriber(Registry::default().with(skipped.clone()))
         .await
         .unwrap();
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
+    assert_eq!(skipped.0.load(Ordering::Relaxed), 0_usize);
+    let constructed = MockErrors::default();
+    let mut control = fallback_run(chat_request("chat"), "null");
+    control
+        .request
+        .insert(String::from("mock_testing_fallbacks"), Json::Bool(true));
+    let reached = Arc::<PlannedAttempt>::clone(&attempt);
+    let failure = GenericFallbacks::run(&adapter, Box::new(control), reached)
+        .with_subscriber(Registry::default().with(constructed.clone()))
+        .await;
+    assert!(failure.is_err());
+    assert_eq!(constructed.0.load(Ordering::Relaxed), 1_usize);
     let seen = lock(&attempt.seen);
     assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
 }

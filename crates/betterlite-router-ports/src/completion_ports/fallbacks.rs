@@ -156,8 +156,8 @@ impl FallbacksAdapter {
         let tables = NameTables::new(&snapshot);
         let names = tables.names();
         let retry = self.retry_settings(&applied, &policies, &plan);
-        let mut engine_run = self.engine_run(&settings, &names, retry);
-        engine_run.caller = run.caller.as_deref();
+        let mut engine = self.engine_run(&settings, &names, retry);
+        engine.caller = run.caller.as_deref();
         let mut source = Source {
             kind,
             snapshot: Arc::clone(&snapshot),
@@ -173,8 +173,7 @@ impl FallbacksAdapter {
             snapshot,
             errors,
         };
-        let request = &mut run.request;
-        let walked = walk_hops(&mut source, &mut next, request, &engine_run, resumed);
+        let walked = walk_hops(&mut source, &mut next, &mut run.request, &engine, resumed);
         let response = walked
             .await
             .map_err(|error| source.with_held_facts(error))?;

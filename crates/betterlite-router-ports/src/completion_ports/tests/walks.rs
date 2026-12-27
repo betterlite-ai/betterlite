@@ -92,15 +92,28 @@ struct Walked {
     answer: Result<AsyncAnswer, RouterError>,
 }
 
+pub(super) fn fallback_chain(model: &str, targets: Vec<Json>) -> Json {
+    let chain = JsonObject::from([(String::from(model), Json::List(targets))]);
+    Json::List(vec![Json::Object(chain)])
+}
+
+pub(super) fn fallback_run(request: RequestMap, fallbacks: Json) -> FallbackRun {
+    FallbackRun {
+        request,
+        fallbacks,
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: false,
+        caller: None,
+    }
+}
+
 fn run_of(request: RequestMap, chains: [&str; 3]) -> FallbackRun {
     let [fallbacks, window, policy] = chains;
     FallbackRun {
-        request,
-        fallbacks: json(fallbacks),
         context_window_fallbacks: json(window),
         content_policy_fallbacks: json(policy),
-        include_fallback_errors: false,
-        caller: None,
+        ..fallback_run(request, json(fallbacks))
     }
 }
 
@@ -186,7 +199,7 @@ fn hop_counts_keep_the_snapshot() {
         })),
         snapshot: router.catalog_snapshot(),
         stash: Mutex::new(None),
-        held: Mutex::new(Vec::new()),
+        held: Some(Mutex::default()),
         router,
         services: Arc::new(Services),
         chains: Arc::new(ParsedChains::new(&run).unwrap()),

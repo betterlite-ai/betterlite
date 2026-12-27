@@ -19,6 +19,7 @@ use self::support::{
     Absent, COOLDOWN, Cooldowns, OverLimit, Services, chat_request, entry, fallbacks_adapter, lock,
     parts, routing_config, server_error, text, two_deployments, with_backup,
 };
+use self::walks::{fallback_chain, fallback_run};
 use super::errors::{RETRY_SKIPPED, integer, sdk_deployment, text as request_text};
 use super::routing::RoutingAdapter;
 use super::routing::{eligibility::SyncRouteServices, route_inputs::typed_messages};
@@ -541,20 +542,6 @@ async fn non_message_selection_inputs_route_without_messages(#[case] input: Json
     request.shift_remove("messages");
     assert!(typed_messages(&input, &request).unwrap().is_none());
     assert_eq!(picked_id(&routing, &input, &request).await, text("dep-a"));
-}
-fn fallback_run(request: RequestMap, fallbacks: Json) -> Run {
-    Run {
-        request,
-        fallbacks,
-        context_window_fallbacks: Json::Null,
-        content_policy_fallbacks: Json::Null,
-        include_fallback_errors: false,
-        caller: None,
-    }
-}
-fn fallback_chain(model: &str, targets: Vec<Json>) -> Json {
-    let chain = JsonObject::from([(String::from(model), Json::List(targets))]);
-    Json::List(vec![Json::Object(chain)])
 }
 fn backup_chain() -> Json {
     fallback_chain("chat", vec![text("backup")])

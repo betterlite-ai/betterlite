@@ -48,35 +48,30 @@ pub fn raise_mock_fallback_error(
 ) -> Result<(), ErrorClass> {
     let switches = MockTestingParams::take_from(request);
     let group = model_group.unwrap_or("None");
+    let context = |message| mock_context(message, model_group, None);
     let error = if switches.fallbacks == Some(true) {
         let message = format!(
             "This is a mock exception for model={group}, to trigger a fallback. Fallbacks={}",
             message_value(fallbacks)
         );
-        ErrorClass::InternalServer(Box::new(mock_context(message, model_group, None)))
+        ErrorClass::InternalServer(Box::new(context(message)))
     } else if switches.context_window == Some(true) {
         let message = format!(
             "This is a mock exception for model={group}, to trigger a fallback.{JOINED_INDENT}Context_Window_Fallbacks={}",
             message_value(context_window_fallbacks)
         );
-        ErrorClass::ContextWindowExceeded(Box::new(ResponseDetails::from(mock_context(
-            message,
-            model_group,
-            None,
-        ))))
+        ErrorClass::ContextWindowExceeded(Box::new(ResponseDetails::from(context(message))))
     } else if switches.content_policy == Some(true) {
         let message = format!(
             "This is a mock exception for model={group}, to trigger a fallback.{JOINED_INDENT}Context_Policy_Fallbacks={}",
             message_value(content_policy_fallbacks)
         );
-        ErrorClass::ContentPolicyViolation(Box::new(ResponseDetails::from(mock_context(
-            message,
-            model_group,
-            None,
-        ))))
+        ErrorClass::ContentPolicyViolation(Box::new(ResponseDetails::from(context(message))))
     } else {
         return Ok(());
     };
+    #[cfg(feature = "testing")]
+    tracing::trace!(target: "mock_fallback_error", "constructed a mock fallback error");
     Err(error)
 }
 
