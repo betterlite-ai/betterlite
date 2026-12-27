@@ -66,6 +66,7 @@ description: >-
   oracle decoders handle every fixture; this work requires no parser fuzz target.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_calls/decisions/executors.rs"
     - tools/oracle/cases/http/aggregator-structured/**
     - crates/betterlite-server/src/api/responses_routes/processing.rs
     - crates/betterlite-server/src/api/responses_routes/handler.rs
