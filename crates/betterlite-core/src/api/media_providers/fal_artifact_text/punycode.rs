@@ -44,7 +44,7 @@ where
     }
     let length = base.len().checked_add(insertions.len())?;
     let mut slots = vec![None; length];
-    let mut free: Vec<_> = (0..=length).map(|end| end.isolate_lowest_one()).collect();
+    let mut free: Vec<_> = (0..=length).map(usize::isolate_lowest_one).collect();
     for (rank, codepoint) in insertions.into_iter().rev() {
         let slot = take_slot(&mut free, rank, &mut on_step)?;
         *slots.get_mut(slot)? = Some(codepoint);
