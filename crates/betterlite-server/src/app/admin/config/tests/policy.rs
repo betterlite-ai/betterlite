@@ -6,7 +6,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::{
     Router,
-    http::{Method, StatusCode},
+    body::Body,
+    http::{HeaderMap, Method, Request, StatusCode},
 };
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
@@ -21,13 +22,18 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use super::super::persistence;
 use super::super::settings::{self, SettingsSlot};
+use super::super::{AuthKeyHeader, persistence, plugin_router};
 use super::live::ip_request;
 use super::{
     MASTER, MASTER_KEY, ServerState, config, database, outputs_with, routes, send, started_service,
     with_overlay,
 };
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_ops::plugin_routes::proxy::{
+    PluginReply, PluginRequest, PluginSendError, PluginState, PluginUpstream,
+};
+use tower::ServiceExt as _;
 
 const UPDATE: &str = "/config/field/update";
 
@@ -276,4 +282,59 @@ async fn oneshot_settings_observe_the_shared_audit_service_after_mount() {
     };
     assert!(ports.coordination.audit.enabled());
     started.service.shutdown().await;
+}
+
+struct HeaderCheck;
+
+#[async_trait]
+impl PluginUpstream for HeaderCheck {
+    async fn send(&self, request: PluginRequest) -> Result<PluginReply, PluginSendError> {
+        assert!(!request.headers.contains_key("x-boot"));
+        assert!(!request.headers.contains_key("x-live"));
+        assert_eq!(request.headers.get("x-forward").unwrap(), "visible");
+        Ok(PluginReply {
+            status: StatusCode::NO_CONTENT,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn oneshot_plugin_proxy_strips_both_key_headers_after_a_reload() {
+    let loaded = config(&format!("{MASTER}  litellm_key_header_name: x-boot\n"));
+    let state = routes::tests::state_for(&loaded);
+    let sync = &state.shared.config_sync;
+    let plugins =
+        serde_json::from_str(r#"{"plugins":[{"name":"docs","url":"http://plugin.test"}]}"#)
+            .unwrap();
+    state
+        .shared
+        .plugins
+        .replace_from_settings(&plugins)
+        .unwrap();
+    let ports = PluginState {
+        registry: Arc::clone(&state.shared.plugins),
+        upstream: Arc::new(HeaderCheck),
+        key_header: Some(Arc::new(AuthKeyHeader {
+            settings: Arc::clone(&state.auth_headers.settings),
+        })),
+    };
+    let app = plugin_router(ports, &sync.policy);
+    let mut live = sync.live_config.lock().await;
+    live.general_settings.load_yaml(BTreeMap::from([(
+        "litellm_key_header_name".to_owned(),
+        JsonValue::from("x-live"),
+    )]));
+    sync.policy.publish(&live);
+    drop(live);
+    let request = Request::get("/plugin-proxy/docs/health")
+        .extension(master_caller())
+        .header("X-Boot", "startup")
+        .header("X-Live", "current")
+        .header("X-Forward", "visible")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
