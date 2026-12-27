@@ -425,6 +425,88 @@ async fn ignore_invalid_deployments_skips_an_unsupported_row() {
     assert!(sent_head(upstream).contains("authorization: bearer user-key"));
 }
 
+#[tokio::test]
+async fn an_unprefixed_model_keeps_its_explicit_provider() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    let row = format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"user-explicit"}},"litellm_params":{{"model":"gpt-4o","custom_llm_provider":"openai","api_base":"http://{address}/v1","api_key":"user-key"}}}}"#
+    );
+    let config = format!(r#"{{"model_list":[{row}]}}"#);
+    let built = users.build(user_config(&config)).await.unwrap();
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1_usize);
+    let spec = snapshot.models.first().unwrap();
+    assert_eq!(spec.id(), Some("user-explicit"));
+    assert_eq!(
+        spec.litellm_params.get("custom_llm_provider"),
+        Some(&Json::Text(String::from("openai")))
+    );
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
+#[tokio::test]
+async fn ignore_invalid_deployments_skips_a_recognizable_model_with_unsupported_provider() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    let row = format!(
+        r#"{{"model_name":"user-model","model_info":{{"id":"user-aleph"}},"litellm_params":{{"model":"gpt-4o","custom_llm_provider":"aleph_alpha","api_base":"http://{UNREACHABLE}/v1","api_key":"user-key"}}}}"#
+    );
+    let config = format!(
+        r#"{{"model_list":[{},{}],"ignore_invalid_deployments":true}}"#,
+        user_row(&address, "user-one"),
+        row
+    );
+    let built = users.build(user_config(&config)).await.unwrap();
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1_usize);
+    assert_eq!(
+        snapshot.models.first().and_then(|spec| spec.id()),
+        Some("user-one")
+    );
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
+#[tokio::test]
+async fn ignore_invalid_deployments_skips_an_unresolvable_model_before_the_executor() {
+    let upstream = answering();
+    let address = upstream.address.to_string();
+    let users = source_at(UNREACHABLE);
+    let row = format!(
+        r#"{{"model_name":"user-mystery","model_info":{{"id":"user-mystery"}},"litellm_params":{{"model":"mystery-model","api_base":"http://{UNREACHABLE}/v1","api_key":"user-key"}}}}"#
+    );
+    let config = format!(
+        r#"{{"model_list":[{},{}],"ignore_invalid_deployments":true}}"#,
+        user_row(&address, "user-one"),
+        row
+    );
+    let built = users.build(user_config(&config)).await.unwrap();
+    let snapshot = built.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1_usize);
+    assert_eq!(
+        snapshot.models.first().and_then(|spec| spec.id()),
+        Some("user-one")
+    );
+    let completion = &built.calls.completion;
+    completion
+        .acompletion(chat_request("user-model"), None, None)
+        .await
+        .unwrap();
+    assert!(sent_head(upstream).contains("authorization: bearer user-key"));
+}
+
 // the proxy's legacy settings are keyed by model id, so a user custom row with config.yaml's id keeps its own base
 #[tokio::test]
 async fn refuse_a_config_yaml_global_base_to_reach_a_custom_row() {
