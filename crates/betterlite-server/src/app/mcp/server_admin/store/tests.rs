@@ -98,6 +98,7 @@ async fn admin_writes_never_omit_oversized_metadata(
     let store = store_for(&state);
     let app = router(state, Router::new(), Router::new());
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
     let blob = "x".repeat(MAX_STORED_BYTES);
     let body = format!(
         r#"{{"server_id":"docs","description":"changed",{extra}"mcp_info":{{"notes":"{blob}"}}}}"#
@@ -105,8 +106,9 @@ async fn admin_writes_never_omit_oversized_metadata(
     let reply = send(&app, "PUT", SERVER, &body, status).await;
     assert!(str::from_utf8(&reply).unwrap().contains(reason));
     let row = store.get_server("docs").await.unwrap().unwrap();
-    assert_eq!(row.description.as_deref(), Some("before"));
-    assert!(row.mcp_info.is_none());
+    assert_eq!(row.description, before.description);
+    assert_eq!(row.mcp_info, before.mcp_info);
+    assert_eq!(row.updated_at, before.updated_at);
     db.close().await;
 }
 
