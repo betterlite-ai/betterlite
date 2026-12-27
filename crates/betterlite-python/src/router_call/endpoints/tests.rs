@@ -840,6 +840,50 @@ fn endpoint_image_error() {
 }
 
 #[test]
+fn endpoint_moderation_failure() {
+    let response =
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input","code":"denied"}}"#;
+    let (result, line, _body) = resource(
+        "moderation",
+        r#"{"model":"openai/omni-moderation-latest","input":"hi"}"#,
+        response,
+        "400 Bad Request",
+    );
+    let Err(error) = result else {
+        panic!("expected a moderation error")
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert!(line.starts_with("POST /v1/moderations "));
+    assert_eq!(payload.status_code, Some(400));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("expected the moderation error body")
+    };
+    assert_eq!(
+        fields.get("type"),
+        Some(&Json::Text("bad_input".to_owned()))
+    );
+    assert_eq!(fields.get("param"), Some(&Json::Text("input".to_owned())));
+    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+}
+
+#[test]
+fn endpoint_container_metadata() {
+    let body =
+        r#"{"id":"cntr_1","object":"container","created_at":1,"status":"active","name":"cat"}"#;
+    let fields = arguments(r#"{"model":"openai/gpt-4o","name":"cat","model_info":{"id":"east"}}"#);
+    let (result, line, _head, _body) = call_server("acreate_container", fields, body);
+    let GenericOutcome::Json(Json::Object(container)) = result.unwrap() else {
+        panic!("expected container response fields")
+    };
+    let Some(Json::Object(hidden)) = container.get("_hidden_params") else {
+        panic!("expected container deployment metadata")
+    };
+    assert!(line.starts_with("POST /v1/containers "));
+    assert_eq!(hidden.get("model_id"), Some(&Json::Text("east".to_owned())));
+    assert!(matches!(hidden.get("api_base"), Some(Json::Text(base)) if base.ends_with("/v1")));
+}
+
+#[test]
 fn endpoint_listing_error() {
     let body = r#"{"error":{"message":"bad batch","type":"invalid_request_error","code":"denied","param":"batch_id"}}"#;
     let (result, line, _request) = resource(
