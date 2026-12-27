@@ -6,7 +6,13 @@ use std::sync::{Arc, PoisonError};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -104,18 +110,48 @@ async fn store_environment_without_a_redis_target_reads_nothing() {
 
 #[tokio::test]
 async fn store_environment_drops_a_password_the_consulted_reader_lacks() {
-    let manager = reader(&[]);
-    let live = Arc::new(AsyncMutex::new(map(&[(
-        "REDIS_PASSWORD",
-        "environment-password",
-    )])));
-    let secrets = live_with_reader(Arc::clone(&manager), None, live);
-    let mut loaded = config(ROUTER_REDIS, &[("REDIS_PASSWORD", "environment-password")]);
+    // AWS can return a successful miss. Vault turns a missing secret into an error.
+    let manager = reader(&[("REDIS_USERNAME", "managed-user")]);
+    let lookup = SecretLookup::environment_only();
+    *lookup.manager.write().unwrap() = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::AwsSecretManager(Arc::<RecordingReader>::clone(&manager)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::AwsSecretManager),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    let environment = [("REDIS_PASSWORD", "environment-password")];
+    let secrets = LiveSecrets {
+        lookup: Arc::new(lookup),
+        environment: Arc::new(AsyncMutex::new(map(&environment))),
+    };
+    let mut loaded = config(ROUTER_REDIS, &environment);
     apply_store_environment(&mut loaded, &secrets)
         .await
         .unwrap();
     assert!(reads(&manager).contains("REDIS_PASSWORD"));
     assert_eq!(store_value(&loaded, "REDIS_PASSWORD"), None);
+    assert_eq!(
+        store_value(&loaded, "REDIS_USERNAME").as_deref(),
+        Some("managed-user")
+    );
+}
+
+#[tokio::test]
+async fn store_environment_uses_the_live_password_on_a_vault_error() {
+    let manager = reader(&[]);
+    let live = Arc::new(AsyncMutex::new(map(&[("REDIS_PASSWORD", "live-password")])));
+    let secrets = live_with_reader(Arc::clone(&manager), None, live);
+    let mut loaded = config(ROUTER_REDIS, &[("REDIS_PASSWORD", "load-password")]);
+    apply_store_environment(&mut loaded, &secrets)
+        .await
+        .unwrap();
+    assert!(reads(&manager).contains("REDIS_PASSWORD"));
+    assert_eq!(
+        store_value(&loaded, "REDIS_PASSWORD").as_deref(),
+        Some("live-password")
+    );
 }
 
 #[tokio::test]

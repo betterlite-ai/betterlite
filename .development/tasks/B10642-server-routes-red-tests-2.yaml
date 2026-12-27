@@ -17,6 +17,7 @@ description: >-
   a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/video_content_remix/tests.rs"
     - crates/betterlite-server/src/routes/chat/tests/xai_failure_logging.rs
     - crates/betterlite-server/src/routing/strategy_registration/**
     - crates/betterlite-server/src/routing/strategy_registration.rs
@@ -34,7 +35,7 @@ checks:
     - id: red-betterlite-server
       why: a test of betterlite-server that main's scheduled run 51966913627 reported red still fails
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::xai_failure_logging(::|$)/) | test(/^routes::video_content_remix::tests::unsupported_transforms(::|$)/) | test(/^routing::strategy_registration::/)'
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::xai_failure_logging(::|$)/) | test(/^routes::video_content_remix::tests::openai_transforms(::|$)/) | test(/^routing::strategy_registration::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

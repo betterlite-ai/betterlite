@@ -139,7 +139,7 @@ async fn live_boolean_api_base_answers_an_error_naming_it() {
     let live = live_harness(&[], 0).await;
     let mut map = live.environment.lock().await;
     map.insert(API_KEY.to_owned(), "sk-map".to_owned());
-    map.insert(API_BASE.to_owned(), "true".to_owned());
+    map.insert(API_BASE.to_owned(), "True".to_owned());
     drop(map);
     let Err(OperationError::Provider { response }) =
         support::complete(&live.harness, support::chat(BODY)).await
