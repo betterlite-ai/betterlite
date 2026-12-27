@@ -5,7 +5,10 @@ use std::sync::atomic::Ordering;
 use async_trait::async_trait;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::{
-    DbRow, JsonValue, Section, SettingsStore, changed_section_keys::changed_section_keys,
+    DbRow, JsonValue, Section,
+    Section::{GeneralSettings, LitellmSettings, RouterSettings},
+    SettingsStore,
+    changed_section_keys::changed_section_keys,
     settings_store::Resolution,
 };
 use betterlite_server_mcp::proxy_config_state::{
@@ -46,71 +49,46 @@ pub(super) async fn persist(
     mut config: ConfigWithBaseline,
     require_storage: bool,
 ) -> Result<(), ConfigStateError> {
-    let store = &policy.store;
-    let database = store.state.database.as_ref().map(|db| db.store.as_ref());
-    let mut staged = store.state.config.settings_snapshot().await;
+    let state = &policy.store.state;
+    let mut staged = state.config.settings_snapshot().await;
     // A reload between the guard and persistence must never redirect a database edit to the file.
-    let enabled = staged.store_model_in_db_enabled();
     if !staged.store_model_in_db && require_storage {
         return Err(ConfigStateError::InvalidSetting {
             field: "store_model_in_db",
             expected: "enabled",
         });
     }
-    let Some(writer) = database.filter(|_| enabled) else {
+    let (Some(db), true) = (&state.database, staged.store_model_in_db_enabled()) else {
         return save_config(&mut staged, &mut config, false, None).await;
     };
-    let original = (
-        staged.general_settings.clone(),
-        staged.litellm_settings.clone(),
-        staged.router_settings.clone(),
-    );
+    let general = staged.general_settings.clone();
+    let litellm = staged.litellm_settings.clone();
+    let router = staged.router_settings.clone();
     let baseline = config.baseline.clone().unwrap_or_else(|| staged.snapshot());
-    save_config(&mut staged, &mut config, false, Some(writer)).await?;
-    let mut current = store.state.config.lock().await;
-    apply_saved_rows(&mut current, original, staged, &baseline);
-    policy.snapshot.publish(&current);
-    Ok(())
-}
-
-fn apply_saved_rows(
-    current: &mut ProxyConfigState,
-    original: (SettingsStore, SettingsStore, SettingsStore),
-    staged: ProxyConfigState,
-    baseline: &ConfigMap,
-) {
-    for (section, before, after, live) in [
-        (
-            Section::GeneralSettings,
-            original.0,
-            staged.general_settings,
-            &mut current.general_settings,
-        ),
-        (
-            Section::LitellmSettings,
-            original.1,
-            staged.litellm_settings,
-            &mut current.litellm_settings,
-        ),
-        (
-            Section::RouterSettings,
-            original.2,
-            staged.router_settings,
-            &mut current.router_settings,
-        ),
+    save_config(&mut staged, &mut config, false, Some(db.store.as_ref())).await?;
+    let live = &mut *state.config.lock().await;
+    for (section, before, current) in [
+        (GeneralSettings, general, &mut live.general_settings),
+        (LitellmSettings, litellm, &mut live.litellm_settings),
+        (RouterSettings, router, &mut live.router_settings),
     ] {
-        if *live == before {
-            *live = after;
-        } else if before != after {
-            let changes = changed_section_keys(&row(section, &before), &row(section, &after));
+        let Some(after) = staged.settings_store(section) else {
+            continue;
+        };
+        if *current == before {
+            current.clone_from(after);
+        } else if before != *after {
+            let changes = changed_section_keys(&row(section, &before), &row(section, after));
             if let Some(merged) =
-                merge_section_values(&row(section, live), &changes.changed, &changes.removed)
+                merge_section_values(&row(section, current), &changes.changed, &changes.removed)
             {
-                live.apply_db_row(DbRow::from(section), merged);
+                current.apply_db_row(DbRow::from(section), merged);
             }
         }
     }
-    reconcile(&mut current.snapshot, baseline, staged.snapshot);
+    reconcile(&mut live.snapshot, &baseline, staged.snapshot);
+    policy.snapshot.publish(live);
+    Ok(())
 }
 
 fn row(section: Section, store: &SettingsStore) -> ConfigMap {
