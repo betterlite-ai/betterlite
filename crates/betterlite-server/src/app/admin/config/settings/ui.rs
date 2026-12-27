@@ -167,7 +167,10 @@ struct FlagReads {
 }
 
 impl LiveFlags {
-    fn read<T>(&self, project: impl FnOnce(&SettingsStore) -> T) -> T {
+    fn read<T, Project>(&self, project: Project) -> T
+    where
+        Project: FnOnce(&SettingsStore) -> T,
+    {
         if let Ok(current) = self.store.state.config.try_lock() {
             return project(&current.general_settings);
         }
