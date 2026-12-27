@@ -69,7 +69,8 @@ pub(crate) async fn run(
             },
             Err(rejection) => {
                 let rejected = *rejection;
-                let (error, provider_headers) = rejected.into_parts();
+                let error = rejected.error;
+                let provider_headers = rejected.headers;
                 return failure(routes, request, &headers, &provider_headers, error);
             }
         },

@@ -321,7 +321,8 @@ async fn direct_content_rejection_keeps_headers() {
         panic!("expected a direct content rejection")
     };
     let rejected = *rejection;
-    let (error, headers) = rejected.into_parts();
+    let error = rejected.error;
+    let headers = rejected.headers;
     assert_eq!(headers.get("x-request-id").unwrap(), "direct-id");
     assert!(
         matches!(error, DispatchError::Rejected { status: 404, message, .. } if message == "gone")

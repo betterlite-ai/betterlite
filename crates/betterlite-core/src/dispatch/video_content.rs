@@ -22,14 +22,8 @@ pub(super) enum Target {
 }
 
 pub struct VideoContentRejection {
-    error: DispatchError,
-    headers: BTreeMap<String, String>,
-}
-impl VideoContentRejection {
-    #[must_use]
-    pub fn into_parts(self) -> (DispatchError, BTreeMap<String, String>) {
-        (self.error, self.headers)
-    }
+    pub error: DispatchError,
+    pub headers: BTreeMap<String, String>,
 }
 pub(super) fn plan(
     request: VideoContentRequest,
@@ -167,7 +161,7 @@ where
 {
     execute_with_headers(request, context)
         .await
-        .map_err(|refused| VideoContentRejection::into_parts(*refused).0)
+        .map_err(|refused| (*refused).error)
 }
 // route_request takes the credential shortcut on key presence, even for an explicit null.
 #[must_use]

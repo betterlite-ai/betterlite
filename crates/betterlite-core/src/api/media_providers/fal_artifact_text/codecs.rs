@@ -55,28 +55,33 @@ pub(super) fn esc(body: &[u8], raw: bool) -> String {
     text
 }
 pub(super) fn hz(body: &[u8]) -> String {
-    let (mut text, mut gb) = (String::new(), false);
-    let mut rest = body;
-    while let Some((&byte, tail)) = rest.split_first() {
-        let next = tail.first().copied();
-        let (step, out, mode) = match (gb, byte, next) {
-            (false, b'~', Some(b'\n')) | (true, b'~', Some(b'}')) => (2, None, false),
-            (false, b'~', Some(b'{')) => (2, None, true),
-            (false, b'~', Some(b'~')) => (2, Some('~'), false),
-            (false, b'~' | 0x80_u8..=0xff_u8, _) => (1, Some('\u{fffd}'), false),
-            (false, 0..=0x7f, _) => (1, Some(char::from(byte)), false),
-            (true, 0x21_u8..=0x77_u8, Some(trail @ 0x21_u8..=0x7e_u8)) => {
-                let bytes = [byte | 0x80_u8, trail | 0x80_u8];
-                let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
-                (2, Some(decoded.chars().next().unwrap_or('\u{fffd}')), true)
-            }
-            (true, ..) => (1, Some('\u{fffd}'), true),
-        };
-        gb = mode;
-        rest = rest.get(step..).unwrap_or_default();
-        text.extend(out);
+    let (mut text, mut gb, mut rest) = (String::new(), false, body);
+    while !rest.is_empty() {
+        rest = hz_step(&mut gb, rest, &mut text);
     }
     text
+}
+fn hz_step<'a>(gb: &mut bool, rest: &'a [u8], text: &mut String) -> &'a [u8] {
+    let Some((&byte, tail)) = rest.split_first() else {
+        return rest;
+    };
+    let next = tail.first().copied();
+    let (step, out, mode) = match (*gb, byte, next) {
+        (false, b'~', Some(b'\n')) | (true, b'~', Some(b'}')) => (2, None, false),
+        (false, b'~', Some(b'{')) => (2, None, true),
+        (false, b'~', Some(b'~')) => (2, Some('~'), false),
+        (false, b'~' | 0x80_u8..=0xff_u8, _) => (1, Some('\u{fffd}'), false),
+        (false, 0..=0x7f, _) => (1, Some(char::from(byte)), false),
+        (true, 0x21_u8..=0x77_u8, Some(trail @ 0x21_u8..=0x7e_u8)) => {
+            let bytes = [byte | 0x80_u8, trail | 0x80_u8];
+            let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
+            (2, Some(decoded.chars().next().unwrap_or('\u{fffd}')), true)
+        }
+        (true, ..) => (1, Some('\u{fffd}'), true),
+    };
+    *gb = mode;
+    text.extend(out);
+    rest.get(step..).unwrap_or_default()
 }
 pub(super) fn iso(body: &[u8]) -> String {
     let (mut output, mut offset) = (String::new(), 0_usize);
