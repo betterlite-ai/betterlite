@@ -17,6 +17,9 @@ use self::prepare::prepare;
 use crate::mcp::outbound_credentials::WallClock;
 use crate::mcp::upstream_auth::Headers;
 use crate::mcp::upstream_client::{Caller, UpstreamClients};
+use betterlite_mcp::client::http_transport::error::McpHttpError;
+use betterlite_mcp::client::sdk_transport::error::SdkError;
+use betterlite_mcp::client::sessions::error::SessionError;
 use betterlite_mcp::client_auth_headers::lookup::{ServerAuthHeaders, lookup_server_auth};
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
@@ -30,6 +33,7 @@ use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::result_conversion::{GatewayTool, to_gateway_tool};
 use betterlite_redact::secret::Redactor;
 use futures_util::future::join_all;
+use rmcp::ServiceError;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -186,7 +190,15 @@ where
         }
         self.list_server(server, request, context)
             .await
-            .map_err(|source| {
+            .map_err(|mut source| {
+                // rmcp wraps rejected POSTs, hiding the response from diagnostics and auth challenges.
+                if let Failure::Session(SessionError::Runtime(error)) = &mut source
+                    && let SdkError::Service(ServiceError::TransportSend(send)) = error.as_ref()
+                    && let Some(SdkError::Http(http)) = send.error.downcast_ref::<SdkError>()
+                    && let McpHttpError::Status(_) = http.as_ref()
+                {
+                    *error = Arc::new(SdkError::Http(Arc::clone(http)));
+                }
                 log_failure(&source, &server.fields.name, &self.redactor);
                 map_failure(source, &server.fields.name, server.is_dcr_bridge())
             })

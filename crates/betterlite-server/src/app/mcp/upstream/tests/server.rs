@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::{Router, routing::post};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_mcp::client::sessions::error::SessionError;
+use betterlite_mcp::faults::list_outcomes::ListCarrier;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
@@ -142,11 +143,18 @@ async fn shared_proxy_and_capture_reach_the_sdk() {
         "Authorization".to_owned(),
         SecretString::from("Bearer orchid"),
     );
-    let ListingError::Failed { source, .. } =
+    let ListingError::Failed { source, carrier } =
         Box::pin(listing.server_tools(&server, &input, &mut McpContext::default()))
             .await
             .unwrap_err();
     tasks.shutdown().await;
+    assert!(matches!(
+        carrier,
+        ListCarrier::UpstreamAuth {
+            status_code: 403,
+            ..
+        }
+    ));
     let error = if let Failure::Session(SessionError::Stream(stream)) = source.as_ref() {
         stream.source_error()
     } else if let Failure::Session(SessionError::Runtime(runtime)) = source.as_ref() {
