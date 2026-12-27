@@ -1,5 +1,7 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
+use crate::openai_dispatch::{Options, ReportedCost};
 use crate::prepared::deployment::StreamContext;
+use crate::stream_frames::{StreamUsageState as State, UsageEvent as Event, reader};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -29,13 +31,16 @@ use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absor
 use betterlite_streaming::stream_usage_assembly::wire::Usage as Totals;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
 use futures_util::{Stream, TryStreamExt as _};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Number, from_slice, from_value, to_value, to_vec};
 use std::io;
-
-use crate::openai_dispatch::Options;
-use crate::stream_frames::{ReportedUsage, StreamUsageState as State, UsageEvent as Event, reader};
-
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens> {
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+}
 #[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
@@ -126,9 +131,8 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
         cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
     };
     let earlier = shaper.chunks.first().and_then(|first| first.usage.as_ref());
-    let previous = earlier.map(reported).unwrap_or_default();
     let incoming = chunk.usage.as_ref().map(reported).unwrap_or_default();
-    let counts = absorb_usage_counts(previous, incoming);
+    let counts = absorb_usage_counts(earlier.map(reported).unwrap_or_default(), incoming);
     record_usage_only_chunk(shaper, chunk);
     let mut total = calculate_total_usage(&shaper.chunks);
     total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
@@ -154,7 +158,6 @@ pub(super) fn usage(chunk: StreamChunk, shaper: &mut ChunkShaper, clock: Decoder
 }
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-// Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
 #[derive(Clone, Copy, Debug)]
 pub enum UsageMode {
     Typed,
@@ -195,8 +198,6 @@ fn shape(row: &mut Event, feed: &mut Reader, out: &mut Vec<Record>) -> Result<bo
     }
     Ok(visible.is_some())
 }
-
-// Only the upstream reader sees both a provider's final report and the end marker.
 pub fn consolidate(
     body: BodyStream,
     request: &[u8],
@@ -255,7 +256,6 @@ pub fn consolidate(
         yield DONE.to_vec();
     }
 }
-
 fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     if let Json::Object(fields) = choice
         && let Some(Json::Object(delta)) = fields.get_mut("delta")

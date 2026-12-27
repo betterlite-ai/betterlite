@@ -1,5 +1,5 @@
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
-use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
+use crate::bedrock_dispatch::frames::projection::{Projection, ReportedUsage, typed_frame};
 use crate::openai_dispatch::{Image, Options, ReportedCost};
 use crate::prepared::{body::convert, deployment::StreamContext};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
@@ -118,13 +118,6 @@ fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    pub(crate) tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cost: Option<ReportedCost>,
-}
 #[skip_serializing_none]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -220,7 +213,9 @@ impl PriceLookup for Rates<'_> {
         let record = self.effective_model_info(model, provider)?;
         Some(PricedModel {
             record,
-            ..PricedModel::default()
+            tiered_pricing: Vec::new(),
+            off_peak_pricing: None,
+            off_peak_cache_read_present: false,
         })
     }
 }
@@ -295,7 +290,11 @@ impl ProviderOrigin {
         }
     }
     pub fn project_frame(&self, event: &[u8], model: &str, include_usage: bool) -> Projection {
-        let mut state = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        typed_frame(event, model, include_usage, &mut state)
+        typed_frame(
+            event,
+            model,
+            include_usage,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }

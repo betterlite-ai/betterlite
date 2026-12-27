@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
-use crate::bedrock_dispatch::frames::projection::consolidate;
+use crate::bedrock_dispatch::frames::projection::{ReportedUsage, consolidate};
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
@@ -33,7 +33,7 @@ use crate::prepared::deployment::{Deployment, StreamContext};
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
-use crate::stream_frames::{ReportedUsage, add_images};
+use crate::stream_frames::add_images;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
