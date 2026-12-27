@@ -6,6 +6,8 @@ use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_config::sections::fallback_plans::one_group_entries;
 use betterlite_config::sections::retry_policy::{RawPolicy, group_policies};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::{Section, deployment_catalog, tag_routing, weighted_failover};
+use indexmap::IndexMap;
 
 use crate::cooldown_decisions::failure::Seconds;
 use crate::retry_policy::backoff::BackoffSettings;
@@ -18,6 +20,10 @@ use crate::static_eligibility::optional::OptionalPreCallCheck;
 // The Router attributes update_settings replaces with setattr and the router reads again on its next call; None keeps the startup value
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppliedSettings {
+    pub model_group_alias: Option<IndexMap<String, deployment_catalog::GroupAlias>>,
+    pub enable_weighted_failover: Option<bool>,
+    pub enable_tag_filtering: Option<bool>,
+    pub tag_routing_prefix: Option<String>,
     pub allowed_fails: Option<u32>,
     pub cooldown_time: Option<Seconds>,
     pub num_retries: Option<i64>,
@@ -85,7 +91,29 @@ impl AppliedSettings {
                 self.context_window_fallbacks = Some(chain_entries(value)?);
             }
             "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
-            // the other keys rebuild router structures their own tasks own, and nothing reads max_retries
+            _ => self.apply_routing(key, value)?,
+        }
+        Ok(())
+    }
+
+    fn apply_routing(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
+        match key {
+            "model_group_alias" => {
+                let aliases = section::<deployment_catalog::Raw>(key, value)?;
+                self.model_group_alias = Some(aliases.model_group_alias);
+            }
+            "enable_weighted_failover" => {
+                let failover = section::<weighted_failover::Raw>(key, value)?;
+                self.enable_weighted_failover = Some(failover.enabled);
+            }
+            "enable_tag_filtering" => {
+                self.enable_tag_filtering =
+                    section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
+            }
+            "tag_routing_prefix" => {
+                self.tag_routing_prefix =
+                    section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
+            }
             _ => {}
         }
         Ok(())
@@ -169,4 +197,16 @@ fn pre_call_checks(
     Ok(serde_json::from_value::<CheckNames>(value.clone())?
         .as_deref()
         .map(OptionalPreCallCheck::listed))
+}
+
+// A single saved value takes the same typed path as its entry under router_settings at startup.
+fn section<S: Section>(key: &str, value: &JsonValue) -> Result<S::Settings, AppliedValueError> {
+    let entry = JsonValue::Object([(key.to_owned(), value.clone())].into_iter().collect());
+    let root = JsonValue::Object(
+        [(String::from("router_settings"), entry)]
+            .into_iter()
+            .collect(),
+    );
+    let raw = serde_json::from_value::<S>(root)?;
+    Ok(raw.convert(&BTreeMap::<String, String>::new())?)
 }
