@@ -396,11 +396,19 @@ async fn eden_resolves_the_key_explicit_then_global_then_environment(
     let mut fixture = live_fixture("edenai", environment, HostStep::Request(&Headers::new())).await;
     fixture.api_key = explicit.map(secret_key);
     fixture.eden.global_api_key = global.map(secret_key);
+    fixture.hosts.global_api_key = global.map(secret_key);
     let config = select_messages_host("edenai").unwrap();
     let key = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
         key.expect("every case sets a key").expose_secret(),
         expected
+    );
+    let prepared = config
+        .validate_environment(&fixture.call(), Headers::new())
+        .unwrap();
+    assert_eq!(
+        prepared.headers.get("authorization"),
+        Some(&format!("Bearer {expected}"))
     );
 }
 

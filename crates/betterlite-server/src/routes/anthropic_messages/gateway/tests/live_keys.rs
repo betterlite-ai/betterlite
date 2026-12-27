@@ -202,6 +202,36 @@ async fn live_keys_host_header(
 }
 
 #[tokio::test]
+async fn live_keys_eden_empty_key() {
+    let upstream = answering(MESSAGE);
+    let names = ["EDENAI_API_KEY", "EDENAI_API_BASE"];
+    let mut setup = gateway(
+        "edenai/google/gemini-2.5-pro",
+        &format!("http://{}", upstream.address),
+        None,
+        &names,
+    );
+    setup
+        .reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("EDENAI_API_KEY".to_owned(), String::new());
+    setup.data.extend(object(
+        r#"{"extra_headers":{"Authorization":"Bearer forwarded"}}"#,
+    ));
+    setup.dispatch.dispatch(setup.data, None).await.unwrap();
+    assert_eq!(
+        *setup.reader.reads.lock().unwrap(),
+        ["EDENAI_API_KEY", "EDENAI_API_KEY", "EDENAI_API_BASE"]
+    );
+    assert_credential(
+        &upstream.finish().unwrap(),
+        "authorization: Bearer forwarded",
+    );
+}
+
+#[tokio::test]
 async fn live_keys_unhosted_environment() {
     let upstream = answering(MESSAGE);
     let setup = gateway(

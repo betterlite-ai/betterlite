@@ -96,7 +96,7 @@ impl MessagesHostConfig {
             // The generic pass-through accepts only the caller's key.
             Self::OpenAiLike { .. } => (None, None),
             Self::Json(policy) => return Ok(policy.resolve_api_key(&credentials(call, None))),
-            Self::EdenAi(_) => return eden::api_key(call),
+            Self::EdenAi(_) => return Ok(Some(eden::api_key(call)?)),
         };
         Ok(resolve_key(KeySources {
             explicit: call.api_key,

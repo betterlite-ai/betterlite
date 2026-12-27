@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup as _};
 use betterlite_config::sections::anthropic_credentials::DEFAULT_API_BASE;
+use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::cyberark::CyberArkSecretManager;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -26,7 +28,9 @@ use tokio::time::Instant;
 use super::{AnthropicReads, HostStep, SourceRequest, anthropic_settings, read_sources};
 use crate::api::anthropic_beta_filter::Headers;
 use crate::json_messages_policy::JsonMessagesPolicy;
-use crate::messages_host_binding::{MessagesHostConfig, select_messages_host};
+use crate::messages_host_binding::{
+    MessagesHostCall, MessagesHostConfig, MessagesHostSources, select_messages_host,
+};
 
 const KEY: &str = "ANTHROPIC_API_KEY";
 const TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
@@ -361,11 +365,15 @@ async fn live_outside_hosted_keys() {
     assert_eq!(sources.host.api_key.unwrap().expose_secret(), "local");
 }
 
+#[rstest]
+#[case::absent(&[(EDEN_BASE, "https://unused")])]
+#[case::boolean(&[(EDEN, "True"), (EDEN_BASE, "https://unused")])]
 #[tokio::test]
-async fn live_eden_missing_key() {
-    let (secrets, reader) = vault(&[(EDEN_BASE, "https://unused")]);
+async fn live_eden_missing_key(#[case] answers: &[(&str, &str)]) {
+    let (secrets, reader) = vault(answers);
     let config = select_messages_host("edenai").unwrap();
-    let sources = read_sources(&secrets, &config, request(&Headers::new()))
+    let headers = Headers::from([("Authorization".to_owned(), "Bearer forwarded".to_owned())]);
+    let sources = read_sources(&secrets, &config, request(&headers))
         .await
         .unwrap();
     assert_eq!(*reader.reads.lock().unwrap(), [EDEN]);
@@ -373,6 +381,49 @@ async fn live_eden_missing_key() {
     assert!(sources.eden.api_base.is_none());
     assert!(sources.lookup.lookup(EDEN).is_none());
     assert!(sources.lookup.lookup(EDEN_BASE).is_none());
+}
+
+#[rstest]
+#[case::forwarded(Some("Bearer forwarded"))]
+#[case::absent(None)]
+#[tokio::test]
+async fn live_eden_empty_key(#[case] authorization: Option<&str>) {
+    let (secrets, reader) = vault(&[(EDEN, ""), (EDEN_BASE, "https://managed")]);
+    let config = select_messages_host("edenai").unwrap();
+    let headers = authorization
+        .into_iter()
+        .map(|value| ("Authorization".to_owned(), value.to_owned()))
+        .collect();
+    let sources = read_sources(&secrets, &config, request(&headers))
+        .await
+        .unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [EDEN, EDEN, EDEN_BASE]);
+    assert_eq!(sources.lookup.lookup(EDEN).as_deref(), Some(""));
+    let call = MessagesHostCall {
+        model: "google/gemini-2.5-pro",
+        messages: &[],
+        optional_params: &Object::new(),
+        api_base: None,
+        api_key: None,
+        sources: MessagesHostSources {
+            hosts: &HostSettings::default(),
+            host: &sources.host,
+            anthropic: &sources.anthropic,
+            eden: &sources.eden,
+            lookup: &sources.lookup,
+        },
+    };
+    assert_eq!(config.api_key(&call).unwrap().unwrap().expose_secret(), "");
+    let sent = config.validate_environment(&call, headers).unwrap();
+    assert_eq!(
+        sent.headers.get("Authorization").map(String::as_str),
+        authorization
+    );
+    assert!(!sent.headers.contains_key("authorization"));
+    let url = config
+        .complete_url(&call, sent.api_base.as_deref())
+        .unwrap();
+    assert_eq!(url, "https://managed/v1/messages");
 }
 
 #[rstest]

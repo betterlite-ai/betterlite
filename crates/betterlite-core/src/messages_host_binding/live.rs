@@ -176,16 +176,20 @@ impl CallSources {
             self.eden.global_api_key = request.global_api_key.cloned();
         }
         if !global_first && request.needs_key() {
-            let key = secrets.secret_str(&config.api_key_env).await?;
-            // Eden requires a key before it can reach the JSON parent's URL step.
-            if eden && key.is_none() {
+            let name = &config.api_key_env;
+            if eden {
+                self.eden.api_key = credential(secrets, name).await?;
+            }
+            if eden && self.eden.api_key.is_none() {
                 return Ok(());
             }
-            if eden {
-                self.eden.api_key.clone_from(&key);
-            }
+            // Eden accepts empty text, then the JSON parent's `or` reads the name again.
+            let key = match &self.eden.api_key {
+                Some(text) if !text.expose_secret().is_empty() => Some(text.clone()),
+                Some(_) | None => credential(secrets, name).await?,
+            };
             if let Some(value) = key {
-                self.lookup.values.insert(config.api_key_env.clone(), value);
+                self.lookup.values.insert(name.clone(), value);
             }
         }
         // The JSON parent reads the base name even when the explicit base wins.
@@ -201,6 +205,16 @@ impl CallSources {
     }
 }
 
+async fn credential(
+    secrets: &LiveSecrets,
+    name: &str,
+) -> Result<Option<SecretString>, SecretLookupError> {
+    match secrets.secret(name).await? {
+        Some(SecretValue::Text(text)) => Ok(Some(text)),
+        Some(SecretValue::Bool(_)) | None => Ok(None),
+    }
+}
+
 async fn read_base(secrets: &LiveSecrets, name: &str) -> Result<Option<String>, SecretLookupError> {
     Ok(secrets
         .secret_str(name)
@@ -213,9 +227,9 @@ async fn read_credentials(
     settings: &mut AnthropicSettings,
 ) -> Result<bool, SecretLookupError> {
     // Anthropic checks for None, so even an empty text is a credential.
-    if let Some(SecretValue::Text(key)) = secrets.secret("ANTHROPIC_API_KEY").await? {
+    if let Some(key) = credential(secrets, "ANTHROPIC_API_KEY").await? {
         settings.api_key = Some(key);
-    } else if let Some(SecretValue::Text(token)) = secrets.secret("ANTHROPIC_AUTH_TOKEN").await? {
+    } else if let Some(token) = credential(secrets, "ANTHROPIC_AUTH_TOKEN").await? {
         settings.auth_token = Some(token);
     } else {
         return Ok(false);
