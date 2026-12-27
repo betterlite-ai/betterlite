@@ -3,6 +3,7 @@ use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::lifespan::router_boot::tests::support::test_client;
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
@@ -476,7 +477,8 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
         enable_redis_auth_cache: false,
         clock,
     };
-    Arc::new(CacheRuntime::new(None, attach, env))
+    let deps = env.semantic_deps(test_client());
+    Arc::new(CacheRuntime::new(None, attach, env, deps))
 }
 
 struct TestPricing {

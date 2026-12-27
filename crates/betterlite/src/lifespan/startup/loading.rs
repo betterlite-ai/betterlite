@@ -219,6 +219,7 @@ fn caches(
     let config_cache = Arc::clone(&values.config_cache);
     let auth = Arc::clone(&shared.auth_cache.cache);
     let cache = boot_cache(CacheBootInputs {
+        client: &resolved.chat.client,
         config,
         secrets: shared.secrets.as_ref(),
         references: &resolved.references,

@@ -2,6 +2,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_redis::redis_cache::RedisCache;
 
+use betterlite_server_ops::semantic_cache::SemanticDeps;
+
 use super::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ResponseCacheReinit, ResponseCacheSlot,
 };
@@ -13,6 +15,7 @@ impl CacheRuntime {
         usage_redis: Option<Arc<RedisCache>>,
         attach: CacheAttachTargets,
         env: CacheRuntimeEnv,
+        deps: SemanticDeps,
     ) -> Self {
         let usage = Arc::new(Mutex::new(usage_redis));
         let slot = Arc::new(ResponseCacheSlot::default());
@@ -20,6 +23,7 @@ impl CacheRuntime {
             slot: Arc::clone(&slot),
             usage: Arc::clone(&usage),
             redis_ttl: Arc::new(Mutex::new(None)),
+            deps,
             attach,
             env,
         });

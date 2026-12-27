@@ -41,6 +41,7 @@ use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 pub struct CacheBootInputs<'inputs> {
+    pub client: &'inputs ProxiedClient,
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,
     pub references: &'inputs BTreeMap<String, String>,
@@ -102,18 +103,16 @@ pub enum RouterBootError {
 pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
     let settings = raw::litellm_settings(inputs.config)?;
     let enabled = cache::flag(settings, cache::CACHE_KEY);
-    let runtime = CacheRuntime::new(
-        inputs.usage_redis,
-        inputs.attach,
-        CacheRuntimeEnv {
-            environment: inputs.environment.clone(),
-            secrets: inputs.live_secrets.clone(),
-            wiring: inputs.wiring,
-            router: inputs.router,
-            enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
-            clock: inputs.clock,
-        },
-    );
+    let env = CacheRuntimeEnv {
+        environment: inputs.environment.clone(),
+        secrets: inputs.live_secrets.clone(),
+        wiring: inputs.wiring,
+        router: inputs.router,
+        enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
+        clock: inputs.clock,
+    };
+    let deps = env.semantic_deps(inputs.client.clone());
+    let runtime = CacheRuntime::new(inputs.usage_redis, inputs.attach, env, deps);
     if enabled {
         let params = cache::params(
             settings,

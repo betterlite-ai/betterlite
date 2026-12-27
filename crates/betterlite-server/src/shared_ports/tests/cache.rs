@@ -6,6 +6,8 @@ use betterlite_cache::configuration::cache::Backend;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_server_ops::semantic_cache::EmbeddingRouter as _;
 use tracing::Level;
 
 use super::support::{
@@ -485,4 +487,48 @@ async fn reinit_environment_fallback_reads_the_live_environment() {
     assert!(matches!(&cache.backend, Backend::Memory(_)));
     let attached = caches.spend.caches();
     assert!(Arc::ptr_eq(&attached[0], &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_semantic_cache_keeps_one_backend_per_snapshot() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(runtime.slot.snapshot().is_none());
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://test","similarity_threshold":1}"#,
+    );
+    runtime.init_cache(&params).unwrap();
+    let (cache, backend) = runtime.slot.snapshot().unwrap();
+    let invalid = cache_params(r#"{"type":"redis-semantic"}"#);
+    let Err(failure) = runtime.init_cache(&invalid) else {
+        panic!("missing threshold must fail");
+    };
+    assert!(format!("{failure:?}").contains("similarity_threshold must be provided"));
+    assert!(Arc::ptr_eq(&cache, &runtime.slot.get().unwrap()));
+    runtime.init_cache(&cache_params("{}")).unwrap();
+    let (replacement, current) = runtime.slot.snapshot().unwrap();
+    assert!(current.is_none());
+    assert_eq!(replacement.cache_type, LiteLlmCacheType::Local);
+    assert_eq!(cache.cache_type, LiteLlmCacheType::RedisSemantic);
+    assert!(matches!(&cache.backend, Backend::Injected(_)));
+    assert!(backend.is_some());
+}
+
+#[test]
+fn semantic_router_reads_current_deployments() {
+    let handle = router_handle(true);
+    let router = handle.get().unwrap();
+    assert!(handle.deployment("embed").is_none());
+    let row = DeploymentSpec {
+        model_name: "embed".to_owned(),
+        model_info: cache_params(r#"{"max_input_tokens":29}"#),
+        litellm_params: cache_params(r#"{"model":"openai/actual"}"#),
+        extra: cache_params("{}"),
+    };
+    let mut catalog = router.catalog_snapshot().as_ref().clone();
+    catalog.push(row.clone());
+    *router.catalog.write().unwrap() = Arc::new(catalog);
+    assert_eq!(handle.deployment("embed"), Some(row));
+    assert!(handle.deployment("other").is_none());
+    assert!(router_handle(false).deployment("embed").is_none());
 }

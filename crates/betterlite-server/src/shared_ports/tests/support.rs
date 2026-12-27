@@ -12,12 +12,15 @@ use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::ProxyTrust;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
@@ -560,21 +563,20 @@ pub(crate) fn cache_runtime(
     router: Arc<RouterHandle>,
     enable_redis_auth_cache: bool,
 ) -> CacheRuntime {
-    CacheRuntime::new(
-        usage,
-        caches.targets(),
-        CacheRuntimeEnv {
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(variables.clone())),
-            },
-            environment: variables,
-            wiring: Arc::new(wiring()),
-            router,
-            enable_redis_auth_cache,
-            clock: cache_clock(),
+    let env = CacheRuntimeEnv {
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(variables.clone())),
         },
-    )
+        environment: variables,
+        wiring: Arc::new(wiring()),
+        router,
+        enable_redis_auth_cache,
+        clock: cache_clock(),
+    };
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let deps = env.semantic_deps(ProxiedClient::outbound(&Arc::new(policy)).unwrap());
+    CacheRuntime::new(usage, caches.targets(), env, deps)
 }
 
 pub(crate) fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

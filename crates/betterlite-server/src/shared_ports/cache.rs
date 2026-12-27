@@ -13,8 +13,12 @@ use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::handler::retrieve::ReplacedRead;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_model_info::discovery::{CatalogSnapshot, merged_model_info};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_ops::semantic_cache::{EmbeddingRouter, SemanticBackend, SemanticDeps};
 
 use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -26,6 +30,7 @@ use crate::redis_cache_wiring::build::RedisCacheWiring;
 #[derive(Default)]
 pub struct ResponseCacheSlot {
     pub(crate) held: RwLock<Option<LiveCache>>,
+    semantic: RwLock<Option<Weak<SemanticBackend>>>,
     replaced: RwLock<Option<ReplacedCacheRead>>,
 }
 
@@ -36,6 +41,24 @@ struct ReplacedCacheRead {
 }
 
 impl ResponseCacheSlot {
+    // Reinitialization publishes both handles under the held lock.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<(Arc<Cache>, Option<Arc<SemanticBackend>>)> {
+        let held = self.held.read().unwrap_or_else(PoisonError::into_inner);
+        let cache = Arc::clone(&held.as_ref()?.cache);
+        let backend = self.semantic.read().unwrap_or_else(PoisonError::into_inner);
+        Some((cache, backend.as_ref().and_then(Weak::upgrade)))
+    }
+
+    fn publish(&self, live: LiveCache, semantic: Option<Weak<SemanticBackend>>) {
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        *self
+            .semantic
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = semantic;
+        *held = Some(live);
+    }
+
     #[must_use]
     pub fn get(&self) -> Option<Arc<Cache>> {
         self.held
@@ -129,7 +152,40 @@ pub struct CacheRuntimeEnv {
     pub clock: CacheClock,
 }
 
+impl EmbeddingRouter for RouterHandle {
+    fn deployment(&self, model: &str) -> Option<DeploymentSpec> {
+        let router = self.get()?;
+        let catalog = router.catalog_snapshot();
+        let queries = router.catalog_queries(&catalog);
+        let mut row = queries
+            .lookup
+            .deployment_by_group_name(model)
+            .ok()
+            .flatten()?
+            .clone();
+        row.model_info = merged_model_info(
+            &CatalogSnapshot { catalog: &catalog },
+            &router.discovery,
+            &row.model_info,
+        );
+        Some(row)
+    }
+}
+
+impl CacheRuntimeEnv {
+    #[must_use]
+    pub fn semantic_deps(&self, client: ProxiedClient) -> SemanticDeps {
+        SemanticDeps {
+            router: Arc::<RouterHandle>::clone(&self.router),
+            factory: Arc::clone(&self.wiring.factory),
+            env: self.environment.clone(),
+            client,
+        }
+    }
+}
+
 pub struct ResponseCacheReinit {
+    pub deps: SemanticDeps,
     pub slot: Arc<ResponseCacheSlot>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
     pub redis_ttl: Arc<Mutex<Option<f64>>>,

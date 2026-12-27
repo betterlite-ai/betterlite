@@ -1,7 +1,6 @@
 use std::sync::{Arc, PoisonError};
 
 use betterlite_cache::configuration::cache::{Backend, Cache};
-use betterlite_cache::configuration::callback_registration::CacheCallbacks;
 use betterlite_cache::configuration::settings::{
     CacheDependencies, CacheSettings, DEFAULT_REDIS_MAJOR_VERSION, DEFAULT_REDIS_TTL_SECONDS,
 };
@@ -10,12 +9,13 @@ use betterlite_redis::breaker_metrics::BreakerMetrics;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::redis_failure_policy::RedisFailurePolicy;
 use betterlite_router::redis_failure_policy::gate::PolicyGate;
+use betterlite_server_ops::semantic_cache::build_response_cache;
 use num_traits::ToPrimitive as _;
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::ResponseCacheReinit;
-use super::failure::{build_failure, runtime_missing, settings_failure};
+use super::failure::{build_failure, cache_failure, runtime_missing, settings_failure};
 use super::params::{ParsedParams, RedisTtlUpdate, parse, redis_ttl_update};
 use super::redis_reads::UsageRequest;
 use crate::cache_routes::live::LiveCache;
@@ -46,7 +46,7 @@ impl ResponseCacheReinit {
             redis_flush_size: parsed.redis_flush_size,
         };
         let settings = cache_settings(parsed, redis_default_ttl);
-        let opened = self.open_cache(settings, &handle)?;
+        let opened = self.open_cache(params, settings, &handle)?;
         let resolved = self.resolve_usage(&handle, &opened, redis_default_ttl, usage_request)?;
         self.announce_usage(resolved.as_ref());
         Ok(resolved)
@@ -55,6 +55,7 @@ impl ResponseCacheReinit {
     // Cache(**params) with the backend B4299 opens; litellm.cache holds it before the coordination Redis resolves
     fn open_cache(
         &self,
+        params: &CacheParams,
         settings: CacheSettings,
         handle: &Handle,
     ) -> Result<OpenedCache, CacheReinitError> {
@@ -67,28 +68,22 @@ impl ResponseCacheReinit {
                     .open_environment(&settings)
                     .await
                     .map_err(settings_failure)?;
-                Cache::open(
-                    settings,
-                    &mut CacheCallbacks::default(),
-                    &*environment,
-                    &dependencies,
-                )
-                .await
-                .map_err(|source| CacheReinitError::Init { source })
+                build_response_cache(params, &self.deps, settings, &environment, &dependencies)
+                    .await
+                    .map_err(cache_failure)
             })
         });
-        let cache = opened?;
+        let (cache, semantic) = opened?;
         let class = backend_class(&cache);
         let redis_backed = matches!(&cache.backend, Backend::Redis(_));
         // /cache/settings swaps litellm.cache under the requests already reading it
-        *self
-            .slot
-            .held
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(LiveCache {
-            cache: Arc::new(cache),
-            redis,
-        });
+        self.slot.publish(
+            LiveCache {
+                cache: Arc::new(cache),
+                redis,
+            },
+            semantic,
+        );
         Ok(OpenedCache {
             class,
             redis_backed,
