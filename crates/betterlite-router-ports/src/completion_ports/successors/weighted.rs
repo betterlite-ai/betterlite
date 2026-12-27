@@ -25,7 +25,6 @@ pub(super) struct Pool {
     ids: Vec<String>,
     cooling: Vec<String>,
     prior: Vec<String>,
-    failed_id: Option<String>,
     strategy: &'static str,
     pub(super) bucket: MetadataBucket,
 }
@@ -54,15 +53,13 @@ impl Pool {
             ids: Vec::new(),
             cooling: Vec::new(),
             prior: Vec::new(),
-            failed_id: None,
             strategy,
             bucket,
         };
         if let (Some(services), FallbackError::Provider(failure), "simple-shuffle") =
             (&walk.weighted, &failed.error, strategy)
-            && let Some(id) = &failure.deployment_id
+            && failure.deployment_id.is_some()
         {
-            pool.failed_id = Some(id.clone());
             pool.prior = skipped_ids(&object(failed.request, bucket.key()), PRIOR);
             pool.ids = deployment_ids(deployments);
             pool.cooling = services.cooling_deployments(&pool.ids).await;
@@ -72,15 +69,20 @@ impl Pool {
 
     pub(super) fn plan<'pool>(
         &'pool self,
-        group: &'pool str,
+        failed: &'pool FailedHop<'_>,
         enabled: bool,
     ) -> WeightedFailover<'pool> {
+        let failed_deployment_id = if let FallbackError::Provider(failure) = &failed.error {
+            failure.deployment_id.as_deref()
+        } else {
+            None
+        };
         WeightedFailover {
             enabled,
             inputs: FailoverInputs {
                 strategy: self.strategy,
-                failed_deployment_id: self.failed_id.as_deref(),
-                model_group: group,
+                failed_deployment_id,
+                model_group: failed.group.as_deref().unwrap_or_default(),
                 deployment_ids: &self.ids,
                 cooldown_ids: &self.cooling,
             },

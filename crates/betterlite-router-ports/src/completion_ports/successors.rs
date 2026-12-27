@@ -162,7 +162,7 @@ impl Successors {
                 current_target: failed.request.get("_target_order").and_then(integer),
                 external: resolved.external(),
             },
-            weighted_failover: pool.plan(group.unwrap_or_default(), self.weighted.is_some()),
+            weighted_failover: pool.plan(failed, self.weighted.is_some()),
             context_window: resolved.window.chain(),
             content_policy: resolved.policy.chain(),
             ordinary: resolved.ordinary(),

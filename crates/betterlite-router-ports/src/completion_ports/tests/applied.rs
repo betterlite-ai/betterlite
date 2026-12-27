@@ -8,6 +8,7 @@ use betterlite_config::types::RoutingStrategy;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
@@ -290,4 +291,47 @@ async fn applied_flags_selection_honors_all_excluded_ids() {
         None,
     );
     routing.select(&selection).await.unwrap_err();
+}
+
+struct TaggedStartup(TagPolicy);
+
+impl RouteServices for TaggedStartup {
+    fn tag_policy(&self) -> Option<&TagPolicy> {
+        Some(&self.0)
+    }
+}
+
+#[tokio::test]
+async fn applied_flags_tag_override_preserves_the_startup_match_mode() {
+    let mut east = entry("chat", "dep-a", "openai/gpt-4o");
+    east.litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("east")]));
+    let router = Arc::new(ProxyRouter::build(parts(vec![east])).unwrap());
+    let mut routing = super::adapter(Arc::clone(&router));
+    let policy = TagPolicy {
+        enable_tag_filtering: Some(true),
+        match_any: false,
+        routing_prefix: String::from("zone:"),
+    };
+    Arc::get_mut(&mut routing.config).unwrap().services = Arc::new(TaggedStartup(policy));
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("litellm_metadata"),
+        serde_json::from_str(r#"{"tags":["zone:east"]}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap().clone();
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    routing.select(&selection).await.unwrap();
+    install_applied(&router, &[("tag_routing_prefix", r#""""#)]);
+    routing.select(&selection).await.unwrap_err();
+    install_applied(&router, &[("enable_tag_filtering", "false")]);
+    request.insert(
+        String::from("litellm_metadata"),
+        serde_json::from_str(r#"{"tags":["zone:east","zone:west"]}"#).unwrap(),
+    );
+    let disabled = Selection("chat", &messages, None, &request, None, None);
+    routing.select(&disabled).await.unwrap();
+    request.insert(String::from("enable_tag_filtering"), Json::Bool(true));
+    let forced = Selection("chat", &messages, None, &request, None, None);
+    routing.select(&forced).await.unwrap_err();
 }

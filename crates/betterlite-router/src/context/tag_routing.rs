@@ -17,7 +17,7 @@ pub(super) const CONFIGURED: bool = true;
 // Keep the policy and the request it filters together across the asynchronous selection stages.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TagInputs {
-    policy: TagPolicy,
+    router: TagRouter,
     kwargs: RequestKwargs,
 }
 
@@ -25,9 +25,10 @@ impl TagInputs {
     pub fn from_request(
         model: &str,
         request: &JsonMap,
-        mut policy: TagPolicy,
+        startup: Option<&TagPolicy>,
         applied: &AppliedSettings,
     ) -> Result<Self, serde_json::Error> {
+        let mut policy = startup.cloned().unwrap_or_default();
         policy.enable_tag_filtering = applied.enable_tag_filtering.or(policy.enable_tag_filtering);
         if let Some(prefix) = &applied.tag_routing_prefix {
             policy.routing_prefix.clone_from(prefix);
@@ -48,7 +49,10 @@ impl TagInputs {
             let object = serde_json::from_value(serde_json::to_value(fields)?)?;
             RequestKwargs::from_object(&object, model)
         };
-        Ok(Self { policy, kwargs })
+        Ok(Self {
+            router: TagRouter { policy },
+            kwargs,
+        })
     }
 }
 
@@ -62,13 +66,19 @@ pub(super) fn apply(
         .prompt
         .request_kwargs
         .map(|object| RequestKwargs::from_object(object, route.request.model));
-    let (policy, arguments) = match route.policy.tags {
-        Some(tags) => (tags.policy.clone(), Some(&tags.kwargs)),
-        None => (route.services.tag_policy(), kwargs.as_ref()),
+    let startup;
+    let (router, arguments) = match route.policy.tags {
+        Some(tags) => (&tags.router, Some(&tags.kwargs)),
+        None => {
+            startup = TagRouter {
+                policy: route.services.tag_policy().cloned().unwrap_or_default(),
+            };
+            (&startup, kwargs.as_ref())
+        }
     };
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
-    let outcome = TagRouter { policy }.route(&TagRequest {
+    let outcome = router.route(&TagRequest {
         model: route.request.model,
         group: None,
         healthy: &tagged,

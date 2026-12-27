@@ -35,8 +35,8 @@ pub type HealthInputsFuture<'read> = Pin<Box<dyn Future<Output = HealthInputs> +
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
     #[must_use]
-    fn tag_policy(&self) -> TagPolicy {
-        TagPolicy::default()
+    fn tag_policy(&self) -> Option<&TagPolicy> {
+        None
     }
 
     #[must_use]

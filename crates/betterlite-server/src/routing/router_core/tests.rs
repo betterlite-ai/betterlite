@@ -662,7 +662,7 @@ router_settings:
 ",
     );
     let services = RouterServices::from_config(&loaded, prompt_inputs()).unwrap();
-    let policy = services.tag_policy();
+    let policy = services.tag_policy().unwrap();
     assert_eq!(policy.enable_tag_filtering, Some(true));
     assert_eq!(policy.routing_prefix, "zone");
     assert!(!policy.match_any);

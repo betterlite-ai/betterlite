@@ -172,8 +172,8 @@ impl RouterServices {
 }
 
 impl RouteServices for RouterServices {
-    fn tag_policy(&self) -> TagPolicy {
-        self.tags.clone()
+    fn tag_policy(&self) -> Option<&TagPolicy> {
+        Some(&self.tags)
     }
 
     fn weighted_failover(&self) -> bool {
