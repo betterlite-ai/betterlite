@@ -11,6 +11,7 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -34,7 +35,9 @@ const HEADERS: [(&str, &str); 1] = [("content-type", "application/json")];
 async fn handler_hooks_see_the_key_and_default_and_return_key_headers() {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
     let extra = "general_settings: {moderation_model: routed}\n";
-    let (_app, state, test) = hooked_app(MODEL, upstream.address, extra).await;
+    let (_app, state, test) = hooked_app(MODEL, upstream.address, extra)
+        .boxed_local()
+        .await;
     let caller = caller_through_key_stage(
         r#"{"api_key":"sk-virtual","spend":3.25,"allowed_model_region":"eu"}"#,
     );
@@ -61,7 +64,9 @@ async fn handler_hooks_see_the_key_and_default_and_return_key_headers() {
 #[tokio::test]
 async fn handler_hooks_dispatch_masked_input_and_record_only_success() {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let edited = r#"{"model":"routed","input":["masked"],"metadata":{"applied_guardrails":["mask"]},"litellm_call_id":"edited"}"#;
     test.hooks
         .set_pre_call(Ok(Some(serde_json::from_str(edited).unwrap())));
@@ -88,7 +93,9 @@ async fn handler_hooks_dispatch_masked_input_and_record_only_success() {
 #[tokio::test]
 async fn handler_hooks_rejection_keeps_the_error_and_skips_dispatch() {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let rejected = ProxyHookError::Http {
         status: 403,
         detail: String::from("blocked"),
@@ -126,7 +133,9 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
     #[case] keeps_headers: bool,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let raised = ProxyException::new(ProxyExceptionInit {
         message: String::from("refused"),
         code: ExceptionCode::Status(i64::from(status)),
@@ -161,7 +170,9 @@ async fn handler_hooks_distinguish_proxy_errors_from_the_limiter(
 #[tokio::test]
 async fn handler_hooks_wrap_moderation_limits_with_only_the_call_id(#[case] headers: &str) {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let original = limiter_refusal(headers);
     test.hooks.set_pre_call(Err(original.clone()));
     let exchange = exchanged(app, request(PATH, BODY), upstream).await;
@@ -196,7 +207,9 @@ async fn handler_hooks_fail_once_at_each_stage(
     #[case] message: &str,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let edited = r#"{"model":"missing-deployment","input":"masked"}"#;
     test.hooks
         .set_pre_call(Ok(Some(serde_json::from_str(edited).unwrap())));
@@ -219,7 +232,9 @@ async fn handler_hooks_fail_once_at_each_stage(
 async fn handler_hooks_upstream_500_reports_one_failure_after_retries() {
     let failure = reply("500 Internal Server Error", &HEADERS, PROVIDER_500);
     let upstream = serve_each(vec![failure; 3]).unwrap();
-    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let response = app.oneshot(request(PATH, BODY)).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(upstream.finish().unwrap().len(), 3);
@@ -258,7 +273,9 @@ async fn handler_hooks_keep_the_last_data_on_early_failure(
     #[case] reached_preparation: bool,
 ) {
     let upstream = serve(reply("200 OK", &HEADERS, &answer("0.5")), Duration::ZERO).unwrap();
-    let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG).await;
+    let (_app, state, test) = hooked_app(MODEL, upstream.address, CONFIG)
+        .boxed_local()
+        .await;
     let mut route = ModerationState::from(&state);
     let received = Arc::new(Mutex::new(None));
     route.preparation = Arc::new(RefusedPreparation {

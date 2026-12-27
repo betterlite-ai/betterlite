@@ -30,6 +30,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::moderation_execution::send;
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
 use crate::api::request_intake::IntakeCaller;
@@ -154,7 +155,9 @@ async fn moderations(
         started,
         data,
     };
-    match Box::pin(serve(&state, &caller, &mut call, &body)).await {
+    let serving: BoxFuture<'_, Result<Response, Failure>> =
+        Box::pin(serve(&state, &caller, &mut call, &body));
+    match serving.await {
         Ok(response) => response,
         Err(failure) => {
             state.hooks.report_failure(&key, &call.data, &failure).await;
@@ -178,9 +181,9 @@ async fn serve(
     let deployment = scope
         .pick(&state.calls.executor)
         .map_err(|_error| Failure::Call(refusal(Some(model))))?;
-    let result = Box::pin(execute(state, request, deployment, call.id))
-        .await
-        .map_err(Failure::Call)?;
+    let dispatch: BoxFuture<'_, Result<ModerationResult, ModerationFailure>> =
+        Box::pin(execute(state, request, deployment, call.id));
+    let result = dispatch.await.map_err(Failure::Call)?;
     state.hooks.record_success(call.id);
     answered(state, deployment, result, call)
 }
