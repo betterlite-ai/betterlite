@@ -1,4 +1,4 @@
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
@@ -6,17 +6,20 @@ use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
+use crate::bedrock_dispatch::frames::projection::consolidate;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
+use crate::prepared::Upstream::{Anthropic, Buffered, Streaming};
 use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
@@ -90,7 +93,7 @@ impl Adapter for OpenAi {
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         match (prepared.kind(), upstream) {
-            (PreparedKind::Chat(chat), Upstream::Buffered(response)) => {
+            (PreparedKind::Chat(chat), Buffered(response)) => {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
                     return Ok(limit);
                 }
@@ -102,32 +105,48 @@ impl Adapter for OpenAi {
                         source,
                     })
             }
-            (PreparedKind::Stream(_), Upstream::Streaming(response)) => {
-                Ok(OperationResult::Stream(Box::new(response)))
+            (PreparedKind::Stream(_), Streaming(response)) => {
+                let (mut head, lease, body) = response.into_parts();
+                head.headers_mut().remove(CONTENT_LENGTH);
+                let stream = StreamResponse::from_stream(head, lease, consolidate(body));
+                Ok(OperationResult::Stream(Box::new(stream)))
             }
             // a refused stream arrives as a finished body, which the caller renders as the provider's own error
-            (PreparedKind::Stream(chat), Upstream::Buffered(response)) => {
+            (PreparedKind::Stream(chat), Buffered(response)) => {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
                     return Ok(limit);
                 }
                 success(response)?;
                 Err(unsupported())
             }
-            (PreparedKind::Embedding(embedding), Upstream::Buffered(response)) => {
+            (PreparedKind::Embedding(embedding), Buffered(response)) => {
                 let mut decoded: EmbeddingResponse = parse(response, "embedding")?;
                 decoded.model = embedding.client_model.clone().unwrap_or(decoded.model);
                 Ok(OperationResult::Embedding(Box::new(decoded)))
             }
-            (PreparedKind::Chat(_) | PreparedKind::Embedding(_), Upstream::Streaming(_))
-            | (
-                PreparedKind::Other,
-                Upstream::Buffered(_) | Upstream::Streaming(_) | Upstream::Anthropic(_),
-            )
+            (PreparedKind::Chat(_) | PreparedKind::Embedding(_), Streaming(_))
+            | (PreparedKind::Other, Buffered(_) | Streaming(_) | Anthropic(_))
             | (
                 PreparedKind::Chat(_) | PreparedKind::Stream(_) | PreparedKind::Embedding(_),
-                Upstream::Anthropic(_),
+                Anthropic(_),
             ) => Err(unsupported()),
         }
+    }
+}
+
+// The proxy preserves the exact wire spelling. The dashboard only displays a usable amount.
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct QuotedCost {
+    pub original: String,
+    #[serde(skip)]
+    pub amount: Option<Decimal>,
+}
+
+impl From<String> for QuotedCost {
+    fn from(original: String) -> Self {
+        let amount = original.trim().parse().ok();
+        Self { original, amount }
     }
 }
 
@@ -152,7 +171,7 @@ struct MessageExtras {
     provider_specific_fields: Option<IndexMap<String, JsonValue>>,
 }
 
-fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
+pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
     let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
     if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {

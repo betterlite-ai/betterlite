@@ -1,0 +1,9 @@
+data: {"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"Hello.","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],"usage":{"cost":0.1,"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}
+
+data: {"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":3,"total_tokens":3}}
+
+data: {"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"cost":null}}
+
+data: [DONE]
+
+: ignored after the end marker

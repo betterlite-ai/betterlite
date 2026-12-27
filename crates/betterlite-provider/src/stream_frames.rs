@@ -1,50 +1,38 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
-use betterlite_http::error::HttpError;
-use betterlite_models::cost_breakdown::CostBreakdown;
-use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
+use betterlite_models::{
+    cost_breakdown::CostBreakdown, decisions::Json, model_registration::JsonObject,
+};
+use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
 use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
-use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
-use betterlite_streaming::provider_chunk_decode::wrapper::{
-    StreamSetup, StreamWrapper, WrapperError,
+use betterlite_streaming::provider_chunk_decode::{
+    chunk::{ProviderChunk, ProviderKind},
+    error::ProviderChunkError,
+    wrapper::{StreamSetup, StreamWrapper, WrapperError},
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
     JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream, Stream};
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_with::{As, FromInto};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
+use crate::openai_dispatch::QuotedCost;
 
 mod reasoning;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
-
-enum Source<S> {
-    Reading(S),
-    Finishing,
-    Done,
-}
-
-struct Frames<S> {
-    source: Source<S>,
-    wrapper: StreamWrapper,
-    model: String,
-    include_usage: bool,
-    provider: String,
-}
 
 // What one CustomStreamWrapper loop reads beside its chunks; a custom_provider_map handler's chunks take the custom kind.
 pub struct WrapperSource<'call> {
@@ -60,7 +48,7 @@ pub(crate) fn frames<S, E>(
     provider: &'static str,
     request: &ChatRequest,
     model: &str,
-) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
+) -> BodyStream
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
     E: Display + 'static,
@@ -76,7 +64,7 @@ where
 
 impl WrapperSource<'_> {
     #[must_use]
-    pub fn frames<S, E>(self, chunks: S) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
+    pub fn frames<S, E>(self, chunks: S) -> BodyStream
     where
         S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
         E: Display + 'static,
@@ -97,107 +85,70 @@ impl WrapperSource<'_> {
         };
         let mut wrapper = StreamWrapper::new(self.provider, setup);
         wrapper.decode.kind = self.kind;
-        let frames = Frames {
-            source: Source::Reading(chunks),
-            wrapper,
-            model: self.model.to_owned(),
-            include_usage,
-            provider: self.provider.to_owned(),
-        };
-        stream::unfold(frames, |mut state| async move {
-            let item = next_frame(&mut state).await;
-            item.map(|frame| (frame, state))
-        })
-        .boxed()
+        wrapped(chunks, wrapper, self.provider.to_owned(), include_usage)
     }
 }
 
-async fn next_frame<S, E>(frames: &mut Frames<S>) -> Option<Result<Vec<u8>, HttpError>>
+fn wrapped<S, E>(
+    chunks: S,
+    mut wrapper: StreamWrapper,
+    provider: String,
+    include_usage: bool,
+) -> BodyStream
 where
-    S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
-    E: Display,
+    S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
+    E: Display + 'static,
 {
-    loop {
-        match step(frames).await {
-            Step::Frame(bytes) => return Some(Ok(bytes)),
-            Step::Fail(error) => return Some(Err(error)),
-            Step::Retry => {}
-            Step::End => return None,
+    async_stream::try_stream! {
+        let mut source = chunks.map_err(|error| failed(&provider, &error, "source"));
+        while let Some(input) = source.next().await {
+            let item = match wrapper.push(&input?) {
+                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
+                result => result.map_err(|error| failed(&provider, &error, "shaped"))?,
+            };
+            if let Some(chunk) = item
+                && let Some(bytes) = frame(&wrapper, &chunk, include_usage)
+                    .map_err(|error| failed(&provider, &error, "written"))?
+            {
+                yield bytes;
+            }
+        }
+        // The wrapper can yield a finish reason and then usage on separate polls.
+        while let Some(ended) = wrapper.finish() {
+            let chunk = ended.map_err(|error| failed(&provider, &error, "ended"))?;
+            if let Some(bytes) = frame(&wrapper, &chunk, include_usage)
+                .map_err(|error| failed(&provider, &error, "ended"))?
+            {
+                yield bytes;
+            }
         }
     }
+    .boxed()
 }
 
-enum Step {
-    Frame(Vec<u8>),
-    Retry,
-    End,
-    Fail(HttpError),
-}
-
-async fn step<S, E>(frames: &mut Frames<S>) -> Step
-where
-    S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
-    E: Display,
-{
-    let source = match &mut frames.source {
-        Source::Reading(stream) => stream,
-        Source::Finishing => return ending(frames),
-        Source::Done => return Step::End,
+fn frame(
+    wrapper: &StreamWrapper,
+    chunk: &StreamChunk,
+    include_usage: bool,
+) -> serde_json::Result<Option<Vec<u8>>> {
+    let counted = reasoning::with_reasoning_details(chunk, &wrapper.shaper.chunks);
+    let current = counted.as_ref().unwrap_or(chunk);
+    let Some(value) = chat_chunk(current, &wrapper.decode.model, include_usage)? else {
+        return Ok(None);
     };
-    let chunk = match source.next().await {
-        Some(Ok(chunk)) => chunk,
-        Some(Err(error)) => return failed(frames, &error, "source"),
-        None => return ending(frames),
-    };
-    match frames.wrapper.push(&chunk) {
-        Ok(Some(written)) => frame(frames, &written, "written"),
-        Ok(None) => Step::Retry,
-        // CustomStreamWrapper treats the wrapper's StopIteration as the end of the source and finalizes.
-        Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => ending(frames),
-        Err(error) => failed(frames, &error, "shaped"),
-    }
+    let text = serde_json::to_string(&value)?;
+    Ok(Some(format!("data: {text}\n\n").into_bytes()))
 }
 
-fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
-    let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
-    match chat_chunk(
-        counted.as_ref().unwrap_or(chunk),
-        &frames.model,
-        frames.include_usage,
-    ) {
-        Ok(Some(value)) => match serde_json::to_string(&value) {
-            Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
-            Err(error) => failed(frames, &error, stage),
-        },
-        Ok(None) => Step::Retry,
-        Err(error) => failed(frames, &error, stage),
-    }
-}
-
-fn ending<S>(frames: &mut Frames<S>) -> Step {
-    // The wrapper can yield a finish reason and then usage on separate polls.
-    let Some(ended) = frames.wrapper.finish() else {
-        frames.source = Source::Done;
-        return Step::End;
-    };
-    frames.source = Source::Finishing;
-    match ended {
-        Ok(chunk) => frame(frames, &chunk, "ended"),
-        Err(error) => failed(frames, &error, "ended"),
-    }
-}
-
-fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
-    let provider = &frames.provider;
+fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError {
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
-    frames.source = Source::Done;
-    Step::Fail(HttpError::Timeout)
+    HttpError::Timeout
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ReportedCost {
-    Text(#[serde(with = "serde_with::As::<serde_with::DisplayFromStr>")] Decimal),
+    Text(#[serde(deserialize_with = "As::<FromInto<String>>::deserialize")] QuotedCost),
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
@@ -210,25 +161,77 @@ pub(crate) struct ReportedUsage<Tokens> {
     pub(crate) cost: Option<ReportedCost>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct UsageEvent {
+    #[serde(default)]
+    pub(crate) choices: Vec<JsonObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) usage: Option<Report>,
+    #[serde(flatten)]
+    pub(crate) fields: JsonObject,
+}
+
+impl UsageEvent {
+    pub(crate) fn visible(&self) -> bool {
+        self.choices.iter().any(|choice| {
+            if matches!(choice.get("finish_reason"), Some(Json::Text(_))) {
+                return true;
+            }
+            if matches!(choice.get("logprobs"), Some(Json::Object(_))) {
+                return true;
+            }
+            let Some(Json::Object(delta)) = choice.get("delta") else {
+                return true;
+            };
+            delta.values().any(|value| match value {
+                Json::Null => false,
+                Json::Text(text) => !text.is_empty(),
+                Json::Object(_) | Json::Bool(_) | Json::Number(_) | Json::List(_) => true,
+            })
+        })
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Report {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    prompt_tokens_details: Option<BTreeMap<String, Option<u64>>>,
+    completion_tokens_details: Option<BTreeMap<String, Option<u64>>>,
+    cost: Option<ReportedCost>,
+}
+
+impl Report {
+    pub(crate) fn merged(mut self, earlier: Self) -> Self {
+        if self.prompt_tokens == 0 {
+            self.prompt_tokens = earlier.prompt_tokens;
+        }
+        if self.completion_tokens == 0 {
+            self.completion_tokens = earlier.completion_tokens;
+        }
+        self.total_tokens = self.prompt_tokens.saturating_add(self.completion_tokens);
+        self.prompt_tokens_details = self.prompt_tokens_details.or(earlier.prompt_tokens_details);
+        self.completion_tokens_details = self
+            .completion_tokens_details
+            .or(earlier.completion_tokens_details);
+        self.cost = self.cost.or(earlier.cost);
+        self
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
-    pub(crate) cost: Option<ReportedCost>,
 }
 
 impl StreamUsageState {
     pub fn observe(&mut self, chunk: &StreamRecord) {
-        let first_reasoning = chunk
-            .choices
-            .first()
-            .and_then(|choice| choice.delta.as_ref())
-            .and_then(|delta| delta.reasoning_content.as_deref())
-            .is_some();
-        for choice in &chunk.choices {
-            let Some(delta) = choice.delta.as_ref() else {
-                continue;
-            };
+        let first = chunk.choices.first().and_then(|row| row.delta.as_ref());
+        let first_reasoning = first.is_some_and(|delta| delta.reasoning_content.is_some());
+        for delta in chunk.choices.iter().filter_map(|row| row.delta.as_ref()) {
             if delta.carries_more_than_text() {
                 self.non_text = true;
             }
