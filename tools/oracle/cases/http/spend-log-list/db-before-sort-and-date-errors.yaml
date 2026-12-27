@@ -52,6 +52,12 @@ steps:
       headers: *admin
       body: null
     compare: *error
+  - request:
+      method: GET
+      path: /spend/logs
+      headers: *admin
+      body: null
+    compare: *error
   # Framework validation still takes precedence over the missing database.
   - request:
       method: GET
@@ -77,3 +83,34 @@ steps:
       headers: *admin
       body: null
     compare: *exact
+  # Every route must authenticate before returning a database error or an empty result.
+  - request:
+      method: GET
+      path: /spend/logs
+      headers: {}
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/ui/absent
+      headers: {}
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared
+      headers: {}
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/ui?request_id=old-id
+      headers: {}
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15
+      headers: {}
+      body: null
+    compare: *error
