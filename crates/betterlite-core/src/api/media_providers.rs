@@ -3,16 +3,13 @@ use betterlite_openai::api::image_contracts::records::ImageParams;
 
 use crate::api::fal::bytedance::{BytedanceModel, MAPPING_PROFILE};
 use crate::api::fal::flux::{FluxError, FluxProfile};
-use crate::api::fal::images::error::FalImageError;
-use crate::api::fal::images::params::GENERIC_OPENAI_PARAMS;
 use crate::api::fal::images::params::map_openai_params as generic_params;
 use crate::api::fal::images::settings::FalImageSettings;
+use crate::api::fal::images::{error::FalImageError, params::GENERIC_OPENAI_PARAMS};
 use crate::api::fal::{bria, gpt_image, ideogram, imagen, nano_banana, recraft, stable_diffusion};
-
 pub(crate) mod fal_artifact_text;
 pub mod native;
 mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     Gpt,
@@ -26,14 +23,12 @@ pub enum Profile {
     Stable,
     Generic,
 }
-
 #[derive(Clone, Copy)]
 pub struct Mapping<'model> {
     pub model: &'model str,
     pub drop_params: bool,
     pub catalog: &'model ModelCatalog,
 }
-
 impl Profile {
     #[must_use]
     pub fn select(model: &str) -> Self {
@@ -43,7 +38,6 @@ impl Profile {
         } else {
             FluxProfile::ProV11
         };
-        // First matching family wins even when another name occurs earlier in the path.
         [
             ("gpt-image-2", Self::Gpt),
             ("nano-banana", Self::Nano),
@@ -71,7 +65,6 @@ impl Profile {
         .find_map(|(name, profile)| lower.contains(name).then_some(profile))
         .unwrap_or(Self::Generic)
     }
-
     #[must_use]
     pub const fn supported(self) -> &'static [&'static str] {
         if matches!(self, Self::Gpt) {
@@ -80,7 +73,6 @@ impl Profile {
             &GENERIC_OPENAI_PARAMS
         }
     }
-
     #[must_use]
     pub fn url(self, settings: &FalImageSettings, base: Option<&str>, model: &str) -> String {
         let endpoint = match self {
@@ -97,7 +89,6 @@ impl Profile {
         };
         settings.complete_url(base, endpoint)
     }
-
     pub fn map_openai_params(
         self,
         input: &ImageParams,
@@ -128,7 +119,6 @@ impl Profile {
         })
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum MappingError {
     #[error(transparent)]

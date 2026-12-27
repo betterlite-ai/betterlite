@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
-
+use super::{FalPrepared, rejected, unavailable};
+use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
+use crate::operation::{ChatCompletion, OperationError, OperationResult, success};
+use crate::prepared::body::convert;
 use betterlite_core::api::fal::vision_chat::reply::transform_response;
-use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::text_headers;
+use betterlite_http::proxy::{UpstreamResponse, outbound::text_headers};
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
@@ -11,13 +12,8 @@ use betterlite_openai::chat::response::{
 };
 use chrono::Utc;
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use uuid::Uuid;
-
-use super::{FalPrepared, rejected, unavailable};
-use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
-use crate::operation::{ChatCompletion, OperationError, OperationResult, success};
-use crate::prepared::body::convert;
-
 pub(super) fn decode(
     plan: &FalPrepared,
     raw: UpstreamResponse,
@@ -62,7 +58,6 @@ pub(super) fn decode(
     let result = Box::new(response.for_client(plan.chat.client_model.as_deref()));
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(result)))
 }
-
 fn initial(created: u64) -> ChatResponse {
     let choice = ChatChoice {
         index: 0,

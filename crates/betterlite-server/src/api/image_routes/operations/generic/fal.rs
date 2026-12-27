@@ -1,10 +1,10 @@
-use std::sync::{Mutex, PoisonError};
-
-use betterlite_core::api::fal::edit::error::FalEditError;
-use betterlite_core::api::fal::edit::reply::transform_image_edit_response;
-use betterlite_core::api::fal::images::error::FalImageError;
-use betterlite_core::api::fal::images::params::image_generation_body;
+use super::super::super::success::now_seconds;
+use super::super::seam::{
+    Kept, RouteImageOperations, SecretNames, config_secrets, looked_up, text_param,
+};
+use betterlite_core::api::fal::edit::{error::FalEditError, reply::transform_image_edit_response};
 use betterlite_core::api::fal::images::settings::{DEFAULT_BASE_URL, FalImageSettings};
+use betterlite_core::api::fal::images::{error::FalImageError, params::image_generation_body};
 use betterlite_core::api::fal::{bria, ideogram, imagen, recraft, stable_diffusion};
 use betterlite_core::api::image_generation_call::error::value_failure;
 use betterlite_core::api::image_generation_call::operations::GenericRequest;
@@ -20,19 +20,13 @@ use betterlite_provider::api::image_contracts::generation::{
 };
 use betterlite_provider::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
 use secrecy::ExposeSecret as _;
-
-use super::super::super::success::now_seconds;
-use super::super::seam::{
-    Kept, RouteImageOperations, SecretNames, config_secrets, looked_up, text_param,
-};
-
+use std::sync::{Mutex, PoisonError};
 pub(super) struct Generation<'call> {
     settings: FalImageSettings,
     auth: ImageHeaders,
     profile: Profile,
     kept: &'call Mutex<Option<Kept>>,
 }
-
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Failure {
     #[error(transparent)]
@@ -46,7 +40,6 @@ pub(super) enum Failure {
     #[error(transparent)]
     Stable(#[from] stable_diffusion::error::StableDiffusionError),
 }
-
 pub(super) async fn resolve<'call>(
     operations: &'call RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
@@ -88,10 +81,8 @@ pub(super) async fn resolve<'call>(
         kept: &operations.kept,
     })
 }
-
 impl BaseImageGenerationConfig for Generation<'_> {
     type Error = Failure;
-
     fn get_supported_openai_params(&self, _model: &str) -> Vec<String> {
         self.profile
             .supported()
@@ -99,7 +90,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
             .map(|name| (*name).to_owned())
             .collect()
     }
-
     fn map_openai_params(
         &self,
         _given: &ImageParams,
@@ -109,7 +99,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
     ) -> ImageParams {
         optional
     }
-
     fn get_complete_url(&self, request: ImageUrlRequest<'_>) -> String {
         self.profile
             .url(&self.settings, request.api_base, request.model)
@@ -119,7 +108,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
         headers.extend(self.auth.clone());
         headers
     }
-
     // ast-grep-ignore: no-long-names
     fn transform_image_generation_request(
         &self,
@@ -130,7 +118,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
             request.optional_params.clone(),
         ))
     }
-
     // ast-grep-ignore: no-long-names
     fn transform_image_generation_response(
         &self,
@@ -157,7 +144,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
             | Profile::Generic
             | Profile::Bytedance(_)
             | Profile::Flux(_) => {
-                // Edits use the same Fal image projection, including dimensions the generic response cannot carry.
                 let full = transform_image_edit_response(status, headers, body, response.created)?;
                 *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept::Reply(full));
             }
@@ -165,7 +151,6 @@ impl BaseImageGenerationConfig for Generation<'_> {
         Ok(response.clone())
     }
 }
-
 fn imagen_data(raw: &ImageHttpResponse) -> Result<Vec<ImageData>, Failure> {
     let mut images = imagen::ImagenImageResponse::default();
     imagen::project_response(raw.status_code, &raw.headers, &raw.body, &mut images)?;
@@ -179,5 +164,4 @@ fn imagen_data(raw: &ImageHttpResponse) -> Result<Vec<ImageData>, Failure> {
         })
         .collect())
 }
-
 mod tests;

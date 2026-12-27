@@ -47,7 +47,6 @@ pub(super) struct OpenAi {
     pub(super) upload: Option<VideoUpload>,
 }
 
-// Both the header and URL hooks can report the same credential validation failure.
 #[derive(Clone, Debug, Error)]
 pub(super) enum AuthorizationError {
     #[error("{0}")]
@@ -55,7 +54,6 @@ pub(super) enum AuthorizationError {
     #[error("{0}")]
     Runway(#[source] Arc<RunwayVideoError>),
 }
-
 #[derive(Debug, Error)]
 pub(super) enum Failure {
     #[error(transparent)]

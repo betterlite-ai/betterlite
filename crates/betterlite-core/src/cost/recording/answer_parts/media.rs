@@ -54,7 +54,6 @@ fn image_fields(item: &Json) -> Option<Extra> {
     let fields = image.get("provider_specific_fields")?;
     object_value(fields).cloned()
 }
-
 // CompletionArgs borrows a view which itself borrows the decoded transcription usage.
 pub(super) struct Transcript;
 

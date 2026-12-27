@@ -25,16 +25,12 @@ pub struct VideoContentRejection {
     error: DispatchError,
     headers: BTreeMap<String, String>,
 }
-
 impl VideoContentRejection {
     #[must_use]
     pub fn into_parts(self) -> (DispatchError, BTreeMap<String, String>) {
-        let error = self.error;
-        let headers = self.headers;
-        (error, headers)
+        (self.error, self.headers)
     }
 }
-
 pub(super) fn plan(
     request: VideoContentRequest,
     kind: VideoCallKind,
@@ -128,16 +124,13 @@ const fn empty_rejection(error: DispatchError) -> VideoContentRejection {
         headers: BTreeMap::new(),
     }
 }
-
 fn rejection(error: VideoRouterError) -> VideoContentRejection {
     let headers = error.headers();
-    let converted = rejected(error);
     VideoContentRejection {
-        error: converted,
+        error: rejected(error),
         headers,
     }
 }
-
 pub async fn execute_with_headers<Metadata, Client>(
     request: VideoContentRequest,
     _context: &CallContext<'_, Metadata, Client>,
@@ -174,12 +167,8 @@ where
 {
     execute_with_headers(request, context)
         .await
-        .map_err(|refused| {
-            let rejected = *refused;
-            rejected.into_parts().0
-        })
+        .map_err(|refused| VideoContentRejection::into_parts(*refused).0)
 }
-
 // route_request takes the credential shortcut on key presence, even for an explicit null.
 #[must_use]
 pub fn has_api_key_or_base(fields: &VideoOptions) -> bool {

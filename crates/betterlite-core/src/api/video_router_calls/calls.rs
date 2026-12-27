@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
-
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use std::collections::BTreeMap;
 
 use super::types::{VideoCallArgs, VideoCallKind, VideoReply};
 
@@ -30,7 +29,6 @@ impl VideoRouterError {
             true,
         ))
     }
-
     #[must_use]
     pub fn headers(&self) -> BTreeMap<String, String> {
         match self {

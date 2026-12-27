@@ -81,7 +81,6 @@ pub(crate) async fn run(
         Err(error) => failure(routes, request, &headers, &BTreeMap::new(), error),
     }
 }
-
 fn requested_model(request: &Parts, data: &Object) -> Option<String> {
     request
         .extensions
@@ -90,7 +89,6 @@ fn requested_model(request: &Parts, data: &Object) -> Option<String> {
         .or_else(|| data.get("model").and_then(JsonValue::as_str))
         .map(str::to_owned)
 }
-
 fn route_type(route: &Endpoint) -> RouteType {
     match route {
         Endpoint::Content => RouteType::VideoContent,
@@ -218,7 +216,6 @@ fn merged_headers(
     merged.extend(lowercased_headers(headers));
     merged
 }
-
 fn failure(
     routes: &Routes,
     parts: &Parts,

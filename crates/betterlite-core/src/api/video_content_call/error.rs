@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
-
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::ErrorContext;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::secret::Redactor;
+use std::collections::{BTreeMap, btree_map::Entry};
 use thiserror::Error;
 
 use crate::api::video_selection::error::VideoSelectionError;
@@ -42,7 +40,6 @@ pub enum VideoContentCallError {
     // the error exception_type produced, kept so the async wrapper cannot map it a second time
     #[error("{message}")]
     Mapped { class: ErrorClass, message: String },
-    // the same mapped failure with the provider's response headers kept for the gateway's failure reply
     #[error("{message}")]
     MappedWithHeaders {
         class: ErrorClass,
@@ -92,13 +89,11 @@ pub fn failure(
         }
     }
 }
-
 fn rejected_mapped(message: String, provider: &str, redactor: &Redactor) -> VideoContentCallError {
     let exception = Box::new(rejected_exception(&message, provider));
     let class = dispatch(&DispatchInput::Raw(exception), redactor);
     VideoContentCallError::Mapped { class, message }
 }
-
 fn provider_bad_request(message: &str, provider: &str) -> ErrorClass {
     ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
         message.to_owned(),
@@ -106,13 +101,11 @@ fn provider_bad_request(message: &str, provider: &str) -> ErrorClass {
         provider,
     )))
 }
-
 pub struct TransportParts {
     class: ErrorClass,
     message: String,
     headers: BTreeMap<String, String>,
 }
-
 impl TransportParts {
     #[must_use]
     pub fn into_mapped_with_headers(self) -> VideoContentCallError {
@@ -123,7 +116,6 @@ impl TransportParts {
         }
     }
 }
-
 fn response_headers(pairs: Option<&[(String, String)]>) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     if let Some(values) = pairs {
@@ -133,7 +125,6 @@ fn response_headers(pairs: Option<&[(String, String)]>) -> BTreeMap<String, Stri
     }
     headers
 }
-
 fn add_header(headers: &mut BTreeMap<String, String>, name: &str, value: &str) {
     let key = name.to_ascii_lowercase();
     match headers.entry(key) {
@@ -194,7 +185,6 @@ where
         headers,
     }
 }
-
 #[must_use]
 pub fn transport_failure<Config>(
     error: &VideoTransportError<Config::Error>,

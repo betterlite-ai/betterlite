@@ -81,7 +81,6 @@ where
     })
 }
 
-// Validate the reference before the infallible JSON mapper can discard an upload.
 fn checked_options(
     request: &mut VideoGenerationRequest,
     tag: &VideoConfigTag,
@@ -100,7 +99,6 @@ fn checked_options(
     }
     Ok(options)
 }
-
 // get_llm_provider(model=model, custom_llm_provider=..., api_base=None, api_key=None)
 fn resolve_target(
     request: &VideoGenerationRequest,

@@ -1,8 +1,6 @@
 mod retrieve;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use tokio::sync::OnceCell;
-
+use super::creation::{Creator, Creators, HostedVllm};
+use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -25,22 +23,18 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use secrecy::SecretString;
-
-use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
-
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::OnceCell;
 pub(super) enum Job {
     Fal(OnceCell<Box<StatusRequest>>),
     Runway,
 }
-
 pub(super) struct Queue {
     pub(super) openai: OpenAi,
     pub(super) job: Job,
     auth: Result<BTreeMap<String, String>, AuthorizationError>,
     pub(super) now: i64,
 }
-
 impl Creators {
     pub(super) fn for_call(hosted: HostedVllm, now: i64, params: &Params) -> Self {
         let key = params_api_key(Some(params));
@@ -79,7 +73,6 @@ impl Creators {
         }
     }
 }
-
 impl VideoContentProviders for Creators {
     type Config = Creator;
     type Source = Creator;
@@ -96,7 +89,6 @@ impl VideoContentProviders for Creators {
         Ok(VideoGenerationProviders::video_config(self, &tag))
     }
 }
-
 impl Queue {
     pub(super) fn headers(&self, input: &Headers) -> Result<Headers, Failure> {
         let auth = self.auth.as_ref().map_err(Clone::clone)?;
@@ -104,16 +96,13 @@ impl Queue {
         headers.extend(auth.clone());
         Ok(headers)
     }
-
     pub(super) fn base(&self, base: Option<&str>) -> Result<String, Failure> {
-        // The generation and content header hook is infallible. Reject absent credentials before building the outbound request.
         self.auth.as_ref().map_err(Clone::clone)?;
         Ok(match &self.job {
             Job::Fal(_) => settings::complete_url(base),
             Job::Runway => base.unwrap_or(video_create::DEFAULT_API_BASE).to_owned(),
         })
     }
-
     pub(super) fn create(
         &self,
         model: &str,
@@ -134,7 +123,6 @@ impl Queue {
         };
         Ok((data, Vec::new(), url))
     }
-
     pub(super) fn created(
         &self,
         model: &str,
@@ -164,7 +152,6 @@ impl Queue {
         };
         Ok(transcode(&video)?)
     }
-
     pub(super) fn content_url(
         &self,
         id: &str,
@@ -177,14 +164,12 @@ impl Queue {
         let request = lifecycle_request(LifecycleOperation::Content { variant }, id, Some(base))?;
         Ok(request.url)
     }
-
     pub(super) const fn clients(&self) -> VideoClients<'_, ProxiedClient> {
         VideoClients {
             sync: &self.openai.client,
             asynchronous: &self.openai.client,
         }
     }
-
     pub(super) async fn download(&self, raw: &UpstreamResponse) -> Result<Vec<u8>, Failure> {
         let client = &self.openai.client;
         match &self.job {
@@ -204,7 +189,6 @@ impl Queue {
         }
     }
 }
-
 pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
     UpstreamReply {
         status: raw.status,

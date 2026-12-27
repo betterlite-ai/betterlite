@@ -81,14 +81,12 @@ impl ProviderImagePricing<'_> {
             optional_params,
             model_info: image.prices,
         };
-        // PriceLookup reads live rates but has no key iterator. The bundled catalog enumerates candidate size keys.
         Ok(fal_cost(
             &request,
             &BundledCatalog::default().get(),
             self.lookup,
         )?)
     }
-
     fn gpt_image(
         &self,
         image: &PricedImage<'_>,

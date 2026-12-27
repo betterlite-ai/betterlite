@@ -1,21 +1,4 @@
 mod reply;
-
-use betterlite_core::api::fal::images::settings::FalImageSettings;
-use betterlite_core::api::fal::vision_chat::error::FalAIError;
-use betterlite_core::api::fal::vision_chat::headers::{complete_url, validate_environment};
-use betterlite_core::api::fal::vision_chat::optional_params::{
-    Params, SUPPORTED_OPENAI_PARAMS, map_openai_params,
-};
-use betterlite_core::api::fal::vision_chat::request::transform_request;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::decisions::Json;
-use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
-use http::{HeaderMap, Method};
-use secrecy::ExposeSecret as _;
-use std::{collections::BTreeMap, sync::Arc};
-use url::Url;
-
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
@@ -27,6 +10,20 @@ use crate::provider::Adapter;
 use crate::provider::credentials::read_failure;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::transform_retry::TransformRetry;
+use betterlite_core::api::fal::images::settings::FalImageSettings;
+use betterlite_core::api::fal::vision_chat::error::FalAIError;
+use betterlite_core::api::fal::vision_chat::headers::{complete_url, validate_environment};
+use betterlite_core::api::fal::vision_chat::optional_params::{
+    Params, SUPPORTED_OPENAI_PARAMS, map_openai_params,
+};
+use betterlite_core::api::fal::vision_chat::request::transform_request;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::decisions::Json;
+use betterlite_openai::{compatible_wire::header_map, openai_base_config::CatalogCapabilities};
+use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
+use std::{collections::BTreeMap, sync::Arc};
+use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaProviders {
@@ -36,7 +33,6 @@ pub enum MediaProviders {
     Runway,
     Topaz,
 }
-
 #[derive(Debug, Clone)]
 pub struct FalPrepared {
     pub(crate) chat: PreparedChat,
@@ -44,16 +40,13 @@ pub struct FalPrepared {
     pub(crate) model: String,
     pub(crate) runtime: Option<Arc<RegionalRuntime>>,
 }
-
 fn unavailable() -> OperationError {
     OperationError::UnavailableAdapter {
         provider: MediaProviders::NAME.to_owned(),
     }
 }
-
 fn rejected(error: &FalAIError) -> OperationError {
     let mut headers = HeaderMap::new();
-    // An invalid provider field must not suppress the other response headers.
     for (name, value) in error.headers().into_iter().flatten() {
         let field = BTreeMap::from([(name.clone(), value.clone())]);
         if let Ok(valid) = header_map(&field) {
@@ -81,7 +74,6 @@ impl Adapter for MediaProviders {
             _ => None,
         }
     }
-
     async fn credentials<'call>(
         &'call self,
         request: &'call OperationRequest,
@@ -119,7 +111,6 @@ impl Adapter for MediaProviders {
         }
         Ok(())
     }
-
     fn prepare(
         &self,
         request: &OperationRequest,
@@ -137,7 +128,6 @@ impl Adapter for MediaProviders {
             RequestKind::Other | RequestKind::Embedding(_) => Err(unavailable()),
         }
     }
-
     async fn execute(
         &self,
         client: &ProxiedClient,
@@ -149,7 +139,6 @@ impl Adapter for MediaProviders {
         };
         plan.chat.send(client, false).await
     }
-
     fn decode(
         &self,
         prepared: &PreparedRequest,
@@ -163,7 +152,6 @@ impl Adapter for MediaProviders {
         reply::decode(plan, raw)
     }
 }
-
 fn prepare(
     chat: &ChatOperation,
     deployment: &Deployment,
@@ -197,7 +185,6 @@ fn prepare(
         runtime: deployment.regional.as_ref().map(Arc::clone),
     })))
 }
-
 fn http(
     chat: &ChatOperation,
     deployment: &Deployment,
@@ -225,5 +212,4 @@ fn http(
         body_limit: None,
     })
 }
-
 mod tests;

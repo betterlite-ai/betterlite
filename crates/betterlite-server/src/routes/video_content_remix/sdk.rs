@@ -210,7 +210,6 @@ impl Calls {
         };
         (caller, request)
     }
-
     // Remix and list read the same configs, redactor and timeout
     pub(super) fn deps<'deps, 'env>(
         &'deps self,

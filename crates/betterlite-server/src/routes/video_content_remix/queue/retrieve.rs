@@ -20,13 +20,11 @@ use betterlite_core::api::video_status_transport::records::{
 };
 use betterlite_http::client_kind::ClientKind;
 use url::Url;
-
 impl VideoErrorClasses for Queue {
     fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> BaseLlmException {
         error_class(message, status, headers)
     }
 }
-
 #[async_trait]
 impl VideoStatusConfig for Queue {
     type SyncClient = NoBlockingClient;
@@ -88,7 +86,6 @@ impl VideoStatusConfig for Queue {
     ) -> Result<VideoObject, ProviderFailure> {
         let provider = reply.custom_llm_provider;
         let raw = reply.raw_response;
-        // Both task APIs use the status body even when the GET itself failed.
         let video = match &self.job {
             Job::Runway => retrieve_response(&raw.body, provider).map_err(provider_failure)?,
             Job::Fal(probe) => {

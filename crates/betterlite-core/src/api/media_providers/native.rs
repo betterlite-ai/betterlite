@@ -1,15 +1,3 @@
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::time::{Duration, Instant};
-
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_request};
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_models::utf8_text::decode_replacing_invalid;
-use betterlite_openai::videos::reply::VideoObject;
-use http::Method;
-use thiserror::Error;
-
 use crate::api::image_variations::call::PendingVariation;
 use crate::api::image_variations::error::{ImageVariationError, TopazVariationError};
 use crate::api::image_variations::topaz::{TopazVariationExecutor, TopazVariationRequest};
@@ -26,7 +14,15 @@ use crate::api::topaz::{
 };
 use crate::api::videos_http_transport::multipart::{boundary, with_files};
 use crate::api::videos_http_transport::video_config::RequestFile;
-
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_request};
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::videos::reply::VideoObject;
+use http::Method;
+use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, fmt::Display};
+use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum CancelError {
     #[error(transparent)]
@@ -38,7 +34,6 @@ pub enum CancelError {
     #[error("Runway cancellation returned {status}: {message}")]
     Rejected { status: u16, message: String },
 }
-
 pub async fn cancel(
     client: &ProxiedClient,
     id: &str,
@@ -72,12 +67,10 @@ pub async fn cancel(
     }
     Ok(cancel_response(&raw.body)?)
 }
-
 pub struct Topaz<'client> {
     pub client: &'client ProxiedClient,
     pub created: i64,
 }
-
 fn failure<E>(error: E) -> TopazVariationError
 where
     E: Display,
@@ -87,7 +80,6 @@ where
         message: error.to_string(),
     }
 }
-
 impl Topaz<'_> {
     fn upload(&self, input: TopazVariationRequest) -> Result<OutboundRequest, ImageVariationError> {
         let base = get_complete_url(Some(&input.api_base));
@@ -126,7 +118,6 @@ impl Topaz<'_> {
         })
     }
 }
-
 impl TopazVariationExecutor for Topaz<'_> {
     fn execute(
         &self,
