@@ -18,6 +18,7 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
@@ -45,6 +46,7 @@ struct BridgeAttempt {
     failed: Arc<Mutex<Option<BridgeFailure>>>,
     primary: Arc<Mutex<Option<BridgeFailure>>>,
     primary_depth: i64,
+    ordered: AtomicBool,
 }
 impl BridgeAttempt {
     fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
@@ -58,14 +60,10 @@ impl BridgeAttempt {
             )),
             GenericError::Failed(failure) => generic_failure_router(failure),
         };
-        let held = if is_passthrough(&error) {
-            Some(BridgeFailure {
-                original: error,
-                mapped: mapped.clone(),
-            })
-        } else {
-            None
-        };
+        let held = is_passthrough(&error).then(|| BridgeFailure {
+            original: error,
+            mapped: mapped.clone(),
+        });
         if depth > self.primary_depth {
             *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = held;
         } else {
@@ -85,6 +83,9 @@ impl BridgeAttempt {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        if self.ordered.load(Ordering::SeqCst) {
+            return passthrough_from_failure(error, retry_skip, fallback);
+        }
         match origin {
             Some(origin) => primary_from_failure(origin, retry_skip),
             None => passthrough_from_failure(error, retry_skip, fallback),
@@ -111,6 +112,12 @@ impl AsyncAttempt for BridgeAttempt {
             request.shift_remove(key);
         }
         let depth = request_depth(&request);
+        if depth <= self.primary_depth {
+            *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        if request.contains_key("_target_order") {
+            self.ordered.store(true, Ordering::SeqCst);
+        }
         let called = self.attempt.call(request);
         let outcome = match called.await {
             Ok(answer) => {
@@ -134,12 +141,12 @@ impl AsyncAttempt for BridgeAttempt {
     }
 }
 fn restore_original(
-    origin: BridgeFailure,
+    original: GenericError,
     failed_deployment_id: Option<String>,
     retry_skip: Option<String>,
     response_headers: Option<Box<ResponseHeaders>>,
 ) -> GenericError {
-    match origin.original {
+    match original {
         GenericError::Failed(failure) => GenericError::Failed(Box::new(GenericFailure {
             cause: failure.cause,
             failed_deployment_id,
@@ -160,17 +167,22 @@ fn passthrough_from_failure(
     if !same_failure(&origin.mapped, &error) {
         return generic_from_router(error, retry_skip);
     }
+    let BridgeFailure { original, mapped } = origin;
     restore_original(
-        origin,
-        error.failed_deployment_id,
+        original,
+        mapped.failed_deployment_id,
         retry_skip,
-        error.response_headers,
+        mapped.response_headers,
     )
 }
 fn primary_from_failure(origin: BridgeFailure, retry_skip: Option<String>) -> GenericError {
-    let failed_deployment_id = origin.mapped.failed_deployment_id.clone();
-    let response_headers = origin.mapped.response_headers.clone();
-    restore_original(origin, failed_deployment_id, retry_skip, response_headers)
+    let BridgeFailure { original, mapped } = origin;
+    restore_original(
+        original,
+        mapped.failed_deployment_id,
+        retry_skip,
+        mapped.response_headers,
+    )
 }
 fn finish_run(
     answer: AsyncAnswer,
@@ -207,6 +219,7 @@ impl GenericFallbacksAdapter {
             failed: Arc::new(Mutex::new(None)),
             primary: Arc::new(Mutex::new(None)),
             primary_depth: request_depth(&run.request),
+            ordered: AtomicBool::new(false),
         });
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),

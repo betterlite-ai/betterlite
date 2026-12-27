@@ -958,15 +958,19 @@ async fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
     assert_eq!(class_status(&mapped.class), None);
     assert_eq!(class_name(&mapped.class), "Exception");
-    assert_eq!(
-        mapped
-            .response_headers
-            .as_deref()
-            .unwrap()
-            .get("retry-after"),
-        Some("3")
-    );
-    assert!(same_failure(&mapped, &mapped));
+    let headers = mapped.response_headers.as_deref().unwrap();
+    assert_eq!(headers.get("retry-after"), Some("3"));
+    let routing = router_from_generic(GenericError::from(PassthroughCallError::Routing {
+        status: 418,
+        message: String::from("refused"),
+    }));
+    assert_eq!(class_name(&routing.class), "APIError");
+    assert_eq!(class_status(&routing.class), Some(418));
+}
+
+#[tokio::test]
+async fn same_failure_compares_status_message_and_deployment() {
+    let mapped = router_from_generic(upstream_error());
     let api = |status: u16| {
         let mut router = mapped.clone();
         router.class = ErrorClass::Api(Box::new(ApiDetails {
@@ -986,10 +990,4 @@ async fn fallback_keeps_upstream_status() {
     let mut changed_id = mapped_api.clone();
     changed_id.failed_deployment_id = Some(String::from("dep-a"));
     assert!(!same_failure(&mapped_api, &changed_id));
-    let routing = router_from_generic(GenericError::from(PassthroughCallError::Routing {
-        status: 418,
-        message: String::from("refused"),
-    }));
-    assert_eq!(class_name(&routing.class), "APIError");
-    assert_eq!(class_status(&routing.class), Some(418));
 }
