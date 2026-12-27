@@ -2,40 +2,19 @@ use betterlite_prompts::arguments::json::{Json, Object};
 
 use super::{IssueKind, Location, UpdateError};
 
-fn boolean_kind(input: Option<&Json>) -> IssueKind {
-    match input {
-        Some(Json::Text(_)) => IssueKind::BoolParsing,
-        Some(Json::Number(number))
-            if number
-                .as_f64()
-                .is_some_and(|value| value.fract() == 0.0_f64) =>
-        {
-            IssueKind::BoolParsing
-        }
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => IssueKind::BoolType,
-    }
-}
-
-fn integer_kind(input: Option<&Json>) -> IssueKind {
+fn oversized_integer(value: &str) -> bool {
     // Pydantic counts the minus sign and stops at the first digit past the limit.
     const MAX_INTEGER_BYTES: usize = 4_300;
-    if let Some(Json::Text(value)) = input {
-        if let Some(prefix) = value.get(..=MAX_INTEGER_BYTES) {
-            let digits = prefix.strip_prefix('-').unwrap_or(prefix);
-            if !digits.starts_with('0') && digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return IssueKind::IntParsingSize;
-            }
-        }
-        IssueKind::IntParsing
-    } else if matches!(input, Some(Json::Number(number)) if number.is_f64()) {
-        IssueKind::IntFromFloat
-    } else {
-        IssueKind::IntType
-    }
+    let Some(prefix) = value.get(..=MAX_INTEGER_BYTES) else {
+        return false;
+    };
+    let digits = prefix.strip_prefix('-').unwrap_or(prefix);
+    !digits.starts_with('0') && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn field_kind(field: &str, input: Option<&Json>) -> IssueKind {
+    let text = input.and_then(Json::as_str);
+    let is_float = matches!(input, Some(Json::Number(number)) if number.is_f64());
     match field {
         "credentials"
         | "env"
@@ -52,9 +31,22 @@ fn field_kind(field: &str, input: Option<&Json>) -> IssueKind {
         | "oauth_passthrough"
         | "dcr_bridge"
         | "per_server_oauth_discovery"
-        | "is_byok" => boolean_kind(input),
-        "max_concurrent_requests" => integer_kind(input),
-        "timeout" if matches!(input, Some(Json::Text(_))) => IssueKind::FloatParsing,
+        | "is_byok" => {
+            let integral = matches!(input, Some(Json::Number(number))
+                if number.as_f64().is_some_and(|value| value.fract() == 0.0_f64));
+            if text.is_some() || integral {
+                IssueKind::BoolParsing
+            } else {
+                IssueKind::BoolType
+            }
+        }
+        "max_concurrent_requests" if text.is_some_and(oversized_integer) => {
+            IssueKind::IntParsingSize
+        }
+        "max_concurrent_requests" if text.is_some() => IssueKind::IntParsing,
+        "max_concurrent_requests" if is_float => IssueKind::IntFromFloat,
+        "max_concurrent_requests" => IssueKind::IntType,
+        "timeout" if text.is_some() => IssueKind::FloatParsing,
         "timeout" => IssueKind::FloatType,
         _ => IssueKind::StringType,
     }

@@ -210,6 +210,16 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     r#""allow_all_keys""#,
     "bool_parsing"
 )]
+#[case::public_boolean(
+    r#"{"server_id":"docs","available_on_public_internet":2}"#,
+    r#""available_on_public_internet""#,
+    "bool_parsing"
+)]
+#[case::optional_boolean(
+    r#"{"server_id":"docs","dcr_bridge":2.5}"#,
+    r#""dcr_bridge""#,
+    "bool_type"
+)]
 #[case::whole_float_boolean(
     r#"{"server_id":"docs","allow_all_keys":2.0}"#,
     r#""allow_all_keys""#,
