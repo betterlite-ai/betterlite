@@ -205,5 +205,5 @@ pitfalls:
   - The plugin proxy route takes GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD; merging it twice or under a second path panics at boot.
 review_level: security
 budget:
-  max_changed_lines: 2500
+  max_changed_lines: 3000
   max_new_expects: 0
