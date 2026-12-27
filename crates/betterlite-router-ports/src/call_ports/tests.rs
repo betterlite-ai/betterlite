@@ -24,7 +24,7 @@ use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion, text};
 use crate::completion_ports::tests::{
-    ORDERED, failure_cause, request_tags, routed, scripted, weighted_request, weights_json,
+    ORDERED, failure_cause, ordered, request_tags, routed, scripted, weighted_request, weights_json,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -40,7 +40,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
 use betterlite_router::budget_windows::service::BudgetWindows;
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::router_core::services::RouteServices;
@@ -67,7 +66,6 @@ use betterlite_sdk::router_single_calls::ports::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::Number;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -375,12 +373,10 @@ async fn messages_adapter_fixed_answer() {
     let MessagesEntryResult::Response(answer) = called.answer else {
         panic!("expected a native response");
     };
-    assert_eq!(answer, body);
-    assert_eq!(called.source.hidden_params(), HiddenParams::new());
+    assert!(answer == body && called.source.hidden_params() == HiddenParams::new());
     assert!(!called.source.has_buffered_provider_output());
     assert_eq!(called.source.chunks(), None);
-    assert_eq!(called.source.messages(), None);
-    assert_eq!(called.source.model(), None);
+    assert!(called.source.messages().is_none() && called.source.model().is_none());
     let seen = lock(&fake.seen).take().unwrap();
     assert!(!seen.forwarded.contains_key("is_async"));
     assert_eq!(seen.forwarded.get("keep"), Some(&text("ok")));
@@ -545,8 +541,7 @@ async fn messages_call_mock_answer() {
     assert_eq!(block.get("text"), Some(&text("fixed")));
     assert!(called.source.hidden_params().is_empty());
     assert!(!called.source.has_buffered_provider_output());
-    assert!(called.source.chunks().is_none());
-    assert!(called.source.messages().is_none());
+    assert!(called.source.chunks().is_none() && called.source.messages().is_none());
     assert!(called.source.model().is_none());
 }
 #[tokio::test]
@@ -629,8 +624,7 @@ async fn messages_call_redacts_failure() {
         .err()
         .unwrap()
         .class();
-    assert_eq!(class_name(&error), "NotFoundError");
-    assert_eq!(class_status(&error), Some(404));
+    assert!(class_name(&error) == "NotFoundError" && class_status(&error) == Some(404));
     assert_eq!(class_message(&error), "REDACTED failed");
     let metadata = error.metadata();
     assert_eq!(metadata.model.as_deref(), Some("claude"));
@@ -695,8 +689,7 @@ async fn messages_call_failure_classes(
         .err()
         .unwrap()
         .class();
-    assert_eq!(class_name(&error), expected_name);
-    assert_eq!(class_status(&error), expected_status);
+    assert!(class_name(&error) == expected_name && class_status(&error) == expected_status);
 }
 #[tokio::test]
 async fn prompt_rejects_non_boolean_deployment_selector() {
@@ -731,16 +724,14 @@ fn fallback_keeps_upstream_status() {
     let frame = state.begin(&run.request, None).unwrap();
     let retry = state.record_failed(frame, upstream_error());
     assert_eq!(retry.response_headers, mapped.response_headers);
-    assert_eq!(class_status(&mapped.class), None);
-    assert_eq!(class_name(&mapped.class), "Exception");
+    assert!(class_status(&mapped.class).is_none() && class_name(&mapped.class) == "Exception");
     let headers = mapped.response_headers.as_deref().unwrap();
     assert_eq!(headers.get("retry-after"), Some("3"));
     let routing = router_from_generic(GenericError::from(PassthroughCallError::Routing {
         status: 418,
         message: String::from("refused"),
     }));
-    assert_eq!(class_name(&routing.class), "APIError");
-    assert_eq!(class_status(&routing.class), Some(418));
+    assert!(class_name(&routing.class) == "APIError" && class_status(&routing.class) == Some(418));
 }
 struct OverBudget(BudgetWindows);
 impl ProviderLookup for OverBudget {
@@ -816,8 +807,7 @@ async fn plain_error_keeps_retry_stamps() {
     let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
         panic!("the internal server error survives the walk");
     };
-    assert_eq!(details.max_retries, Some(1_u32));
-    assert_eq!(details.num_retries, Some(1_u32));
+    assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
 }
 #[tokio::test]
 async fn ordinary_class_failure_keeps_primary_error() {
@@ -857,8 +847,10 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     let handed: Arc<dyn GenericAttempt> = Arc::<Parameterized>::clone(&attempt);
     let chain = r#"[{"model":"chat","api_key":"sk-other","num_retries":0}]"#;
     let run = fallback_run(chat_request("chat"), chain);
-    let outcome = GenericFallbacks::run(&adapter, Box::new(run), handed).await;
-    let error = outcome.err().unwrap();
+    let error = GenericFallbacks::run(&adapter, Box::new(run), handed)
+        .await
+        .err()
+        .unwrap();
     let seen = lock(&attempt.0);
     assert_eq!(seen.len(), 3_usize);
     let key = text("sk-other");
@@ -869,22 +861,10 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     assert_eq!(details.message, "same failure");
     assert_eq!(details.body_param.as_deref(), Some("primary_param"));
     assert_eq!(details.body_code.as_deref(), Some("primary_code"));
-    assert_eq!(details.max_retries, Some(1_u32));
-    assert_eq!(details.num_retries, Some(1_u32));
+    assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
 }
-#[derive(Default)]
-struct Live {
-    now: AtomicUsize,
-    peak: AtomicUsize,
-}
+struct Live(AtomicUsize, AtomicUsize);
 struct TrackedBody(Vec<u8>, Arc<Live>);
-impl TrackedBody {
-    fn new(byte: u8, live: &Arc<Live>) -> Self {
-        let count = live.now.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-        live.peak.fetch_max(count, Ordering::SeqCst);
-        Self(vec![byte; 0x0001_0000], Arc::clone(live))
-    }
-}
 impl AsRef<[u8]> for TrackedBody {
     fn as_ref(&self) -> &[u8] {
         &self.0
@@ -892,11 +872,13 @@ impl AsRef<[u8]> for TrackedBody {
 }
 impl Drop for TrackedBody {
     fn drop(&mut self) {
-        self.1.now.fetch_sub(1, Ordering::SeqCst);
+        self.1.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
-    let body = TrackedBody::new(byte, live);
+    let count = live.0.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+    live.1.fetch_max(count, Ordering::SeqCst);
+    let body = TrackedBody(vec![byte; 0x0001_0000], Arc::clone(live));
     GenericError::from(PassthroughCallError::UpstreamStatus {
         status: 429,
         headers: vec![(String::from("x-detail"), format!("{byte:08192}"))],
@@ -915,30 +897,27 @@ struct TrackedWalk(Arc<Live>, AtomicUsize);
 impl GenericAttempt for TrackedWalk {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
         self.1.fetch_add(1, Ordering::SeqCst);
-        let byte = if request.get("model") == Some(&text("chat")) {
-            0_u8
-        } else {
-            1_u8
-        };
+        let byte = u8::from(request.get("model") != Some(&text("chat")));
         Err(tracked_upstream(byte, &self.0))
     }
 }
 #[tokio::test]
 async fn wide_chain_drops_completed_siblings() {
     let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let config = Arc::get_mut(&mut adapter.config).unwrap();
-    config.num_retries = 0_i64;
-    config.max_fallbacks = 10_000_i64;
-    let live = Arc::new(Live::default());
+    Arc::get_mut(&mut adapter.config).unwrap().num_retries = 0_i64;
+    Arc::get_mut(&mut adapter.config).unwrap().max_fallbacks = 10_000_i64;
+    let live = Arc::new(Live(AtomicUsize::new(0), AtomicUsize::new(0)));
     let handler = Arc::new(TrackedWalk(Arc::clone(&live), AtomicUsize::new(0)));
-    let attempt: Arc<dyn GenericAttempt> = Arc::clone(&handler);
+    let attempt: Arc<dyn GenericAttempt> = Arc::<TrackedWalk>::clone(&handler);
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(64_usize, None);
-    let outcome = GenericFallbacks::run(&adapter, Box::new(run), attempt).await;
-    let error = outcome.err().unwrap();
+    let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(handler.1.load(Ordering::SeqCst), 65_usize);
-    assert!(live.peak.load(Ordering::SeqCst) <= 2_usize);
-    assert_eq!(live.now.load(Ordering::SeqCst), 1_usize);
+    assert!(live.1.load(Ordering::SeqCst) <= 2_usize);
+    assert_eq!(live.0.load(Ordering::SeqCst), 1_usize);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
         status,
         headers,
@@ -959,26 +938,19 @@ async fn successful_primary_skips_large_mock_fallback_list() {
     let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(512_usize, Some("mock_testing_fallbacks"));
-    let outcome = GenericFallbacks::run(&adapter, Box::new(run), handed).await;
-    let answer = outcome.unwrap();
+    let answer = GenericFallbacks::run(&adapter, Box::new(run), handed)
+        .await
+        .unwrap();
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
     let seen = lock(&attempt.seen);
-    let first = seen.first().and_then(|row| row.get("model"));
-    assert_eq!(seen.len(), 1_usize);
-    assert_eq!(first, Some(&text("chat")));
-}
-fn ordered_deployment(group: &str, id: &str, model: &str, order: u8) -> ModelEntry {
-    let mut deployment = entry(group, id, model);
-    let params = &mut deployment.litellm_params;
-    params.insert(String::from("order"), Json::Number(Number::from(order)));
-    deployment
+    assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
 }
 fn ordered_backup_adapter(max_fallbacks: i64) -> GenericFallbacksAdapter {
     let entries = vec![
-        ordered_deployment("chat", "dep-a", "openai/gpt-4o", 1_u8),
-        ordered_deployment("chat", "dep-b", "openai/gpt-4o-mini", 2_u8),
-        ordered_deployment("backup", "dep-c", "openai/gpt-4.1", 1_u8),
-        ordered_deployment("backup", "dep-d", "openai/gpt-4.1-mini", 2_u8),
+        ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8),
+        ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8),
+        ordered(entry("backup", "dep-c", "openai/gpt-4.1"), 1_u8),
+        ordered(entry("backup", "dep-d", "openai/gpt-4.1-mini"), 2_u8),
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let mut adapter = generic_fallbacks(Arc::new(router));
@@ -991,12 +963,43 @@ async fn mocked_ordered_backup_propagates_next_order_failure() {
     let chain = r#"[{"chat":[{"model":"backup","mock_testing_fallbacks":true}]}]"#;
     let run = fallback_run(chat_request("chat"), chain);
     let (error, attempt) = scripted(&adapter, ORDERED, run).await;
-    let tags = "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2";
-    assert!(request_tags(&lock(&attempt.1)) == tags);
+    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2");
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
         failure_cause(error)
     else {
         panic!("the backup order failure survives the walk");
     };
     assert!(status == 503_u16 && &*body == b"next order down");
+}
+type Hop = (i64, i64, Option<usize>);
+fn enter(state: &mut FallbackState, model: &str, hop: Hop) -> usize {
+    let mut request = chat_request(model);
+    request.insert(String::from("fallback_depth"), json(&hop.0.to_string()));
+    request.insert(String::from("max_fallbacks"), json(&hop.1.to_string()));
+    if let Some(count) = hop.2 {
+        let listed = (0..count).map(|_| text("x")).collect();
+        request.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(listed));
+    }
+    state.begin(&request, None).unwrap()
+}
+fn parent_for(state: &mut FallbackState, parent: Hop, child: Hop) -> usize {
+    state.frames.clear();
+    let index = enter(state, "chat", parent);
+    let _failed = state.record_failed(index, upstream_error());
+    enter(state, "backup", child)
+}
+#[test]
+fn frames_require_strict_depth_bounds_and_stamps() {
+    let run = fallback_run(chat_request("chat"), "null");
+    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
+    enter(&mut state, "chat", (0_i64, i64::MAX, None));
+    let child = enter(&mut state, "backup", (1_i64, i64::MAX, None));
+    let live = Arc::new(Live(AtomicUsize::new(0), AtomicUsize::new(0)));
+    let retry = state.record_failed(child, tracked_upstream(7_u8, &live));
+    assert!(live.0.load(Ordering::SeqCst) == 1_usize && class_status(&retry.class).is_none());
+    assert!(parent_for(&mut state, (0, i64::MAX, None), (0, i64::MAX, None)) == 0_usize);
+    assert!(parent_for(&mut state, (1, i64::MAX, None), (2, i64::MAX, None)) == 1_usize);
+    assert!(parent_for(&mut state, (1, 1, None), (2, i64::MAX, None)) == 0_usize);
+    assert!(parent_for(&mut state, (1, i64::MAX, Some(1)), (2, i64::MAX, Some(1))) == 0_usize);
+    assert!(parent_for(&mut state, (1, i64::MAX, Some(1)), (2, i64::MAX, Some(2))) == 1_usize);
 }

@@ -559,7 +559,7 @@ fn fallback_chain(model: &str, targets: Vec<Json>) -> Json {
 fn backup_chain() -> Json {
     fallback_chain("chat", vec![text("backup")])
 }
-fn ordered(mut model: ModelEntry, order: u8) -> ModelEntry {
+pub(crate) fn ordered(mut model: ModelEntry, order: u8) -> ModelEntry {
     let params = &mut model.litellm_params;
     params.insert(String::from("order"), json_number(order));
     model
@@ -872,7 +872,7 @@ async fn ordinary_fallback_walks_restore_primary_upstream_status() {
 #[case::resumed_backup((false, Some(1_u8)))]
 #[tokio::test]
 async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool, Option<u8>)) {
-    let adapter = generic_adapter(with_backup());
+    let adapter = ordered_adapter(5_i64);
     let attempt = Arc::new(ScriptedAttempt(CHAIN, Mutex::default()));
     let (prepare_fails, depth) = setup;
     let mut request = chat_request("chat");
@@ -909,7 +909,7 @@ async fn retry_timeout_supersedes_a_primary_upstream_failure() {
     assert_eq!(details.original_status.0, 408_u16);
 }
 const FILTER_METADATA: &str = r#"{"_routing_plugin_candidate_models":["openai/gpt-4o-mini"]}"#;
-const POLICY_TARGET: &str = r#"{"model":"backup","mock_testing_content_policy_fallbacks":true}"#;
+const POLICY_TARGET: &str = r#"{"model":"backup","mock_testing_fallbacks":false,"mock_testing_content_policy_fallbacks":true}"#;
 const EMPTY_BACKUP_CHAIN: &str = r#"[{"chat":["backup","late"]},{"backup":[]}]"#;
 const SIBLING_MOCK_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0";
 #[tokio::test]
