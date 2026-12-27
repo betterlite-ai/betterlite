@@ -7,6 +7,7 @@ use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequ
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::sse_data_generator::types::CollectedStream;
 use async_trait::async_trait;
+use betterlite_core::api::chat_response_stream::chunk::fold_hidden_params;
 use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_http::error::HttpError;
@@ -113,15 +114,12 @@ fn stream_end(log: &ChatLog, fields: &Object, request: &ChatRequest) -> Option<S
 fn record(log: &ChunkLog, chunk: &StreamChunk) {
     let encoded = serde_json::to_value(chunk).and_then(serde_json::from_value::<Fields>);
     match encoded {
-        Ok(mut fields) => {
-            if let Some(hidden) = fields.shift_remove("hidden_params") {
-                fields.insert("_hidden_params".to_owned(), hidden);
-            }
+        Ok(fields) => {
             log.stream
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .chunks
-                .push(fields);
+                .push(fold_hidden_params(fields));
         }
         Err(error) => tracing::warn!(%error, "the chat chunk could not be logged"),
     }
