@@ -82,6 +82,7 @@ description: >-
   worker writes them from those tasks' texts. B10396 registers the config file's general_settings.plugins at start, so add plugin-routes/list-configured.yaml: a config whose general_settings.plugins holds `{name: docs, url: "http://plugin.test", plugin_key: os.environ/PLUGIN_KEY}` with PLUGIN_KEY set, and GET /api/plugins with the master key lists docs as LiteLLM lists it.
 scope:
   paths:
+    - "crates/betterlite/**"
     - "crates/betterlite/src/lifespan/sync_wiring/port.rs"
     - "crates/betterlite/src/lifespan/startup/sync.rs"
     - "crates/betterlite/src/deployment_sync.rs"
