@@ -63,6 +63,12 @@ description: >-
   added at runtime to its target group.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_groups/index.rs"
+    - "crates/betterlite-router/src/router_runtime_settings.rs"
+    - "crates/betterlite-router/src/router_core/services.rs"
+    - "crates/betterlite-router/src/router_core/route.rs"
+    - "crates/betterlite-router/src/context/tag_routing.rs"
+    - "crates/betterlite-router/src/context/routing_plugins/tests.rs"
     - "crates/betterlite-server/src/state/credentials.rs"
     - "crates/betterlite-server/src/routing/strategy_registration.rs"
     - "crates/betterlite-server/src/routing/router_observations.rs"
