@@ -63,6 +63,8 @@ description: >-
   added at runtime to its target group.
 scope:
   paths:
+    - crates/betterlite-server/src/api/file_upload_route.rs
+    - crates/betterlite-server/src/api/file_upload_route/dispatch.rs
     - "crates/betterlite-router/src/routing_groups/index.rs"
     - "crates/betterlite-router/src/router_runtime_settings.rs"
     - "crates/betterlite-router/src/router_core/services.rs"
