@@ -422,9 +422,8 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
     let mut proxy = ProxyConfigState::new(path.clone(), true);
-    let original: StoredConfig =
-        serde_json::from_str(r#"{"model_list":[],"litellm_settings":{"drop_params":true}}"#)
-            .unwrap();
+    let yaml = "model_list: []\nlitellm_settings: {drop_params: true}\n";
+    let original: StoredConfig = serde_saphyr::from_str(yaml).unwrap();
     proxy.replace_snapshot(&original);
     let state = state_for(&config());
     let port = ProxyConfig {
@@ -433,25 +432,18 @@ async fn file_save_preserves_the_proxy_snapshot_without_a_database() {
         overlay: Arc::clone(&state.shared.config_sync.config_overlay),
         database: None,
     };
-    let mut snapshot = port.get_config().await.unwrap();
-    assert_eq!(snapshot, original);
-    let missing = port.save_config(snapshot.clone()).await.unwrap_err();
+    let initial = port.get_config().await.unwrap();
+    assert_eq!(initial, original);
+    let missing = port.save_config(initial).await.unwrap_err();
     assert!(missing.to_string().contains("public_mcp_servers"));
-    let section = snapshot
-        .get_mut("litellm_settings")
-        .unwrap()
-        .as_object_mut()
-        .unwrap();
-    section.insert(
-        "public_mcp_servers".to_owned(),
-        JsonValue::Array(Vec::new()),
-    );
+    let snapshot: StoredConfig = serde_json::from_str(
+        r#"{"model_list":[],"litellm_settings":{"drop_params":true,"public_mcp_servers":[]}}"#,
+    )
+    .unwrap();
     let absent = port.save_config(snapshot.clone()).await.unwrap_err();
     assert!(matches!(absent, ConfigStateError::WriteConfigFile { .. }));
     assert!(!fs::try_exists(&path).await.unwrap());
-    fs::write(&path, serde_saphyr::to_string(&original).unwrap())
-        .await
-        .unwrap();
+    fs::write(&path, yaml).await.unwrap();
     port.save_config(snapshot.clone()).await.unwrap();
     assert_eq!(port.get_config().await.unwrap(), snapshot);
     assert_eq!(
