@@ -1,0 +1,15 @@
+task: B4787
+deviations:
+  - what: AgentActivityResolver exposes resolve_scope and holds the database handle through its row reader.
+    why: The shorter name meets the Rust name limit and the server supplies the database once at construction.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L353-L359
+  - what: Three traits supply agent grants, row reads and the agents feature check.
+    why: Constructor injection lets the shared reports and the plain route use the same policy without global state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L316-L375
+  - what: Non-admin requests without a selection use the permitted IDs in ascending order.
+    why: A Python frozenset has no guaranteed order. Sorting makes the SQL parameters deterministic and leaves the date ordering intact.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L347-L350
+  - what: AgentActivityError carries feature, grant and database failures.
+    why: Each typed source can keep its own status and detail through the HTTP boundary.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L1353-L1369
+kept_bugs: []
