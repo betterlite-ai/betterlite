@@ -34,7 +34,7 @@ use tokio::runtime::Handle;
 use crate::app::inference::sdk_hooks::SdkHooks;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
-use crate::routes::tests::state_for;
+use crate::routes::tests::{state_for, state_in};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -474,6 +474,25 @@ async fn a_mock_response_answers_without_a_provider() {
     );
     let body = answer_of(dispatch.dispatch(data, None).await.unwrap());
     assert_eq!(text_of(&body), Some("hello from mock"));
+}
+
+#[tokio::test]
+async fn advisor_rejects_caller_api_base_when_ssl_verify_env_is_false() {
+    let config = load(
+        "general_settings:\n  allow_client_side_credentials: true\n  user_url_allowed_hosts: [localhost]",
+    );
+    let environment = BTreeMap::from([("SSL_VERIFY".to_owned(), "false".to_owned())]);
+    let state = state_in(&config, environment);
+    let (dispatch, _routing) = super::super::dispatch_and_routing(&state);
+    let data = openai_request(
+        r#","mock_response":"unused","tools":[{
+            "type":"advisor_20260301","model":"openai/gpt-4o",
+            "api_key":"caller","api_base":"https://localhost"
+        }]"#,
+    );
+    let failure = failure_of(dispatch.dispatch(data, None).await);
+    assert_eq!(failure.error_type.as_deref(), Some("ValueError"));
+    assert!(failure.message.contains("TLS verification disabled"));
 }
 
 #[tokio::test]

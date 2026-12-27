@@ -38,18 +38,28 @@ impl RuntimeOverrides {
         config: &Config,
         environment: &BTreeMap<String, String>,
     ) -> UserUrlFetcher<SystemResolver> {
-        let startup = &config.sections.user_url_policy;
+        let (validator, _) = self.user_url_validator(config, environment);
+        UserUrlFetcher {
+            validator,
+            validation: config.sections.user_url_policy.user_url_validation,
+        }
+    }
+
+    #[must_use]
+    pub fn user_url_validator(
+        self: &Arc<Self>,
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+    ) -> (UrlValidator<SystemResolver>, Verification) {
         // Use the outbound client's default TLS policy. Pin the address if verification cannot be established.
         let verification = TlsPolicy::resolve(config, environment, None)
             .map_or(Verification::Disabled, |tls| tls.verification);
         let source = Arc::new(LiveUserUrlPolicy {
             overrides: Arc::clone(self),
-            startup: startup.clone(),
+            startup: config.sections.user_url_policy.clone(),
         });
-        UserUrlFetcher {
-            validator: UrlValidator::live(SystemResolver, source, &verification),
-            validation: startup.user_url_validation,
-        }
+        let validator = UrlValidator::live(SystemResolver, source, &verification);
+        (validator, verification)
     }
 }
 

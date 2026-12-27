@@ -5,8 +5,9 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
+use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
-use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
+use betterlite_core::api::messages_advisor::settings::{AdvisorFlag, AdvisorSettings};
 use betterlite_core::api::messages_advisor::sub_call::{
     AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls, install, status_class, wired_port,
 };
@@ -90,12 +91,15 @@ fn messages_router(state: &Arc<ServerState>, success: SuccessExit) -> Router {
 }
 
 fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemResolver>) {
-    let urls = state
+    let (validator, verification) = state
         .shared
         .config_sync
         .runtime_overrides
-        .user_urls(&state.config, &state.shared.environment);
-    (AdvisorSettings::from_config(&state.config), urls.validator)
+        .user_url_validator(&state.config, &state.shared.environment);
+    let mut settings = AdvisorSettings::from_config(&state.config);
+    // Advisor sub-calls use the original hostname, so they cannot rely on address pinning.
+    settings.tls_verification_disabled = AdvisorFlag(verification == Verification::Disabled);
+    (settings, validator)
 }
 
 fn dispatch_and_routing(
