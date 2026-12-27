@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::sdk_runtime::handler::SamplingRequest;
 use betterlite_mcp::request_context::elicitation::{
     DownstreamElicitSession, ElicitRequestParams, ElicitResult,
@@ -158,13 +159,7 @@ impl Gateway {
         let catalog = Catalog::load(&self.state);
         let routes = self.state.virtual_key_routes.registry_snapshot();
         let wiring = SamplingWiring {
-            catalog: SamplingCatalog {
-                router_model_names: &catalog.names,
-                model_list_names: &[],
-                model_info: &catalog.info,
-                default_model: None,
-                fallback_sampling_model: None,
-            },
+            catalog: catalog.for_sampling(&self.state),
             access: SamplingAccess {
                 context: &models,
                 teams: Some(&self.ports.team_lookup),
@@ -188,6 +183,22 @@ struct Catalog {
 }
 
 impl Catalog {
+    fn for_sampling<'names>(&'names self, state: &'names ServerState) -> SamplingCatalog<'names> {
+        let default_model = state
+            .shared
+            .proxy_config
+            .litellm_settings
+            .get("default_mcp_sampling_model")
+            .and_then(JsonValue::as_str);
+        SamplingCatalog {
+            router_model_names: &self.names,
+            model_list_names: &[],
+            model_info: &self.info,
+            default_model,
+            fallback_sampling_model: default_model,
+        }
+    }
+
     fn load(state: &ServerState) -> Self {
         let router = state.shared.router.get();
         let mut names = router

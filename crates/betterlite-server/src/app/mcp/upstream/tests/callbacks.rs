@@ -1,10 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{Router, routing::post};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_mcp::client::sdk_runtime::handler::{
     ElicitationRequest, SamplingRequest, ServerRequestHandlers,
@@ -13,6 +16,7 @@ use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
 use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use http::{StatusCode, header::CONTENT_TYPE};
 use rmcp::model::{ElicitationAction, ErrorCode};
 use tokio::net::TcpListener;
@@ -22,7 +26,7 @@ use super::server;
 use crate::app::inference::chat_stream::tests::{booted, config};
 use crate::app::mcp::state::McpState;
 use crate::app::start;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::state::{ServerState, logging_wiring};
 
 #[tokio::test]
@@ -77,6 +81,62 @@ fn sampling() -> SamplingRequest {
     serde_json::from_str(
         r#"{"messages":[{"role":"user","content":{"type":"text","text":"Hello"}}],"maxTokens":12,"metadata":{"note":"test"}}"#,
     ).unwrap()
+}
+
+fn two_model_state() -> Arc<ServerState> {
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:
+  - model_name: first
+    litellm_params: {model: openai/gpt-4o, api_key: sk-test}
+  - model_name: second
+    litellm_params: {model: openai/gpt-4o-mini, api_key: sk-test}
+",
+    )
+    .unwrap();
+    let (executor, mut shared) = executor_and_shared(&settings, BTreeMap::new(), None);
+    let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
+    proxy.litellm_settings.load_yaml(BTreeMap::from([(
+        "default_mcp_sampling_model".to_owned(),
+        JsonValue::String("second".to_owned()),
+    )]));
+    shared.proxy_config = Arc::new(proxy);
+    Arc::new(ServerState::new(
+        &settings,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+#[tokio::test]
+async fn configured_sampling_default() {
+    let state = two_model_state();
+    // The denial names the selected model before dispatch, so neither deployment needs a provider.
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([
+        (
+            "api_key".to_owned(),
+            JsonData::String("sk-sampling".to_owned()),
+        ),
+        (
+            "models".to_owned(),
+            JsonData::Array(vec![JsonData::String("other".to_owned())]),
+        ),
+    ])))
+    .unwrap();
+    let callbacks = handlers(&state, Some(&caller)).await;
+    let response = callbacks
+        .sampling
+        .unwrap()
+        .respond(sampling())
+        .await
+        .unwrap();
+    let SamplingResponse::Error(denial) = response else {
+        panic!("expected access check on the configured model");
+    };
+    assert_eq!(denial.code, -1);
+    assert!(denial.message.contains("model 'second'"), "{denial:?}");
 }
 
 #[tokio::test]
