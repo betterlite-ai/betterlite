@@ -13,7 +13,9 @@ use betterlite_openai::chat_choices::{
 };
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::without_nulls;
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::provider_chunk_decode::{
+    chunk::ProviderChunk, wrapper::StreamWrapper as Wrapper,
+};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
@@ -22,14 +24,14 @@ use betterlite_streaming::stream_chunk_shaping::{
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
-use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use futures_util::{Stream, StreamExt as _};
+use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
+use futures_util::{Stream, TryStreamExt as _};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 use std::{io, sync::Arc};
 
 use crate::openai_dispatch::{Options, ReportedUsage};
-use crate::stream_frames::{StreamUsageState, Totals, UsageEvent, reader};
+use crate::stream_frames::{StreamUsageState as UsageState, Totals, UsageEvent, reader};
 
 #[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -174,13 +176,10 @@ pub enum UsageMode {
     Grafted,
 }
 
-pub fn frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-    mode: UsageMode,
-) -> Result<Option<Json>, ChunkError> {
-    let mut state = StreamUsageState::default();
+type Projection = Result<Option<Json>, ChunkError>;
+
+pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
+    let mut state = UsageState::default();
     let fill = UsageRecord::fill_completion_details;
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
@@ -188,15 +187,30 @@ pub fn frame(
     }
 }
 
-pub fn typed_frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-    state: &mut StreamUsageState,
-) -> Result<Option<Json>, ChunkError> {
-    let observed: StreamRecord = serde_json::from_slice(event)?;
-    state.observe(&observed);
-    project::<Totals, _>(event, model, include_usage, |usage| state.apply(usage))
+pub fn typed_frame(event: &[u8], model: &str, include: bool, state: &mut UsageState) -> Projection {
+    state.observe(&serde_json::from_slice(event)?);
+    project::<Totals, _>(event, model, include, |usage| state.apply(usage))
+}
+
+fn shape(row: &mut UsageEvent, stream: &mut Wrapper, chunks: &mut Vec<Record>) -> io::Result<bool> {
+    for choice in &mut row.choices {
+        rename_reasoning(&mut choice.delta);
+    }
+    let bytes = serde_json::to_vec(row)?;
+    let event = ProviderChunk::Json(serde_json::from_slice(&bytes)?);
+    let visible = stream.push(&event).map_err(io::Error::other)?;
+    let retained = stream.shaper.chunks.pop();
+    if stream.decode.options.send_stream_usage {
+        let mut record: Record = serde_json::from_slice(&bytes)?;
+        let tier = retained.and_then(|mut chunk| chunk.extra.remove("service_tier"));
+        record.service_tier = tier.and_then(|value| value.as_str().map(str::to_owned));
+        chunks.push(record);
+    }
+    row.usage = None;
+    if let Some(chunk) = &visible {
+        row.choices = serde_json::from_slice(&serde_json::to_vec(&chunk.choices)?)?;
+    }
+    Ok(visible.is_some())
 }
 
 // Only the upstream reader sees both a provider's final report and the end marker.
@@ -205,38 +219,24 @@ pub fn consolidate(
     request: &[u8],
     runtime: Option<Arc<AnthropicRuntime>>,
 ) -> impl Stream<Item = io::Result<Vec<u8>>> + Send + use<> {
-    let mut input = events(body);
+    let mut input = events(body).map_err(io::Error::other);
     let options = serde_json::from_slice::<Options>(request).unwrap_or_default();
     async_stream::try_stream! {
         let mut stream = reader("openai", options.model.clone(), options.stream_options.clone());
-        let include = stream.decode.options.send_stream_usage;
-        let mut chunks = Vec::new();
-        let (mut cost, mut summary) = (None, None);
+        let (mut chunks, mut cost, mut summary) = (Vec::new(), None, None);
         let mut remaining = TransportLimits::DEFAULT.body_bytes;
-        while let Some(item) = input.next().await {
-            let bytes = item.map_err(io::Error::other)?;
+        while let Some(bytes) = input.try_next().await? {
             let mut row: UsageEvent = serde_json::from_slice(&bytes)?;
             if row.error.is_some() {
                 yield encode(&row).map_err(io::Error::other)?;
                 return;
             }
-            for choice in &mut row.choices {
-                rename_reasoning(&mut choice.delta);
-            }
-            if include {
-                remaining = remaining.checked_sub(bytes.len().max(size_of::<StreamRecord>()))
+            if stream.decode.options.send_stream_usage {
+                remaining = remaining.checked_sub(bytes.len().max(size_of::<Record>()))
                     .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
                 cost = row.usage.as_mut().and_then(|usage| usage.cost.take()).or(cost);
-                chunks.push(serde_json::from_slice::<StreamRecord>(&serde_json::to_vec(&row)?)?);
             }
-            let event = ProviderChunk::Json(serde_json::from_value(serde_json::to_value(&row)?)?);
-            let visible = stream.push(&event).map_err(io::Error::other)?;
-            stream.shaper.chunks.clear();
-            row.usage = None;
-            if let Some(chunk) = visible {
-                row.choices = serde_json::from_slice(&serde_json::to_vec(&chunk.choices)?)?;
-                yield encode(&row).map_err(io::Error::other)?;
-            }
+            if shape(&mut row, &mut stream, &mut chunks)? { yield encode(&row).map_err(io::Error::other)?; }
             summary = Some(row);
         }
         if let Some(mut last) = summary {
@@ -245,7 +245,7 @@ pub fn consolidate(
                 last.choices = serde_json::from_slice(&serde_json::to_vec(&finish.choices)?)?;
                 yield encode(&last).map_err(io::Error::other)?;
             }
-            if include {
+            if stream.decode.options.send_stream_usage {
                 last.choices.clear();
                 last.summarize(options, &chunks, cost, runtime.as_deref()).await?;
                 yield encode(&last).map_err(io::Error::other)?;
@@ -269,7 +269,7 @@ fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(
     model: &str,
     include_usage: bool,
     fill: Fill,
-) -> Result<Option<Json>, ChunkError> {
+) -> Projection {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage").filter(|_| include_usage);
     let mut extensions = Vec::new();
