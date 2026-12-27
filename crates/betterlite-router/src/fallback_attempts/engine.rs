@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
-use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use rand::Rng;
@@ -27,12 +27,10 @@ use crate::router_predicates::mock_testing::raise_mock_fallback_error;
 use crate::routing_retries::attempt::ProviderFailure;
 use crate::routing_retries::headers::install_retry_headers;
 use crate::routing_retries::run::{Retried, RetryRun, run as retried};
-use crate::routing_retries::trail::RetryTrail;
 use crate::routing_timeouts::plan::TimeoutPlan;
 
 pub mod attempts;
 
-// the router's retry settings, which a fallback hop attempts with
 #[derive(Clone, Copy)]
 pub struct RetrySettings<'plan> {
     pub router_num_retries: i64,
@@ -41,7 +39,6 @@ pub struct RetrySettings<'plan> {
     pub plan: &'plan TimeoutPlan,
 }
 
-// Everything the fallback walk reads: the configured plans, the provider names, the retries and the services.
 pub struct FallbackRun<'run> {
     pub settings: &'run Settings,
     pub names: &'run ProviderNames<'run>,
@@ -79,10 +76,24 @@ pub struct FailedHop<'request> {
     pub include_fallback_errors: bool,
 }
 
-// run_async_fallback's whole input: the failure and the chain common_utils resolved for it.
 pub struct ChainHop<'request, Targets> {
     pub failed: FailedHop<'request>,
     pub chain: Targets,
+}
+
+// A slice of target references and a chain of borrowed targets both feed the same walk.
+pub trait TargetRef {
+    fn target(&self) -> &FallbackTarget;
+}
+impl TargetRef for FallbackTarget {
+    fn target(&self) -> &Self {
+        self
+    }
+}
+impl<T: TargetRef> TargetRef for &T {
+    fn target(&self) -> &FallbackTarget {
+        T::target(self)
+    }
 }
 
 // Router.async_function_with_fallbacks_common_utils, which B399 owns: this seam is where it plugs in.
@@ -100,7 +111,6 @@ pub trait FallbackSuccessors: Send {
         R: Rng + Send;
 }
 
-// The one fallback walk a request makes, from its retry through the successors it authorizes.
 pub async fn run<S, D, R>(
     source: &mut S,
     successors: &mut D,
@@ -162,7 +172,6 @@ where
         .await
 }
 
-// the wrapper's bookkeeping result: the group this hop routes to and the bounds its walk reports
 struct HopControls {
     model_group: Option<String>,
     depth: i64,
@@ -185,16 +194,18 @@ fn mock_fallback(
     }
     let settings = walk.run.settings;
     let chain = |key: &str, configured: &[FallbackChainEntry]| {
-        request
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| chain_json(configured))
+        request.get(key).cloned().unwrap_or_else(|| {
+            serde_json::to_value(configured)
+                .ok()
+                .and_then(|value| serde_json::from_value::<Json>(value).ok())
+                .unwrap_or_else(|| Json::List(Vec::new()))
+        })
     };
     let fallbacks = chain("fallbacks", &settings.fallbacks);
-    let context = &settings.context_window_fallbacks;
-    let content = &settings.content_policy_fallbacks;
-    let window = chain("context_window_fallbacks", context);
-    let policy = chain("content_policy_fallbacks", content);
+    let source_context = &settings.context_window_fallbacks;
+    let safety_config = &settings.content_policy_fallbacks;
+    let window = chain("context_window_fallbacks", source_context);
+    let policy = chain("content_policy_fallbacks", safety_config);
     raise_mock_fallback_error(
         request,
         group,
@@ -204,14 +215,6 @@ fn mock_fallback(
     )
 }
 
-fn chain_json(chain: &[FallbackChainEntry]) -> Json {
-    serde_json::to_value(chain)
-        .ok()
-        .and_then(|value| serde_json::from_value::<Json>(value).ok())
-        .unwrap_or_else(|| Json::List(Vec::new()))
-}
-
-// The wrapper's bookkeeping before it attempts the hop: selection, first-hop counters and the fallback controls.
 fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopControls, FallbackError> {
     let model_group = metadata::model_group(request)?;
     let metadata_key = metadata::router_metadata_key(handler_name(request, "original_function"));
@@ -285,16 +288,13 @@ where
     let mut dispatch = source.dispatch(&hop);
     let Retried { outcome, trail } = retried(&mut dispatch, &settings, random).await;
     match outcome {
-        Ok(response) => Ok(with_retry_headers(response, &trail)),
+        Ok(response) => {
+            let Some(mut prepared) = prepare_response(response) else {
+                return Ok(Response::Absent);
+            };
+            install_retry_headers(&mut prepared, &trail);
+            Ok(write_hidden_params(prepared))
+        }
         Err(error) => Err(FallbackError::from(error)),
     }
-}
-
-// add_retry_headers_to_response, before any fallback header joins the same hidden params
-fn with_retry_headers(response: Response, trail: &RetryTrail) -> Response {
-    let Some(mut prepared) = prepare_response(response) else {
-        return Response::Absent;
-    };
-    install_retry_headers(&mut prepared, trail);
-    write_hidden_params(prepared)
 }

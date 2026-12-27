@@ -1,5 +1,5 @@
 use std::ptr::addr_eq;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;

@@ -1,6 +1,5 @@
 use super::RoutingAdapter;
 use super::eligibility::SyncRouteServices;
-use crate::completion_ports::errors::text;
 use crate::completion_ports::routing_helpers;
 use crate::proxy_router::router::ProxyRouter;
 use betterlite_config::sections::router_weights::Group;

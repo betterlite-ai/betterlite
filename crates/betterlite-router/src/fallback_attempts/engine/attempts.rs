@@ -1,12 +1,10 @@
-use std::borrow::Borrow;
-
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use rand::Rng;
 
 use crate::fallback_attempts::engine::{
-    ChainHop, FailedHop, FallbackSuccessors, Walk, async_function_with_fallbacks,
+    ChainHop, FailedHop, FallbackSuccessors, TargetRef, Walk, async_function_with_fallbacks,
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::{HopCheck, HopSource, handler_name};
@@ -72,7 +70,7 @@ impl Level {
     }
 }
 
-pub async fn run_async_fallback<'plan, S, D, R, Targets>(
+pub async fn run_async_fallback<S, D, R, Targets>(
     source: &mut S,
     successors: &mut D,
     hop: ChainHop<'_, Targets>,
@@ -83,7 +81,7 @@ where
     S: HopSource + Send,
     D: FallbackSuccessors,
     R: Rng + Send,
-    Targets: IntoIterator<IntoIter: Send, Item: Borrow<&'plan FallbackTarget> + Send> + Send,
+    Targets: IntoIterator<IntoIter: Send, Item: TargetRef + Send> + Send,
 {
     let ChainHop { failed, chain } = hop;
     if failed.depth >= failed.max_fallbacks {
@@ -97,7 +95,7 @@ where
     };
     let (mut latest, mut depth) = (failed.error, failed.depth);
     for entry in chain {
-        let target: &&FallbackTarget = entry.borrow();
+        let target = entry.target();
         if !eligible(target, failed.request, &level, walk).await {
             continue;
         }
@@ -219,7 +217,9 @@ fn prepare_target(
         }
         if let Some(Json::Object(_)) = request.get(key) {
             changes.buckets.push((key, Vec::new()));
-        } else if key == level.metadata_key
+            continue;
+        }
+        if key == level.metadata_key
             && let Some(value) = request.get(key)
         {
             next.insert(key.to_owned(), value.clone());
